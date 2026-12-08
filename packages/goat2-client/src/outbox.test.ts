@@ -1,0 +1,348 @@
+import { describe, expect, it } from "vitest";
+import type { ClientFrame, LogLine } from "@goat2/contracts-rs";
+import type { StoragePort } from "./ports.ts";
+import {
+  Outbox,
+  collectAcceptedClientRequestIds,
+  createStorageOutbox,
+  createThreadConfirmationTracker,
+  memoryStorage,
+  type OutboxEntry,
+  type OutboxStorage,
+  type OutboxTraceEvent,
+} from "./outbox.ts";
+
+const makeIds = () => {
+  let n = 0;
+  return () => `id-${++n}`;
+};
+
+describe("Outbox", () => {
+  it("preserves exact trace -> storage -> listener -> send ordering on add and flush", () => {
+    const events: string[] = [];
+    let saved: OutboxEntry[] = [];
+    const storage: OutboxStorage = {
+      load: () => saved.map((e) => ({ ...e })),
+      save: (entries) => {
+        events.push(`save:${entries.map((e) => e.status).join(",")}`);
+        saved = entries.map((e) => ({ ...e }));
+      },
+    };
+    const box = new Outbox(storage, makeIds(), () => "2026-12-08T00:00:00.000Z", {
+      onTrace: (ev: OutboxTraceEvent) => {
+        events.push(
+          ev.stage === "target_gate"
+            ? `trace:${ev.stage}:${ev.targetResolved}`
+            : `trace:${ev.stage}`,
+        );
+      },
+    });
+    events.length = 0; // discard constructor persist
+
+    box.subscribe(() => events.push(`listen:${box.list().map((e) => e.status).join(",")}`));
+    box.add({ threadId: "t1" }, "hello", "followup");
+    expect(events).toEqual([
+      "trace:outbox_before_persist",
+      "save:queued",
+      "trace:outbox_after_persist",
+      "listen:queued",
+    ]);
+
+    events.length = 0;
+    const sent: ClientFrame[] = [];
+    box.flush(
+      () => {
+        events.push("resolve");
+        return "t1";
+      },
+      (frame) => {
+        events.push(`send:${frame.type}`);
+        sent.push(frame);
+      },
+      () => {
+        events.push("beforeSend");
+        return null;
+      },
+    );
+    expect(events).toEqual([
+      "resolve",
+      "trace:target_gate:true",
+      "beforeSend",
+      "save:sending",
+      "listen:sending",
+      "send:send_input",
+    ]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("handles reload sending->unconfirmed, explicit resend, old reqId dedup, and ModelUnavailable clearing", () => {
+    const ids = makeIds();
+    const store = memoryStorage([
+      {
+        clientRequestId: "c-1",
+        target: { threadId: "t1", machine: { nodeId: "n1", name: "Studio" } },
+        text: "ping",
+        mode: "steer",
+        reqIds: ["r-old"],
+        status: "sending",
+        error: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+      },
+    ]);
+    const box = new Outbox(store, ids, () => "2026-12-08T00:00:01.000Z");
+    expect(box.list()[0]?.status).toBe("unconfirmed");
+
+    // Flush must never auto-resend unconfirmed entries
+    const sent: ClientFrame[] = [];
+    box.flush(() => "t1", (f) => sent.push(f));
+    expect(sent).toHaveLength(0);
+
+    // Explicit resend keeps clientRequestId and allocates new reqId
+    box.resend("c-1", true, () => "t1", (f) => sent.push(f));
+    expect(sent).toHaveLength(1);
+    const resentReqId = (sent[0] as { reqId: string }).reqId;
+    expect(resentReqId).not.toBe("r-old");
+
+    // Refusal with ModelUnavailable details attaches modelUnavailable
+    box.onResult({
+      type: "command_result",
+      reqId: resentReqId,
+      ok: false,
+      error: {
+        code: "failed_precondition",
+        reason: "model_unavailable",
+        message: "Model offline",
+        retryable: false,
+        details: {
+          reason: "model_not_found",
+          selection: { instanceId: "codex", model: "gpt-x" },
+        },
+      },
+    });
+    expect(box.list()[0]?.status).toBe("failed");
+    expect(box.list()[0]?.modelUnavailable).toBeDefined();
+
+    // Subsequent refusal without ModelUnavailable clears stale modelUnavailable
+    box.resend("c-1", true, () => "t1", (f) => sent.push(f));
+    const req3 = (sent[1] as { reqId: string }).reqId;
+    box.onResult({
+      type: "command_result",
+      reqId: req3,
+      ok: false,
+      error: { code: "failed_precondition", reason: "other", message: "Other failure", retryable: true },
+    });
+    expect(box.list()[0]?.modelUnavailable).toBeUndefined();
+    expect(box.list()[0]?.error).toBe("Other failure");
+
+    // Late ok for the original reqId still settles the entry
+    box.onResult({ type: "command_result", reqId: "r-old", ok: true, value: { deduped: true } });
+    expect(box.list()[0]?.status).toBe("confirmed");
+
+    // Late failure after confirmed is ignored
+    box.onResult({
+      type: "command_result",
+      reqId: req3,
+      ok: false,
+      error: { code: "internal", reason: "late", message: "Late", retryable: false },
+    });
+    expect(box.list()[0]?.status).toBe("confirmed");
+  });
+
+  it("handles beforeSend defer/refuse, disconnect, remove, and empty-id onAccepted", () => {
+    const box = new Outbox(memoryStorage(), makeIds(), () => "2026-12-08T00:00:00.000Z");
+    const e1 = box.add({ threadId: "t1" }, "a", "followup");
+    const sent: ClientFrame[] = [];
+
+    box.flush(() => "t1", (f) => sent.push(f), () => "defer");
+    expect(box.list()[0]?.status).toBe("queued");
+    expect(sent).toHaveLength(0);
+
+    box.flush(() => "t1", (f) => sent.push(f), () => "Unsupported override");
+    expect(box.list()[0]).toMatchObject({ status: "failed", error: "Unsupported override" });
+
+    // Resend when disconnected or deferred transitions back to queued
+    box.resend(e1.clientRequestId, false, () => "t1", (f) => sent.push(f));
+    expect(box.list()[0]).toMatchObject({ status: "queued", error: null });
+
+    box.flush(() => "t1", (f) => sent.push(f));
+    expect(box.list()[0]?.status).toBe("sending");
+    box.onDisconnect();
+    expect(box.list()[0]?.status).toBe("unconfirmed");
+
+    box.resend(e1.clientRequestId, true, () => "t1", (f) => sent.push(f), () => "defer");
+    expect(box.list()[0]?.status).toBe("queued");
+
+    box.remove(e1.clientRequestId);
+    expect(box.list()).toHaveLength(0);
+
+    // Persisted entry with empty clientRequestId is only settled when empty string is in the set
+    const emptyBox = new Outbox(
+      memoryStorage([
+        {
+          clientRequestId: "",
+          target: { threadId: "t1" },
+          text: "empty-id",
+          mode: "followup",
+          reqIds: [],
+          status: "queued",
+          error: null,
+          createdAt: "",
+        },
+      ]),
+      makeIds(),
+    );
+    emptyBox.onAccepted(new Set(["other"]));
+    expect(emptyBox.list()).toHaveLength(1);
+    emptyBox.onAccepted(new Set([""]));
+    expect(emptyBox.list()).toHaveLength(0);
+  });
+
+  it("preserves StoragePort non-array JSON and throwing-storage behavior", () => {
+    const data = new Map<string, string>();
+    const port: StoragePort = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => { data.set(k, v); },
+      removeItem: (k) => { data.delete(k); },
+    };
+    const outboxStorage = createStorageOutbox("k", () => port);
+    data.set("k", "null");
+    expect(outboxStorage.load()).toBeNull();
+    // Constructor preserves existing Outbox behavior (expects array from storage.load()).
+    expect(() => new Outbox(outboxStorage, makeIds())).toThrow(TypeError);
+
+    data.set("k", "{not-json");
+    expect(new Outbox(outboxStorage, makeIds()).list()).toEqual([]);
+
+    const throwingCustom: OutboxStorage = {
+      load: () => { throw new Error("custom load failure"); },
+      save: () => { throw new Error("custom save failure"); },
+    };
+    expect(() => new Outbox(throwingCustom, makeIds())).toThrow("custom load failure");
+  });
+});
+
+describe("collectAcceptedClientRequestIds", () => {
+  const lines = [
+    {
+      v: 1,
+      seq: 1,
+      at: "2026-12-08T00:00:00.000Z",
+      type: "input.accepted",
+      inputId: "i1",
+      from: { kind: "user" },
+      mode: "followup",
+      text: "hi",
+      clientRequestId: "c1",
+    },
+    {
+      v: 1,
+      seq: 2,
+      at: "2026-12-08T00:00:01.000Z",
+      type: "input.accepted",
+      inputId: "i2",
+      from: { kind: "user" },
+      mode: "followup",
+      text: "empty",
+      clientRequestId: "",
+    },
+    {
+      v: 1,
+      seq: 3,
+      at: "2026-12-08T00:00:02.000Z",
+      type: "run.finished",
+      runId: "r1",
+      outcome: "completed",
+    },
+  ] as unknown as LogLine[];
+
+  it("filters empty clientRequestIds by default, preserves them with includeEmpty, and tolerates malformed cached lines", () => {
+    expect([...collectAcceptedClientRequestIds(lines)]).toEqual(["c1"]);
+    expect([...collectAcceptedClientRequestIds(lines, { includeEmpty: true })]).toEqual(["c1", ""]);
+
+    const malformed = [
+      { v: 1, seq: 1, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "m1" },
+      { v: 1, seq: 2, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "m2", clientRequestId: null },
+      null,
+      ...lines,
+    ] as unknown as LogLine[];
+    expect([...collectAcceptedClientRequestIds(malformed)]).toEqual(["c1"]);
+    expect([...collectAcceptedClientRequestIds(malformed, { includeEmpty: true })]).toEqual(["c1", ""]);
+  });
+});
+
+describe("createThreadConfirmationTracker", () => {
+  it("tracks projection and messages WeakMap identities and evicts LRU buckets independently", () => {
+    const tracker = createThreadConfirmationTracker({ maxTrackedThreads: 2, maxIdsPerThread: 2 });
+    const projA = { messages: { list: "a" } };
+    const projB = { messages: { list: "b" } };
+    const projC = { messages: { list: "c" } };
+
+    // WeakMap works via projection or messages identity even without scope
+    tracker.recordClientRequestIds(projA, projA.messages, new Set(["req-weak"]));
+    expect(
+      tracker.hasConfirmedClientRequestId({
+        environmentId: "env1",
+        threadId: "t-unscoped",
+        projection: projA,
+        clientRequestId: "req-weak",
+      }),
+    ).toBe(true);
+    expect(
+      tracker.hasConfirmedClientRequestId({
+        environmentId: "env1",
+        threadId: "t-unscoped",
+        projection: { messages: projA.messages },
+        clientRequestId: "req-weak",
+      }),
+    ).toBe(true);
+    expect(
+      tracker.hasConfirmedClientRequestId({
+        environmentId: "env1",
+        threadId: "t-unscoped",
+        projection: projA,
+        clientRequestId: "",
+      }),
+    ).toBe(false);
+
+    // LRU per-thread clientRequestIds (cap = 2 threads, 2 ids per thread)
+    tracker.recordClientRequestIds(projA, projA.messages, new Set(["", "id1", "id2", "id3"]), {
+      environmentId: "env1",
+      threadId: "t1",
+    });
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id1" })).toBe(false);
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id2" })).toBe(true);
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id3" })).toBe(true);
+
+    tracker.recordClientRequestIds(projB, projB.messages, new Set(["b1"]), { environmentId: "env1", threadId: "t2" });
+    // Touch t1 to refresh recency so t2 is evicted when t3 arrives
+    tracker.recordClientRequestIds(projA, projA.messages, new Set(["id2"]), { environmentId: "env1", threadId: "t1" });
+    tracker.recordClientRequestIds(projC, projC.messages, new Set(["c1"]), { environmentId: "env1", threadId: "t3" });
+
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id2" })).toBe(true);
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t2", clientRequestId: "b1" })).toBe(false);
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t3", clientRequestId: "c1" })).toBe(true);
+
+    // Independent follow-up mode LRU (cap = 2 threads) does not disturb threadClientRequestIds
+    tracker.recordFollowUpMode(projA, "steer", "env1", "t1");
+    tracker.recordFollowUpMode(projB, "followup", "env1", "t2");
+    tracker.recordFollowUpMode(projC, "steer", "env1", "t3"); // evicts t1 from followUpModes only
+    expect(tracker.getFollowUpMode(null, "env1", "t1")).toBeUndefined();
+    expect(tracker.getFollowUpMode(projA, "env1", "t1")).toBe("steer"); // still on WeakMap
+    expect(tracker.getFollowUpMode(null, "env1", "t2")).toBe("followup");
+    expect(tracker.getFollowUpMode(null, "env1", "t3")).toBe("steer");
+    // t1 clientRequestIds are still intact
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id2" })).toBe(true);
+
+    tracker.clearForTests();
+    expect(tracker.hasConfirmedClientRequestId({ environmentId: "env1", threadId: "t1", clientRequestId: "id2" })).toBe(false);
+    // WeakMap lookup still works on existing projection reference
+    expect(
+      tracker.hasConfirmedClientRequestId({
+        environmentId: "env1",
+        threadId: "t1",
+        projection: projA,
+        clientRequestId: "id2",
+      }),
+    ).toBe(true);
+  });
+});

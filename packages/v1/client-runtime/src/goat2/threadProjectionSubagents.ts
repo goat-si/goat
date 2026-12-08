@@ -5,7 +5,6 @@ import {
   ModelSelection,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
-  type OrchestrationV2TurnItemStatus,
 } from "@goat/contracts";
 import {
   isKnownTurnItem,
@@ -18,49 +17,51 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  buildDelegatedTaskSource,
   childSubagentTitle,
-  delegatedTaskSummary,
   firstLine,
+  formatCoalescedWakeSummary,
+  isTerminalSubagentStatus,
   mapChildNotificationOutcome,
   mapChildSubagentStatus,
+  mapSubagentStatusToTurnItemStatus,
+  mapTurnItemStatusToSubagentStatus,
+  mergeNativeSubagentCandidate,
   parseChildCompletionWakeHeader,
+  parseRunIdFromByItemId,
+  resolveChildCardSubagentStatus,
+  resolveChildWakeTitle,
+  resolveEffectiveChildTiming,
   validProviderSlug,
   type ChildNotificationOutcome,
+  type ChildSubagentDraft as SharedChildSubagentDraft,
+  type NativeSubagentCandidate,
   type ParsedChildWakeHeader,
+  type SubagentStatus,
+  type SubagentTimePort,
 } from "@goat2/client";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 export {
   firstLine,
+  isTerminalSubagentStatus,
   mapChildNotificationOutcome,
   mapChildSubagentStatus,
   parseChildCompletionWakeHeader,
+  parseRunIdFromByItemId,
+  resolveChildCardSubagentStatus,
   type ChildNotificationOutcome,
   type ParsedChildWakeHeader,
+  type SubagentStatus,
 };
 
 const FALLBACK_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
-const MCP_BY_ITEM_RUN_RE = /^mcp:([^:]+):/;
 
 const decodeModel = Schema.decodeUnknownOption(ModelSelection);
 const decodeTurnItem = Schema.decodeUnknownOption(OrchestrationV2TurnItem);
 const decodeSubagent = Schema.decodeUnknownOption(OrchestrationV2Subagent);
 
-export type SubagentStatus = OrchestrationV2Subagent["status"];
-
-export interface ChildSubagentDraft {
-  readonly seq: number;
-  lastSeq: number;
-  readonly childThreadId: string;
-  runId: string | null;
-  task: string;
-  status: SubagentStatus;
-  reportedStatus?: string | undefined;
-  result: string | null;
-  startedAt: DateTime.Utc | null;
-  completedAt: DateTime.Utc | null;
-  updatedAt: DateTime.Utc;
-}
+export type ChildSubagentDraft = SharedChildSubagentDraft<DateTime.Utc>;
 
 const optStr = (v: string | null | undefined): string | undefined => {
   const s = typeof v === "string" ? v.trim() : "";
@@ -80,73 +81,17 @@ const parseDate = (v: string | null | undefined): DateTime.Utc | null => {
   }
 };
 
+const DATE_TIME_PORT: SubagentTimePort<DateTime.Utc> = {
+  parse: parseDate,
+  toEpochMs: DateTime.toEpochMillis,
+};
+
 export function engineDriverToString(driver: EngineDriver | string | null | undefined): string {
   if (typeof driver === "string") return driver;
   if (driver && typeof driver === "object" && "acpRegistry" in driver) {
     return driver.acpRegistry.agentId;
   }
   return "unknown";
-}
-
-export function parseRunIdFromByItemId(byItemId: string | null | undefined): string | null {
-  if (!byItemId) return null;
-  const match = MCP_BY_ITEM_RUN_RE.exec(byItemId);
-  const runId = match?.[1]?.trim();
-  return runId && runId.length > 0 ? runId : null;
-}
-
-function mapTurnItemStatusToSubagentStatus(status: string): SubagentStatus {
-  switch (status) {
-    case "idle":
-    case "pending":
-    case "running":
-    case "waiting":
-    case "completed":
-    case "failed":
-    case "cancelled":
-    case "interrupted":
-      return status;
-    default:
-      return "running";
-  }
-}
-
-function mapSubagentStatusToTurnItemStatus(status: SubagentStatus): OrchestrationV2TurnItemStatus {
-  switch (status) {
-    case "pending":
-    case "running":
-    case "waiting":
-    case "completed":
-    case "failed":
-    case "cancelled":
-    case "interrupted":
-      return status;
-    case "idle":
-      return "completed";
-  }
-}
-
-export function isTerminalSubagentStatus(status: SubagentStatus): boolean {
-  return status === "completed" || status === "failed" || status === "cancelled" || status === "interrupted";
-}
-
-export function resolveChildCardSubagentStatus(
-  card: ThreadCard,
-  reportedStatus?: string,
-): SubagentStatus {
-  if (card.fenced) return "interrupted";
-  if (card.archivedAt !== null) {
-    if (card.latestRunOutcome) return mapChildSubagentStatus(card.latestRunOutcome);
-    if (reportedStatus) return mapChildSubagentStatus(reportedStatus);
-    return "completed";
-  }
-  if (card.status === "needs_you") return "waiting";
-  if (card.status === "queued") return "pending";
-  if (card.activeRunId != null || card.status === "running") return "running";
-  if (card.status === "failed") return "failed";
-  if (reportedStatus) return mapChildSubagentStatus(reportedStatus);
-  if (card.latestRunOutcome) return mapChildSubagentStatus(card.latestRunOutcome);
-  return "idle";
 }
 
 function scopeChildId(parentThreadId: string, childId: string, card?: ThreadCard): string {
@@ -190,58 +135,8 @@ function resolveChildTitle(card: ThreadCard | undefined, task: string): string {
 function effectiveChildTimingAndStatus(
   draft: ChildSubagentDraft,
   card: ThreadCard | undefined,
-): {
-  readonly status: SubagentStatus;
-  readonly startedAt: DateTime.Utc | null;
-  readonly completedAt: DateTime.Utc | null;
-  readonly updatedAt: DateTime.Utc;
-  readonly result: string | null;
-} {
-  const cardUpdatedAt = parseDate(card?.updatedAt);
-  const cardStatus = card ? resolveChildCardSubagentStatus(card, draft.reportedStatus) : undefined;
-  const cardCompletionAt =
-    card !== undefined ? (parseDate(card.latestRunCompletedAt) ?? cardUpdatedAt) : null;
-  const cardOlderThanRestart =
-    !card?.fenced &&
-    draft.status === "running" &&
-    draft.startedAt !== null &&
-    cardCompletionAt !== null &&
-    DateTime.toEpochMillis(cardCompletionAt) < DateTime.toEpochMillis(draft.startedAt);
-
-  let status: SubagentStatus = draft.status;
-  if (cardStatus !== undefined) {
-    if (cardStatus === "running" || cardStatus === "pending" || cardStatus === "waiting") {
-      status = cardStatus;
-    } else if (cardOlderThanRestart) {
-      // Child was restarted (new `child.started` after the cached card's last finished run):
-      // keep the new run active until a fresh card or wake arrives.
-      status = draft.status;
-    } else if (
-      (cardStatus === "failed" || cardStatus === "interrupted") &&
-      cardUpdatedAt !== null &&
-      DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
-    ) {
-      status = cardStatus;
-    } else if (draft.reportedStatus !== undefined) {
-      status = mapChildSubagentStatus(draft.reportedStatus);
-    } else if (cardStatus !== "idle") {
-      status = cardStatus;
-    } else if (draft.status === "running" && card !== undefined && card.activeRunId == null) {
-      // Child card is settled idle with no active run (e.g., report line missing/trimmed on replay).
-      status = card.latestRunCompletedAt != null ? "completed" : "idle";
-    }
-  }
-  const startedAt = draft.startedAt ?? parseDate(card?.activeRunStartedAt) ?? parseDate(card?.createdAt);
-  const completedAt = isTerminalSubagentStatus(status)
-    ? (draft.completedAt ?? parseDate(card?.latestRunCompletedAt) ?? parseDate(card?.updatedAt))
-    : null;
-  const updatedAt =
-    cardUpdatedAt !== null && DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
-      ? cardUpdatedAt
-      : draft.updatedAt;
-  const excerpt = optStr(card?.latestAnswerExcerpt) ?? null;
-  const result = draft.result ?? (isTerminalSubagentStatus(status) ? excerpt : null);
-  return { status, startedAt, completedAt, updatedAt, result };
+) {
+  return resolveEffectiveChildTiming(draft, card, DATE_TIME_PORT);
 }
 
 export function buildChildSubagentTurnItem(input: {
@@ -305,16 +200,15 @@ export function buildChildWakeNotificationItem(input: {
   const scopedChildId = input.childThreadId
     ? scopeChildId(input.threadId, input.childThreadId, input.card)
     : undefined;
-  const title =
-    optStr(input.card?.title) ??
-    optStr(input.titleFallback) ??
-    scopedChildId ??
-    "subagent";
-  const summary = delegatedTaskSummary(title, outcome);
-  const source =
-    scopedChildId !== undefined
-      ? { kind: "delegated_task", taskIds: [scopedChildId], childThreadId: scopedChildId }
-      : { kind: "delegated_task", taskIds: [input.id] };
+  const title = resolveChildWakeTitle(input.card?.title, input.titleFallback, scopedChildId);
+  const record = {
+    taskId: scopedChildId ?? input.id,
+    childThreadId: scopedChildId,
+    title,
+    outcome,
+  };
+  const summary = formatCoalescedWakeSummary([record]);
+  const source = buildDelegatedTaskSource([record]);
   const decoded = decodeTurnItem({
     id: input.id,
     threadId: input.threadId,
@@ -338,34 +232,7 @@ export function buildChildWakeNotificationItem(input: {
   return Option.isSome(decoded) ? decoded.value : null;
 }
 
-interface NativeCandidate {
-  readonly subagentId: string;
-  readonly origin: "provider_native" | "app_owned";
-  readonly driver: string;
-  readonly providerInstanceId: string;
-  readonly runId: string | null;
-  readonly childThreadId: string | null;
-  readonly status: SubagentStatus;
-  readonly title: string | null;
-  readonly prompt: string;
-  readonly model: string | null;
-  readonly progress?: string | undefined;
-  readonly result: string | null;
-  readonly startedAt: DateTime.Utc | null;
-  readonly completedAt: DateTime.Utc | null;
-  readonly updatedAt: DateTime.Utc;
-  readonly lastSeq: number;
-}
-
-function earliestDate(a: DateTime.Utc | null, b: DateTime.Utc | null): DateTime.Utc | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return DateTime.toEpochMillis(a) <= DateTime.toEpochMillis(b) ? a : b;
-}
-
-function latestDate(a: DateTime.Utc, b: DateTime.Utc): DateTime.Utc {
-  return DateTime.toEpochMillis(a) >= DateTime.toEpochMillis(b) ? a : b;
-}
+type NativeCandidate = NativeSubagentCandidate<DateTime.Utc>;
 
 export function projectGoat2Subagents(input: {
   readonly threadId: string;
@@ -473,48 +340,14 @@ export function projectGoat2Subagents(input: {
   const nativeByKey = new Map<string, NativeCandidate>();
   const upsertNative = (next: NativeCandidate, isLive = false) => {
     const key = `${next.origin}\0${next.driver}\0${next.subagentId}`;
-    const prev = nativeByKey.get(key);
-    if (!prev) {
-      nativeByKey.set(key, next);
-      return;
-    }
-    const prevMs = DateTime.toEpochMillis(prev.updatedAt);
-    const nextMs = DateTime.toEpochMillis(next.updatedAt);
-    if (isLive) {
-      const reopens = prev.status === "completed" && next.status === "running" && nextMs > prevMs;
-      const sameOrNewerRun = !prev.runId || !next.runId || prev.runId === next.runId || next.runId === input.activeRunId;
-      if (!reopens && (isTerminalSubagentStatus(prev.status) || !sameOrNewerRun || prevMs > nextMs)) {
-        return;
-      }
-      nativeByKey.set(key, {
-        ...next,
-        title: next.title ?? prev.title,
-        prompt: next.prompt || prev.prompt,
-        model: next.model ?? prev.model,
-        startedAt: earliestDate(prev.startedAt, next.startedAt),
-        updatedAt: latestDate(prev.updatedAt, next.updatedAt),
-        lastSeq: prev.lastSeq,
-      });
-      return;
-    }
-    const newer =
-      next.lastSeq > prev.lastSeq ||
-      (next.lastSeq === prev.lastSeq &&
-        (nextMs > prevMs ||
-          (nextMs === prevMs && isTerminalSubagentStatus(next.status) && !isTerminalSubagentStatus(prev.status))));
-    const base = newer ? next : prev;
-    const other = newer ? prev : next;
-    nativeByKey.set(key, {
-      ...base,
-      title: base.title ?? other.title,
-      prompt: base.prompt || other.prompt,
-      model: base.model ?? other.model,
-      progress: base.progress ?? other.progress,
-      result: base.result ?? other.result,
-      childThreadId: base.childThreadId ?? other.childThreadId,
-      startedAt: earliestDate(prev.startedAt, next.startedAt),
-      updatedAt: latestDate(prev.updatedAt, next.updatedAt),
-    });
+    nativeByKey.set(
+      key,
+      mergeNativeSubagentCandidate(nativeByKey.get(key), next, {
+        isLive,
+        activeRunId: input.activeRunId,
+        toEpochMs: DateTime.toEpochMillis,
+      }),
+    );
   };
 
   for (const summary of input.nativeAgents ?? []) {

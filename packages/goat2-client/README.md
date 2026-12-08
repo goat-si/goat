@@ -26,3 +26,17 @@ Slice 3 (devlog `docs/design/devlog/2026-12-07-goat2-client-s3.md`):
 - Host capability stores (`src/capability.ts`): `createOwnedFlags`, a per-environment value owned by the connection
   that set it (the phone's git pull, git text generation and remote panel flags), and `createClientWatch`, one shared
   upstream watch per client and key (the web's host_status capability hooks).
+
+Slice 4 (devlog `docs/design/devlog/2026-12-08-goat2-client-s4-queue-unify.md`):
+
+- Unified queue (`src/queueFold.ts`, `src/queueTracker.ts`): Web and Mobile share the fold.rs queue semantics.
+
+Slice 5 (devlog `docs/design/devlog/2026-12-08-goat2-client-s5-subagents-outbox.md`):
+
+- Subagent projection (`src/subagents.ts`): child completion wake classification, wake title/source/coalesced
+  summary/outcome helpers, status & card-status mapping, seq-guarded child draft fold, card-vs-draft timing
+  reconciliation, instance-prefix driver inference, and native subagent precedence/merge helpers.
+- Outbox & confirmation (`src/outbox.ts`): platform-neutral send-first `Outbox` over `OutboxStorage`/`StoragePort`,
+  `collectAcceptedClientRequestIds`, and the bounded LRU/WeakMap `ThreadConfirmationTracker`.
+- Wire & frame utilities (`src/wire.ts`): shared frame narrowing types, wire size limits (`exceedsHostFrameLimit`,
+  `exceedsClientFrameLimit`), `HOST_TYPES`, `TERMINAL_INPUT_OVERFLOW`, and `decodePhoneHello`.

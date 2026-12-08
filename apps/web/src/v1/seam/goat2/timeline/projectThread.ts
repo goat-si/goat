@@ -34,11 +34,11 @@ import {
   isEscEmergencyStopReason,
   type ComputerUseHistoryEntry,
 } from "./cuaReceipts.ts";
+import { classifyChildCompletionWake } from "@goat2/client";
 import {
   appendOrCoalesceChildWakeNotification,
   applyChildReportedSubagentItem,
   applyChildStartedSubagentItem,
-  parseChildCompletionWakeHeader,
   subagentItemTitle,
   type ChildCardsById,
   type CoalescedNotificationState,
@@ -455,15 +455,20 @@ export function projectGoat2Lines(
     if (a.from === "child") {
       const childThreadId = a.childThreadId;
       const reportedStatus = childThreadId ? childReportStatusById.get(childThreadId) : undefined;
-      const wakeHeader = parseChildCompletionWakeHeader(a.text, childThreadId);
+      const wake = classifyChildCompletionWake({
+        fromKind: a.from,
+        text: a.text,
+        childThreadId,
+        reportedStatus,
+      });
       // Only convert delegated-child completion wakes (preceded by child.reported or carrying the
       // host's child-completion wake header across a checkpoint) into quiet notifications; other
       // `from: "child"` inputs (origin.report, remote dispatch reports) keep their agent message text.
-      if (reportedStatus !== undefined || wakeHeader !== null) {
+      if (wake.isWake) {
         const childCard = childThreadId ? childCards?.[childThreadId] : undefined;
         const existingSubagentTitle =
           (childThreadId ? subagentItemTitle(childSubagentById.get(childThreadId)) : undefined) ??
-          (wakeHeader?.title || undefined);
+          (wake.header?.title || undefined);
         appendOrCoalesceChildWakeNotification({
           order,
           coalescedNotices,
@@ -474,7 +479,7 @@ export function projectGoat2Lines(
           childThreadId,
           childCard,
           existingSubagentTitle,
-          reportedStatus: reportedStatus ?? wakeHeader?.status,
+          reportedStatus: wake.reportedStatus,
           nextOrdinal: () => ordinal++,
         });
         return;
@@ -601,9 +606,16 @@ export function projectGoat2Lines(
         if (isKnownTurnItem(item) && item.type === "user_message") {
           const acceptedInput = accepted.get(item.messageId);
           if (
-            acceptedInput?.from === "child" &&
-            ((acceptedInput.childThreadId !== undefined && childReportStatusById.has(acceptedInput.childThreadId)) ||
-              parseChildCompletionWakeHeader(acceptedInput.text, acceptedInput.childThreadId) !== null)
+            acceptedInput &&
+            classifyChildCompletionWake({
+              fromKind: acceptedInput.from,
+              text: acceptedInput.text,
+              childThreadId: acceptedInput.childThreadId,
+              reportedStatus:
+                acceptedInput.childThreadId !== undefined
+                  ? childReportStatusById.get(acceptedInput.childThreadId)
+                  : undefined,
+            }).isWake
           ) {
             break;
           }

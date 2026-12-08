@@ -804,4 +804,34 @@ describe("quiet delegated-task completion notifications and coalescing", () => {
     );
     expect(hasNotificationRow).toBe(true);
   });
+
+  it("preserves Web display-time report lookup (report after input.accepted) and restart report-map persistence", () => {
+    // 1. Report arrives AFTER input.accepted before run.started: Web checks childReportStatusById at display time.
+    const reportAfterAccept = projectGoat2Lines("parent-1", [
+      childAccepted(1, "w-after", "child-1", "plain follow-up"),
+      childReported(2, "child-1", "failed", "boom"),
+      runStarted(3, "r1", ["w-after"]),
+      userMessageEcho(4, "r1", "echo-w-after", "w-after", "plain follow-up"),
+    ]);
+    expect(reportAfterAccept.undecodable).toEqual([]);
+    expect(reportAfterAccept.visibleTurnItems.some((r) => r.item.type === "user_message")).toBe(false);
+    expect(reportAfterAccept.visibleTurnItems.find((r) => r.item.type === "notification")?.item).toMatchObject({
+      outcome: "failed",
+      summary: 'Delegated task "Subagent" failed',
+    });
+
+    // 2. Restart (newer child.started) does NOT clear childReportStatusById on Web's timeline projection.
+    const afterRestart = projectGoat2Lines("parent-1", [
+      childStarted(1, "child-1", "round 1"),
+      childReported(2, "child-1", "completed", "ok"),
+      childStarted(3, "child-1", "round 2"),
+      childAccepted(4, "w-2", "child-1", "plain text after restart"),
+      runStarted(5, "r2", ["w-2"]),
+    ]);
+    expect(afterRestart.undecodable).toEqual([]);
+    expect(afterRestart.visibleTurnItems.find((r) => r.item.type === "notification")?.item).toMatchObject({
+      outcome: "completed",
+      summary: 'Delegated task "round 2" finished',
+    });
+  });
 });

@@ -59,9 +59,13 @@ import {
   type Goat2QueueInputFactory,
 } from "./threadProjectionQueue.ts";
 import {
+  applyChildReportedDraft,
+  applyChildStartedDraft,
+  classifyChildCompletionWake,
+} from "@goat2/client";
+import {
   buildChildSubagentTurnItem,
   buildChildWakeNotificationItem,
-  mapChildSubagentStatus,
   parseChildCompletionWakeHeader,
   parseRunIdFromByItemId,
   projectGoat2Subagents,
@@ -1035,14 +1039,14 @@ export function projectGoat2Thread(
     const sender = optStr(params.senderThreadId) ?? childThreadId;
     const reportedStatusAtAccept =
       childThreadId !== undefined ? childReportStatusById.get(childThreadId) : undefined;
-    const wakeHeader =
-      params.from.kind === "child"
-        ? parseChildCompletionWakeHeader(params.text, childThreadId)
-        : null;
-    const isChildWake =
-      params.from.kind === "child" &&
-      (reportedStatusAtAccept !== undefined || wakeHeader !== null);
-    const childWakeStatus = reportedStatusAtAccept ?? wakeHeader?.status;
+    const wake = classifyChildCompletionWake({
+      fromKind: params.from.kind,
+      text: params.text,
+      childThreadId,
+      reportedStatus: reportedStatusAtAccept,
+    });
+    const isChildWake = wake.isWake;
+    const childWakeStatus = wake.reportedStatus;
     return {
       seq: params.seq,
       inputId: params.inputId,
@@ -1236,66 +1240,24 @@ export function projectGoat2Thread(
         break;
       }
       case "child.started": {
-        const existing = childDrafts.get(line.childThreadId);
-        const runId = currentRunId ?? parseRunIdFromByItemId(line.byItemId);
-        if (existing) {
-          // Ignore duplicate or older replayed child.started lines so they never wipe newer report state.
-          if (existing.lastSeq >= line.seq) break;
-          childReportStatusById.delete(line.childThreadId);
-          existing.lastSeq = line.seq;
-          existing.runId = runId ?? existing.runId;
-          existing.task = line.task;
-          existing.status = "running";
-          delete existing.reportedStatus;
-          existing.result = null;
-          existing.startedAt = at;
-          existing.completedAt = null;
-          existing.updatedAt = at;
-        } else {
-          childReportStatusById.delete(line.childThreadId);
-          childDrafts.set(line.childThreadId, {
-            seq: line.seq,
-            lastSeq: line.seq,
-            childThreadId: line.childThreadId,
-            runId,
-            task: line.task,
-            status: "running",
-            result: null,
-            startedAt: at,
-            completedAt: null,
-            updatedAt: at,
-          });
-        }
+        applyChildStartedDraft(childDrafts, childReportStatusById, {
+          seq: line.seq,
+          childThreadId: line.childThreadId,
+          runId: currentRunId ?? parseRunIdFromByItemId(line.byItemId),
+          task: line.task,
+          at,
+        });
         break;
       }
       case "child.reported": {
-        const existing = childDrafts.get(line.childThreadId);
-        if (existing && existing.lastSeq > line.seq) break;
-        childReportStatusById.set(line.childThreadId, line.status);
-        const mappedStatus = mapChildSubagentStatus(line.status);
-        const result = line.summary.length > 0 ? line.summary : null;
-        if (existing) {
-          existing.lastSeq = line.seq;
-          existing.status = mappedStatus;
-          existing.reportedStatus = line.status;
-          existing.result = result;
-          existing.completedAt = at;
-          existing.updatedAt = at;
-        } else {
-          childDrafts.set(line.childThreadId, {
-            seq: line.seq,
-            lastSeq: line.seq,
-            childThreadId: line.childThreadId,
-            runId: currentRunId,
-            task: "",
-            status: mappedStatus,
-            reportedStatus: line.status,
-            result,
-            startedAt: null,
-            completedAt: at,
-            updatedAt: at,
-          });
-        }
+        applyChildReportedDraft(childDrafts, childReportStatusById, {
+          seq: line.seq,
+          childThreadId: line.childThreadId,
+          runId: currentRunId,
+          status: line.status,
+          summary: line.summary,
+          at,
+        });
         break;
       }
       case "run.accepted":
