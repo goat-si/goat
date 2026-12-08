@@ -266,6 +266,55 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
     }
 }
 
+/// Builds a clean Tier 2 Pass-Through refusal for background `type_text` when the driver reported
+/// `keys_sent: false` (`not_editable` / `window_not_key`) and post-action readback proved no state
+/// changed in the window (`#4436`).
+pub(super) fn verified_type_text_refusal_reply(
+    raw_code: &str,
+    mut evidence: Vec<String>,
+) -> AppReply {
+    let code = if raw_code == "not_editable" {
+        "not_editable"
+    } else {
+        "window_not_key"
+    };
+    let reason = if code == "not_editable" {
+        "Target element is not editable or did not accept focus; nothing was sent."
+    } else {
+        "Target window is not the app's key window or did not accept focus; nothing was sent."
+    };
+    let unchanged = "observed:readback_unchanged".to_owned();
+    if !evidence.contains(&unchanged) {
+        evidence.push(unchanged);
+    }
+    evidence.truncate(16);
+    let refusal = json!({
+        "recoverable": true,
+        "effectStarted": false,
+        "nothingSent": true,
+        "code": code,
+        "refusalCode": code,
+        "recoveryAction": RecoveryAction::UseDifferentTool.as_str(),
+        "reason": reason,
+        "nextStep": "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.",
+        "nextCall": "await app.setValue(ref, text)",
+        "playbook": "electron-webview",
+    });
+    let body = json!({
+        "category": "refused",
+        "result": Value::Null,
+        "warnings": Vec::<String>::new(),
+        "evidence": evidence,
+        "recovery_action": RecoveryAction::UseDifferentTool.as_str(),
+        "refusal": refusal,
+    });
+    AppReply {
+        value: body,
+        effect: Effect::NotSent,
+        image: None,
+    }
+}
+
 pub(super) struct DriverEvidenceVia<'a> {
     pub(super) engine: &'a CuaAppEngine,
     pub(super) driver: &'a CuaDriver,
@@ -384,6 +433,8 @@ pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.last_read_cut = false;
     bound.pages = None;
     bound.within_pages = None;
+    bound.rows = None;
+    bound.full_rows = None;
     bound.last_tree = None;
     bound.elements_by_token = None;
     bound.screenshots.clear();
