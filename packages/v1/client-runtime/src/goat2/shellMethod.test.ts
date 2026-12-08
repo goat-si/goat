@@ -1992,4 +1992,53 @@ describe("GOAT 2 shell stream", () => {
 
     expect(childIds).toEqual(["thr_task"]);
   });
+
+  it("scopes sideChatOf and forkedFrom thread ids to the remote machine on projected remote shells", async () => {
+    const remoteMachine = { nodeId: "studio-1", name: "Mac Studio" };
+    const remoteParent = { ...card("thr_parent"), machine: remoteMachine, cardSeq: 1 };
+    const remoteSide = { ...card("thr_side"), machine: remoteMachine, sideChatOf: "thr_parent", cardSeq: 2 };
+    const remoteFork = {
+      ...card("thr_fork"),
+      machine: remoteMachine,
+      forkedFrom: { threadId: "thr_parent", runId: "run_1", seq: 1, epoch: "ep-1" },
+      cardSeq: 3,
+    };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: remoteParent },
+          { type: "card_changed", card: remoteSide },
+          { type: "card_changed", card: remoteFork },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 3 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(
+        Stream.runForEach(subscribeGoat2Shell(wire, {}, { includeRemote: true, cardUpdateBatchMs: 0 }), (item) => Queue.offer(items, item)),
+      );
+      const first = yield* Queue.take(items);
+      yield* Fiber.interrupt(fiber);
+      return first;
+    })).pipe(Effect.timeout("1 second")));
+
+    expect(snapshot.kind).toBe("snapshot");
+    if (snapshot.kind !== "snapshot") return;
+    const byId = new Map<string, (typeof snapshot.snapshot.threads)[number]>(
+      snapshot.snapshot.threads.map((t) => [t.id, t]),
+    );
+    const scopedParent = encodeRemoteMachineThreadId("studio-1", "thr_parent");
+    const scopedSide = encodeRemoteMachineThreadId("studio-1", "thr_side");
+    const scopedFork = encodeRemoteMachineThreadId("studio-1", "thr_fork");
+    expect(byId.get(scopedSide)?.sideChatOf).toBe(scopedParent);
+    expect(byId.get(scopedFork)?.forkedFrom).toEqual({
+      type: "run",
+      threadId: scopedParent,
+      runId: "run_1",
+    });
+  });
 });

@@ -31,6 +31,16 @@ describe("simulator keychain entitlement fallback (GMOB-01)", () => {
     expect(
       isMissingKeychainEntitlementError(new Error("A required entitlement is not present")),
     ).toBe(true);
+    expect(
+      isMissingKeychainEntitlementError(
+        new Error(
+          "Calling the 'getValueWithKeyAsync' function has failed -> Caused by: Keychain access failed: A required entitlement isn't present.",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isMissingKeychainEntitlementError(new Error("A required entitlement isn’t present.")),
+    ).toBe(true);
     expect(isMissingKeychainEntitlementError({ code: "-34018", message: "Keychain failure" })).toBe(
       true,
     );
@@ -48,7 +58,31 @@ describe("simulator keychain entitlement fallback (GMOB-01)", () => {
     expect(isMissingKeychainEntitlementError(new Error("User canceled authentication"))).toBe(
       false,
     );
+    expect(
+      isMissingKeychainEntitlementError(new Error("The specified item isn't present in the keychain")),
+    ).toBe(false);
+    expect(isMissingKeychainEntitlementError(new Error("Keychain item isn’t present"))).toBe(false);
     expect(isMissingKeychainEntitlementError(null)).toBe(false);
+  });
+
+  it("falls back on iOS 26/27 Simulator phrasing without -34018 and still fails closed on hardware", async () => {
+    const ios26Error = new Error(
+      "Calling the 'getValueWithKeyAsync' function has failed -> Caused by: Keychain access failed: A required entitlement isn't present.",
+    );
+    const simStore = withSimulatorKeychainFallback(failingStore(ios26Error), {
+      isIosSimulator: async () => true,
+      onFallback: vi.fn(),
+    });
+    await expect(simStore.getItem("memory-undo-queue")).resolves.toBeNull();
+    await expect(simStore.setItem("memory-undo-queue", "ok")).resolves.toBeUndefined();
+    await expect(simStore.getItem("memory-undo-queue")).resolves.toBe("ok");
+
+    const deviceStore = withSimulatorKeychainFallback(failingStore(ios26Error), {
+      isIosSimulator: async () => false,
+    });
+    await expect(deviceStore.getItem("memory-undo-queue")).rejects.toThrow(
+      "A required entitlement isn't present",
+    );
   });
 
   it("falls back to in-memory storage on iOS Simulator when Keychain returns -34018", async () => {
@@ -114,6 +148,14 @@ describe("simulator keychain entitlement fallback (GMOB-01)", () => {
       isSimulatorNotificationsKeychainErrorArgs([
         "[expo-notifications] Error reading persisted server registration info: ",
         notificationsKeychainError,
+      ]),
+    ).toBe(true);
+    expect(
+      isSimulatorNotificationsKeychainErrorArgs([
+        "[expo-notifications] Error reading persisted server registration info: ",
+        new Error(
+          "Calling the 'getRegistrationInfoAsync' function has failed\n→ Caused by: Keychain access failed: A required entitlement isn't present.",
+        ),
       ]),
     ).toBe(true);
     expect(

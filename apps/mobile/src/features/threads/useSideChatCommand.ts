@@ -1,3 +1,4 @@
+import { remoteSideChatForkCapability } from "@goat/client-runtime/goat2/machine-identity";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
@@ -23,7 +24,7 @@ import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
 } from "../../state/use-composer-drafts";
-import { findSideChat, parseSideChatCommand } from "./sideChatCommand";
+import { findSideChat, parseSideChatCommand, remoteSideChatAllowed } from "./sideChatCommand";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -36,6 +37,7 @@ const pendingSideChats = new Map<
     targetId: ThreadId;
     generation: number;
     sequence: number;
+    remote: boolean;
   }
 >();
 const startingSideChats = new Set<string>();
@@ -44,9 +46,29 @@ const environmentWatchers = new Map<EnvironmentId, () => void>();
 const sideChatKey = (environmentId: string, parentId: string) =>
   JSON.stringify([environmentId, parentId]);
 
+function isAuthoritativeThreadNotFoundError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const record = error as {
+    readonly _tag?: unknown;
+    readonly detail?: unknown;
+    readonly cause?: unknown;
+  };
+  if (record._tag !== "OrchestrationV2DispatchCommandError") return false;
+  if (record.detail !== "thread_not_found") return false;
+  if (record.cause !== null && record.cause !== undefined && typeof record.cause === "object") {
+    const cause = record.cause as { readonly code?: unknown; readonly reason?: unknown };
+    if (cause.code !== undefined) {
+      return cause.code === "not_found" && cause.reason === "thread_not_found";
+    }
+  }
+  return true;
+}
+
 function stopIdleWatchers() {
   const activeEnvironments = new Set(
-    [...pendingSideChats.values()].map((pending) => pending.environmentId),
+    [...pendingSideChats.values()]
+      .filter((pending) => !pending.remote)
+      .map((pending) => pending.environmentId),
   );
   for (const [environmentId, stop] of environmentWatchers) {
     if (!activeEnvironments.has(environmentId)) {
@@ -78,7 +100,11 @@ function reconcilePendingSideChats(threads: ReadonlyArray<EnvironmentThreadShell
 
 function reconcileEnvironment(environmentId: EnvironmentId, state: EnvironmentShellState) {
   for (const [key, pending] of pendingSideChats) {
-    if (pending.environmentId !== environmentId) continue;
+    // Remote command sequences come from client-runtime's process-local counter, which is
+    // incommensurable with shell snapshotSequence/removedAt; remote cards also arrive asynchronously
+    // over Pen 2. Clear remote pending entries only via reconcilePendingSideChats or authoritative
+    // thread_not_found, even when a local sibling keeps environmentWatchers subscribed.
+    if (pending.environmentId !== environmentId || pending.remote) continue;
     const removedAt = state.removedAt.get(pending.targetId);
     const newSnapshot = state.generation > pending.generation;
     if (newSnapshot) pending.generation = state.generation;
@@ -98,11 +124,13 @@ function rememberPendingSideChat(
   parentId: string,
   targetId: ThreadId,
   sequence: number,
+  remote: boolean,
 ) {
   const key = sideChatKey(environmentId, parentId);
   const stateAtom = environmentShell.stateValueAtom(environmentId);
   const state = appAtomRegistry.get(stateAtom);
   if (
+    !remote &&
     state.generation > 0 &&
     Option.isSome(state.snapshot) &&
     state.snapshot.value.snapshotSequence >= sequence &&
@@ -110,11 +138,13 @@ function rememberPendingSideChat(
   )
     return;
   const generation = state.generation;
-  pendingSideChats.set(key, { environmentId, parentId, targetId, generation, sequence });
-  if (!environmentWatchers.has(environmentId)) {
+  pendingSideChats.set(key, { environmentId, parentId, targetId, generation, sequence, remote });
+  if (!remote && !environmentWatchers.has(environmentId)) {
     environmentWatchers.set(
       environmentId,
-      appAtomRegistry.subscribe(stateAtom, (state) => reconcileEnvironment(environmentId, state)),
+      appAtomRegistry.subscribe(stateAtom, (nextState) =>
+        reconcileEnvironment(environmentId, nextState),
+      ),
     );
   }
   stopWatching ??= appAtomRegistry.subscribe(
@@ -122,7 +152,9 @@ function rememberPendingSideChat(
     reconcilePendingSideChats,
   );
   reconcilePendingSideChats(appAtomRegistry.get(environmentThreadShells.threadShellsAtom));
-  reconcileEnvironment(environmentId, appAtomRegistry.get(stateAtom));
+  if (!remote) {
+    reconcileEnvironment(environmentId, appAtomRegistry.get(stateAtom));
+  }
 }
 
 export function useSideChatCommand() {
@@ -145,7 +177,14 @@ export function useSideChatCommand() {
     const command = parseSideChatCommand(input.text);
     if (command === null) return false;
     const { thread } = input;
-    if (isRemoteMachineThread(thread)) {
+    const remoteThread = isRemoteMachineThread(thread);
+    if (
+      !remoteSideChatAllowed({
+        remote: remoteThread,
+        threadId: thread.id,
+        remoteSideChatSupported: remoteSideChatForkCapability(thread.environmentId),
+      })
+    ) {
       Dialog.alert(
         "Side chat unavailable",
         gt("Manage this thread on {machine}.", {
@@ -202,7 +241,7 @@ export function useSideChatCommand() {
         targetId = ThreadId.make(uuidv4());
         const title = `Side chat: ${thread.title}`;
         const forked =
-          thread.latestRun === null
+          thread.latestRun === null || remoteThread
             ? null
             : await fork({
                 environmentId: thread.environmentId,
@@ -239,7 +278,7 @@ export function useSideChatCommand() {
           sequence = created.value.sequence;
           targetId = created.value.threadId ?? targetId;
         } else sequence = forked.value.sequence;
-        rememberPendingSideChat(thread.environmentId, thread.id, targetId, sequence);
+        rememberPendingSideChat(thread.environmentId, thread.id, targetId, sequence, remoteThread);
       }
       if (command.prompt.length > 0) {
         const result = await start({
@@ -258,8 +297,19 @@ export function useSideChatCommand() {
           },
         });
         if (result._tag === "Failure") {
-          if (!isAtomCommandInterrupted(result))
-            Dialog.alert("Side chat not started", String(squashAtomCommandFailure(result)));
+          if (!isAtomCommandInterrupted(result)) {
+            const failure = squashAtomCommandFailure(result);
+            const key = sideChatKey(thread.environmentId, thread.id);
+            const clearedMissingPending =
+              isAuthoritativeThreadNotFoundError(failure) &&
+              pendingSideChats.get(key)?.targetId === targetId;
+            if (clearedMissingPending) {
+              pendingSideChats.delete(key);
+              stopIdleWatchers();
+            }
+            Dialog.alert("Side chat not started", String(failure));
+            if (clearedMissingPending) return true;
+          }
           open({ environmentId: thread.environmentId, threadId: targetId });
           return true;
         }

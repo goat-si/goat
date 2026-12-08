@@ -1,3 +1,4 @@
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 
 /** The thread a side chat belongs to, when the device holds it as a live thread. */
@@ -10,10 +11,11 @@ export interface SideChatParent {
 /**
  * Null for a thread that is not a side chat, including a subagent that copied its parent's side
  * chat link. Otherwise the parent to link, or no parent when its shell is missing, not loaded yet,
- * archived, deleted or from another environment.
+ * archived, deleted or from another environment or machine.
  */
 export function sideChatMarker(
   thread: {
+    readonly id?: string;
     readonly environmentId: string;
     readonly sideChatOf?: string | null;
     readonly lineage: { readonly relationshipToParent: string | null };
@@ -27,8 +29,13 @@ export function sideChatMarker(
   } | null,
 ): { readonly parent: SideChatParent | null } | null {
   if (thread.sideChatOf == null || thread.lineage.relationshipToParent === "subagent") return null;
+  const sameMachine =
+    thread.id === undefined ||
+    (decodeRemoteMachineThreadId(thread.id)?.nodeId ?? null) ===
+      (decodeRemoteMachineThreadId(candidate?.id ?? "")?.nodeId ?? null);
   const live =
     candidate !== null &&
+    sameMachine &&
     candidate.environmentId === thread.environmentId &&
     candidate.id === thread.sideChatOf &&
     candidate.archivedAt === null &&

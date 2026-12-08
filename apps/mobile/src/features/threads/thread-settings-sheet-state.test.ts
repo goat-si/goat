@@ -4,6 +4,10 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { EnvironmentId, ProviderInstanceId, type ProviderOptionSelection } from "@goat/contracts";
+import {
+  clearRemoteSideChatForkCapability,
+  setRemoteSideChatForkCapability,
+} from "@goat/client-runtime/goat2/machine-identity";
 
 import type { ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -37,6 +41,7 @@ vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
 const route = vi.hoisted(() => ({
   session: null as { readonly ownerId: string; readonly onUpdateInteractionMode?: unknown } | null,
   menuMode: undefined as unknown,
+  offersSideChat: undefined as boolean | undefined,
   focus: () => {},
   screens: [] as string[],
 }));
@@ -174,8 +179,9 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   armAgentAwarenessLiveActivityForLocalWork: () => {},
 }));
 vi.mock("./use-composer-command-menu", () => ({
-  useComposerCommandMenu: (options: { onUpdateInteractionMode?: unknown }) => {
+  useComposerCommandMenu: (options: { onUpdateInteractionMode?: unknown; offersSideChat?: boolean }) => {
     route.menuMode = options.onUpdateInteractionMode;
+    route.offersSideChat = options.offersSideChat;
     return { trigger: null, items: [], skills: [], selection: null };
   },
 }));
@@ -352,11 +358,33 @@ describe("thread settings sheet state", () => {
         ...props,
         selectedThread: {
           ...props.selectedThread,
+          id: "goat2-remote:peer:settings-thread" as ThreadComposerProps["selectedThread"]["id"],
           source: { ...props.selectedThread.source, remoteMachine: { nodeId: "peer", name: "Studio Mac" } },
         },
       })));
       expect.soft((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBeUndefined();
       expect.soft(route.menuMode).toBeUndefined();
+      expect(route.offersSideChat).toBe(false);
+
+      const capOwner = {};
+      try {
+        await act(async () => {
+          setRemoteSideChatForkCapability("settings-environment", capOwner, true);
+        });
+        expect(route.offersSideChat).toBe(true);
+
+        // Unscoped remote thread id must still withhold /side even with capability enabled.
+        await act(async () => root.render(createElement(ThreadComposer, {
+          ...props,
+          selectedThread: {
+            ...props.selectedThread,
+            source: { ...props.selectedThread.source, remoteMachine: { nodeId: "peer", name: "Studio Mac" } },
+          },
+        })));
+        expect(route.offersSideChat).toBe(false);
+      } finally {
+        clearRemoteSideChatForkCapability("settings-environment", capOwner);
+      }
       // Plan mode off (owner 2026-12-05): the composer offers no /plan or /default, even for a provider with Plan.
       planSwitch.on = false;
       await act(async () => root.render(createElement(ThreadComposer, props)));

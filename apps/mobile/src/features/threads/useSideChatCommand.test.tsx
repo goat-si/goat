@@ -3,6 +3,11 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import {
+  clearRemoteSideChatForkCapability,
+  setRemoteSideChatForkCapability,
+} from "@goat/client-runtime/goat2/machine-identity";
+import { CommandId, OrchestrationV2DispatchCommandError } from "@goat/contracts";
 
 const test = vi.hoisted(() => ({
   shells: [] as unknown[],
@@ -742,4 +747,343 @@ it("opens a side chat while the parent approval stays pending", async () => {
   expect(test.open).toHaveBeenCalledWith({ environmentId: "env", threadId: "new-id" });
   expect((parent as { hasPendingApprovals: boolean }).hasPendingApprovals).toBe(true);
   await act(async () => root.unmount());
+});
+
+it("starts and opens a remote side chat when host_status.remoteSideChatFork is true, skipping fork", async () => {
+  const envId = "remote-side-env-ok";
+  const owner = {};
+  setRemoteSideChatForkCapability(envId, owner, true);
+  try {
+    test.shells = [];
+    test.allowed = true;
+    test.fork.mockReset();
+    test.create
+      .mockReset()
+      .mockResolvedValue({ _tag: "Success", value: { sequence: 1, threadId: "goat2-remote:studio:side-1" } });
+    test.start.mockReset().mockResolvedValue({ _tag: "Success" });
+    test.open.mockReset();
+    test.alert.mockReset();
+    let send: ReturnType<typeof useSideChatCommand> | undefined;
+    function Harness() {
+      const command = useSideChatCommand();
+      useLayoutEffect(() => {
+        send = command;
+      }, [command]);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Harness />));
+    await act(async () => {
+      await send?.({
+        thread: {
+          id: "goat2-remote:studio:parent-1",
+          environmentId: envId,
+          projectId: "goat2-folder:remote:studio:/repo",
+          title: "Remote Parent",
+          source: { remoteMachine: { nodeId: "studio", name: "Studio Mac" } },
+          latestRun: {},
+          runtimeMode: "full-access",
+          lineage: { relationshipToParent: null },
+          sideChatOf: null,
+        } as never,
+        threadKey: `${envId}:goat2-remote:studio:parent-1`,
+        text: "/side remote question",
+        connected: true,
+        hasAttachmentsOrContext: false,
+      });
+    });
+    expect(test.fork).not.toHaveBeenCalled();
+    expect(test.create).toHaveBeenCalledTimes(1);
+    expect(test.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: envId,
+        input: expect.objectContaining({ sideChatOf: "goat2-remote:studio:parent-1" }),
+      }),
+    );
+    expect(test.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: envId,
+        input: expect.objectContaining({
+          threadId: "goat2-remote:studio:side-1",
+          message: expect.objectContaining({ text: "remote question" }),
+        }),
+      }),
+    );
+    expect(test.open).toHaveBeenCalledWith({
+      environmentId: envId,
+      threadId: "goat2-remote:studio:side-1",
+    });
+    expect(test.alert).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+  } finally {
+    clearRemoteSideChatForkCapability(envId, owner);
+  }
+});
+
+it("reuses a delayed remote pending side chat across higher shell snapshotSequence and coexisting local pending side chats without creating duplicates", async () => {
+  const envId = "remote-side-env-delayed";
+  const owner = {};
+  setRemoteSideChatForkCapability(envId, owner, true);
+  try {
+    test.shells = [];
+    test.allowed = true;
+    test.shellStates.set(envId, {
+      generation: 5,
+      snapshot: { _tag: "Some", value: { snapshotSequence: 500, threads: [] } },
+      removedAt: new Map(),
+    });
+    test.fork.mockReset().mockResolvedValue({ _tag: "Success", value: { sequence: 1 } });
+    test.create
+      .mockReset()
+      .mockResolvedValueOnce({ _tag: "Success", value: { sequence: 2, threadId: "goat2-remote:studio:side-delayed" } })
+      .mockResolvedValueOnce({ _tag: "Success", value: { sequence: 3, threadId: "goat2-remote:studio:side-dup" } });
+    test.start.mockReset().mockResolvedValue({ _tag: "Success" });
+    test.open.mockReset();
+    let send: ReturnType<typeof useSideChatCommand> | undefined;
+    function Harness() {
+      const command = useSideChatCommand();
+      useLayoutEffect(() => {
+        send = command;
+      }, [command]);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Harness />));
+    const localParent = {
+      id: "local-sibling",
+      environmentId: envId,
+      projectId: "project",
+      title: "Local Parent",
+      latestRun: {},
+      runtimeMode: "full-access",
+      lineage: { relationshipToParent: null },
+      sideChatOf: null,
+    } as never;
+    const remoteParent = {
+      id: "goat2-remote:studio:parent-delayed",
+      environmentId: envId,
+      projectId: "goat2-folder:remote:studio:/repo",
+      title: "Remote Parent",
+      source: { remoteMachine: { nodeId: "studio", name: "Studio Mac" } },
+      latestRun: {},
+      runtimeMode: "full-access",
+      lineage: { relationshipToParent: null },
+      sideChatOf: null,
+    } as never;
+
+    // 1. Start a remote side chat while shell snapshotSequence (500) >> command localSequence (2).
+    await act(async () => {
+      await send?.({
+        thread: remoteParent,
+        threadKey: `${envId}:goat2-remote:studio:parent-delayed`,
+        text: "/side first",
+        connected: true,
+        hasAttachmentsOrContext: false,
+      });
+    });
+    // 2. Also start a local sibling in the same environment so environmentWatchers is active.
+    test.shellStates.set(envId, {
+      generation: 5,
+      snapshot: { _tag: "Some", value: { snapshotSequence: 0, threads: [] } },
+      removedAt: new Map(),
+    });
+    await act(async () => {
+      await send?.({
+        thread: localParent,
+        threadKey: `${envId}:local-sibling`,
+        text: "/side local",
+        connected: true,
+        hasAttachmentsOrContext: false,
+      });
+    });
+    // 3. A newer shell snapshot arrives (generation 6, snapshotSequence 600) BEFORE the remote card arrives.
+    const nextSnapshot = {
+      generation: 6,
+      snapshot: { _tag: "Some", value: { snapshotSequence: 600, threads: [] } },
+      removedAt: new Map(),
+    };
+    test.shellStates.set(envId, nextSnapshot);
+    for (const listener of test.shellListeners.get(envId) ?? []) listener(nextSnapshot as never);
+
+    // 4. Repeat /side on the remote thread before its card arrives: MUST reuse side-delayed, NOT create a duplicate!
+    await act(async () => {
+      await send?.({
+        thread: remoteParent,
+        threadKey: `${envId}:goat2-remote:studio:parent-delayed`,
+        text: "/side second",
+        connected: true,
+        hasAttachmentsOrContext: false,
+      });
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+    expect(test.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId: "goat2-remote:studio:side-delayed",
+          message: expect.objectContaining({ text: "second" }),
+        }),
+      }),
+    );
+
+    // 5. Once the scoped remote card arrives, pending reconciles cleanly.
+    test.shells = [
+      {
+        id: "goat2-remote:studio:side-delayed",
+        environmentId: envId,
+        sideChatOf: "goat2-remote:studio:parent-delayed",
+        archivedAt: null,
+        deletedAt: null,
+        createdAt: "2026-12-09T00:00:00Z",
+      },
+    ];
+    for (const listener of test.listeners) listener(test.shells as never[]);
+    await act(async () => root.unmount());
+  } finally {
+    clearRemoteSideChatForkCapability(envId, owner);
+  }
+});
+
+it("retains unobserved pending remote side chat on transient/disconnect/unknown_outcome/interrupted failures and clears ONLY on authoritative thread_not_found for that exact target", async () => {
+  const envId = "remote-side-env-errors";
+  const owner = {};
+  setRemoteSideChatForkCapability(envId, owner, true);
+  try {
+    test.shells = [];
+    test.allowed = true;
+    test.fork.mockReset();
+    test.create
+      .mockReset()
+      .mockResolvedValueOnce({ _tag: "Success", value: { sequence: 1, threadId: "goat2-remote:studio:side-a" } })
+      .mockResolvedValueOnce({ _tag: "Success", value: { sequence: 2, threadId: "goat2-remote:studio:side-b" } });
+    test.start.mockReset();
+    test.open.mockReset();
+    test.alert.mockReset();
+    let send: ReturnType<typeof useSideChatCommand> | undefined;
+    function Harness() {
+      const command = useSideChatCommand();
+      useLayoutEffect(() => {
+        send = command;
+      }, [command]);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Harness />));
+    const remoteParent = {
+      id: "goat2-remote:studio:parent-err",
+      environmentId: envId,
+      projectId: "goat2-folder:remote:studio:/repo",
+      title: "Remote Parent",
+      source: { remoteMachine: { nodeId: "studio", name: "Studio Mac" } },
+      latestRun: {},
+      runtimeMode: "full-access",
+      lineage: { relationshipToParent: null },
+      sideChatOf: null,
+    } as never;
+    const sendRemote = (text: string) =>
+      send?.({
+        thread: remoteParent,
+        threadKey: `${envId}:goat2-remote:studio:parent-err`,
+        text,
+        connected: true,
+        hasAttachmentsOrContext: false,
+      });
+
+    // Initial create succeeds; first send fails with transient offline error -> retain pending.
+    test.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("offline"))));
+    await act(async () => {
+      await sendRemote("/side one");
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+    expect(test.open).toHaveBeenLastCalledWith({
+      environmentId: envId,
+      threadId: "goat2-remote:studio:side-a",
+    });
+
+    // Second send fails with unknown_outcome -> retain pending (still no second create).
+    test.start.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: CommandId.make("cmd-u"),
+            commandType: "message.dispatch",
+            message: "unknown outcome",
+            detail: "unknown_outcome",
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      await sendRemote("/side two");
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+
+    // Third send is interrupted -> retain pending.
+    test.start.mockResolvedValueOnce(AsyncResult.failure(Cause.interrupt(0)));
+    await act(async () => {
+      await sendRemote("/side three");
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+
+    // Fourth send fails with non-authoritative transport error carrying reason thread_not_found -> retain pending.
+    test.start.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: CommandId.make("cmd-t"),
+            commandType: "message.dispatch",
+            message: "transport error",
+            detail: "thread_not_found",
+            cause: { _tag: "Goat2CommandError", code: "internal", reason: "thread_not_found" },
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      await sendRemote("/side four");
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+
+    // Fifth send fails with authoritative thread_not_found -> clears pending AND skips open on dead target!
+    test.open.mockClear();
+    test.start.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: CommandId.make("cmd-nf"),
+            commandType: "message.dispatch",
+            message: "Thread not found",
+            detail: "thread_not_found",
+            cause: { _tag: "Goat2CommandError", code: "not_found", reason: "thread_not_found" },
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      await sendRemote("/side five");
+    });
+    expect(test.create).toHaveBeenCalledTimes(1);
+    expect(test.open).not.toHaveBeenCalled();
+
+    // Sixth send now creates a fresh remote side chat (side-b).
+    test.start.mockResolvedValueOnce({ _tag: "Success" });
+    await act(async () => {
+      await sendRemote("/side six");
+    });
+    expect(test.create).toHaveBeenCalledTimes(2);
+    expect(test.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId: "goat2-remote:studio:side-b",
+          message: expect.objectContaining({ text: "six" }),
+        }),
+      }),
+    );
+    expect(test.open).toHaveBeenCalledWith({
+      environmentId: envId,
+      threadId: "goat2-remote:studio:side-b",
+    });
+    await act(async () => root.unmount());
+  } finally {
+    clearRemoteSideChatForkCapability(envId, owner);
+  }
 });

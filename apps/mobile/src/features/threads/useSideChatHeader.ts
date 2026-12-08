@@ -8,7 +8,9 @@ import { canStartSideChat } from "../../state/answer-side-chat";
 import { useQuietThreadShell } from "../../state/entities";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useThreadActionExecutor } from "../home/useThreadListActions";
+import { remoteSideChatAllowed, scopedSideChatParentId } from "./sideChatCommand";
 import { sideChatMarker, sideChatParentStatus } from "./sideChatMarker";
+import { useRemoteSideChatSupported } from "./useRemoteSideChatSupported";
 import { useSideChatCommand } from "./useSideChatCommand";
 
 export interface SideChatHeaderAction {
@@ -38,10 +40,12 @@ export function useSideChatHeader(input: {
   const sideChatCommand = useSideChatCommand();
   const executeAction = useThreadActionExecutor();
   const { thread } = input;
+  const remoteSideChatSupported = useRemoteSideChatSupported(thread?.environmentId ?? null);
+  const sideChatParentId = thread === null ? null : scopedSideChatParentId(thread);
   const parentShell = useQuietThreadShell(
-    thread?.sideChatOf == null
+    thread === null || sideChatParentId === null
       ? null
-      : { environmentId: thread.environmentId, threadId: thread.sideChatOf },
+      : { environmentId: thread.environmentId, threadId: sideChatParentId },
   );
   const marker = thread === null ? null : sideChatMarker(thread, parentShell);
   const parent = marker?.parent ?? null;
@@ -78,7 +82,15 @@ export function useSideChatHeader(input: {
   });
 
   if (thread === null) return { title: null, subtitle: null, actions: [] };
-  const operable = input.canOperateThread && !isRemoteMachineThread(thread);
+  const remote = isRemoteMachineThread(thread);
+  const canArchiveSideChat = input.canOperateThread && !remote;
+  const canOpenSideChat =
+    input.canOperateThread &&
+    remoteSideChatAllowed({
+      remote,
+      threadId: thread.id,
+      remoteSideChatSupported,
+    });
 
   if (marker !== null) {
     const status = parent !== null && parentShell !== null ? sideChatParentStatus(parentShell) : null;
@@ -90,7 +102,7 @@ export function useSideChatHeader(input: {
         ...(parent !== null
           ? [{ id: "side-chat-back", title: "Back to main thread", onPress: backToMainThread }]
           : []),
-        ...(operable
+        ...(canArchiveSideChat
           ? [{ id: "side-chat-archive", title: "Archive side chat", onPress: archiveSideChat }]
           : []),
       ],
@@ -101,7 +113,7 @@ export function useSideChatHeader(input: {
     title: null,
     subtitle: null,
     actions:
-      operable && canStartSideChat(thread)
+      canOpenSideChat && canStartSideChat(thread)
         ? [{ id: "side-chat-open", title: "Open side chat", onPress: openSideChat }]
         : [],
   };

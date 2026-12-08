@@ -19,7 +19,7 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   // Unsigned iOS Simulator builds lack Keychain entitlements (-34018); expo-notifications reads
   // persisted server registration info at import time and logs console.error on startup.
   LogBox.ignoreLogs([
-    /\[expo-notifications\] Error reading persisted server registration info:[\s\S]*(?:A required entitlement is not present|-34018|ERR_NOTIFICATIONS_KEYCHAIN_ACCESS)/i,
+    /\[expo-notifications\] Error reading persisted server registration info:[\s\S]*(?:A required entitlement (?:is not|isn['’]t) present|-34018|ERR_NOTIFICATIONS_KEYCHAIN_ACCESS)/i,
   ]);
 }
 
