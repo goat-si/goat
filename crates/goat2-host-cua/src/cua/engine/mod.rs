@@ -392,6 +392,9 @@ struct Inner {
     resume_cards: Vec<(i64, ThreadId, RunId)>,
     /// bind_app's answers: (thread, pid, window) -> (app id, bundle id).
     bindings: HashMap<(ThreadId, u64, u64), (String, Option<String>)>,
+    /// Bindings created implicitly by app name/bundle (no explicit `windowId` or window mention),
+    /// eligible for read-only ghost-window single-replacement rebinding (`CUA-N1`).
+    implicit_window_bindings: HashSet<(ThreadId, u64, u64)>,
     /// Bound windows by (thread, targetRef id).
     bound: HashMap<(ThreadId, String), BoundWindow>,
     /// Runs that explicitly called `end_foreground` to relinquish foreground delivery.
@@ -1298,6 +1301,9 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
     }
     if let Some(detail) = error.detail.as_deref().and_then(SafeRefusalCode::parse) {
         out = out.with_detail(detail);
+    }
+    if !error.candidate_windows.is_empty() {
+        out = out.with_candidate_windows(error.candidate_windows.clone());
     }
     out
 }

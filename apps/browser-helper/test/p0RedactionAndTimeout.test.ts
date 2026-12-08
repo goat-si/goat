@@ -702,6 +702,161 @@ describe("Wave 6 P0-1: post-BD-203 screenshotRedaction Korean labels, label/aria
     expect(failRes.ok).toBe(false);
     expect(failRes.failures).toBe(1);
   });
+
+  it("BR-N1: browser-helper tags subframe-navigated vs top-frame-navigated, keeps churning ad subframes opaquely masked on keepHiddenFrameIds retry, and maps transient navigation cleanly", async () => {
+    const mod = await import("../src/screenshotRedaction.ts");
+    const { prepareScreenshotRedaction, ScreenshotRedactionError } = mod;
+    const makeFakeSession = (frames: Array<{ id: string; parentId?: string; url?: string }>) => {
+      const listeners = new Map<string, Set<(params: unknown) => void>>();
+      let showOwnerCount = 0;
+      let nextCtx = 10;
+      const send = async (method: string, params: Record<string, unknown> = {}) => {
+        if (method === "Page.getFrameTree") {
+          const top = frames.find((f) => !f.parentId)!;
+          return {
+            frameTree: {
+              frame: { id: top.id, url: top.url },
+              childFrames: frames
+                .filter((f) => f.parentId === top.id)
+                .map((f) => ({ frame: { id: f.id, parentId: f.parentId, url: f.url }, childFrames: [] })),
+            },
+          };
+        }
+        if (method === "Page.createIsolatedWorld") return { executionContextId: nextCtx++ };
+        if (method === "DOM.getDocument") return { root: { backendNodeId: 1, children: [] } };
+        if (method === "DOM.getFrameOwner") return { backendNodeId: 500 };
+        if (method === "DOM.resolveNode") return { object: { objectId: "obj-1" } };
+        if (method === "Runtime.callFunctionOn") {
+          if (String(params["functionDeclaration"] ?? "").includes("showOwner")) {
+            showOwnerCount += 1;
+            return { result: { value: true } };
+          }
+          return { result: { value: "kept" } };
+        }
+        if (method === "Runtime.evaluate") {
+          const expr = String(params["expression"] ?? "");
+          if (expr.includes(".collect(")) {
+            return { result: { value: { fields: [], texts: [], used: 0, overflow: false } } };
+          }
+          if (expr.includes(".verify(")) {
+            return { result: { value: { ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 } } };
+          }
+          return { result: { value: true } };
+        }
+        return {};
+      };
+      return {
+        session: {
+          send,
+          on: (event: string, fn: (p: unknown) => void) => {
+            if (!listeners.has(event)) listeners.set(event, new Set());
+            listeners.get(event)!.add(fn);
+          },
+          off: (event: string, fn: (p: unknown) => void) => listeners.get(event)?.delete(fn),
+          detach: async () => undefined,
+        },
+        emit: (event: string, params: unknown) => {
+          for (const fn of listeners.get(event) ?? []) fn(params);
+        },
+        showOwnerCount: () => showOwnerCount,
+      };
+    };
+
+    const page = { mainFrame: () => ({}), frames: () => [{}] } as never;
+    const context = { newCDPSession: async () => null } as never;
+    const fakeFrames = [
+      { id: "top", url: "https://www.naver.com/" },
+      { id: "ad-1", parentId: "top", url: "https://siape.veta.naver.com/ad" },
+    ];
+
+    // 1. Subframe navigation tags subreason="subframe-navigated" and navigatedFrameIds=["ad-1"]
+    const s1 = makeFakeSession(fakeFrames);
+    const r1 = await prepareScreenshotRedaction({ page, context, mainSession: s1.session as never, token: "bh1" });
+    try {
+      expect(s1.showOwnerCount()).toBe(1);
+      s1.emit("Page.frameNavigated", { frame: { id: "ad-1" } });
+      await expect(r1.verify({ postCapture: true })).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ScreenshotRedactionError &&
+          (err as { subreason?: string }).subreason === "subframe-navigated" &&
+          (err as { navigatedFrameIds?: readonly string[] }).navigatedFrameIds?.includes("ad-1") === true,
+      );
+    } finally {
+      await r1.cleanup();
+    }
+
+    // 2. Retry with keepHiddenFrameIds skips showOwner and succeeds even while ad-1 keeps navigating
+    const s2 = makeFakeSession(fakeFrames);
+    const r2 = await prepareScreenshotRedaction({
+      page,
+      context,
+      mainSession: s2.session as never,
+      token: "bh2",
+      keepHiddenFrameIds: ["ad-1"],
+    } as never);
+    try {
+      expect(s2.showOwnerCount()).toBe(0);
+      s2.emit("Page.frameNavigated", { frame: { id: "ad-1" } });
+      await expect(r2.verify({ postCapture: true })).resolves.toBeUndefined();
+    } finally {
+      await r2.cleanup();
+    }
+
+    // 3. Top-frame navigation always fails closed with subreason="top-frame-navigated"
+    const s3 = makeFakeSession(fakeFrames);
+    const r3 = await prepareScreenshotRedaction({ page, context, mainSession: s3.session as never, token: "bh3" });
+    try {
+      s3.emit("Page.frameNavigated", { frame: { id: "top" } });
+      await expect(r3.verify({ postCapture: true })).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ScreenshotRedactionError &&
+          (err as { subreason?: string }).subreason === "top-frame-navigated",
+      );
+    } finally {
+      await r3.cleanup();
+    }
+
+    // 4. executeTabOp maps transient navigation ScreenshotRedactionError to transient_frame_navigation
+    //    and runWithSubframeSettleRetry retries once after settle on subframe-navigated only.
+    const { runWithSubframeSettleRetry } = mod;
+    let attempts = 0;
+    const retryRes = await runWithSubframeSettleRetry(
+      async (keepHidden) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new ScreenshotRedactionError("verification-mismatch", "ad navigated", {
+            subreason: "subframe-navigated",
+            navigatedFrameIds: ["ad-1"],
+          });
+        }
+        return keepHidden;
+      },
+      { settleDelayMs: 5 },
+    );
+    expect(attempts).toBe(2);
+    expect(retryRes).toEqual(["ad-1"]);
+
+    const { manager, harness } = createManager();
+    const opened = await manager.handleTabRequest({
+      id: "open-brn1",
+      threadKey: "env:t-brn1",
+      request: { op: "open", url: "https://www.naver.com/" },
+    });
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef! : undefined;
+    expect(tabRef).toBeDefined();
+    harness.pages[0]!.screenshotPng = async () => {
+      throw new ScreenshotRedactionError("verification-mismatch", "top frame navigated", {
+        subreason: "top-frame-navigated",
+      });
+    };
+    const shot = await manager.handleTabRequest({
+      id: "shot-brn1",
+      threadKey: "env:t-brn1",
+      request: { op: "screenshot", tabRef },
+    });
+    expect(shot.outcome).toEqual({ kind: "refused", reason: "transient_frame_navigation" });
+    await manager.shutdown();
+  });
 });
 
 // Keep executeTabOp import verified for direct typecheck usage

@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "Une personne a le contrôle",
   "previewSessions.pin": "Épingler",
   "previewSessions.private": "Privé",
+  "previewSessions.reason.appClosed": "Application fermée",
   "previewSessions.reason.appNotApproved": "Cette application n’est pas approuvée pour l’agent",
   "previewSessions.reason.captureFailed": "Impossible de capturer la fenêtre",
   "previewSessions.reason.paused": "En pause",

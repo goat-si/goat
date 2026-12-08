@@ -3750,6 +3750,7 @@
             "unavailable",
             "redaction_refused",
             "redaction_history_lost",
+            "transient_frame_navigation",
             "disconnected",
             "unsupported_op",
             "version_unsupported",

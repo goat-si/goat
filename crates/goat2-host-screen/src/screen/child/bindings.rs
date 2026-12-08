@@ -60,6 +60,7 @@ pub(super) struct StoredPhoneRef {
 pub(super) struct StoredRef {
     pub(super) minted: Value,
     pub(super) binding: crate::screen::app_port::AppBinding,
+    pub(super) min_generation: u64,
     pub(super) highest_generation: u64,
 }
 
@@ -100,12 +101,14 @@ impl Bindings {
         minted: Value,
         binding: crate::screen::app_port::AppBinding,
     ) {
-        let highest_generation = generation(&minted).unwrap_or(1);
+        let min_generation = generation(&minted).unwrap_or(1);
+        let highest_generation = min_generation;
         self.refs.insert(
             id,
             StoredRef {
                 minted,
                 binding,
+                min_generation,
                 highest_generation,
             },
         );
@@ -124,9 +127,8 @@ impl Bindings {
         let id = reference.get("id")?.as_str()?;
         let stored = self.refs.get(id)?;
         let wanted = generation(reference)?;
-        let minted = generation(&stored.minted)?;
         (without_generation(reference)? == without_generation(&stored.minted)?
-            && (minted..=stored.highest_generation).contains(&wanted))
+            && (stored.min_generation..=stored.highest_generation).contains(&wanted))
         .then_some(stored.binding)
     }
 
@@ -164,6 +166,16 @@ impl Bindings {
                 && seen > stored.highest_generation
             {
                 stored.highest_generation = seen;
+                if let Some(to_window_id) = value
+                    .get("windowReplaced")
+                    .and_then(|r| r.get("toWindowId"))
+                    .and_then(Value::as_u64)
+                    .filter(|w| *w > 0)
+                    && stored.binding.window_id != to_window_id
+                {
+                    stored.binding.window_id = to_window_id;
+                    stored.min_generation = seen;
+                }
             }
         }
     }
@@ -246,5 +258,68 @@ impl Bindings {
         {
             stored.highest_generation = seen;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::app_port::AppBinding;
+
+    #[test]
+    fn cua_n1_window_replaced_advances_min_generation_and_rejects_stale_refs() {
+        let minted = json!({
+            "kind": "app",
+            "environmentId": "t",
+            "runId": "r",
+            "turnId": "one",
+            "id": "win-rep",
+            "generation": 1
+        });
+        let at = |g: u64| {
+            let mut r = minted.clone();
+            r["generation"] = json!(g);
+            r
+        };
+        let mut table = Bindings {
+            turn: "one".into(),
+            ..Bindings::default()
+        };
+        table.mint(
+            "win-rep".into(),
+            minted.clone(),
+            AppBinding {
+                pid: 42,
+                window_id: 7,
+            },
+        );
+        assert_eq!(
+            table.resolve("one", Some(&at(1)), Some(&at(1))),
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7,
+            })
+        );
+        // Window replacement raises generation to 2 and rebinds window_id 7 -> 99.
+        table.learn(
+            Some(&at(1)),
+            &json!({
+                "targetRef": at(2),
+                "windowReplaced": {"fromWindowId": 7, "toWindowId": 99, "title": "Untitled"}
+            }),
+        );
+        // Stale generation 1 MUST be rejected so a concurrent/queued mutation never targets window 99.
+        assert_eq!(
+            table.resolve("one", Some(&at(1)), Some(&at(1))),
+            None,
+            "stale generation before windowReplaced must be rejected"
+        );
+        assert_eq!(
+            table.resolve("one", Some(&at(2)), Some(&at(2))),
+            Some(AppBinding {
+                pid: 42,
+                window_id: 99,
+            })
+        );
     }
 }

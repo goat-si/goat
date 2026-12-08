@@ -836,3 +836,85 @@ async fn unbound_refused_call_never_leaks_untrusted_args_bundle_id_into_audit_js
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cua_n1_mutation_on_ghost_window_stays_fail_closed_and_attaches_candidate_windows() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-n1-mut-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "invoke_menu":
+            send({"jsonrpc":"2.0","id":req_id,"result":err_result({"effect":"refused","code":"window_not_key"},"window 7 is not key")})
+            handled = True
+        elif name == "list_windows":
+            # After initial bind (when window 7 is on-screen), subsequent list_windows reports
+            # window 7 hidden (`is_on_screen: False`) and replacement window 99 ("Untitled") live.
+            with open(LOG_PATH, "r") as f:
+                prior = [json.loads(line) for line in f if line.strip()]
+            has_menu = any(p.get("tool") == "invoke_menu" for p in prior)
+            if has_menu:
+                wins = [
+                    {"window_id": 7, "pid": 42, "title": "Open", "app_name": "TextEdit", "is_on_screen": False, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+                    {"window_id": 99, "pid": 42, "title": "Untitled", "app_name": "TextEdit", "is_on_screen": True, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}},
+                ]
+            else:
+                wins = [
+                    {"window_id": 7, "pid": 42, "title": "Open", "app_name": "TextEdit", "is_on_screen": True, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+                ]
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"windows": wins})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "cuan1-mut-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    // Implicit bind (`explicit_window_id: false`) on window 7 ("Open" panel).
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7, "explicit_window_id": false}),
+        ),
+    )
+    .await
+    .expect("implicit bind_app");
+
+    // Mutation (`invoke_menu`) on ghost window 7 MUST fail closed (refused, never retargeted to 99)
+    // and attach `candidateWindows` pointing at live window 99 ("Untitled").
+    let target_ref = json!({"kind": "app", "id": "t_cuan1", "generation": 1});
+    let mut call_ctx = ctx(Some(AppBinding { pid: 42, window_id: 7 }), Some(target_ref));
+    call_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let reply = engine
+        .call(
+            call_ctx,
+            AppMethod::InvokeMenu,
+            json!({"path": ["TextEdit", "Quit TextEdit"]}),
+        )
+        .await
+        .expect("Tier 2 window_not_key pass-through refusal");
+    assert_eq!(reply.effect, Effect::NotSent);
+    assert_eq!(reply.value["category"], json!("refused"));
+    assert_eq!(reply.value["refusal"]["refusalCode"], json!("window_not_key"));
+    assert_eq!(
+        reply.value["refusal"]["candidateWindows"],
+        json!([{"windowId": 99, "title": "Untitled"}])
+    );
+    // Bound window MUST NOT have been silently rebound by a mutation!
+    let inner = engine.inner.lock().await;
+    let bound = inner
+        .bound
+        .get(&(ThreadId::new("thread-a"), "t_cuan1".to_owned()))
+        .expect("bound window exists");
+    assert_eq!(bound.window_id, 7, "mutation must NEVER silently retarget bound.window_id");
+}

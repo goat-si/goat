@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "Управляет человек",
   "previewSessions.pin": "Закрепить",
   "previewSessions.private": "Приватно",
+  "previewSessions.reason.appClosed": "Приложение закрыто",
   "previewSessions.reason.appNotApproved": "Это приложение не одобрено для агента",
   "previewSessions.reason.captureFailed": "Не удалось захватить окно",
   "previewSessions.reason.paused": "Приостановлено",

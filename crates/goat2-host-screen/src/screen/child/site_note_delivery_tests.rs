@@ -242,6 +242,7 @@ async fn cancelled_wait_for_read_never_reports_possible_commit() {
             "win:7".to_owned(),
             StoredRef {
                 minted: target_ref.clone(),
+                min_generation: 1,
                 highest_generation: 1,
                 binding: super::super::app_port::AppBinding {
                     pid: 42,

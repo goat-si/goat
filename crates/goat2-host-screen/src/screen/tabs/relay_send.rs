@@ -54,7 +54,12 @@ pub(super) fn unwrap_tab_outcome(
                 .unwrap_or_else(|| "refused".into());
             let message =
                 format!("The desktop refused the tab request ({reason}); nothing was sent.");
-            Err((refused(&reason, &message, refusal_step(&reason)), false))
+            let body = if reason == "transient_frame_navigation" {
+                refused_retryable(&reason, &message, refusal_step(&reason), 300)
+            } else {
+                refused(&reason, &message, refusal_step(&reason))
+            };
+            Err((body, false))
         }
         ScreenTabOutcome::Ok {
             tab_ref,

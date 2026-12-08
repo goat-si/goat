@@ -4553,3 +4553,24 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
         );
     }
 }
+
+#[tokio::test]
+async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redaction_refused() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+
+    let Err((err, landed)) = super::relay_send::unwrap_tab_outcome(
+        ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::TransientFrameNavigation,
+            receipt: None,
+        },
+        false,
+    ) else {
+        panic!("expected refusal");
+    };
+    assert!(!landed);
+    assert_eq!(err["error"]["code"], json!("transient_frame_navigation"));
+    assert_eq!(err["error"]["effectStarted"], json!(false));
+    assert_eq!(err["error"]["retryable"], json!(true));
+    assert_eq!(err["error"]["retryAfterMs"], json!(300));
+    assert_ne!(err["error"]["code"], json!("redaction_refused"));
+}

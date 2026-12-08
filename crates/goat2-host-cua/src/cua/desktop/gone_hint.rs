@@ -3,13 +3,38 @@ use super::bound::BoundWindow;
 use super::windows::WindowEntry;
 use crate::cua::js::utf16_len;
 use crate::cua::screen_error::ScreenRunError;
+use crate::screen::app_port::CandidateWindow;
+
+/// Projects up to 8 alternate windows into structured [CandidateWindow] entries (`CUA-N1`).
+pub fn candidate_windows_from(
+    windows: &[WindowEntry],
+    exclude_window_id: u64,
+) -> Vec<CandidateWindow> {
+    windows
+        .iter()
+        .filter(|window| window.window_id != exclude_window_id)
+        .take(8)
+        .map(|window| CandidateWindow {
+            window_id: window.window_id,
+            title: window.title.clone(),
+        })
+        .collect()
+}
 
 pub fn gone_hint(
     mut error: ScreenRunError,
     bound: &BoundWindow,
     windows: Option<&[WindowEntry]>,
 ) -> ScreenRunError {
-    if error.detail.as_deref() != Some("window_gone") || bound.bundle_id.is_none() {
+    if error.detail.as_deref() != Some("window_gone") {
+        return error;
+    }
+    if error.candidate_windows.is_empty()
+        && let Some(list) = windows
+    {
+        error.candidate_windows = candidate_windows_from(list, bound.window_id);
+    }
+    if bound.bundle_id.is_none() {
         return error;
     }
     let windows: Vec<_> = windows

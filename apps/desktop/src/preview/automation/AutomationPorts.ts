@@ -79,7 +79,7 @@ export interface AutomationTabSource {
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
-  captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
+  captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "transient_frame_navigation" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
   /** Safe internal DOM/action helpers gated by Manager.sessionFor. */
   querySelector?(runtimeTabId: string, selector: string): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
   uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;

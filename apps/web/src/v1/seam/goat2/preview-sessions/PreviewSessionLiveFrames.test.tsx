@@ -876,4 +876,83 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
     expect(container.querySelectorAll("img")).toHaveLength(0);
   });
+
+  it("UI-P2: retains dimmed last frame and auto-dismisses unpinned stopped desktop cards 1.5s after windowGone, while keeping pinned cards with App closed", async () => {
+    vi.useFakeTimers();
+    const calcCard: PreviewCard = {
+      id: "calc-quit-unpinned",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "Calculator",
+      bundleId: "com.apple.calculator",
+      thread: "Math",
+      status: "stopped",
+      keepLive: true,
+      kind: "desktop",
+    };
+    const pinnedCard: PreviewCard = {
+      id: "textedit-quit-pinned",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "TextEdit",
+      bundleId: "com.apple.TextEdit",
+      thread: "Draft",
+      status: "stopped",
+      keepLive: true,
+      kind: "desktop",
+    };
+    const { fake, container } = await mountWithFakeHost([calcCard, pinnedCard]);
+    // Pin TextEdit card before quit
+    const pinButtons = container.querySelectorAll<HTMLButtonElement>('[aria-label="Pin"]');
+    expect(pinButtons).toHaveLength(2);
+    await act(async () => {
+      pinButtons[1]!.click();
+    });
+
+    // Emit live frame for both, then windowGone (app quit)
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        capturedAt: Date.now(),
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelectorAll('img[data-live-frame="true"]')).toHaveLength(2);
+
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "windowGone" });
+      await flushMicrotasks();
+    });
+
+    // Immediately after windowGone: unpinned card keeps dimmed last frame and marks auto-dismissing
+    const articlesBefore = container.querySelectorAll("article");
+    expect(articlesBefore).toHaveLength(2);
+    expect(articlesBefore[0]!.getAttribute("data-auto-dismissing")).toBe("true");
+    expect(articlesBefore[0]!.querySelector('img[data-live-frame="true"]')?.className).toContain("opacity-50");
+    // Pinned card shows clear "App closed" label and is NOT auto-dismissing
+    expect(articlesBefore[1]!.getAttribute("data-auto-dismissing")).not.toBe("true");
+    expect(articlesBefore[1]!.textContent).toContain("App closed");
+
+    // Still visible at 1400ms
+    await act(async () => {
+      vi.advanceTimersByTime(1_400);
+      await flushMicrotasks();
+    });
+    expect(container.querySelectorAll("article")).toHaveLength(2);
+
+    // At 1500ms: unpinned Calculator card auto-dismisses cleanly; pinned TextEdit stays with "App closed"
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+      await flushMicrotasks();
+    });
+    const remaining = container.querySelectorAll("article");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.textContent).toContain("TextEdit");
+    expect(remaining[0]!.textContent).toContain("App closed");
+  });
 });

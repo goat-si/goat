@@ -566,6 +566,50 @@ impl CuaAppEngine {
             .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
         if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
+            // CUA-N1: mutations NEVER auto-rebind to another window (100% fail-closed), but when
+            // `window_not_key` / `window_id_not_found` hits a hidden or closed ghost window, attach
+            // structured `candidateWindows` for the same PID so the caller can recover in 1 step.
+            let raw_code = driver_refusal_code(&envelope);
+            let ghost_mutation_candidate = matches!(
+                raw_code,
+                Some("window_not_key" | "window_id_not_found")
+            ) || error.detail.as_deref() == Some("window_gone");
+            if ghost_mutation_candidate
+                && let Some((bound_pid, bound_wid)) =
+                    inner.bound.get(key).map(|b| (b.pid, b.window_id))
+                && let Some(live_driver) = inner.driver.as_ref()
+                && !live_driver.is_connection_lost()
+                && !self.is_emergency_stopped()
+                && !self.pause().is_paused()
+            {
+                let probe = live_driver
+                    .call_envelope("list_windows", json!({"pid": bound_pid}), ctx.deadline)
+                    .await;
+                let stopped = self.dispatch_embedded_daemon_signals(inner, &probe.envelope);
+                if !stopped
+                    && driver_error(&probe.envelope, Some("list_windows"), None).is_none()
+                    && let Some(listed) =
+                        parse_window_list(driver_value(&probe.envelope), bound_pid, None)
+                {
+                    let current_on_screen = listed
+                        .iter()
+                        .find(|w| w.window_id == bound_wid)
+                        .is_some_and(|w| w.is_on_screen);
+                    if !current_on_screen {
+                        let live_candidates =
+                            crate::cua::desktop::window_replace::live_replacement_candidates(
+                                bound_pid, bound_wid, &listed,
+                            );
+                        if !live_candidates.is_empty() {
+                            error.candidate_windows =
+                                crate::cua::desktop::gone_hint::candidate_windows_from(
+                                    &live_candidates,
+                                    bound_wid,
+                                );
+                        }
+                    }
+                }
+            }
             if can_pass_through_refusal(tool, &envelope, &forwarded, &error) {
                 return Ok(InputDispatch::PassThroughRefusal(refused_app_reply(
                     &envelope, &error,

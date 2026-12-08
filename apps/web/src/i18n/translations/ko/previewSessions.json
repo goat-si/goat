@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "사람이 조작 중입니다",
   "previewSessions.pin": "고정",
   "previewSessions.private": "비공개",
+  "previewSessions.reason.appClosed": "앱이 종료되었어요",
   "previewSessions.reason.appNotApproved": "이 앱은 에이전트에 허용되지 않았어요",
   "previewSessions.reason.captureFailed": "창을 캡처하지 못했어요",
   "previewSessions.reason.paused": "일시 중지됨",

@@ -37,6 +37,10 @@ use super::target_points::{
 use super::tree_state::{
     NAMED_BY_TEXT_ROLES, parse_desktop_tree_state, parse_desktop_tree_state_structured,
 };
+use super::window_replace::{
+    GhostWindowResolution, WindowReplacedNotice, ghost_window_gone_error, is_ghost_empty_state,
+    resolve_ghost_window,
+};
 use super::windows::{
     PRIMITIVE_RESULT_TOO_LARGE, WindowEntry, check_window_reply_state, other_windows_of,
     parse_window_list, sheet_parent_id,
@@ -810,16 +814,83 @@ pub async fn run_observe(
     let Sheet {
         mut reply,
         mut state,
-        parent_id,
+        mut parent_id,
         followed_sheet,
-        expected_window_id,
-        origin: sheet_origin,
+        mut expected_window_id,
+        origin: mut sheet_origin,
         extra_omitted,
     } = sheet;
+    // CUA-N1: detect hidden/closed ghost windows (`ax_window_unresolved` or empty unfiltered tree
+    // on an off-screen/absent window). Implicit read-only handles safely rebind to a single live
+    // replacement window; explicit windowId binds or ambiguous replacements fail closed.
+    let allow_window_replace =
+        args.get("noWindowReplace").and_then(Value::as_bool) != Some(true);
+    let mut window_replaced: Option<WindowReplacedNotice> = None;
+    if !capture
+        && !followed_sheet
+        && is_ghost_empty_state(&state, filtered, has_query)
+        && driver.now_ms() < call.deadline_ms
+    {
+        let windows = listed_windows(driver, bound.pid, call.deadline_ms).await?;
+        match resolve_ghost_window(bound, &state, windows.as_deref(), allow_window_replace) {
+            GhostWindowResolution::NotGhost => {}
+            GhostWindowResolution::Rebind {
+                replacement,
+                windows,
+            } => {
+                let from_window_id = bound.window_id;
+                let to_window_id = replacement.window_id;
+                reader.retired = true;
+                retire(bound, deps.observations);
+                reply = reader
+                    .read(
+                        bound,
+                        limit,
+                        if filtered { search.as_deref() } else { None },
+                        to_window_id,
+                        false,
+                    )
+                    .await?;
+                let verified = verify(
+                    bound,
+                    deps.observations,
+                    &mut reader,
+                    &reply,
+                    to_window_id,
+                    has_query,
+                )?;
+                state = normalize_sheet_state(&verified, filtered);
+                bound.bound_windows = Some(windows);
+                parent_id = Some(to_window_id);
+                expected_window_id = to_window_id;
+                sheet_origin = None;
+                let title = string(state.get("window_title"))
+                    .or_else(|| string(state.get("title")))
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| replacement.title.clone());
+                let notice = WindowReplacedNotice {
+                    from_window_id,
+                    to_window_id,
+                    title,
+                };
+                push_warning_unique(&mut reader.warnings, &notice.warning_text());
+                window_replaced = Some(notice);
+            }
+            GhostWindowResolution::WindowGone { candidates } => {
+                retire(bound, deps.observations);
+                return Err(ObserveError {
+                    evict_target: true,
+                    error: Box::new(ghost_window_gone_error(bound, &candidates)),
+                });
+            }
+        }
+    }
+    let window_switched = followed_sheet || window_replaced.is_some();
     let status = string(state.get("since_status")).map(str::to_owned);
     let diff_status = matches!(status.as_deref(), Some("diff" | "no_change"));
     let needs_full_for_names = since.is_some()
-        && !followed_sheet
+        && !window_switched
         && diff_status
         && entries_of(&state).iter().any(|entry| {
             NAMED_BY_TEXT_ROLES.contains(&string(entry.get("role")).unwrap_or(""))
@@ -855,7 +926,7 @@ pub async fn run_observe(
     }
     let from_sheet_id = bound.window_id;
     let interactive = !capture && interactive_only;
-    let next_bounds = if followed_sheet {
+    let next_bounds = if window_switched {
         state
             .get("window_bounds")
             .filter(|b| b.is_object())
@@ -888,7 +959,9 @@ pub async fn run_observe(
         0
     } else {
         len(&json!({"otherWindows": other_windows}))
-    };
+    } + window_replaced
+        .as_ref()
+        .map_or(0, |r| len(&json!({"windowReplaced": r.to_json()})));
     let raw_budget = observation_reply_budget(call, warning_bytes);
     // A screenshot-only read that kept the tree's driver snapshot keeps its tokens, so the tree's
     // observation, rows and frames stay. Any other read retired them in the driver.
@@ -905,7 +978,7 @@ pub async fn run_observe(
             && bound.full_observation_id.is_some()
             && base_observation_id.is_some()
             && since.is_some()
-            && !followed_sheet
+            && !window_switched
             && matches!(current_status.as_deref(), Some("diff" | "no_change"))
             && diff_text.is_some();
         let fallback_reason: Option<String> = if mode != Some("diff") || is_diff {
@@ -919,7 +992,7 @@ pub async fn run_observe(
                 && text_named_baseline)
         {
             Some("full read: rows named by their text".into())
-        } else if followed_sheet {
+        } else if window_switched {
             Some("full read: window changed".into())
         } else if reader.retired && !retired_before_sheet {
             Some("full read: sheet probe retired the previous observation".into())
@@ -1099,13 +1172,13 @@ pub async fn run_observe(
         bound.frames_basis = basis;
         let render_at = driver.now_ms();
         parse_ms = render_at - parse_at;
-        let next_epoch = if followed_sheet {
+        let next_epoch = if window_switched {
             *deps.epoch + 1
         } else {
             bound.epoch
         };
         let mut next_ref = bound.target_ref.clone();
-        if followed_sheet {
+        if window_switched {
             next_ref["generation"] = json!(next_epoch);
         }
         let scope = match depth {
@@ -1212,7 +1285,7 @@ pub async fn run_observe(
         bound.observation_id = Some(id.clone());
         if !capture {
             bound.needs_settle_before_capture = false;
-            if followed_sheet {
+            if window_switched {
                 *deps.epoch = next_epoch;
             }
             commit_observed_sheet(bound, parent_id, sheet_origin, &next_ref, next_bounds);
@@ -1306,6 +1379,9 @@ pub async fn run_observe(
             }
             if !other_windows.is_empty() {
                 value.insert("otherWindows".into(), Value::Array(other_windows));
+            }
+            if let Some(replaced) = &window_replaced {
+                value.insert("windowReplaced".into(), replaced.to_json());
             }
             let window_title = string(state.get("window_title"))
                 .or_else(|| string(state.get("title")))

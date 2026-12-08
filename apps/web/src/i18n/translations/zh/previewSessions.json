@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "有人正在操作",
   "previewSessions.pin": "置顶",
   "previewSessions.private": "私密",
+  "previewSessions.reason.appClosed": "应用已关闭",
   "previewSessions.reason.appNotApproved": "此应用尚未获准供智能体使用",
   "previewSessions.reason.captureFailed": "无法捕获窗口",
   "previewSessions.reason.paused": "已暂停",

@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "人が操作しています",
   "previewSessions.pin": "固定",
   "previewSessions.private": "非公開",
+  "previewSessions.reason.appClosed": "アプリが終了しました",
   "previewSessions.reason.appNotApproved": "このアプリはエージェントに承認されていません",
   "previewSessions.reason.captureFailed": "ウィンドウをキャプチャできませんでした",
   "previewSessions.reason.paused": "一時停止",

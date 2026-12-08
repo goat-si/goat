@@ -24,6 +24,8 @@ pub struct ScreenRunError {
     pub holder_thread_id: Option<String>,
     /// What the driver said of the call, such as its effect and code.
     pub evidence: Vec<String>,
+    /// Alternate live on-screen windows on the same PID when failing closed on a ghost/closed window (`CUA-N1`).
+    pub candidate_windows: Vec<crate::screen::app_port::CandidateWindow>,
 }
 
 impl ScreenRunError {
@@ -57,6 +59,7 @@ pub fn fail(code: &'static str, next_step: impl Into<String>) -> ScreenRunError 
         app: None,
         holder_thread_id: None,
         evidence: Vec::new(),
+        candidate_windows: Vec::new(),
     }
 }
 

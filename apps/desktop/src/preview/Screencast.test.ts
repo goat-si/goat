@@ -882,4 +882,90 @@ describe("PreviewManager artifacts", () => {
     assert.ok(logs.some((line) => line.includes("Preview CDP screenshot fallback failed")));
     autoPort.dispose();
   });
+
+  it("BR-N1: retries once after 250ms settle on subframe-navigated, masks persistently churning ad iframes opaquely, and keeps main-frame/secret-fence fail-closed as transient_frame_navigation", async () => {
+    const adFrame = {
+      frameId: "ad-iframe-1",
+      parentId: TOP_FRAME.frameId,
+      url: "https://siape.veta.naver.com/ad",
+      ownerBackendNodeId: 707,
+    };
+    const makeFastPort = (logs: string[], fromId: () => unknown): PreviewPort => ({
+      fromId: () => fromId() as Electron.WebContents | null,
+      platform: "darwin",
+      now: () => Date.UTC(2026, 10, 29, 12),
+      setTimeout: (cb, ms) => setTimeout(cb, ms >= 200 ? 10 : ms),
+      clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      log: (line) => logs.push(line),
+    });
+
+    // Layer 1 + 2: Ad iframe navigates on attempt 1 AND keeps navigating on attempt 2 ->
+    // attempt 2 keeps ownerShown=false (opaque parent mask, zero pixel leak) and screenshot succeeds!
+    const logs1: string[] = [];
+    const cdp1 = makeFakeCdp({ frames: [TOP_FRAME, adFrame] });
+    let captureCount1 = 0;
+    const guest1 = makeCaptureGuest({
+      id: 91,
+      cdp: cdp1,
+      capturePage: async () => {
+        captureCount1 += 1;
+        // Emit navigation on every real capture pass (warmup + attempt 1 + attempt 2)
+        cdp1.emit("Page.frameNavigated", { frame: { id: adFrame.frameId } });
+        return pngImage(Buffer.from("redacted-png"));
+      },
+    });
+    const manager1 = createPreviewManager(makeFastPort(logs1, () => guest1.wc), { artifacts: makeArtifactPort() });
+    const autoPort1 = manager1.automation.portFor("goat2-local:thread-brn1-ok");
+    manager1.subscribeAgentTabRequests((req) => {
+      if (req.action === "open") {
+        const rt = runtimeTabIdFor(req.threadKey, req.tabId);
+        if (!rt) return;
+        void (async () => {
+          await manager1.createTab(rt);
+          await manager1.registerWebview(rt, guest1.wc.id);
+        })();
+      }
+    });
+    const opened1 = await autoPort1.openAgentTab({ requestId: `${autoPort1.epoch}.c:1`, url: "https://www.naver.com" });
+    assert.ok("tabId" in opened1);
+    await flush();
+    const shot1 = await autoPort1.capturePng(opened1);
+    assert.ok(!("kind" in shot1), `expected screenshot success after settle+mask retry, got ${JSON.stringify(shot1)}`);
+    assert.equal(cdp1.nodeCalls.filter((c) => c.method === "showOwner").length, 1, "attempt 2 must keep churning ad subframe owner hidden");
+    assert.ok(captureCount1 >= 2, "expected settle retry after subframe navigation");
+    autoPort1.dispose();
+
+    // Layer 3a: Top-frame navigation stays strictly fail-closed as transient_frame_navigation (not redaction_refused).
+    const logs2: string[] = [];
+    const cdp2 = makeFakeCdp({ frames: [TOP_FRAME] });
+    const guest2 = makeCaptureGuest({
+      id: 92,
+      cdp: cdp2,
+      capturePage: async () => {
+        cdp2.emit("Page.frameNavigated", { frame: { id: TOP_FRAME.frameId } });
+        return pngImage(Buffer.from("leaked-top-nav"));
+      },
+    });
+    const manager2 = createPreviewManager(makeFastPort(logs2, () => guest2.wc), { artifacts: makeArtifactPort() });
+    const autoPort2 = manager2.automation.portFor("goat2-local:thread-brn1-top");
+    manager2.subscribeAgentTabRequests((req) => {
+      if (req.action === "open") {
+        const rt = runtimeTabIdFor(req.threadKey, req.tabId);
+        if (!rt) return;
+        void (async () => {
+          await manager2.createTab(rt);
+          await manager2.registerWebview(rt, guest2.wc.id);
+        })();
+      }
+    });
+    const opened2 = await autoPort2.openAgentTab({ requestId: `${autoPort2.epoch}.c:1`, url: "https://www.naver.com" });
+    assert.ok("tabId" in opened2);
+    await flush();
+    const shot2 = await autoPort2.capturePng(opened2);
+    assert.equal("kind" in shot2 && shot2.kind, "refused");
+    if ("kind" in shot2) {
+      assert.equal(shot2.reason, "transient_frame_navigation");
+    }
+    autoPort2.dispose();
+  });
 });

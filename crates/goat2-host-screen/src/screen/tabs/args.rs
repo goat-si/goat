@@ -6,6 +6,15 @@ pub(super) fn refused(code: &str, message: &str, next_step: &str) -> Value {
     json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":false}})
 }
 
+pub(super) fn refused_retryable(
+    code: &str,
+    message: &str,
+    next_step: &str,
+    retry_after_ms: u64,
+) -> Value {
+    json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":false,"retryable":true,"retryAfterMs":retry_after_ms}})
+}
+
 pub(super) fn invalid_arg(message: &str, next_step: &str) -> Value {
     refused("invalid_argument", message, next_step)
 }
@@ -45,6 +54,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         }
         "redaction_refused" => {
             "Sensitive page content or secret coverage blocked this observation; inspect non-sensitive tab.status() or a narrower non-sensitive scope, or ask the person to handle this page directly."
+        }
+        "transient_frame_navigation" => {
+            "A frame navigated while capturing the screenshot; wait briefly for navigation to settle and retry screenshot()."
         }
         "redaction_history_lost" => {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."

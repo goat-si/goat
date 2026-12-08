@@ -65,8 +65,44 @@ final class FrameCapture {
   private var framesId: Int?
   private var privateModeOverride: Bool?
   private var timers: [String: DispatchSourceTimer] = [:]
+  private var targetsByKey: [String: FrameTarget] = [:]
   private var busy: Set<String> = []
   private var told: [String: String] = [:]
+  private var terminationObserver: NSObjectProtocol?
+
+  init() {
+    terminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didTerminateApplicationNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] notification in
+      guard
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      else { return }
+      self?.handleApplicationTerminated(pid: Int(app.processIdentifier))
+    }
+  }
+
+  deinit {
+    if let observer = terminationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+  }
+
+  /// Push-based immediate app termination handler (UI-P2): avoids waiting up to 500ms for the
+  /// next SCShareableContent poll tick when a watched desktop app exits.
+  func handleApplicationTerminated(pid: Int) {
+    queue.async { [weak self] in
+      guard let self, let framesId = self.framesId else { return }
+      let matching = self.targetsByKey.values.filter { $0.pid == pid }
+      for target in matching {
+        self.timers.removeValue(forKey: target.key)?.cancel()
+        self.targetsByKey.removeValue(forKey: target.key)
+        self.busy.remove(target.key)
+        self.unavailable(target, "windowGone", framesId: framesId)
+      }
+    }
+  }
   /// GOAT's own processes: the app that launched this helper, its launcher, and this service.
   private let goatPids: Set<Int> = Set(
     [
@@ -99,6 +135,7 @@ final class FrameCapture {
       self.privateModeOverride = privateMode
       for target in targets {
         timers[target.key]?.cancel()
+        targetsByKey[target.key] = target
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now(), repeating: .milliseconds(target.intervalMs))
         source.setEventHandler { [weak self] in self?.tick(target, framesId: framesId) }
@@ -115,6 +152,7 @@ final class FrameCapture {
   private func stopOnQueue() {
     for timer in timers.values { timer.cancel() }
     timers = [:]
+    targetsByKey = [:]
     busy = []
     told = [:]
     framesId = nil
@@ -154,7 +192,8 @@ final class FrameCapture {
       guard let self else { return }
       self.queue.async {
         // A replaced request's lookup touches nothing: busy belongs to the request in force.
-        guard self.framesId == framesId else { return }
+        // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
+        guard self.framesId == framesId, self.targetsByKey[target.key] != nil else { return }
         if let refusal = HelperSafety.shareableContentRefusal(
           contentPresent: content != nil, errorCode: (error as NSError?)?.code)
         {
@@ -210,7 +249,8 @@ final class FrameCapture {
       let data = image.flatMap(jpeg)
       self.queue.async {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
-        guard self.framesId == framesId else { return }
+        // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
+        guard self.framesId == framesId, self.targetsByKey[target.key] != nil else { return }
         self.busy.remove(target.key)
         // Re-check session lock, OS secure input, focused secret field, blocked apps, and window
         // ownership after capture so any mid-capture privacy transition drops the frame.

@@ -17,6 +17,7 @@ export interface FakeField {
 export interface FakeFrame {
   readonly frameId: string;
   readonly parentId?: string;
+  readonly url?: string;
   /** The flattened session the frame lives in; undefined = the tab's own session. */
   readonly sessionId?: string;
   readonly fields?: ReadonlyArray<FakeField>;
@@ -77,7 +78,11 @@ export const makeFakeCdp = (page: {
     for (const listener of [...listeners]) listener({}, method, params, sessionId);
   };
   const tree = (sessionId: string | undefined, frame: FakeFrame): object => ({
-    frame: { id: frame.frameId, ...(frame.parentId === undefined ? {} : { parentId: frame.parentId }) },
+    frame: {
+      id: frame.frameId,
+      ...(frame.parentId === undefined ? {} : { parentId: frame.parentId }),
+      ...(frame.url === undefined ? {} : { url: frame.url }),
+    },
     childFrames: page.frames
       .filter((child) => child.parentId === frame.frameId && child.sessionId === sessionId)
       .map((child) => tree(sessionId, child)),
