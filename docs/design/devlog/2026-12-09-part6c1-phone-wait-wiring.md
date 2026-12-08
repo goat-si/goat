@@ -58,4 +58,3 @@ NOT RUN: real device or simulator run of the new verbs; Windows and macOS builds
 2. Track 0 unwired-seam baseline: drop the Seam A keys for the five wired verbs once that audit lands.
 3. 6C-2 (other lane): atomic boot reservation after idle kill, instance-bound emulator kill, physical iOS
    device actions routed to simctl.
-

@@ -903,6 +903,11 @@ impl Goat2PhoneAdapter {
         }
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
+        // Releasing the HID session is not an input (it stays allowed on a tainted session), but
+        // once it is dispatched its outcome is as uncertain as any input: classify transport
+        // failures and unknown effects honestly and taint, instead of reporting nothing sent.
+        let releases_hid = matches!(command, PhoneCommand::ReleaseHid);
+        let effect_bearing = is_mutating || releases_hid;
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
@@ -974,7 +979,7 @@ impl Goat2PhoneAdapter {
                     {
                         r.error_code = Some("no_active_snapshot".to_owned());
                     }
-                    if is_mutating && r.effect.is_tainting() {
+                    if effect_bearing && r.effect.is_tainting() {
                         self.mark_adapter_tainted(&device_id);
                     }
                     r
@@ -993,17 +998,22 @@ impl Goat2PhoneAdapter {
                             }),
                         }
                     } else {
-                        if is_mutating && matches!(err, PhoneError::Transport(_)) {
+                        if effect_bearing && matches!(err, PhoneError::Transport(_)) {
                             self.mark_adapter_tainted(&device_id);
                         }
-                        sidecar_error_receipt(method, &err, is_mutating)
+                        sidecar_error_receipt(method, &err, effect_bearing)
                     }
                 }
             }
         } else {
-            self.engine
+            let receipt = self
+                .engine
                 .execute_one_with_secret_provider(target, command, secret_override)
-                .await
+                .await;
+            if releases_hid && receipt.effect.is_tainting() {
+                self.mark_adapter_tainted(&device_id);
+            }
+            receipt
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {

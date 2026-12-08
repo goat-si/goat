@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::guards::CurtainSnapshot;
 use crate::protocol::{ActionEffect, CommandReceipt, CommandVerdict, SnapshotId};
@@ -63,7 +64,7 @@ where
             json!({ "method": method, "reason": "timeoutMs must be 1..=60000" }),
         );
     }
-    let wanted = needle.to_lowercase();
+    let wanted = fold(needle);
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut polls: u64 = 0;
@@ -164,21 +165,37 @@ where
 }
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit
-/// `false` for every flag that hides part of the screen.
+/// `false` for every flag that hides part of the screen. Every element must be an object with a
+/// string `label` or `text`; one that is not (null, a bare value, no text field) leaves part of the
+/// screen unread, so the observation cannot prove anything is gone.
 pub(crate) fn observation_complete(detail: &Value) -> bool {
     let flag_false = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     detail.get("elementsMalformed").and_then(Value::as_bool) != Some(true)
         && detail
             .get("elements")
             .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
+            .is_some_and(|items| !items.is_empty() && items.iter().all(element_readable))
         && flag_false("locked")
         && flag_false("secureScreenDetected")
         && flag_false("privacyCurtainActive")
 }
 
+fn element_readable(item: &Value) -> bool {
+    item.as_object().is_some_and(|fields| {
+        ["label", "text"]
+            .iter()
+            .any(|key| fields.get(*key).is_some_and(Value::is_string))
+    })
+}
+
+/// Canonical (NFC) and lowercased, so composed and decomposed spellings of the same text (Korean
+/// Hangul syllables and jamo, accented Latin) compare equal.
+fn fold(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
+
 /// Finds the first element whose label or (non-secure) value contains `wanted` (already
-/// lowercased). Returns its `@eN` ref when the element carries one.
+/// folded). Returns its `@eN` ref when the element carries one.
 fn find_text(detail: &Value, wanted: &str) -> Option<Option<String>> {
     let items = detail.get("elements")?.as_array()?;
     for item in items {
@@ -195,7 +212,7 @@ fn find_text(detail: &Value, wanted: &str) -> Option<Option<String>> {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .any(|text| text.to_lowercase().contains(wanted));
+            .any(|text| fold(text).contains(wanted));
         if hit {
             let ref_id = item
                 .get("elementRef")

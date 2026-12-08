@@ -29,6 +29,16 @@ impl Drop for FakeDaemon {
 /// Observations show "Loading" for the first two calls and "Done" afterwards. Act answers
 /// unverifiable for button "boom" and confirmed otherwise.
 fn spawn_daemon() -> (FakeDaemon, std::path::PathBuf) {
+    spawn_daemon_with(|n| {
+        let label = if n < 2 { "Loading" } else { "Done" };
+        json!([{ "elementRef": { "snapshotId": format!("snap_w_{n}"), "refId": "@e1" },
+                 "role": "text", "label": label, "isSecure": false }])
+    })
+}
+
+/// Like [spawn_daemon], with the elements of the n-th observation chosen by elements_for. A
+/// release_hid act gets no reply (the connection drops), like a daemon that died mid-release.
+fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("agent-iphone.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -51,17 +61,19 @@ fn spawn_daemon() -> (FakeDaemon, std::path::PathBuf) {
                 "observe" => {
                     seen_t.lock().unwrap().push("observe".to_owned());
                     let n = observes_t.fetch_add(1, Ordering::SeqCst);
-                    let label = if n < 2 { "Loading" } else { "Done" };
                     json!({ "id": id, "ok": true, "result": {
                         "verdict": "confirmed", "effect": "done", "snapshotId": format!("snap_w_{n}"),
                         "errorCode": null, "nothingSent": false,
                         "detail": {
                             "method": "phone.observe", "deviceId": DEVICE,
                             "locked": false, "secureScreenDetected": false, "privacyCurtainActive": false,
-                            "elements": [{ "elementRef": { "snapshotId": format!("snap_w_{n}"), "refId": "@e1" },
-                                           "role": "text", "label": label, "isSecure": false }],
+                            "elements": elements_for(n),
                         },
                     }})
+                }
+                "act" if params["command"]["type"] == "release_hid" => {
+                    seen_t.lock().unwrap().push("act:release_hid".to_owned());
+                    continue;
                 }
                 "act" => {
                     let button = params["command"]["button"]
@@ -221,6 +233,43 @@ async fn sidecar_batch_unverifiable_step_halts_and_taints() {
         daemon.observes.load(Ordering::SeqCst),
         0,
         "the wait after it never ran"
+    );
+    let after = adapter.act(target(), button("home")).await;
+    assert_eq!(after.error_code.as_deref(), Some("tainted_session"));
+}
+
+#[tokio::test]
+async fn sidecar_wait_gone_with_malformed_elements_is_inconclusive() {
+    let (daemon, sock) = spawn_daemon_with(|_| json!([null, { "role": "image" }]));
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let out = adapter
+        .act(
+            target(),
+            PhoneCommand::WaitGone {
+                text: "loading".to_owned(),
+                timeout_ms: 700,
+            },
+        )
+        .await;
+    assert_eq!(out.verdict, CommandVerdict::Refused, "{out:?}");
+    assert_eq!(out.error_code.as_deref(), Some("wait_inconclusive"));
+    assert!(daemon.observes.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn sidecar_release_hid_lost_mid_call_is_unknown_and_taints() {
+    let (daemon, sock) = spawn_daemon();
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let out = adapter.act(target(), PhoneCommand::ReleaseHid).await;
+    assert_eq!(out.verdict, CommandVerdict::Unverifiable, "{out:?}");
+    assert!(!out.nothing_sent);
+    assert!(
+        daemon
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "act:release_hid")
     );
     let after = adapter.act(target(), button("home")).await;
     assert_eq!(after.error_code.as_deref(), Some("tainted_session"));

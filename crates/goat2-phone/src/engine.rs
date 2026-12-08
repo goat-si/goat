@@ -35,6 +35,7 @@ pub struct MockPhoneDriver {
     inject_unknown_next: AtomicBool,
     snapshot_seq: AtomicU64,
     release_hid_count: AtomicU64,
+    release_hid_transport_fault: AtomicBool,
     stop_streams_count: AtomicU64,
     keep_awake_active: AtomicBool,
     stop_keep_awake_count: AtomicU64,
@@ -62,6 +63,7 @@ impl MockPhoneDriver {
             inject_unknown_next: AtomicBool::new(false),
             snapshot_seq: AtomicU64::new(0),
             release_hid_count: AtomicU64::new(0),
+            release_hid_transport_fault: AtomicBool::new(false),
             stop_streams_count: AtomicU64::new(0),
             keep_awake_active: AtomicBool::new(false),
             stop_keep_awake_count: AtomicU64::new(0),
@@ -78,6 +80,12 @@ impl MockPhoneDriver {
 
     pub fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    /// Makes the next HID release fail with a transport error after it was dispatched.
+    pub fn arm_release_hid_transport_fault(&self) {
+        self.release_hid_transport_fault
+            .store(true, Ordering::SeqCst);
     }
 
     pub fn arm_unknown_fault(&self) {
@@ -388,6 +396,14 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
         self.release_hid_count.fetch_add(1, Ordering::SeqCst);
+        if self
+            .release_hid_transport_fault
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(PhoneError::Transport(
+                "connection reset after release".to_owned(),
+            ));
+        }
         if self.keep_awake_active.swap(false, Ordering::SeqCst) {
             self.stop_keep_awake_count.fetch_add(1, Ordering::SeqCst);
         }
@@ -1362,11 +1378,21 @@ impl CommandEngine {
                     nothing_sent: false,
                     detail: json!({ "method": method }),
                 },
-                Err(err) => refused(
+                // Errors raised before anything reached the device are refusals; any other
+                // failure (transport, driver) leaves the release's effect unknown.
+                Err(
+                    err @ (PhoneError::DeviceNotFound(_)
+                    | PhoneError::InvalidArgument(_)
+                    | PhoneError::Unimplemented(_)
+                    | PhoneError::ControlLocked(_)
+                    | PhoneError::StaleControlEpoch { .. }
+                    | PhoneError::PolicyDenied { .. }),
+                ) => refused(
                     None,
                     error_code_for(&err),
                     json!({ "method": method, "reason": err.to_string() }),
                 ),
+                Err(err) => unverifiable(None, error_code_for(&err), method),
             };
         }
 

@@ -467,3 +467,99 @@ async fn adapter_wait_gone_polls_until_the_element_leaves() {
     assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
     assert!(out.detail["polls"].as_u64().unwrap() >= 2, "{out:?}");
 }
+
+/// Composed and decomposed spellings of the same text are one text: otherwise a decomposed label
+/// would let waitGone confirm that composed text is gone while it is on screen.
+#[tokio::test(start_paused = true)]
+async fn waits_match_canonically_equivalent_text() {
+    let composed = "\u{D55C}\u{AE00} caf\u{E9}"; // 한글 café, precomposed
+    let decomposed = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} cafe\u{301}";
+    for (query, shown) in [(composed, decomposed), (decomposed, composed)] {
+        let gate = curtain();
+        let found = wait_for_text(
+            "phone.waitFor",
+            query,
+            WaitMode::Appear,
+            1_000,
+            || async move { observation(labelled(shown)) },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(
+            found.verdict,
+            CommandVerdict::Confirmed,
+            "{query:?} vs {shown:?}"
+        );
+        let gone = wait_for_text(
+            "phone.waitGone",
+            query,
+            WaitMode::Gone,
+            1_000,
+            || async move { observation(labelled(shown)) },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(
+            gone.error_code.as_deref(),
+            Some("wait_timeout"),
+            "{query:?} vs {shown:?}"
+        );
+    }
+}
+
+/// An element that is not an object with a string label or text leaves part of the screen unread.
+#[tokio::test(start_paused = true)]
+async fn wait_gone_never_confirms_with_unreadable_elements() {
+    for elements in [
+        json!([null]),
+        json!(["Inbox"]),
+        json!([{ "role": "image" }]),
+        json!([{ "label": "Inbox" }, { "label": 7 }]),
+    ] {
+        let gate = curtain();
+        let out = wait_for_text(
+            "phone.waitGone",
+            "loading",
+            WaitMode::Gone,
+            1_000,
+            || {
+                let elements = elements.clone();
+                async move { observation(elements) }
+            },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(
+            out.error_code.as_deref(),
+            Some("wait_inconclusive"),
+            "{elements}"
+        );
+    }
+}
+
+/// A release that fails after dispatch has an unknown effect and taints the session; it is not
+/// reported as nothing sent.
+#[tokio::test]
+async fn release_hid_failure_after_dispatch_is_unknown_and_taints() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter
+        .claim_control("mock-ios-01", "release-test")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    driver.arm_release_hid_transport_fault();
+    let out = adapter.act(target.clone(), PhoneCommand::ReleaseHid).await;
+    assert_eq!(out.verdict, CommandVerdict::Unverifiable, "{out:?}");
+    assert_eq!(out.effect, ActionEffect::Unknown);
+    assert!(!out.nothing_sent);
+    let after = adapter
+        .act(
+            target,
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(after.error_code.as_deref(), Some("tainted_session"));
+}
