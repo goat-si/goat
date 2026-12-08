@@ -8,7 +8,6 @@ import { type StaticScreenProps, useNavigation } from "@react-navigation/native"
 import {
   filterThirdPartyLicenseEntries,
   findThirdPartyLicenseEntry,
-  formatLicenseBundles,
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "@goat/shared/thirdPartyLicenses";
@@ -27,7 +26,35 @@ import {
 } from "../layout/native-mail-search-toolbar";
 import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-toolbar";
 
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
+
+function localizedLicenseBundle(bundle: string, gt: SafeGTFn): string {
+  switch (bundle) {
+    case "android":
+      return gt("Android");
+    case "assets":
+      return gt("Assets");
+    case "desktop":
+      return gt("Desktop");
+    case "device-tools":
+      return gt("Device tools");
+    case "ios":
+      return gt("iOS");
+    case "mobile":
+      return gt("Mobile");
+    case "server":
+      return gt("Server");
+    case "web":
+      return gt("Web");
+    default:
+      return bundle;
+  }
+}
+
+function formatLocalizedLicenseBundles(bundles: ReadonlyArray<string>, gt: SafeGTFn): string {
+  return bundles.map((bundle) => localizedLicenseBundle(bundle, gt)).join(", ");
+}
 
 function useMobileThirdPartyLicenses() {
   return useMemo(() => {
@@ -55,6 +82,7 @@ function LicenseRow(props: {
 }
 
 export function SettingsOpenSourceLicensesRouteScreen() {
+  const gt = useSafeGT();
   const searchRef = useRef<TextInputInstance>(null);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -79,13 +107,15 @@ export function SettingsOpenSourceLicensesRouteScreen() {
     ),
     [navigation],
   );
+  const screenTitle = gt("Open source licenses");
+  const searchPackagesPlaceholder = gt("Search packages");
 
   if (!manifest) {
     return (
-      <SettingsScreen title="Open source licenses">
+      <SettingsScreen title={screenTitle}>
         <View className="flex-1 items-center justify-center px-6">
           <Text className="text-center text-base text-foreground-muted">
-            License notices are unavailable in this build.
+            {gt("License notices are unavailable in this build.")}
           </Text>
         </View>
       </SettingsScreen>
@@ -93,15 +123,16 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   }
 
   return (
-    <SettingsScreen title="Open source licenses">
+    <SettingsScreen title={screenTitle}>
       {Platform.OS === "ios" ? (
         <NativeStackScreenOptions
+          optionsVersion={[usesNativeMailSearchToolbar, searchPackagesPlaceholder]}
           options={{
             unstable_headerToolbarItems: usesNativeMailSearchToolbar
               ? () => [
                   createNativeMailSearchToolbarItem({
                     onSearchTextChange: setQuery,
-                    placeholder: "Search packages",
+                    placeholder: searchPackagesPlaceholder,
                     searchTextChangeId: "open-source-licenses-search-text",
                     showsSearchDismissButton: true,
                   }),
@@ -117,7 +148,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
                   obscureBackground: false,
                   onCancelButtonPress: () => setQuery(""),
                   onChangeText: (event) => setQuery(event.nativeEvent.text),
-                  placeholder: "Search packages",
+                  placeholder: searchPackagesPlaceholder,
                 },
           }}
         />
@@ -147,7 +178,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
         ListEmptyComponent={
           <View className="items-center px-6 py-12">
             <Text className="text-center text-base text-foreground-muted">
-              No licenses match that search.
+              {gt("No licenses match that search.")}
             </Text>
           </View>
         }
@@ -157,10 +188,10 @@ export function SettingsOpenSourceLicensesRouteScreen() {
               <SearchField
                 inputRef={searchRef}
                 autoFocus={false}
-                accessibilityLabel="Search open-source licenses"
-                clearAccessibilityLabel="Clear package search"
+                accessibilityLabel={gt("Search open-source licenses")}
+                clearAccessibilityLabel={gt("Clear package search")}
                 onChangeText={setQuery}
-                placeholder="Search packages"
+                placeholder={searchPackagesPlaceholder}
                 value={query}
               />
             </View>
@@ -176,19 +207,21 @@ export function SettingsOpenSourceLicensesRouteScreen() {
 type LicenseDetailProps = StaticScreenProps<{ readonly entryKey: string }>;
 
 export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailProps) {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const manifest = useMobileThirdPartyLicenses();
   const entry = manifest
     ? findThirdPartyLicenseEntry(manifest.entries, route.params.entryKey)
     : undefined;
   const sourceUrl = entry?.sourceUrl?.match(/^https?:\/\//) ? entry.sourceUrl : null;
+  const detailTitle = gt("License notice");
 
   if (!entry) {
     return (
-      <SettingsScreen title="License notice">
+      <SettingsScreen title={detailTitle}>
         <View className="flex-1 items-center justify-center px-6">
           <Text className="text-center text-base text-foreground-muted">
-            This license notice is unavailable.
+            {gt("This license notice is unavailable.")}
           </Text>
         </View>
       </SettingsScreen>
@@ -196,7 +229,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
   }
 
   return (
-    <SettingsScreen title="License notice">
+    <SettingsScreen title={detailTitle}>
       <ScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
@@ -207,18 +240,18 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
         <View className="gap-2 px-1">
           <Text className="text-2xl font-goat-bold text-foreground">{entry.name}</Text>
           <Text className="text-base leading-normal text-foreground-muted">
-            {[entry.version, entry.license, formatLicenseBundles(entry.bundles)]
+            {[entry.version, entry.license, formatLocalizedLicenseBundles(entry.bundles, gt)]
               .filter((value): value is string => Boolean(value))
               .join(" · ")}
           </Text>
           {sourceUrl ? (
             <Pressable
-              accessibilityHint="Opens the project website"
+              accessibilityHint={gt("Opens the project website")}
               accessibilityRole="link"
               onPress={() => void tryOpenExternalUrl(sourceUrl)}
               className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
             >
-              <Text className="font-goat-medium text-primary-text">Project source</Text>
+              <Text className="font-goat-medium text-primary-text">{gt("Project source")}</Text>
               <SymbolView
                 name="arrow.up.right"
                 size={16}

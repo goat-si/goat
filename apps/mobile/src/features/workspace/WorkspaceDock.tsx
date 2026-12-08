@@ -2,11 +2,14 @@ import { Keyboard, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { NAVIGATION_TAB_ICONS, WORKSPACE_TAB_LABELS } from "./navigation-tabs";
+import { useSafeGT } from "../../i18n/safeGT";
+import { NAVIGATION_TAB_ICONS } from "./navigation-tabs";
+import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WORKSPACE_DOCK } from "./workspace-tabs-state";
 
 export function WorkspaceDock(props: { readonly onNewTask: () => void }) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs()!;
   return (
     <View
@@ -27,7 +30,7 @@ export function WorkspaceDock(props: { readonly onNewTask: () => void }) {
               <Pressable
                 key={tab}
                 accessibilityRole="tab"
-                accessibilityLabel={WORKSPACE_TAB_LABELS[tab]}
+                accessibilityLabel={localizedWorkspaceTabLabel(tab, gt)}
                 accessibilityState={{ selected }}
                 onPress={() => {
                   if (selected) return;
@@ -59,7 +62,7 @@ export function WorkspaceDock(props: { readonly onNewTask: () => void }) {
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="New chat"
+          accessibilityLabel={gt("New chat")}
           onPress={props.onNewTask}
           className="flex-1 items-center justify-center"
         >

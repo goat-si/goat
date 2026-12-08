@@ -4,10 +4,10 @@ import {
 } from "../workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
-  WORKSPACE_TAB_LABELS,
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "../workspace/navigation-tabs";
+import { localizedWorkspaceTabLabel } from "../workspace/workspace-tab-labels";
 import { currentWorkspaceSelections } from "../workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
@@ -305,8 +305,8 @@ function useSettingsIndexSections(
     {
       title: gt("Automations"),
       rows: [
-        ...(goatBotHomeSupported ? [page("SettingsGoatBot", "text.bubble", "GOAT Bot")] : []),
-        ...(goatBotHomeSupported ? [page("SettingsChannels", "bubble.left.and.bubble.right", "Channels")] : []),
+        ...(goatBotHomeSupported ? [page("SettingsGoatBot", "text.bubble", gt("GOAT Bot"))] : []),
+        ...(goatBotHomeSupported ? [page("SettingsChannels", "bubble.left.and.bubble.right", gt("Channels"))] : []),
         page("SettingsDecisionInbox", "questionmark.bubble", gt("Decision inbox")),
         ...(visibility.showScheduledTasksRow
           ? [page("SettingsScheduledTasks", "clock", gt("Scheduled tasks"))]
@@ -328,24 +328,24 @@ function useSettingsIndexSections(
     ...(visibility.showServerSettingsSection
       ? [
           {
-            title: "Server settings",
+            title: gt("Server settings"),
             rows: [
               ...serverTargets.map(
                 (target): SettingsListRow => ({
                   id: `memory-${target.environmentId}`,
                   icon: "brain",
-                  label: "Memory",
+                  label: gt("Memory"),
                   element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
                 }),
               ),
-              serverPage("SettingsProviderAccounts", "person.crop.circle", "Provider accounts"),
-              serverPage("SettingsEnvironmentNewThreads", "text.bubble", "New threads"),
+              serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Provider accounts")),
+              serverPage("SettingsEnvironmentNewThreads", "text.bubble", gt("New threads")),
               serverPage(
                 "SettingsEnvironmentSourceControl",
                 "arrow.triangle.branch",
                 gt("Source control"),
               ),
-              serverPage("SettingsEnvironmentAgentBehavior", "text.alignleft", "Agent behavior"),
+              serverPage("SettingsEnvironmentAgentBehavior", "text.alignleft", gt("Agent behavior")),
               serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
             ],
           },
@@ -359,6 +359,7 @@ function useSettingsIndexSections(
 }
 
 function useOverflowRows(): SettingsListRow[] {
+  const gt = useGT();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -368,7 +369,7 @@ function useOverflowRows(): SettingsListRow[] {
   return tabs.map((tab) => ({
     id: tab,
     icon: NAVIGATION_TAB_ICONS[tab],
-    label: WORKSPACE_TAB_LABELS[tab],
+    label: localizedWorkspaceTabLabel(tab, gt),
     onPress: () => selectTab(tab),
   }));
 }

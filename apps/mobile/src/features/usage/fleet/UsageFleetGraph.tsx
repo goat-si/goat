@@ -23,8 +23,10 @@ import { EnvironmentMachineSymbol } from "../../../components/EnvironmentMachine
 import { GoatWordmark } from "../../../components/GoatWordmark";
 import { ProviderIcon } from "../../../components/ProviderIcon";
 import { AppText as Text } from "../../../components/ui/AppText";
+import { useSafeGT, type SafeGTFn } from "../../../i18n/safeGT";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { fleetGraphLabelStyle } from "./fleetGraphText";
+import { localizedFleetConnectionLabel } from "./fleetLocalization";
 import { FleetMachineDot } from "./usageFleetRows";
 
 type Work = Pick<FleetMachine, "running" | "attention" | "reported">;
@@ -56,10 +58,8 @@ function useToneColors(): Record<Tone, string> {
   };
 }
 
-const plural = (count: number, one: string) => count + " " + one + (count === 1 ? "" : "s");
-
-function describeWork(work: Work): string {
-  return fleetMachineWork(work).replace(" · ", ", ");
+function describeWork(work: Work, gt: SafeGTFn): string {
+  return fleetMachineWork(work, gt, ", ");
 }
 
 /**
@@ -75,6 +75,7 @@ export function UsageFleetGraph(props: {
   readonly onSelectMachine: (machineId: string) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
 }) {
+  const gt = useSafeGT();
   const [width, setWidth] = useState(0);
   const colors = useToneColors();
   const labelStyle = fleetGraphLabelStyle({
@@ -104,15 +105,13 @@ export function UsageFleetGraph(props: {
     <View
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
       style={{ height }}
-      accessibilityLabel={
-        "Fleet graph: " +
-        plural(totals.machines, "machine") +
-        ", " +
-        totals.running +
-        " running, " +
-        totals.attention +
-        " need you"
-      }
+      accessibilityLabel={gt("Fleet graph: {machines}, {running}, {attention}", {
+        machines: gt("{count, plural, one {# machine} other {# machines}}", {
+          count: totals.machines,
+        }),
+        running: gt("{count} running", { count: totals.running }),
+        attention: gt("{count} need you", { count: totals.attention }),
+      })}
     >
       {layout === null ? null : (
         <>
@@ -241,12 +240,20 @@ function MachineNode(props: {
   readonly labelStyle: ReturnType<typeof fleetGraphLabelStyle>;
   readonly onPress: (() => void) | null;
 }) {
+  const gt = useSafeGT();
   const { machine, radius } = props;
   const work: Work = machine ?? props.aggregate ?? NO_WORK;
   const tone = toneOf(work, machine?.answering ?? true);
-  const label = machine?.label ?? plural(props.aggregate?.count ?? 0, "more machine");
-  const status = machine === null ? null : (props.connection?.label ?? null);
-  const accessibilityLabel = [label, status, describeWork(work)]
+  const label =
+    machine?.label ??
+    gt("{count, plural, one {# more machine} other {# more machines}}", {
+      count: props.aggregate?.count ?? 0,
+    });
+  const status =
+    machine === null || !props.connection
+      ? null
+      : localizedFleetConnectionLabel(props.connection.label, gt);
+  const accessibilityLabel = [label, status, describeWork(work, gt)]
     .filter((part) => part !== null)
     .join(", ");
   // The touch target is the node itself; the label below is drawn only, so a long name never
@@ -256,7 +263,9 @@ function MachineNode(props: {
       <Pressable
         accessibilityRole={props.onPress === null ? "text" : "button"}
         accessibilityLabel={accessibilityLabel}
-        accessibilityHint={props.onPress === null ? undefined : "Shows only this machine's threads"}
+        accessibilityHint={
+          props.onPress === null ? undefined : gt("Shows only this machine's threads")
+        }
         accessibilityState={{ selected: props.selected }}
         disabled={props.onPress === null}
         onPress={props.onPress ?? undefined}
@@ -324,19 +333,28 @@ function AgentNode(props: {
   readonly onPress: (() => void) | null;
   readonly opensThread: boolean;
 }) {
+  const gt = useSafeGT();
   const work: Work = props.agent ?? props.aggregate ?? NO_WORK;
   const tone = toneOf(work, true);
-  const name = props.agent?.label ?? plural(props.aggregate?.count ?? 0, "more agent");
+  const name =
+    props.agent?.label ??
+    gt("{count, plural, one {# more agent} other {# more agents}}", {
+      count: props.aggregate?.count ?? 0,
+    });
   return (
     <Pressable
       accessibilityRole={props.onPress === null ? "text" : "button"}
-      accessibilityLabel={name + " on " + props.machineLabel + ", " + describeWork(work)}
+      accessibilityLabel={gt("{agent} on {machine}, {work}", {
+        agent: name,
+        machine: props.machineLabel,
+        work: describeWork(work, gt),
+      })}
       accessibilityHint={
         props.onPress === null
           ? undefined
           : props.opensThread
-            ? "Opens its thread"
-            : "Shows only this machine's threads"
+            ? gt("Opens its thread")
+            : gt("Shows only this machine's threads")
       }
       disabled={props.onPress === null}
       onPress={props.onPress ?? undefined}

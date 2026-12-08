@@ -20,6 +20,7 @@ import { decisionInbox } from "../../state/threads";
 import { useMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "./navigation-tab-order";
 import { WORKSPACE_TAB_LABELS } from "./navigation-tabs";
+import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 
@@ -42,19 +43,6 @@ function GoatTabGlyph(props: { readonly selected: boolean; readonly size?: numbe
       </Svg>
     </View>
   );
-}
-
-function localizedTabLabel(tab: NavigationTab, gt: ReturnType<typeof useSafeGT>): string {
-  switch (tab) {
-    case "bots":
-      return gt("Bots");
-    case "threads":
-      return gt("Threads");
-    case "inbox":
-      return gt("Inbox");
-    case "library":
-      return gt("Library");
-  }
 }
 
 /**
@@ -150,7 +138,7 @@ export function WorkspaceMuseDock(props: {
               {NAVIGATION_TAB_ORDER.map((tab) => {
                 const selected = !settingsOpen && selectedTab === tab;
                 const showAttentionDot = tab === "inbox" && needsYouCount > 0;
-                const tabLabel = localizedTabLabel(tab, gt) || WORKSPACE_TAB_LABELS[tab];
+                const tabLabel = localizedWorkspaceTabLabel(tab, gt) || WORKSPACE_TAB_LABELS[tab];
                 return (
                   <Pressable
                     key={tab}

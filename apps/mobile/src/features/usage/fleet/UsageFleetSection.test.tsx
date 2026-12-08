@@ -1,10 +1,20 @@
 // @vitest-environment jsdom
 import type { FleetConnection } from "@goat/client-runtime/state/fleet-connection";
 import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
+import {
+  fleetMachineSubtitle,
+  fleetMachineWork,
+} from "@goat/client-runtime/state/fleet-machine-description";
 import { EnvironmentId } from "@goat/contracts";
+import { formatMessage } from "generaltranslation";
+import { hashSource } from "generaltranslation/id";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { SafeGTContext, type SafeGTFn } from "../../../i18n/safeGT";
+import ko from "../../../i18n/translations/ko.json";
+import { localizedFleetConnectionLabel } from "./fleetLocalization";
 
 const mockState = vi.hoisted(() => ({
   snapshot: {
@@ -209,6 +219,67 @@ describe("UsageFleetSection disconnected parity (P0)", () => {
 
     expect(container.textContent).toContain("Showing Mac Studio");
     expect(container.textContent).not.toContain("Nothing running");
+    await act(async () => root.unmount());
+  });
+
+  it("localizes disconnected, reconnecting, and machine status copy in Korean", async () => {
+    const koGT: SafeGTFn = (source, vars) => {
+      const translated = (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })];
+      if (!translated) return `[missing: ${source}]`;
+      return vars
+        ? formatMessage(translated, {
+            locales: "ko",
+            variables: vars as Record<string, string | number>,
+          })
+        : translated;
+    };
+
+    mockState.snapshot = {
+      machines: [
+        makeMachine("m-online", "Mac Mini", true),
+        makeMachine("m-offline", "Mac Studio", false),
+      ],
+      threads: [],
+      hiddenCloudAliases: [],
+      hiddenRoutes: [],
+      idleCloudMachines: [],
+      totals: { running: 0, attention: 0, reported: 0, machines: 2 },
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(createElement(SafeGTContext, { value: koGT }, createElement(UsageFleetSection))),
+    );
+
+    expect(container.textContent).not.toContain("[missing:");
+    expect(container.textContent).toContain("기기 1대에서 실행 중인 스레드가 없습니다.");
+    expect(container.textContent).toContain("1대 연결 안 됨");
+    expect(container.textContent).not.toContain("Nothing running");
+
+    const offlineBtn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Mac Studio",
+    );
+    await act(async () => {
+      offlineBtn?.click();
+    });
+    expect(container.textContent).toContain("Mac Studio 표시 중");
+    expect(container.textContent).toContain("모두 보기");
+    expect(container.textContent).toContain("연결 안 됨");
+
+    expect(localizedFleetConnectionLabel("Not connected", koGT)).toBe("연결 안 됨");
+    expect(localizedFleetConnectionLabel("Reconnecting", koGT)).toBe("다시 연결 중");
+    expect(localizedFleetConnectionLabel("Unreachable", koGT)).toBe("연결 불가");
+    expect(fleetMachineWork({ running: 2, attention: 1, reported: 0 }, koGT)).toBe(
+      "2개 실행 중 · 1건 확인 필요",
+    );
+    expect(
+      fleetMachineSubtitle(
+        { os: "linux", machineKind: "server", subtitle: null, boat: null, viaLabel: "Studio" },
+        koGT,
+      ),
+    ).toBe("Linux 서버 · Studio 경유");
+
     await act(async () => root.unmount());
   });
 });

@@ -14,6 +14,7 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ListSection } from "../../../components/ui/ListSection";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { useAppActive } from "../../../lib/appState";
 import { NativeWorkspaceTabActivityContext } from "../../../native/v5-workspace-context";
 import { mobileFleet } from "../../../state/fleet";
@@ -33,9 +34,6 @@ import {
   FleetThreadRow,
 } from "./usageFleetRows";
 
-const plural = (count: number, one: string, many = one + "s") =>
-  count + " " + (count === 1 ? one : many);
-
 /**
  * The Usage screen's Fleet tab: what runs on every machine this phone reaches, as the web's Fleet
  * page counts it. It reads nothing while the screen is covered, its retained iOS workspace tab is
@@ -49,6 +47,7 @@ export default function UsageFleetSection() {
 }
 
 function FleetContent() {
+  const gt = useSafeGT();
   useRemoteLauncherReads();
   const { snapshot, connections, loading } = useAtomValue(mobileFleet.fleetPageAtom);
   const cloudAgents = useAtomValue(mobileFleet.fleetCloudAgentsAtom);
@@ -92,11 +91,14 @@ function FleetContent() {
       presentation.serverConfig?.settings.hub.enabled === true,
   );
   const details = [
-    notConnected > 0 ? notConnected + " not connected" : null,
+    notConnected > 0 ? gt("{count} not connected", { count: notConnected }) : null,
     totals.reported > 0
-      ? plural(totals.reported, "launch", "launches") + " on SSH hosts as last reported"
+      ? gt(
+          "{count, plural, one {# launch on SSH hosts as last reported} other {# launches on SSH hosts as last reported}}",
+          { count: totals.reported },
+        )
       : null,
-    loading ? "Checking SSH hosts and cloud machines…" : null,
+    loading ? gt("Checking SSH hosts and cloud machines…") : null,
   ].filter((part) => part !== null);
 
   return (
@@ -104,21 +106,23 @@ function FleetContent() {
       <View
         accessible
         accessibilityRole="summary"
-        accessibilityLabel={
-          plural(totals.running, "thread") +
-          " running, " +
-          totals.attention +
-          " need you, on " +
-          plural(totals.machines, "machine")
-        }
+        accessibilityLabel={gt("{running}, {attention}, {machines}", {
+          running: gt("{count, plural, one {# thread running} other {# threads running}}", {
+            count: totals.running,
+          }),
+          attention: gt("{count} need you", { count: totals.attention }),
+          machines: gt("{count, plural, one {on # machine} other {on # machines}}", {
+            count: totals.machines,
+          }),
+        })}
         className="gap-2"
       >
         <ListSection>
           <FleetMetrics
             metrics={[
-              ["Running", totals.running],
-              ["Need you", totals.attention],
-              ["Machines", totals.machines],
+              ["running", gt("Running"), totals.running],
+              ["attention", gt("Need you"), totals.attention],
+              ["machines", gt("Machines"), totals.machines],
             ]}
           />
         </ListSection>
@@ -142,9 +146,9 @@ function FleetContent() {
       {selected !== null ? (
         <View className="flex-row items-center justify-between gap-3 px-2">
           <Text className="min-w-0 shrink text-sm text-foreground" numberOfLines={1}>
-            {"Showing " + selected.label}
+            {gt("Showing {machine}", { machine: selected.label })}
           </Text>
-          <Button label="Show all" tone="secondary" onPress={() => setSelection(null)} />
+          <Button label={gt("Show all")} tone="secondary" onPress={() => setSelection(null)} />
         </View>
       ) : null}
 
@@ -158,23 +162,28 @@ function FleetContent() {
 
       {totals.machines === 0 || (selected === null && busy.length === 0 && answeringMachines === 0) ? (
         <EmptyState
-          title="No machine connected"
-          detail="Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections."
-          actionLabel="Open Connections"
+          title={gt("No machine connected")}
+          detail={gt(
+            "Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections.",
+          )}
+          actionLabel={gt("Open Connections")}
           onAction={openConnections}
         />
       ) : selected === null && busy.length === 0 ? (
         <EmptyState
-          title="Nothing running"
-          detail={"No thread is running on your " + plural(answeringMachines, "machine") + "."}
-          actionLabel="New thread"
+          title={gt("Nothing running")}
+          detail={gt(
+            "{count, plural, one {No thread is running on your # machine.} other {No thread is running on your # machines.}}",
+            { count: answeringMachines },
+          )}
+          actionLabel={gt("New thread")}
           onAction={startNewTask}
         />
       ) : null}
 
       {busy.map((machine) => {
         const threads = threadsByMachine.get(machine.id) ?? [];
-        const subtitle = fleetMachineSubtitle(machine);
+        const subtitle = fleetMachineSubtitle(machine, gt);
         return (
           <ListSection
             key={machine.id}
@@ -182,7 +191,7 @@ function FleetContent() {
             titleIcon={<FleetMachineDot connection={connections.get(machine.id)} />}
             trailing={
               <Text textRole="footnote" className="px-2 tabular-nums text-foreground-muted">
-                {fleetMachineWork(machine)}
+                {fleetMachineWork(machine, gt)}
               </Text>
             }
             footer={subtitle ?? undefined}
@@ -205,7 +214,7 @@ function FleetContent() {
           title={group.label}
           trailing={
             <Text textRole="footnote" className="px-2 tabular-nums text-foreground-muted">
-              {group.running > 0 ? group.running + " running" : "Idle"}
+              {group.running > 0 ? gt("{count} running", { count: group.running }) : gt("Idle")}
             </Text>
           }
         >
@@ -220,11 +229,11 @@ function FleetContent() {
           title={
             selected !== null
               ? selected.answering
-                ? "Nothing running"
-                : "Not connected"
+                ? gt("Nothing running")
+                : gt("Not connected")
               : busy.length === 0
-                ? "Machines"
-                : "Other machines"
+                ? gt("Machines")
+                : gt("Other machines")
           }
         >
           {quiet.map((machine, index) => (
@@ -244,12 +253,14 @@ function FleetContent() {
 }
 
 /** Three columns, or one row per total at large text sizes, where a third of the width breaks words. */
-function FleetMetrics(props: { readonly metrics: ReadonlyArray<readonly [string, number]> }) {
+function FleetMetrics(props: {
+  readonly metrics: ReadonlyArray<readonly [string, string, number]>;
+}) {
   const { fontScale } = useWindowDimensions();
   if (fontScale >= 1.5) {
-    return props.metrics.map(([label, value], index) => (
+    return props.metrics.map(([id, label, value], index) => (
       <View
-        key={label}
+        key={id}
         className={
           index > 0
             ? "flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3"
@@ -263,8 +274,8 @@ function FleetMetrics(props: { readonly metrics: ReadonlyArray<readonly [string,
   }
   return (
     <View className="flex-row">
-      {props.metrics.map(([label, value]) => (
-        <View key={label} className="flex-1 gap-0.5 p-4">
+      {props.metrics.map(([id, label, value]) => (
+        <View key={id} className="flex-1 gap-0.5 p-4">
           <Text className="text-sm text-foreground-muted">{label}</Text>
           <Text className="text-xl font-goat-medium tabular-nums text-foreground">{value}</Text>
         </View>
