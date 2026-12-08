@@ -84,6 +84,24 @@ describe("phone wire", () => {
     expect(scopeRemoteThreadCommand(body)).toBeInstanceOf(Goat2CommandError);
     expect(scopeRemoteThreadCommand(body, { remotePanels: () => true })).toMatchObject({ threadId: "thread", runId: "run", machine: { nodeId: "node" } });
   });
+  it("forwards a remote thread's op once the paired host's status opens its flag, reading every remote* flag", async () => {
+    const fork = { type: "fork_thread", threadId: "goat2-remote:node:thread" } as const;
+    const reorder = { type: "reorder_pinned_thread", threadId: "goat2-remote:node:thread", orderKey: "a" } as const;
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const before = [scopeRemoteThreadCommand(fork, w), scopeRemoteThreadCommand(reorder, w)];
+      h.push({ type: "host_status", remoteSideChatFork: true, remoteMoreThreadCommands: true });
+      yield* Effect.yieldNow;
+      const after = [scopeRemoteThreadCommand(fork, w), scopeRemoteThreadCommand(reorder, w)];
+      return { before, after, caps: w.remoteCapabilities() };
+    })));
+    for (const refused of result.before) expect(refused).toBeInstanceOf(Goat2CommandError);
+    expect(result.after).toMatchObject([
+      { type: "fork_thread", threadId: "thread", machine: { nodeId: "node" } },
+      { type: "reorder_pinned_thread", threadId: "thread", orderKey: "a", machine: { nodeId: "node" } },
+    ]);
+    expect(result.caps).toMatchObject({ remoteSideChatFork: true, remoteMoreThreadCommands: true, remoteThreadCommands: false });
+  });
   it("demultiplexes subscriptions, unsubscribes, and isolates errors", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {
       yield* w.hello;
