@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "Tentar novamente",
   "sidebar.deleted.sectionAria": "Conversas excluídas recentemente",
   "sidebar.deleted.untitled": "Conversa sem título",
-  "sidebar.header.projectsUnavailable": "Os projetos ainda não estão disponíveis: {reason}",
+  "sidebar.header.projectsUnavailable": "Os projetos estão indisponíveis: {reason}",
   "sidebar.header.projectsUnavailableAria": "Filtrar conversas por projeto (indisponível: {reason})",
   "sidebar.launch.color.amber": "âmbar",
   "sidebar.launch.color.blue": "azul",

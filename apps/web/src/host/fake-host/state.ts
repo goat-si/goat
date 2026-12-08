@@ -339,7 +339,7 @@ export abstract class FakeHostState {
   /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
   protected projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
     if ((frame.type === "create_project" || frame.type === "open_project_folder") && frame.machine) return this.remoteProjectCommand(frame, frame.machine, now);
-    if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
+    if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are unavailable.");
     const projects = (this.world.projects ??= []);
     const newId = () => { let id: string; do id = `prj-demo-${++fakeHostCounters.project}`; while (projects.some((p) => p.id === id)); return id; };
     let outcome: ProjectOutcome;

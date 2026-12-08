@@ -136,7 +136,7 @@ it("while the host refuses projects the control shows v1's no-scripts state and 
   expect([...box.querySelectorAll("[data-project-scripts] button")].some((element) => element.getAttribute("aria-label")?.startsWith("Run "))).toBe(false);
   await userEvent.click(button("Add action")!);
   await saveAction("Dev", "pnpm dev");
-  await expect.poll(() => document.querySelector('[role="dialog"]')?.textContent ?? "").toContain("this feed is not available yet");
+  await expect.poll(() => document.querySelector('[role="dialog"]')?.textContent ?? "").toContain("projects.json is already open in another GOAT host");
   expect(opens()).toEqual([]);
 });
 
