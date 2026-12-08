@@ -68,7 +68,10 @@ describe("planned/registry.ts consistency", () => {
   });
 
   it("omits the empty Machines placeholder section from the bot Overview panel", () => {
-    const app = readFileSync(join(SRC_ROOT, "App.tsx"), "utf8");
+    // The app shell is App.tsx and the modules it re-exports from src/app/.
+    const app = [join(SRC_ROOT, "App.tsx"), ...readdirSync(join(SRC_ROOT, "app")).filter((f) => f.endsWith(".tsx")).map((f) => join(SRC_ROOT, "app", f))]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     expect(app).not.toContain('<P.PanelSection label="Machines"');
   });
 

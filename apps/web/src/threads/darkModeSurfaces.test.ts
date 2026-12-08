@@ -80,6 +80,12 @@ describe("dark mode surface tokens", () => {
       "v1/seam/goat2/composer/V1ThreadComposer.tsx",
       "v1/seam/goat2/composer/ComposerPromptEditor.tsx",
       "App.tsx",
+      "app/AppRoot.tsx",
+      "app/Workspace.tsx",
+      "app/workspaceParts.tsx",
+      "app/rail.tsx",
+      "app/hostedGate.tsx",
+      "app/BotChat.tsx",
     ];
 
     for (const file of checkedFiles) {

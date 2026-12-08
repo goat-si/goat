@@ -1,0 +1,228 @@
+// The workspace rail: its button props helpers and the destination table (labels, icons, badges, rail items).
+import { useMemo, type ReactNode } from "react";
+import * as P from "../paper/parts.tsx";
+import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
+import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
+import { type BotRowData } from "../host/store.ts";
+import { plannedProps } from "../planned/Planned.tsx";
+import { useUi } from "../ui-state/uiState.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+import { mergeProps } from "@base-ui/react/merge-props";
+import { useV1InboxSummary, type Goat2RailDestinationId } from "@v1/surfaces";
+import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
+import { modShortcutLabel } from "../ui-state/shortcuts.ts";
+import { SETTINGS_FLEET_PATH, SETTINGS_MEMORY_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+
+export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
+  role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
+});
+
+export function railTrigger(original: P.El, trigger: P.El): P.El {
+  const { title: _title, ...rest } = original;
+  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...rest }) as P.El;
+}
+
+/** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
+export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
+
+/** Each rail destination's label, icon, badge and rail item; Workspace builds the rail and the More popover from it. */
+export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox, locale, setUi, ui }: {
+  artifactsAvailable: boolean;
+  forgeEnabled: boolean;
+  inbox: ReturnType<typeof useV1InboxSummary>;
+  locale: ReturnType<typeof useWebLocale>;
+  setUi: ReturnType<typeof useUi>[1];
+  ui: ReturnType<typeof useUi>[0];
+}) {
+  return useMemo<Record<Goat2RailDestinationId, {
+    label: string;
+    live: boolean;
+    badgeCount?: number;
+    icon: ReactNode;
+    onOpen: () => void;
+    renderRailItem: (trigger: P.El) => ReactNode;
+  }>>(() => ({
+    activity: {
+      label: webTForLocale("nav.activity", undefined, locale),
+      live: false,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => {},
+      renderRailItem: (trigger) => <P.RailActivity key="activity" button={railTrigger(plannedProps("activity"), trigger)} />,
+    },
+    decisions: {
+      label: webTForLocale("nav.inbox", undefined, locale),
+      live: true,
+      badgeCount: inbox.count,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => setUi({ mode: "inbox" }),
+      renderRailItem: (trigger) => (
+        <div key="decisions" style={{ position: "relative" }} data-rail-inbox="">
+          <P.RailInbox button={railTrigger(btn(
+            inbox.count > 0
+              ? webTForLocale("nav.inboxWaitingAria", { count: inbox.count }, locale)
+              : webTForLocale("nav.inbox", undefined, locale),
+            () => setUi({ mode: "inbox" }),
+            {
+              "data-active": ui.mode === "inbox",
+              title: inbox.count > 0
+                ? webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale)
+                : webTForLocale("nav.inbox", undefined, locale),
+              ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)} />
+          {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
+        </div>
+      ),
+    },
+    usage: {
+      label: webTForLocale("nav.usage", undefined, locale),
+      live: true,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 21v-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 21V3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M19 21V9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => setUi({ mode: "usage" }),
+      renderRailItem: (trigger) => (
+        <P.RailUsage
+          key="usage"
+          button={railTrigger(btn(
+            webTForLocale("nav.usage", undefined, locale),
+            () => setUi({ mode: "usage" }),
+            {
+              "data-active": ui.mode === "usage",
+              title: webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale),
+              ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+    pullRequests: {
+      label: webTForLocale("nav.pulls", undefined, locale),
+      live: forgeEnabled,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="18" cy="18" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="6" cy="6" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <line x1="6" x2="6" y1="9" y2="21" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: forgeEnabled ? () => {
+        setUi({ mode: "pulls" });
+      } : () => {},
+      renderRailItem: (trigger) => forgeEnabled ? (
+        <P.RailPulls
+          key="pullRequests"
+          button={railTrigger(btn(
+            webTForLocale("nav.pullRequests", undefined, locale),
+            () => setUi({ mode: "pulls" }),
+            {
+              "data-active": ui.mode === "pulls",
+              ...(ui.mode === "pulls" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ) : <P.RailPulls key="pullRequests" button={railTrigger(plannedProps("pull-requests"), trigger)} />,
+    },
+    memory: {
+      label: webTForLocale("nav.memory", undefined, locale),
+      live: true,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 18V5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M6 18a4 4 0 0 1-2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
+      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))), trigger)} />,
+    },
+    scheduled: {
+      label: webTForLocale("nav.routines", undefined, locale),
+      live: true,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M16 14v2.2l1.6 1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M16 2v4M8 2v4M3 10h5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="16" cy="16" r="6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => setUi({ mode: "routines" }),
+      renderRailItem: (trigger) => (
+        <P.RailRoutines
+          key="scheduled"
+          button={railTrigger(btn(
+            webTForLocale("nav.routines", undefined, locale),
+            () => setUi({ mode: "routines" }),
+            {
+              "data-active": ui.mode === "routines",
+              title: webTForLocale("nav.routines", undefined, locale),
+              ...(ui.mode === "routines" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+    fleet: {
+      label: webTForLocale("nav.fleet", undefined, locale),
+      live: true,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="3" width="20" height="8" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="2" y="13" width="20" height="8" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+      onOpen: () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
+      renderRailItem: (trigger) => (
+        <P.RailMachines
+          key="fleet"
+          button={railTrigger(btn(
+            webTForLocale("nav.fleet", undefined, locale),
+            () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
+            {
+              "data-active": ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH,
+              title: webTForLocale("nav.fleet", undefined, locale),
+              ...(ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+    artifacts: {
+      label: webTForLocale("artifacts.nav", undefined, locale),
+      live: artifactsAvailable,
+      icon: <span style={{ color: "var(--goat2-muted)", display: "inline-flex" }}><ArtifactsIcon size={14} /></span>,
+      onOpen: () => setUi({ mode: "artifacts" }),
+      renderRailItem: (trigger) => (
+        <RailArtifacts
+          key="artifacts"
+          button={railTrigger(btn(
+            webTForLocale("artifacts.nav", undefined, locale),
+            () => setUi({ mode: "artifacts" }),
+            {
+              "data-active": ui.mode === "artifacts",
+              ...(ui.mode === "artifacts" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+  }), [artifactsAvailable, forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
+}
