@@ -1,6 +1,6 @@
 //! Host half of the durable-artifact MCP paths (GOAT Artifacts P1-B, `docs/design/artifacts-p1b.md`):
-//! `artifact.{create,update,read,list,delete,promote}` over the P1-A store. Off unless the store is
-//! open (`GOAT2_ARTIFACTS_STORE`). `artifact.read` returns a page framed as untrusted data with its
+//! `artifact.{create,update,read,list,delete,promote}` over the P1-A store. Available when the
+//! default-on store is open (`GOAT2_ARTIFACTS_STORE=0` disables it). `artifact.read` returns a page framed as untrusted data with its
 //! provenance; `artifact.promote` admits its file through lane AT's attachment boundary
 //! (`agent_files::admit`) unchanged.
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.

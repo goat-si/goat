@@ -11,8 +11,8 @@
 //! - quotas are logical (compressed stored blob bytes plus reservations) and derived from rows inside
 //!   the transaction that changes them.
 //!
-//! The host opens this only behind its `artifacts_store_enabled` switch; nothing reaches it from a
-//! client yet (P1-B adds the `artifact.*` tools).
+//! The host opens this by default, with an opt-out switch; UI commands and `artifact.*` tools
+//! reach it through the host boundary.
 
 mod blobs;
 #[cfg(test)]
