@@ -1226,6 +1226,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
             | Command::GitPull { .. }
+            | Command::IssueWrite { .. }
             | Command::PullRequestRunAction { .. }
             | Command::PullRequestUpdate { .. }
             | Command::PullRequestComment { .. }
@@ -1291,7 +1292,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         answered,
         persist_unknown_on_drop: matches!(
             &frame,
-            Command::PullRequestRunAction { .. }
+            Command::IssueWrite { .. }
+                | Command::PullRequestRunAction { .. }
                 | Command::PullRequestUpdate { .. }
                 | Command::PullRequestComment { .. }
                 | Command::PullRequestUpdateComment { .. }
@@ -1309,6 +1311,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::IssueWrite { .. }
                     | Command::PullRequestRunAction { .. }
                     | Command::PullRequestUpdate { .. }
                     | Command::PullRequestComment { .. }
@@ -1697,7 +1700,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
         Command::GitRunAction { .. } => 14,
-        Command::PullRequestRunAction { .. }
+        Command::IssueWrite { .. }
+        | Command::PullRequestRunAction { .. }
         | Command::PullRequestUpdate { .. }
         | Command::PullRequestComment { .. }
         | Command::PullRequestUpdateComment { .. }

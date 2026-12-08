@@ -322,6 +322,68 @@ pub(super) fn closed_issue_get<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+// discipline-allow: suppression-reason the closed decoder returns frame fields in wire order.
+#[allow(clippy::type_complexity)]
+pub(super) fn closed_issue_write<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        crate::IssueRef,
+        Box<crate::IssueWriteInput>,
+        Option<String>,
+        Option<ThreadId>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        issue: crate::IssueRef,
+        input: Box<crate::IssueWriteInput>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        expected_account_id: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let repository_only = matches!(&*r.input, crate::IssueWriteInput::Create { .. });
+    let account_valid = r.expected_account_id.as_deref().is_some_and(|value| {
+        !value.is_empty()
+            && value.trim() == value
+            && value.encode_utf16().count() <= 512
+            && !value.chars().any(char::is_control)
+    });
+    if !valid_pr_ref(&r.issue.clone().into())
+        || !r.input.valid()
+        || (repository_only && r.issue.number.get() != 1)
+        || (r.expected_account_id.is_some() && !account_valid)
+        || (!matches!(&*r.input, crate::IssueWriteInput::Capabilities) && !account_valid)
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.issue,
+        r.input,
+        r.expected_account_id,
+        r.thread_id,
+        r.machine,
+    ))
+}
+
 pub(super) type ThreadPullRequestFields = (
     String,
     String,

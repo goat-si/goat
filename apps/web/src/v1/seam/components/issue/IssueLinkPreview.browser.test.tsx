@@ -72,3 +72,19 @@ it("does not request an issue from an unconfigured host", async () => {
   expect(sent.mock.calls.some(([frame]) => frame.type === "issue_get")).toBe(false);
   expect(document.querySelector("[data-issue-preview]")).toBeNull();
 });
+
+it("posts a comment from the configured issue preview", async () => {
+  const world = demoWorld(); world.projects = [PROJECT];
+  world.forgePullRequests = { host: "github.com", repository: "goat-si/goat", items: [], issues: [{ host: "github.com", repository: "goat-si/goat", number: 4243, url: URL, title: "Example issue", state: "open", stateReason: null, body: "Body", commentCount: 1, author: null, labels: [], assignees: [] }] };
+  const host = new FakeHost(world);
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+  setGoat2HostProjects([PROJECT]);
+  const box = document.createElement("div"); box.style.cssText = "width:640px;padding:40px 20px 260px"; document.body.append(box); const root = createRoot(box);
+  cleanups.push(() => { act(() => root.unmount()); box.remove(); appAtomRegistry.set(timelineHostAtom, null); setGoat2HostProjects([]); client.close(); host.close(); });
+  await act(async () => { root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><ChatMarkdown text={`See ${URL} for details.`} cwd="/workspace/goat" environmentId={GOAT2_ENVIRONMENT_ID} /></V1Boundary></HostProvider>); });
+  await act(async () => { appAtomRegistry.set(timelineHostAtom, client); });
+  await page.getByRole("link", { name: /github.com\/goat-si\/goat\/issues\/4243/ }).hover();
+  await page.getByRole("textbox", { name: "Issue comment" }).fill("Thank you");
+  await page.getByRole("button", { name: "Post comment" }).click();
+  await expect.poll(() => world.forgePullRequests?.issues?.[0]?.commentCount).toBe(2);
+});

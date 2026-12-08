@@ -45,6 +45,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestSearch { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::IssueWrite { machine, .. }
         | ClientFrame::PullRequestRunAction { machine, .. }
         | ClientFrame::PullRequestUpdate { machine, .. }
         | ClientFrame::PullRequestComment { machine, .. }
@@ -107,6 +108,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::LiveViewTakeControl { .. }
             | ClientFrame::LiveViewReleaseControl { .. }
             | ClientFrame::LiveViewInput { .. }
+            | ClientFrame::IssueWrite { .. }
             | ClientFrame::PullRequestRunAction { .. }
             | ClientFrame::PullRequestUpdate { .. }
             | ClientFrame::PullRequestComment { .. }
@@ -143,6 +145,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitPreparePullRequestThread { .. }
             | ClientFrame::GitPull { .. }
             | ClientFrame::PublishRepository { .. }
+            | ClientFrame::IssueWrite { .. }
             | ClientFrame::PullRequestRunAction { .. }
             | ClientFrame::PullRequestUpdate { .. }
             | ClientFrame::PullRequestComment { .. }
@@ -187,6 +190,12 @@ mod forge_write_tests {
         }
         let plain: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
         assert!(!requires_pr_templates(&plain));
+    }
+    #[test]
+    fn issue_write_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","issue":{"host":"github.com","repository":"org/repo","number":7},"expectedAccountId":"viewer-1","input":{"kind":"comment","body":"hello"}})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
     }
     #[test]
     fn assignee_write_is_an_ambiguous_remote_write() {

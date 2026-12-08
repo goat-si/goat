@@ -34,6 +34,7 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
             | Command::CreateProject { .. }
             | Command::StopThread { .. }
             | Command::PromoteToSteer { .. }
+            | Command::IssueWrite { .. }
             | Command::PullRequestRunAction { .. }
             | Command::PullRequestUpdate { .. }
             | Command::PullRequestComment { .. }
@@ -54,7 +55,8 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
 pub fn is_pr_write(command: &Command) -> bool {
     matches!(
         command,
-        Command::PullRequestRunAction { .. }
+        Command::IssueWrite { .. }
+            | Command::PullRequestRunAction { .. }
             | Command::PullRequestUpdate { .. }
             | Command::PullRequestComment { .. }
             | Command::PullRequestUpdateComment { .. }

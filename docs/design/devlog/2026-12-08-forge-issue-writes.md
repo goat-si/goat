@@ -1,0 +1,17 @@
+# GitHub issue writes
+
+## Goal and baseline
+
+GH-35d adds GitHub issue creation, comments, edits and state changes. It started from GH-35a/b at `5bc644054a32d5d4f1744c53fd6b216d15c7e69d` and was restacked after the squash `88aba0ba8f3c3401ebec193e233877fe37aa375e`. GOAT 1 `origin/dev` at `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84` has no corresponding issue tracker write implementation under `apps/server/src` or `packages/source-control-github/src`; the REST shapes are adapted from the pinned T3 Code and Orca sources listed in `docs/PROVENANCE.md`.
+
+## Decisions and trust boundaries
+
+The host binds the target to the checkout's configured origin, obtains a pinned GitHub credential and fresh issue permissions, compares the expected viewer ID, validates each selected label and assignee against bounded candidates, and confirms the credential is still current before dispatch. The helper independently rereads permissions under that credential, verifies an existing target is an issue rather than a pull request, and performs at most one mutation under the no-replay transport. An unreadable or inconsistent response after mutation is unknown, not retried. Client frame inputs are closed and bounded; older remote peers must opt in to `ui_remote_panels.issue_write/1` before receiving the frame.
+
+The create dialog is reachable from Pulls. Until GH-35c lands, comment, edit, close and reopen are available in the issue preview. The create and edit pickers bound each result page and allow searching; selected values are revalidated on the host. A viewer who cannot be verified is refused rather than guessing permissions. The token's own GitHub scope is enforced by GitHub at the mutation endpoint.
+
+## Verification in progress
+
+The helper test first failed because the write driver did not exist; the host-handler test failed first with E0599 for the missing handler; the browser test failed first because the controls did not exist. The focused helper tests, real adapter tests and browser tests subsequently passed. The host-handler test passed after the initial implementation, and the websocket create test passed with a duplicate client request dispatched once. The demo Playwright create flow passed and captured `gh35d-new-issue.png`; Vite logged its existing ResizeObserver warning and duplicate demo PR keys.
+
+NOT RUN: final integration gates, cross-platform host tests and workspace-wide tests.

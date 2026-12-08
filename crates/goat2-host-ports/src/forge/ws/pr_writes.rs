@@ -9,6 +9,23 @@ pub struct PrWriteRequest {
     input: Value,
 }
 
+fn issue_request(input: Box<goat2_contracts::IssueWriteInput>) -> (&'static str, Value) {
+    use goat2_contracts::IssueWriteInput;
+    let method = match &*input {
+        IssueWriteInput::Capabilities => "issue.capabilities",
+        IssueWriteInput::Candidates { .. } => "issue.candidates",
+        IssueWriteInput::Create { .. } => "issue.create",
+        IssueWriteInput::Comment { .. } => "issue.comment",
+        IssueWriteInput::Update { .. } => "issue.update",
+        IssueWriteInput::State { .. } => "issue.state",
+    };
+    let mut value = serde_json::to_value(input).expect("serializable issue input");
+    if let Some(map) = value.as_object_mut() {
+        map.remove("kind");
+    }
+    (method, value)
+}
+
 #[allow(clippy::result_large_err)]
 pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, pull_request, method, input) = match frame {
@@ -133,6 +150,20 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
 #[allow(clippy::result_large_err)]
 fn take_write(frame: ClientFrame) -> Result<PrWriteRequest, ClientFrame> {
     let (cwd, thread_id, pull_request, method, input) = match frame {
+        ClientFrame::IssueWrite {
+            cwd,
+            thread_id,
+            issue,
+            input,
+            expected_account_id,
+            ..
+        } => {
+            let (method, mut input) = issue_request(input);
+            if let Some(account) = expected_account_id {
+                input["expectedAccountId"] = Value::String(account);
+            }
+            (cwd, thread_id, issue.into(), method, input)
+        }
         ClientFrame::PullRequestRunAction {
             cwd,
             thread_id,
@@ -340,6 +371,40 @@ pub async fn execute(
         return Err(map_forge_error(ForgeHostError::Disabled(
             "forge service is not configured on this host".into(),
         )));
+    }
+    if method.starts_with("issue.") {
+        let result = forge
+            .issue_write(cwd, pull_request, method, input)
+            .await
+            .map_err(|error| {
+                if ForgeHost::is_pull_request_write_outcome_unknown(&error) {
+                    let mut result = command_error(
+                        Reason::UnknownOutcome,
+                        "The issue may have changed. Check it before trying again.",
+                    );
+                    result.retryable = false;
+                    result
+                } else {
+                    map_forge_error(error)
+                }
+            })?;
+        let kind = match method {
+            "issue.capabilities" => "capabilities",
+            "issue.candidates" => "candidates",
+            "issue.create" => "created",
+            _ => "applied",
+        };
+        let mut object = result
+            .as_object()
+            .cloned()
+            .ok_or_else(|| command_error(Reason::Internal, "Invalid issue response"))?;
+        object.insert("kind".into(), Value::String(kind.into()));
+        let receipt = serde_json::from_value(Value::Object(object))
+            .map_err(|_| command_error(Reason::Internal, "Invalid issue response"))?;
+        return Ok(CommandValue {
+            issue_write: Some(Box::new(receipt)),
+            ..Default::default()
+        });
     }
     let expected = input.get("expectedAccountId").and_then(Value::as_str);
     if method == "pull_request_capabilities" || expected.is_some() {

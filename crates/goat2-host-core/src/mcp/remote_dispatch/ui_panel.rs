@@ -119,6 +119,18 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueWrite { .. })
+        && !client.supports_ui_issue_write
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to write issues there"),
+            retryable: false,
+            details: None,
+        });
+    }
     if matches!(frame, goat2_contracts::ClientFrame::IssueComments { .. })
         && !client.supports_ui_issue_comments
     {

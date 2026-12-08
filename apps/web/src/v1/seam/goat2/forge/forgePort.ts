@@ -170,6 +170,8 @@ export interface ForgePort extends PrActionsPort {
   getIssueComments?(input: Omit<CommandBody<"issue_comments">, "type">): Promise<import("@goat2/contracts-rs").IssueCommentPage>;
   supportsIssueSearch?(): boolean;
   searchIssues?(input: Omit<CommandBody<"issue_search">, "type">): Promise<import("@goat2/contracts-rs").IssueSearchPage>;
+  supportsIssueWrite?(): boolean;
+  issueWrite?(input: Omit<CommandBody<"issue_write">, "type">): Promise<import("@goat2/contracts-rs").IssueWriteResult>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
   supportsPullRequestDeployments?(): boolean;
@@ -742,6 +744,23 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       });
     },
     supportsIssueGet: () => enabled && prWriteMethods.has("issue_get"),
+    supportsIssueWrite: () => enabled && prWriteMethods.has("issue_write"),
+    async issueWrite(input) {
+      if (!enabled || !prWriteMethods.has("issue_write")) throw unavailableError();
+      const mutation = input.input.kind !== "capabilities" && input.input.kind !== "candidates";
+      let result: Awaited<ReturnType<HostClient["issueWrite"]>>;
+      try { result = await client.issueWrite(input); }
+      catch (error) {
+        if (mutation) throw Object.assign(new Error(webT("pullRequestPanel.issueUnknown")), { code: "unknown_outcome", reason: "unknown_outcome" });
+        throw error;
+      }
+      if (!result.ok) throw toForgeReadError(result.error, webT("pullRequestPanel.issueWriteFailed"));
+      if (!result.value?.issueWrite) {
+        if (mutation) throw Object.assign(new Error(webT("pullRequestPanel.issueUnknown")), { code: "unknown_outcome", reason: "unknown_outcome" });
+        throw new Error(webT("pullRequestPanel.issueLoadFailed"));
+      }
+      return result.value.issueWrite;
+    },
     async getIssue(input) {
       if (!enabled || !prWriteMethods.has("issue_get")) throw unavailableError();
       const result = await client.issueGet(input);

@@ -98,3 +98,16 @@ it("serves the demo issue only for its own repository", async () => {
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "search")).toMatchObject({ ok: true, value: { issueSearch: { items: [{ number: 7688 }] } } });
   host.close();
 });
+
+it("serves bounded issue capabilities and applies one demo issue comment", async () => {
+  const world = demoWorld(); world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");
+  const host = new FakeHost(world); const frames: HostFrame[] = []; host.onFrame((frame) => frames.push(frame)); await tick();
+  const issue = { host: "github.com", repository: "goat-si/goat", number: 7688 };
+  host.send({ type: "issue_write", reqId: "caps", clientRequestId: "caps", cwd: "/demo/web-dashboard", issue, input: { kind: "capabilities" } } as ClientFrame);
+  host.send({ type: "issue_write", reqId: "comment", clientRequestId: "comment", cwd: "/demo/web-dashboard", issue, expectedAccountId: "demo-viewer", input: { kind: "comment", body: "hello" } } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { issueWrite: { kind: "capabilities", accountId: "demo-viewer", comment: true } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "comment")).toMatchObject({ ok: true, value: { issueWrite: { kind: "applied" } } });
+  expect(world.forgePullRequests.issues?.find((item) => item.number === 7688)?.commentCount).toBe(3);
+  host.close();
+});

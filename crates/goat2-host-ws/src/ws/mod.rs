@@ -1234,6 +1234,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestSearch { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::IssueWrite { .. }
                                 | ClientFrame::PullRequestRunAction { .. }
                                 | ClientFrame::PullRequestUpdate { .. }
                                 | ClientFrame::PullRequestComment { .. }

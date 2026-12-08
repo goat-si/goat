@@ -9,6 +9,7 @@ import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQu
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
+import { IssueWritePreconditionError } from "./drivers/github-issue-writes.ts";
 import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, isDeployments, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
 import { isCheckoutInfo } from "./checkout-info.ts";
 import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
@@ -292,6 +293,7 @@ export function createServer(options: ServerOptions) {
     if (isWriteMethod(method)) {
       if (!driver) throw new ForgeError("bad_request");
       const { key, context, input } = parseWriteRequest(method, params);
+      if (method.startsWith("issue.") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
       if ((method === "pr.assignee_candidates" || method === "pr.set_assignees" || method === "pr.milestone_candidates" || method === "pr.set_milestone" || method === "pr.watch_fingerprints") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
       hold(context.credential);
       const selected = driver;
@@ -309,7 +311,7 @@ export function createServer(options: ServerOptions) {
       }).catch((cause: unknown) => {
         // Provider operations may consist of several requests; any failure after invocation can
         // follow an already-applied first step. Keep the outcome conservative and never retry.
-        if (cause instanceof WritePreconditionError) throw new ForgeError("write_precondition");
+        if (cause instanceof WritePreconditionError || cause instanceof IssueWritePreconditionError) throw new ForgeError("write_precondition");
         if (cause instanceof PartialRerunUnknown && method === "pr.run_action" && input.action === "rerun-all-checks") throw new ForgeError("result_unknown", undefined, cause.acceptedRuns);
         if (isMutationMethod(method)) throw new ForgeError("result_unknown");
         throw cause;

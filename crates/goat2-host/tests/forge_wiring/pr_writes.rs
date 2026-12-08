@@ -38,6 +38,14 @@ impl ScopedForgeBackend for WriteBackend {
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         let value = match method {
+            "issue.capabilities" => {
+                json!({"accountId":"viewer-1","create":self.permission,"comment":self.permission,"update":self.permission,"close":self.permission,"reopen":self.permission,"metadata":self.permission})
+            }
+            "issue.candidates" => json!({"labels":["bug"],"assignees":["alice"],"truncated":false}),
+            "issue.create" => {
+                self.calls.lock().unwrap().push(method.to_owned());
+                json!({"number":8,"url":"https://github.com/owner/repo/issues/8"})
+            }
             "pr.routing_identity" => json!({"viewer":"octocat","accountId":"42"}),
             "pr.capabilities" => {
                 json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"viewedFiles":"host","labels":true,"milestone":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","approve-workflows"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"milestone":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
@@ -81,6 +89,31 @@ impl ScopedForgeBackend for WriteBackend {
             Ok(value)
         }))
     }
+}
+
+#[tokio::test]
+async fn ws_issue_create_is_admitted_and_replayed_once() {
+    let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    let thread = start_thread(&host, &work).await;
+    let frame = json!({"type":"issue_write","reqId":"issue-create","clientRequestId":"issue-create","cwd":work,"threadId":thread,"issue":{"host":"github.com","repository":"owner/repo","number":1},"expectedAccountId":"viewer-1","input":{"kind":"create","title":"Bug","body":"details","labels":["bug"]}});
+    for _ in 0..2 {
+        send_json(&mut ws, frame.clone()).await;
+        let reply = recv_until(&mut ws, |value| value["reqId"] == "issue-create").await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["value"]["issueWrite"]["number"], 8);
+    }
+    assert_eq!(backend.calls.lock().unwrap().as_slice(), ["issue.create"]);
+    host.shutdown().await;
+    server.abort();
 }
 
 #[tokio::test]

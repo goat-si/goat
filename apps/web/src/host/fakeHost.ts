@@ -645,7 +645,7 @@ export class FakeHost implements Transport {
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
-                    ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
+                    ...(this.world.forgePullRequests.issues ? ["issue_get", "issue_write"] : []),
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
@@ -2320,6 +2320,27 @@ export class FakeHost implements Transport {
         const rows = items.slice(start, input.page * 30).map(({ body: _body, bodyTruncated: _truncated, ...item }) => ({ ...item, updatedAt: this.opts.now() }));
         const hasMore = items.length > input.page * 30;
         return this.ok({ issueSearch: { items: rows, hasMore, incomplete: false, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
+      }
+      case "issue_write": {
+        const scene = this.world.forgePullRequests;
+        if (!scene?.issues || frame.issue.host.toLowerCase() !== scene.host.toLowerCase() || frame.issue.repository.toLowerCase() !== scene.repository.toLowerCase()) return this.fail("not_available", "This repository is unavailable in the demo.");
+        const input = frame.input;
+        if (input.kind === "capabilities") return this.ok({ issueWrite: { kind: "capabilities", accountId: "demo-viewer", create: true, comment: true, update: true, close: true, reopen: true, metadata: true } });
+        if (frame.expectedAccountId !== "demo-viewer") return this.fail("not_allowed", "The signed-in account changed.");
+        if (input.kind === "candidates") return this.ok({ issueWrite: { kind: "candidates", labels: ["bug", "providers"].filter((name) => !input.query || name.includes(input.query.toLowerCase())), assignees: ["jun"].filter((name) => !input.query || name.includes(input.query.toLowerCase())), truncated: false } });
+        if (input.kind === "create") {
+          const number = Math.max(0, ...scene.issues.map((issue) => issue.number)) + 1;
+          const url = `https://${scene.host}/${scene.repository}/issues/${number}`;
+          scene.issues.push({ host: scene.host, repository: scene.repository, number, url, title: input.title, body: input.body, state: "open", stateReason: null, commentCount: 0, author: null, labels: (input.labels ?? []).map((name) => ({ name, color: "6688aa" })), assignees: (input.assignees ?? []).map((login) => ({ login, name: null, avatarUrl: null })) });
+          return this.ok({ issueWrite: { kind: "created", number, url } });
+        }
+        const index = scene.issues.findIndex((issue) => issue.number === frame.issue.number);
+        const issue = scene.issues[index];
+        if (!issue) return this.fail("not_available", "This issue is unavailable in the demo.");
+        if (input.kind === "comment") scene.issues[index] = { ...issue, commentCount: issue.commentCount + 1 };
+        if (input.kind === "state") scene.issues[index] = { ...issue, state: input.state, stateReason: input.stateReason ?? null };
+        if (input.kind === "update") scene.issues[index] = { ...issue, ...(input.title === undefined ? {} : { title: input.title }), ...(input.body === undefined ? {} : { body: input.body }), ...(input.labels === undefined ? {} : { labels: input.labels.map((name) => ({ name, color: "6688aa" })) }), ...(input.assignees === undefined ? {} : { assignees: input.assignees.map((login) => ({ login, name: null, avatarUrl: null })) }) };
+        return this.ok({ issueWrite: { kind: "applied" } });
       }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
