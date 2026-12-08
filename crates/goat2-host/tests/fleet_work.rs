@@ -174,6 +174,7 @@ async fn the_fleet_feed_counts_completed_and_unread_threads_with_a_monotonic_cou
             tokio::time::Instant::now() < deadline,
             "the run never became active"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) until the fake engine's turn is active; no deadline is armed on it
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let done = until(&mut ws, |f| {
