@@ -13,6 +13,7 @@ import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { FakeHost } from "./fakeHost.ts";
+import { seedDemoArtifacts } from "./fakeArtifacts.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
@@ -69,7 +70,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const scene = fakeScene ?? "demo";
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
-    : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
+    : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" || scene === "artifacts" ? withRichBlocks(demoWorld())
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
@@ -89,6 +90,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
   if (scene === "composer-attachments") fake.enableComposerAttachments();
   if (scene === "disk-usage") fake.enableDiskUsageScene();
+  if (scene === "artifacts") {
+    // GOAT Artifacts P1-D (e2e/artifacts.spec.ts): the store on, a few artifacts here and one on Mac Studio.
+    seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
   if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
   if (scene === "machine-picker") {

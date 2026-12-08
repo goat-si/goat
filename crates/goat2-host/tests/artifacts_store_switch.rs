@@ -199,3 +199,118 @@ async fn deleting_a_thread_for_good_detaches_its_artifacts_and_a_soft_delete_kee
     drop(store);
     host.shutdown().await;
 }
+
+// Run switch checks in a separate, scrubbed process: mutating this test process's environment
+// would race other tests and could inherit a live host's identity.
+#[test]
+fn environment_defaults_on_and_explicit_off_values_disable() {
+    for (value, enabled) in [
+        (None, true),
+        (Some("0"), false),
+        (Some("FALSE"), false),
+        (Some("oFf"), false),
+        (Some("1"), true),
+        (Some("unexpected"), true),
+        (Some(""), true),
+    ] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut child);
+        child
+            .args(["--exact", "switch_env_child", "--nocapture"])
+            .env_remove("GOAT2_ARTIFACTS_STORE")
+            .env("ARTIFACTS_TEST_EXPECT", if enabled { "on" } else { "off" });
+        if let Some(value) = value {
+            child.env("GOAT2_ARTIFACTS_STORE", value);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "switch {value:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[tokio::test]
+async fn switch_env_child() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_host::api::{Caller, McpHost, SurfaceResult};
+    use tokio_tungstenite::tungstenite::Message;
+    let Ok(expected) = std::env::var("ARTIFACTS_TEST_EXPECT") else {
+        return;
+    };
+    let on = expected == "on";
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_at(dir.path(), None, None).await;
+    assert_eq!(host.artifact_store().is_some(), on);
+    assert_eq!(McpHost::artifacts_enabled(&host), on);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = goat2_host::ws::router(Arc::new(host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    ws.send(Message::text(
+        r#"{"type":"subscribe_host_status","subId":"status"}"#,
+    ))
+    .await
+    .unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                panic!("socket closed")
+            };
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "host_status" {
+                break value;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        status.get("artifacts").cloned(),
+        on.then_some(serde_json::json!(true))
+    );
+    let caller = Caller {
+        thread_id: ThreadId::new("thr_switch"),
+        run_id: goat2_contracts::RunId::new("run-switch"),
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
+    let id = "art_00000000000000000000000000000000";
+    for (path, args) in [
+        ("artifact.list", serde_json::json!({})),
+        (
+            "artifact.create",
+            serde_json::json!({"title":"a","kind":"html","text":"a","clientRequestId":"create"}),
+        ),
+        ("artifact.read", serde_json::json!({"artifactId":id})),
+        (
+            "artifact.update",
+            serde_json::json!({"artifactId":id,"expectedVersion":1,"text":"b","clientRequestId":"update"}),
+        ),
+        (
+            "artifact.delete",
+            serde_json::json!({"artifactId":id,"expectedVersion":1,"clientRequestId":"delete"}),
+        ),
+        (
+            "artifact.promote",
+            serde_json::json!({"path":"/missing/page.html","clientRequestId":"promote"}),
+        ),
+    ] {
+        let result = host.dispatch_extra(&caller, path, args).await.unwrap();
+        match result {
+            SurfaceResult::Ok { .. } if on => {}
+            SurfaceResult::Error { error } if on => {
+                assert_ne!(error.reason, "artifacts_disabled", "{path}")
+            }
+            SurfaceResult::Error { error } if !on => {
+                assert_eq!(error.code, goat2_host::api::ErrorCode::Unavailable);
+                assert_eq!(error.reason, "artifacts_disabled");
+            }
+            other => panic!("unexpected switch result for {path}: {other:?}"),
+        }
+    }
+    server.abort();
+    host.shutdown().await;
+}

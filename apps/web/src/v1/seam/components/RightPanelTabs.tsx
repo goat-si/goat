@@ -497,6 +497,8 @@ function surfaceTitle(
     }
     case "device":
       return surface.title ?? surface.target?.name ?? webT("settings.memory.sync.columnDevice");
+    case "artifact":
+      return surface.title || webT("artifacts.panel.tab");
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return webT("settings.skillsMcp.builtin.browser.label");

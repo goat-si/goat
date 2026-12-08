@@ -136,6 +136,7 @@ crate::open_enum! {
         Create => "create",
         Patch => "patch",
         Replace => "replace",
+        Restore => "restore",
     }
 }
 
@@ -376,4 +377,40 @@ mod tests {
             serde_json::from_str("{}").unwrap()
         );
     }
+}
+
+/// Artifact list returned to a UI connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactListValue {
+    pub artifacts: Vec<ArtifactRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
+}
+
+/// Artifact metadata and retained versions, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactDetailValue {
+    pub artifact: ArtifactRecord,
+    pub versions: Vec<ArtifactVersionRecord>,
+}
+
+/// One complete text version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactTextValue {
+    pub artifact: ArtifactRecord,
+    pub version: ArtifactVersionRecord,
+    pub text: String,
+}
+
+/// A committed or replayed artifact write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactWriteValue {
+    pub artifact: ArtifactRecord,
+    pub version: ArtifactVersionRecord,
+    pub replayed: bool,
 }

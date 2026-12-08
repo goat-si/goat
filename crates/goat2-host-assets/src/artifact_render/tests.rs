@@ -209,8 +209,12 @@ fn the_bootstrap_goes_after_a_doctype_and_names_the_shell() {
     let script = storage_bootstrap("goat2://app");
     assert!(script.starts_with("<script>") && script.ends_with("</script>"));
     assert!(script.contains("var shell=\"goat2://app\""));
-    // It aims only at the exact shell origin, never "*".
+    // It aims only at the exact shell origin, never "*", and sends its own port with the hello: the
+    // shell never posts a port into the frame (P1-D review r1: a navigated document could take it).
     assert!(!script.contains("\"*\""));
+    assert!(script.contains("new MessageChannel()"));
+    assert!(script.contains("bridges:[\"storage\"]},shell,[ch.port2])"));
+    assert!(!script.contains("goat.bridge.port"));
     let doc = with_bootstrap("\n<!DOCTYPE html><html><p>x</p></html>", "<s/>");
     assert_eq!(doc, "\n<!DOCTYPE html><s/><html><p>x</p></html>");
     assert_eq!(with_bootstrap("<p>x</p>", "<s/>"), "<s/><p>x</p>");

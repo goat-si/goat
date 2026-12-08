@@ -1,0 +1,12 @@
+{
+  "type": "artifact_restore",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "version": 1,
+  "expectedVersion": 2,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

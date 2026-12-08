@@ -72,6 +72,46 @@ fn patch(id: &ArtifactId, expected: u32, old: &str, new: &str) -> UpdateArtifact
     }
 }
 
+#[test]
+fn restore_creates_a_version_and_replays_before_checking_the_latest() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let first = store.create(create_req("a", "original")).unwrap();
+    let id = first.artifact.artifact_id;
+    store.update(replace(&id, 1, "changed")).unwrap();
+    let request = UpdateArtifact {
+        request: key("restore-1"),
+        artifact_id: id.clone(),
+        expected_version: 2,
+        edit: ArtifactEdit::Restore { version: 1 },
+    };
+    let restored = store.update(request.clone()).unwrap();
+    assert_eq!(restored.version.version, 3);
+    assert_eq!(restored.version.change, ArtifactChange::Restore);
+    assert_eq!(store.read(&id, Some(3)).unwrap().text, "original");
+    assert!(store.update(request.clone()).unwrap().replayed);
+    let mut different = request.clone();
+    different.edit = ArtifactEdit::Restore { version: 2 };
+    assert_eq!(
+        store.update(different).unwrap_err().code,
+        Code::IdempotencyConflict
+    );
+    let mut stale = request;
+    stale.request = key("restore-2");
+    assert_eq!(store.update(stale).unwrap_err().code, Code::VersionConflict);
+    let mut missing = replace(&id, 3, "unused");
+    missing.edit = ArtifactEdit::Restore { version: 99 };
+    assert_eq!(
+        store.update(missing.clone()).unwrap_err().code,
+        Code::NotFound
+    );
+    missing.edit = ArtifactEdit::Restore { version: 0 };
+    assert_eq!(
+        store.update(missing).unwrap_err().code,
+        Code::InvalidRequest
+    );
+}
+
 /// Every final blob file on disk: (hash, size).
 pub(super) fn blob_files(root: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();

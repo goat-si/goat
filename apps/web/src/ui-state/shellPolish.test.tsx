@@ -360,6 +360,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       { id: "memory", shown: true },
       { id: "scheduled", shown: false },
       { id: "fleet", shown: false },
+      { id: "artifacts", shown: false },
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
@@ -372,8 +373,13 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       { id: "memory", shown: true },
       { id: "scheduled", shown: false },
       { id: "fleet", shown: false },
+      { id: "artifacts", shown: false },
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs, { pullRequestsSupported: true })).toBe(false);
+
+    // GOAT Artifacts P1-D: Artifacts joins the rail while the host has artifacts, without marking it customized.
+    expect(resolveGoat2RailDestinations(store.get().railPrefs, { artifactsAvailable: true }).find((d) => d.id === "artifacts")?.shown).toBe(true);
+    expect(isGoat2RailCustomized(store.get().railPrefs, { artifactsAvailable: true })).toBe(false);
 
     // Explicitly opting into a hidden destination (scheduled or fleet) marks the rail customized and shows it.
     store.set((s) => setRailItemShown(s, "scheduled", true));
@@ -397,6 +403,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       "memory",
       "scheduled",
       "fleet",
+      "artifacts",
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
@@ -420,6 +427,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       "fleet",
       "memory",
       "scheduled",
+      "artifacts",
     ]);
 
     // Persisted reload keeps exact railPrefs
@@ -432,6 +440,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       ["fleet", false],
       ["memory", true],
       ["scheduled", false],
+      ["artifacts", false],
     ]);
 
     // Reset restores defaults (live + memory shown; disabled Planned & Fleet hidden)
@@ -445,6 +454,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       ["memory", true],
       ["scheduled", false],
       ["fleet", false],
+      ["artifacts", false],
     ]);
 
     // Bot pin/unpin helpers

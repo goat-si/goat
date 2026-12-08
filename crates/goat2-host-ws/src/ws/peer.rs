@@ -1129,6 +1129,27 @@ async fn panel_stream_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
+                        Ok(ClientFrame::SubscribeArtifacts { sub_id, machine: None }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access artifacts on this machine");
+                                continue;
+                            }
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            match app.host.watch_artifacts() {
+                                Some(rx) => {
+                                    let tx = tx.for_subscription();
+                                    let live = tx.live.clone();
+                                    let id = sub_id.clone();
+                                    let handle = tokio::spawn(async move { super::artifacts_feed(rx, tx, id).await });
+                                    subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
+                                }
+                                None => error(&tx, Some(sub_id), None, "not_available", "artifacts are not turned on on this host"),
+                            }
+                        }
                         Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None, resize_notifications }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");

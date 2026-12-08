@@ -2,7 +2,8 @@
 //! the UI socket, the frame route `/api/artifacts/render/{token}/index.html` with its response policy
 //! behind the real HTTP guard, and the storage bridge `/api/artifacts/storage/{op}` (owner handles
 //! only; guest tokens, stale frame generations, undeclared capabilities and > 256 KiB values are
-//! refused). `/api/assets/` keeps its own CORS. Every test of this binary turns the switch on.
+//! refused). `/api/assets/` keeps its own CORS. Every test of this binary turns the switch on
+//! explicitly, so an inherited `GOAT2_ARTIFACTS_STORE=0` cannot turn the suite off.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;

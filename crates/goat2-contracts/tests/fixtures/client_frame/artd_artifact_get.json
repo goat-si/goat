@@ -1,0 +1,10 @@
+{
+  "type": "artifact_get",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

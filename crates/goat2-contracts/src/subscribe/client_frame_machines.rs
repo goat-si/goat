@@ -136,6 +136,10 @@ macro_rules! client_frame_machines {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Subscribe to the latest whole cleanup report; absent report means none yet.
             #[serde(deserialize_with = "closed_subscribe_storage_cleanup")]

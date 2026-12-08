@@ -1433,6 +1433,8 @@ Lifted files: 1443. Bridges: 225. Externals: 56.
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ~/hooks/useHtmlRenderTheme | BRIDGE | apps/web/src/hooks/useHtmlRenderTheme.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ~/lib/observeResize | LIFT | apps/web/src/lib/observeResize.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../files/BrowserDocumentFrame | LIFT | apps/web/src/components/files/BrowserDocumentFrame.tsx |
+| apps/web/src/components/chat/HtmlRenderDialog.tsx | ../../seam/components/chat/SaveAsArtifactButton | SEAM | apps/web/src/v1/seam/components/chat/SaveAsArtifactButton.tsx |
+| apps/web/src/components/chat/HtmlRenderDialog.tsx | ../../seam/components/chat/liveVisualArtifact | SEAM | apps/web/src/v1/seam/components/chat/liveVisualArtifact.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../ui/button | LIFT | apps/web/src/components/ui/button.tsx |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../ui/dialog | LIFT | apps/web/src/components/ui/dialog.tsx |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |

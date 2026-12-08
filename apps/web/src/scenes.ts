@@ -21,6 +21,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     // (e2e/chat-rich-block-alignment.spec.ts).
     case "v1-rich-blocks": return { ...base, mode: "threads", threadId: "t-billing", sidebarOpen: false, panelOpen: false };
     case "v1-rich-blocks-bot": return { ...base, sidebarOpen: false, panelOpen: false };
+    // GOAT Artifacts P1-D (not a board): the billing thread with a live visual, artifacts here and on Mac Studio.
+    case "artifacts": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // goat2_ts_agents_panel_render verification scenes (not boards): subagents panel with app_owned + provider_native rows.
     case "agents-running": case "agents-native": return { ...base, mode: "threads", threadId: "t-coordinator" };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };

@@ -3,7 +3,7 @@
 //! `goat2_host::store`, so `crate::store::...` and `goat2_host::store::...` keep resolving.
 //!
 //! [artifacts] is the private local artifact store (GOAT Artifacts P1-A,
-//! `docs/design/artifacts-p1a.md`), opened by the host only behind its switch.
+//! `docs/design/artifacts-p1a.md`), opened by the host by default with an opt-out switch.
 //!
 //! Feature `test-support` exposes the test-only openers (`LaneAStore::open_with_options`,
 //! `LaneAStore::open_unsynced`) to goat2-host's unit tests.
