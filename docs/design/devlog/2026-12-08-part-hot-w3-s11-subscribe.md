@@ -191,6 +191,8 @@ Split `subscribe.rs` into a 463-line parent plus 7 new submodules (all 331–661
 
 ### Verification Proofs (R15)
 
+- Slice commit: `bbd9aff7e40` on `goat2_r15_split_contracts_subscribe` (base `origin/goat2` `c31eb00a894`).
+- Independent code review: Terra (`gpt-6.1-terra`, `xhigh`) Round 1 **APPROVE**, 0 findings (P0/P1/P2/P3 none) on `bbd9aff7e40`.
 - Reconstruction check: `CommandValue` (1,091 lines) and `HostFrame` (1,640 lines) macro bodies match `origin/goat2:crates/goat2-contracts/src/subscribe.rs` byte-for-byte.
 - `cargo fmt --check` -> exit 0.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts` -> 697 passed, 0 failed, 0 ignored; `packages/contracts-rs/` has zero diff.
@@ -198,5 +200,6 @@ Split `subscribe.rs` into a 463-line parent plus 7 new submodules (all 331–661
 - `cargo clippy -p goat2-contracts -p goat2-host --all-targets -- -D warnings` -> exit 0.
 - `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc -p goat2-contracts --no-deps` -> exit 0 (0 broken intra-doc links).
 - `pnpm run check:ratchets` -> pass; `rust-file-lines-over-1000` dropped `244 -> 243 / 244` (`scripts/ratchets.json` untouched).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - `.dSYM` count under `target/debug/deps/` -> 0.
 - NOT RUN: full `cargo test --workspace` and Windows/Linux cross-OS builds (pure structural refactor scoped to `goat2-contracts`, zero `cfg` changes, `goat2-host` clippy all-targets green).
