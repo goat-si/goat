@@ -53,9 +53,23 @@ Baseline origin/goat2 2786d14097 (2026-12-08).
   `cargo check --workspace --all-targets`: clean.
 - NOT RUN: live check on the owner's Mac with ocx (next Nightly); macOS post-merge
   `cargo test -p 'goat2-host*'`; web tests (no web change).
+- Review: Codex gpt-6.1-terra xhigh, round 1 REQUEST_CHANGES (P1 mixed routing, fixed in round-1
+  commit), round 2 REQUEST_CHANGES (P1 Open Gap 1, not fixable without a per-thread usage contract);
+  per the two-round rule the slice lands and Open Gap 1 goes to the owner.
 
 ## Open Gaps
-1. ocx pool quota parity (GOAT 1 `opencodexQuotaPool.ts`): show the pool's windows for a routed
+1. Mixed routing after a routed session ends (review round 2 P1, owner item): the routed reading
+   lives as long as the routed thread's engine session. Once that session idles out (10 min) or exits,
+   the instance shows the latest account limits again; if a live native session of another project, or
+   a provider probe whose cwd routes natively, recorded used-up limits, the idle routed thread shows the
+   banner again until its next session opens. The global setup (`openai_base_url` in the user's Codex
+   config, the reported case) is not affected: the probe records no native limits there and older
+   native readings are stale. Fix: usage scoped per thread (the web picks the thread's own reading), a
+   contract change for its own slice.
+2. An unreadable route (review round 2 P2) reports an ordinary unavailable reading, which a later
+   native report replaces while that session lives.
+3. A provider settings write or sign-in drops live routed readings with the other usage of the
+   instance (review round 2 P2); routed sessions report their route once, so the instance shows no
+   usage until a session opened after the change reports.
+4. ocx pool quota parity (GOAT 1 `opencodexQuotaPool.ts`): show the pool's windows for a routed
    instance, banner only when the pool for that provider is exhausted.
-2. Per-thread usage (a native thread keeping its own banner while a routed thread of the same instance
-   is live) needs a per-thread usage contract.
