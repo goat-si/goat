@@ -229,6 +229,10 @@ def cmd_tests():
 
 def cmd_forge():
     root = "apps/forge-helper/v1"
+    count = sum(len(names) for _, _, names in os.walk(root))
+    print(f"{root}: {count} files")
+    if not os.path.exists(root + "/manifest.json"):
+        return  # W4 F2 deleted the copy; the helper runs on packages/v1
     m = json.load(open(root + "/manifest.json"))
     kind = {e["path"]: e["kind"] for e in m["entries"]}
     print(f"manifest pin {m['pin']}, entries {len(m['entries'])}: {dict(collections.Counter(kind.values()))}, testOnly {sum(1 for e in m['entries'] if e.get('testOnly'))}")
