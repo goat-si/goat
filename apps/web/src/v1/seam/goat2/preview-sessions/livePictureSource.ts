@@ -7,6 +7,7 @@ import {
   PREVIEW_FRAME_MIN_INTERVAL_MS,
   type AgentCursorSnapshot,
   type LiveViewControlState,
+  type MachineRef,
   type PreviewFrameEvent,
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
@@ -110,6 +111,8 @@ export function useDocumentVisible(doc: Document | undefined = typeof document =
 export interface LivePreviewTarget {
   readonly cardId?: string | undefined;
   readonly threadId: string;
+  /** The thread's machine when it runs on another one (its machine captures; this host relays). */
+  readonly machine?: MachineRef | null | undefined;
   readonly surface?: PreviewFrameSurface | undefined;
   readonly tabId?: string | undefined;
   readonly bundleId?: string | undefined;
@@ -141,6 +144,9 @@ export function useLiveDesktopFrame(
   const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
   const threadId = target?.threadId ?? null;
+  // Primitives, so a re-published card (a new machine object) keeps the subscription.
+  const machineNodeId = target?.machine?.nodeId ?? "";
+  const machineName = target?.machine?.name ?? "";
   const surface = target?.surface;
   const tabId = target?.tabId;
   const bundleId = target?.bundleId;
@@ -148,7 +154,7 @@ export function useLiveDesktopFrame(
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
   const key = target
-    ? `${cardId ?? ""}\0${target.threadId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
+    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
     : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
@@ -159,6 +165,7 @@ export function useLiveDesktopFrame(
     const unsubscribe = client.subscribePreviewFrames(
       {
         threadId,
+        ...(machineNodeId ? { machine: { nodeId: machineNodeId, name: machineName } } : {}),
         ...(surface === "browser" ? { surface } : {}),
         ...(surface === "browser" && tabId ? { tabId } : {}),
         ...(bundleId ? { bundleId } : {}),
@@ -181,7 +188,7 @@ export function useLiveDesktopFrame(
       unsubscribe();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }
