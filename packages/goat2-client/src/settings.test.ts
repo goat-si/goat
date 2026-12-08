@@ -9,8 +9,10 @@ import {
   nextDisabledBuiltInSkills,
 } from "./settings.ts";
 
-// The schema is generated from crates/goat2-contracts (codegen.rs) and carries each field's
-// HostSettings::default() value, so it is the Rust defaults fixture.
+// The schema is generated from crates/goat2-contracts (codegen.rs) and carries each field's serde
+// default, the value the host reads for a missing field. A Rust-side test that pins
+// HostSettings::default() to these schema defaults belongs in goat2-contracts (follow-up); until
+// then a change made only to the manual Default impl is not caught here.
 const rustHostSettings = (
   hostSettingsFileSchema as unknown as {
     $defs: { HostSettings: { properties: Record<string, { default?: unknown }> } };
