@@ -13,6 +13,8 @@ const AX_PAGED_ROWS: usize = 400;
 #[cfg(unix)]
 struct AxPrivacyRig {
     log: std::path::PathBuf,
+    /// The fake driver reads its tree title from here on every read.
+    title: std::path::PathBuf,
     /// Present for a gated rig: the fake driver connects here from inside get_window_state and
     /// waits for a reply before it answers. Dropping it (or a held stream) releases the driver.
     gate: Option<tokio::net::UnixListener>,
@@ -34,6 +36,8 @@ async fn ax_privacy_rig(
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.jsonl");
     let gate_path = dir.path().join("gate.sock");
+    let title = dir.path().join("tree-title.txt");
+    std::fs::write(&title, tree_title).unwrap();
     let gate = gated.then(|| tokio::net::UnixListener::bind(&gate_path).unwrap());
     let extra = format!(
         r#"
@@ -49,6 +53,8 @@ async fn ax_privacy_rig(
                 gate.sendall(b"in\n")
                 gate.recv(16)
                 gate.close()
+            with open({title_path:?}, encoding="utf-8") as title_file:
+                tree_title = title_file.read()
             elements = [{{"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Inbox", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}]
             lines = ['- [0] AXWindow "Inbox"']
             for i in range(1, {rows}):
@@ -57,7 +63,7 @@ async fn ax_privacy_rig(
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{
                 "pid": 42,
                 "window_id": 7,
-                "window_title": {tree_title:?},
+                "window_title": tree_title,
                 "snapshot_id": "snap-1",
                 "window_bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}},
                 "tree_markdown": "\n".join(lines),
@@ -67,10 +73,10 @@ async fn ax_privacy_rig(
             handled = True
 "#,
         listed_title = listed_title,
-        tree_title = tree_title,
         rows = rows,
         gated = if gated { "True" } else { "False" },
         gate_path = gate_path.display().to_string(),
+        title_path = title.display().to_string(),
     );
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "fake-driver-ax-privacy", &script);
@@ -92,6 +98,7 @@ async fn ax_privacy_rig(
         .expect("bind_app");
     AxPrivacyRig {
         log,
+        title,
         gate,
         engine,
         _dir: dir,
@@ -321,6 +328,43 @@ async fn ax_read_refuses_when_secure_input_flickers_during_the_driver_call() {
     rig.engine.set_helper_secure_input_active(false);
     let result = ax_release_tree_read(task, held).await;
     assert_ax_refused_without_tree(result, "secure_input_active", "secure input flicker");
+}
+
+/// The live preview entry this thread keeps for the bound window (pid 42, window 7), if any.
+#[cfg(unix)]
+fn ax_live_target(rig: &AxPrivacyRig) -> Option<crate::cua::live_frames::LiveTargetInfo> {
+    rig.engine
+        .live_targets
+        .lock()
+        .unwrap()
+        .get(&ThreadId::new("thread-a"))?
+        .iter()
+        .find(|e| e.pid == 42 && e.window_id == 7)
+        .cloned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ax_live_target_returns_once_a_refused_window_reads_normal_again() {
+    let rig = ax_privacy_rig("Doc", AX_PRIVATE_TITLE, 2, false).await;
+    assert!(ax_live_target(&rig).is_some(), "binding records the live target");
+    let result = ax_tree_read(&rig, json!({})).await;
+    assert_ax_refused_without_tree(result, "secure_input_active", "private title in tree");
+    assert!(
+        ax_live_target(&rig).is_none(),
+        "a window refused as private leaves live view"
+    );
+
+    // The window is normal again: the admitted read brings its live target back, under the
+    // title that read saw.
+    std::fs::write(&rig.title, "Notes").unwrap();
+    let reply = ax_tree_read(&rig, json!({}))
+        .await
+        .expect("the window reads normally again");
+    assert!(ax_reply_has_rows(&reply), "tree: {}", ax_head(&reply.value));
+    let restored = ax_live_target(&rig).expect("an admitted read restores the live target");
+    assert_eq!(restored.window_title.as_deref(), Some("Notes"));
+    assert_eq!(restored.bundle_id.as_deref(), Some("com.apple.TextEdit"));
 }
 
 #[cfg(unix)]
