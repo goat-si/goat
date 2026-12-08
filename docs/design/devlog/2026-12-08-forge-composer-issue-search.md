@@ -39,3 +39,7 @@ NOT RUN: live GitHub search.
 Rebased onto `3f6baab2cee22286cd91e138c8dd327cf9ac8c38` after four unrelated host, peer, and phone changes landed. On code head `7688866bcafe904553ed9fee4d7a22b0f4690a39`, workspace typecheck, ratchets, v1-lift, helper (212 + 288), fakeHost/composer units (55), browser (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (427), forge wiring (71), and peer routing (11) passed. No dSYM bundles were found. The first helper run hit an unrelated GitLab fake-CLI failure under load; the full rerun passed.
 
 NOT RUN: live GitHub search.
+
+The Windows-only host/peer integration change `62d0c3e69f99e89409301488ccd0596e144cbe2a` landed during verification, so the branch was rebased again. On code head `76a2abcd4f5f664b2816e62409d157541ef39cef`, workspace typecheck, ratchets, v1-lift, formatting, clippy, host check, host-forge (427), wiring (71), and peer routing (11) passed. The earlier helper, browser, unit and contract checks above ran on `7688866bcafe904553ed9fee4d7a22b0f4690a39`; this integration change did not touch their inputs. No dSYM bundles were found.
+
+NOT RUN: live GitHub search.
