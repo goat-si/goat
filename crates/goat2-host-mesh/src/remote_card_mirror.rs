@@ -317,6 +317,8 @@ mod tests {
         );
         // a snapshot is trusted again, and deltas after it are saved
         writer.enqueue(snapshot(300));
+        // one place: let the writer take the snapshot first, or the delta would not fit and be dropped
+        writer.flush();
         writer.enqueue(delta(&machine, 301));
         writer.flush();
         assert_eq!(cursor(&path), Some(301));
