@@ -31,21 +31,31 @@ Baseline `origin/goat2` d5e5c350e2 (2026-12-08). Findings (inferred from reading
 ## Decisions
 - `BotProfile.runtimeMode` is optional; absent means the host default (full-access,
   `docs/DECISIONS.md`), so existing `bots/<botId>.json` files load unchanged.
-- `update_bot` / `create_bot` apply the mode to the bot's own thread through its actor
-  (`change_maybe_serialized`) and the profile follows; the bot chat picker (`change_thread` on the bot
-  thread) updates the profile too, as the model picker does. Unknown modes are refused.
-- MCP `bot.update {runtimeMode}` keeps its always-on person approval and is refused before any card
-  when the mode is broader than the calling thread's (`runtime_mode_escalation_denied`), checked again
-  after approval. Slack channel threads keep their own ceilings (untouched).
+- `update_bot` moves the bot's own thread through its actor (`change_maybe_serialized`) only after every
+  other change of the update is saved, and refuses a runtime mode in the same update as capabilities,
+  tools or memory isolation (their running-work stops can fail). `create_bot` starts the bot thread in
+  the chosen mode. The profile always records the mode the thread actually runs with, including after
+  the bot chat picker (`change_thread` on the bot thread). Unknown modes are refused.
+- MCP `bot.update {runtimeMode}` keeps its always-on person approval; the card names the mode
+  (gate target `<botId>:<digest>@<mode>`). It is refused before any card when the mode is broader than
+  the calling thread's (`runtime_mode_escalation_denied`) and checked again after the write fence, right
+  before the change. Slack channel threads keep their own ceilings (untouched).
 - Codex engine: in full access only, a single `mcp_tool_call_approval_*` question offering `Allow` is
   answered `Allow` (accept once, never a session or persistent grant). Every other question, and every
   other mode, still reaches the person.
-- Web: `Cmd+Shift+A` opens the bot chat picker exactly as in thread chats (no bot-only cycling).
+- Web: `Cmd+Shift+A` opens the bot chat picker exactly as in thread chats (no bot-only cycling). The
+  Runtime mode card sits on the live Settings > Bots & Channels page (`BotsChannelsSettingsPage.tsx`),
+  so bots on another machine get it through the same remote command path as the other cards.
+- Reviews: Codex `gpt-6.1-terra` xhigh, two rounds. Round 1 (46dde5010c): P1 mode applied before the
+  policy save, P1 caller-mode race, P2 profile/thread divergence, P2 create window. Round 2 (818248aa68):
+  P1 mode classification outside the thread actor, P1 broadening after a tools stop that can fail; it
+  rated the remaining caller-mode window after explicit, mode-named approval below P1. All fixed by
+  8074bb8660 (mode never combined with policy changes; applied only after the rest is saved).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_feat_4407_bot_runtime_mode` | #4407 lane | contracts, host, Codex engine, web, mobile, v1 client runtime | see PR (2026-12-08) |
+| `goat2_feat_4407_bot_runtime_mode` | #4407 lane | contracts, host, Codex engine, web, mobile, v1 client runtime | code da3bb71862 on base d5e5c350e2 (2026-12-08); this devlog commit follows |
 
 ## Verification Proofs
 Observed on the working tree before the first commit (2026-12-08):
@@ -66,9 +76,28 @@ Observed on the working tree before the first commit (2026-12-08):
 - `cargo fmt --all --check`, `git diff --check`, `node scripts/check-discipline.ts` (0 findings),
   `pnpm run check:ratchets` passed.
 
-NOT RUN: GOAT Dev iPhone simulator check of the mobile picker (Linux machine); visual browser check of the
-web picker; full workspace test suites (CI owns them).
+Observed on code head da3bb71862 (2026-12-08), each command fresh:
+
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` (Linux) -> exit 0.
+- Native Windows `cargo clippy --workspace --all-targets --locked -- -D warnings` on the mesh Windows
+  machine at 8074bb8660 -> exit 0, no warnings (reported by its Terra task). Later commits change only
+  web files and comments.
+- `cargo test -p goat2-host-core --lib bot::`, `control::` (33), `mcp::control_extended` (3) -> pass.
+- `cargo test -p goat2-engine-codex -p goat2-host-ports -p goat2-host-mcp -p goat2-contracts -p goat2-host-mcp-catalog` -> pass.
+- `cargo test -p goat2-host --test mcp_control_extended` -> pass (11).
+- Web `BotChat`, `BotSettings`, `v1ShortcutsDispatch`, `BotsChannelsRemote` tests; mobile goat-bot tests;
+  `@goat/client-runtime` botMethods; `@goat/contracts` channelGateway -> pass. `pnpm -r typecheck` -> pass.
+- `cargo fmt --all --check`, `node scripts/check-discipline.ts` (0 findings), `pnpm run check:ratchets` -> pass.
+- Red first also: `a_runtime_mode_never_rides_with_a_policy_change` failed with the refusal disabled; the
+  web settings test failed with the card removed from the live page.
+- Web screenshots of the bot chat picker and the settings card taken with Playwright on the prototype
+  fake host (not committed).
+
+NOT RUN: `cargo xwin clippy --target x86_64-pc-windows-msvc` on this Linux machine (no cargo-xwin, MSVC
+target or LLVM tools installed; toolchains are owner-only), replaced by the native Windows clippy above;
+GOAT Dev iPhone simulator check of the mobile picker (Linux machine); full workspace test suites (CI and the
+batched full run own them).
 
 ## Open Gaps
-- Exact-head Linux clippy, `cargo xwin clippy` (Windows), Terra xhigh review and PR fast CI are recorded
-  below once they run.
+- Upload the two web screenshots to the PR description (PR Evidence check); no browser on the build machine.
+- PR fast CI on the exact head, then squash-merge per AGENTS.md.
