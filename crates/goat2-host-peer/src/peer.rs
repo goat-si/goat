@@ -53,6 +53,8 @@ pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mod
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
+/// UI artifact commands and artifact change feed.
+pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
 /// Peer accepts `mark_read` through [MESH_CAP_UI_THREAD_CONTROL] (a remote thread's read state lives on its machine).
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
 /// Peer accepts the other thread commands of [crate::thread_commands] through [MESH_CAP_UI_THREAD_CONTROL]
@@ -251,6 +253,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_THREAD_CONTROL,
+    MESH_CAP_UI_THREAD_ARTIFACTS,
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_INTERACTION,

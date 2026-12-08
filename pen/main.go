@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/goat-si/goat/apps/pen/internal/cli"
+	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
@@ -65,6 +66,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "goat2-pen:", err)
 	}
 	cli.Version, cli.ServiceUnit, cli.LaunchdPlist, cli.TaskXML = version, serviceUnit, launchdPlist, taskXML
+	daemon.Version = version
 	verbs := map[string]verb{
 		"up": cli.RunUp, "down": cli.RunDown, "invite": cli.RunInvite, "join": cli.RunJoin, "identity": cli.RunIdentity, "ls": cli.RunLs,
 		"revoke": cli.RunRevoke, "leave": cli.RunLeave, "pipe": cli.RunPipe, "forward": cli.RunForward,

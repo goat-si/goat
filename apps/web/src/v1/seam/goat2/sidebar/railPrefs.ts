@@ -1,5 +1,7 @@
 // GOAT 2 seam (G23 Item D / Issue #5): adapts verbatim-lifted v1 components/sidebar/destinationRail.logic.ts
-// to GOAT 2's 7 left-rail middle destinations (Activity, Inbox, Usage, Pulls, Memory, Routines, Fleet).
+// to GOAT 2's left-rail middle destinations (Activity, Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts).
+// Artifacts (GOAT Artifacts P1-D) is GOAT 2's own: v1's lifted logic never knew it, so it is resolved here (shown by
+// default while the host has artifacts) and the verbatim v1 file stays as lifted.
 // Visibility decisions for shared v1 IDs delegate directly to v1's resolveRailItems & setRailItemShown, while
 // ordering preserves GOAT 2's 7-destination order plus any foreign/v1-only IDs.
 import {
@@ -20,6 +22,7 @@ export const GOAT2_RAIL_DESTINATIONS = [
   "memory",
   "scheduled",
   "fleet",
+  "artifacts",
 ] as const;
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
@@ -41,6 +44,8 @@ const isGoat2RailDestinationId = (id: string): id is Goat2RailDestinationId => G
 export interface Goat2RailContextOverrides {
   readonly pullRequestsSupported?: boolean | undefined;
   readonly memoryAvailable?: boolean | undefined;
+  /** host_status.artifacts (GOAT Artifacts P1-D); Artifacts is on the rail only while it is true (unless hidden). */
+  readonly artifactsAvailable?: boolean | undefined;
 }
 
 const GOAT2_RAIL_CONTEXT: RailContext = {
@@ -99,6 +104,10 @@ export function resolveGoat2RailDestinations(
     if (id === "activity" || id === "scheduled" || id === "fleet") {
       // Disabled Planned destinations and Fleet (now inside Settings › Fleet) stay off the default rail unless explicitly shown.
       return { id, shown: normalized.shown.includes(id) };
+    }
+    if (id === "artifacts") {
+      // setRailItemShown keeps an id in only one of shown/hidden: shown unless the person hid it.
+      return { id, shown: context?.artifactsAvailable === true && !normalized.hidden.includes(id) };
     }
     const v1Shown = v1Resolved.get(id);
     if (v1Shown !== undefined) {

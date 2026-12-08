@@ -253,6 +253,56 @@ closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     attachment_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
+closed_frame!(closed_artifact_list, (String, String, Option<String>, Option<ThreadId>, Option<crate::ArtifactKind>, Option<u32>, Option<String>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] kind: Option<crate::ArtifactKind>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] limit: Option<u32>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] cursor: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.project_id, r.thread_id, r.kind, r.limit, r.cursor, r.machine));
+closed_frame!(closed_artifact_get, (String, String, crate::ArtifactId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.machine));
+closed_frame!(closed_artifact_read_text, (String, String, crate::ArtifactId, Option<u32>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] version: Option<u32>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.version, r.machine));
+closed_frame!(closed_artifact_create, (String, String, String, crate::ArtifactKind, String, Option<String>, Option<ThreadId>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    title: String,
+    kind: crate::ArtifactKind,
+    text: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.title, r.kind, r.text, r.project_id, r.thread_id, r.machine));
+closed_frame!(closed_artifact_promote, (String, String, ThreadId, String, Option<String>, Option<crate::ArtifactKind>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    path: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] kind: Option<crate::ArtifactKind>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.path, r.title, r.kind, r.machine));
+closed_frame!(closed_artifact_restore, (String, String, crate::ArtifactId, u32, u32, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    version: u32,
+    expected_version: u32,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.version, r.expected_version, r.machine));
 closed_frame!(closed_artifact_render_open, (String, String, crate::ArtifactId, Option<u32>, crate::ArtifactRenderShell, Option<crate::ArtifactRenderCapabilities>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     artifact_id: crate::ArtifactId,

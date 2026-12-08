@@ -253,7 +253,7 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String,
     outcome: crate::PhonePairingOutcome
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
-closed_frame!(closed_subscribe_artifacts, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_artifacts, (String, Option<crate::MachineRef>), { #[serde(deserialize_with = "client_frame_id")] sub_id: String, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef> }, |r: Raw| (r.sub_id, r.machine));
 closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
 closed_frame!(closed_subscribe_storage_cleanup, (String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] sub_id: String,

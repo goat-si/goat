@@ -41,6 +41,8 @@ struct BoundHost {
     binding: Mutex<Option<String>>,
     /// What this owner answers a viewer's child_machines ask with.
     child_machines: Mutex<Vec<Value>>,
+    artifact_subscribed: tokio::sync::Notify,
+    tamper_artifact: std::sync::atomic::AtomicBool,
     cards: Arc<goat2_mesh::remote::RemoteCards>,
     fleet_machines: Arc<Mutex<Vec<MachineRef>>>,
 }
@@ -70,6 +72,15 @@ impl WsHost for BoundHost {
     }
     fn bots(&self) -> Vec<BotProfile> {
         self.host.bots()
+    }
+    fn watch_artifacts(
+        &self,
+    ) -> Option<broadcast::Receiver<goat2_host_ports::api::ArtifactUpdate>> {
+        let rx = self.host.watch_artifacts();
+        if rx.is_some() {
+            self.artifact_subscribed.notify_one();
+        }
+        rx
     }
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
         self.host.watch_cards()
@@ -143,7 +154,19 @@ impl WsHost for BoundHost {
         request: PeerRpcRequest,
         access: &Arc<PeerAccess>,
     ) -> PeerRpcResponse {
-        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
+        let mut response =
+            WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await;
+        if self
+            .tamper_artifact
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && let Some(text) = response
+                .value
+                .as_mut()
+                .and_then(|v| v.pointer_mut("/Ok/artifactText/text"))
+        {
+            *text = json!("tampered");
+        }
+        response
     }
 }
 
@@ -160,9 +183,13 @@ struct LoopbackDialer {
     /// without answering (a warm stream that died before the click).
     decoy_next: std::sync::atomic::AtomicBool,
     decoy_got_frame: Arc<std::sync::atomic::AtomicBool>,
+    decoy_done: Arc<tokio::sync::Notify>,
 }
 
-fn decoy_owner(got_frame: Arc<std::sync::atomic::AtomicBool>) -> PeerIo {
+fn decoy_owner(
+    got_frame: Arc<std::sync::atomic::AtomicBool>,
+    done: Arc<tokio::sync::Notify>,
+) -> PeerIo {
     use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_UI_THREAD_VIEW, MESH_MIN_PROTOCOL, MESH_PROTOCOL};
     let (client, server) = tokio::io::duplex(1 << 16);
@@ -172,7 +199,11 @@ fn decoy_owner(got_frame: Arc<std::sync::atomic::AtomicBool>) -> PeerIo {
             hello: MeshHello {
                 protocol_version: MESH_PROTOCOL,
                 min_protocol_version: MESH_MIN_PROTOCOL,
-                capabilities: vec![MESH_CAP_UI_THREAD_VIEW.into()],
+                capabilities: vec![
+                    MESH_CAP_UI_THREAD_VIEW.into(),
+                    goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH.into(),
+                    goat2_host::ws::peer::MESH_CAP_UI_THREAD_CONTROL.into(),
+                ],
                 host_version: "decoy".into(),
             },
             machine: serde_json::from_value(json!({"nodeId":"device-b","name":"device-b"}))
@@ -184,9 +215,10 @@ fn decoy_owner(got_frame: Arc<std::sync::atomic::AtomicBool>) -> PeerIo {
         while let Some(Ok(message)) = ws.next().await {
             if matches!(message, Message::Text(_)) {
                 got_frame.store(true, std::sync::atomic::Ordering::SeqCst);
-                return;
+                break;
             }
         }
+        done.notify_one();
     });
     peer_io(Vec::new(), client)
 }
@@ -210,7 +242,7 @@ impl PeerDialer for LoopbackDialer {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Ok(OpenedPeerStream {
-                stream: decoy_owner(self.decoy_got_frame.clone()),
+                stream: decoy_owner(self.decoy_got_frame.clone(), self.decoy_done.clone()),
                 peer_node_id: "node-b".into(),
                 peer_name: "B".into(),
                 expect_device: self.expected_device.lock().unwrap().clone(),
@@ -335,6 +367,8 @@ impl Mesh {
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
             child_machines: Mutex::new(Vec::new()),
+            artifact_subscribed: tokio::sync::Notify::new(),
+            tamper_artifact: std::sync::atomic::AtomicBool::new(false),
         });
         let access = PeerAccess::new("node-b");
         access.set_members(
@@ -355,6 +389,7 @@ impl Mesh {
             binding: Mutex::new(None),
             decoy_next: std::sync::atomic::AtomicBool::new(false),
             decoy_got_frame: Arc::default(),
+            decoy_done: Arc::default(),
         });
         a.host.set_peer_dialer(dialer.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -366,6 +401,8 @@ impl Mesh {
                 host: a.host.clone(),
                 binding: Mutex::new(None),
                 child_machines: Mutex::new(Vec::new()),
+                artifact_subscribed: tokio::sync::Notify::new(),
+                tamper_artifact: std::sync::atomic::AtomicBool::new(false),
             })
         } else {
             Arc::new(a.host.clone())
@@ -967,6 +1004,7 @@ async fn remote_requires_binding_membership_and_matching_identity_and_reports_of
         binding: Mutex::new(None),
         decoy_next: std::sync::atomic::AtomicBool::new(false),
         decoy_got_frame: Arc::default(),
+        decoy_done: Arc::default(),
     }));
     send(
         &mut ws,
@@ -2774,6 +2812,8 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         host: host_b.clone(),
         binding: Mutex::new(Some("device-a".into())),
         child_machines: Mutex::new(Vec::new()),
+        artifact_subscribed: tokio::sync::Notify::new(),
+        tamper_artifact: std::sync::atomic::AtomicBool::new(false),
     });
     let access = PeerAccess::new("node-b");
     access.set_members(
@@ -2794,6 +2834,7 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         binding: Mutex::new(None),
         decoy_next: std::sync::atomic::AtomicBool::new(false),
         decoy_got_frame: Arc::default(),
+        decoy_done: Arc::default(),
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());
@@ -4591,4 +4632,141 @@ async fn refused_render(ws: &mut UiSocket, id: &str, tag: &str) -> String {
     assert_eq!(answer["ok"], false, "{answer}");
     assert!(answer["value"].get("artifactRender").is_none());
     answer["error"]["reason"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn remote_artifact_commands_and_feed_run_on_owner() {
+    let mesh = Mesh::with_artifacts().await;
+    let mut ws = mesh.connect().await;
+    let mut feed = mesh.connect().await;
+    send(
+        &mut feed,
+        json!({"type":"subscribe_artifacts","subId":"artifact-feed","machine":remote()}),
+    )
+    .await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        mesh.bound.artifact_subscribed.notified(),
+    )
+    .await
+    .expect("owner subscribed");
+    let create = json!({"type":"artifact_create","reqId":"artifact-create","clientRequestId":"remote-create","machine":remote(),"title":"Remote","kind":"html","text":"old"});
+    send(&mut ws, create.clone()).await;
+    let made = command_result(&mut ws, "artifact-create").await;
+    assert_eq!(made["ok"], true, "{made}");
+    let id = made["value"]["artifactWrite"]["artifact"]["artifactId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let event = loop {
+        let f = receive(&mut feed).await;
+        if f["type"] == "artifact_updated" {
+            break f;
+        }
+    };
+    assert_eq!(event["subId"], "artifact-feed");
+    assert_eq!(event["artifact"]["artifactId"], id);
+    assert!(
+        mesh.a
+            .host
+            .artifact_store()
+            .unwrap()
+            .get(&goat2_contracts::ArtifactId::new(&id))
+            .is_err()
+    );
+    send(&mut ws, create).await;
+    let replay = command_result(&mut ws, "artifact-create").await;
+    assert_eq!(
+        replay["value"]["artifactWrite"]["replayed"], true,
+        "{replay}"
+    );
+    send(&mut ws, json!({"type":"artifact_list","reqId":"artifact-list","clientRequestId":"list","machine":remote()})).await;
+    let list = command_result(&mut ws, "artifact-list").await;
+    assert_eq!(
+        list["value"]["artifactList"]["artifacts"][0]["artifactId"], id,
+        "{list}"
+    );
+    let caller = Caller {
+        thread_id: ThreadId::new("artifact-thread"),
+        run_id: goat2_contracts::RunId::new("artifact-run"),
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
+    let update = mesh.b.host.dispatch_extra(&caller, "artifact.update", json!({"artifactId":id,"expectedVersion":1,"text":"new","clientRequestId":"owner-update"})).await.unwrap();
+    assert!(matches!(update, SurfaceResult::Ok { .. }), "{update:?}");
+    let event = loop {
+        let f = receive(&mut feed).await;
+        if f["type"] == "artifact_updated" {
+            break f;
+        }
+    };
+    assert_eq!(
+        event["artifact"]["latestVersion"], 2,
+        "replay must not publish"
+    );
+    send(&mut ws, json!({"type":"artifact_get","reqId":"artifact-get","clientRequestId":"get","machine":remote(),"artifactId":id})).await;
+    let detail = command_result(&mut ws, "artifact-get").await;
+    assert_eq!(
+        detail["value"]["artifactDetail"]["versions"][0]["version"], 2,
+        "{detail}"
+    );
+    send(&mut ws, json!({"type":"artifact_restore","reqId":"artifact-restore","clientRequestId":"restore","machine":remote(),"artifactId":id,"version":1,"expectedVersion":2})).await;
+    let restored = command_result(&mut ws, "artifact-restore").await;
+    assert_eq!(
+        restored["value"]["artifactWrite"]["version"]["version"], 3,
+        "{restored}"
+    );
+    let event = loop {
+        let f = receive(&mut feed).await;
+        if f["type"] == "artifact_updated" {
+            break f;
+        }
+    };
+    assert_eq!(event["artifact"]["latestVersion"], 3);
+    send(&mut ws, json!({"type":"artifact_read_text","reqId":"artifact-read","clientRequestId":"read","machine":remote(),"artifactId":id})).await;
+    let text = command_result(&mut ws, "artifact-read").await;
+    assert_eq!(text["value"]["artifactText"]["text"], "old", "{text}");
+    mesh.bound
+        .tamper_artifact
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    send(&mut ws, json!({"type":"artifact_read_text","reqId":"tampered","clientRequestId":"tampered","machine":remote(),"artifactId":id})).await;
+    let tampered = command_result(&mut ws, "tampered").await;
+    assert_eq!(
+        tampered["error"]["reason"], "integrity_failed",
+        "{tampered}"
+    );
+    mesh.bound
+        .tamper_artifact
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    mesh.dialer
+        .decoy_next
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    send(&mut ws, json!({"type":"artifact_list","reqId":"old-peer","clientRequestId":"old-peer","machine":remote()})).await;
+    let old = command_result(&mut ws, "old-peer").await;
+    assert_eq!(old["error"]["reason"], "remote_outdated", "{old}");
+    tokio::time::timeout(Duration::from_secs(10), mesh.dialer.decoy_done.notified())
+        .await
+        .expect("old peer stream closed");
+    assert!(
+        !mesh
+            .dialer
+            .decoy_got_frame
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    send(&mut ws, json!({"type":"artifact_list","reqId":"offline","clientRequestId":"offline","machine":remote()})).await;
+    let offline = command_result(&mut ws, "offline").await;
+    assert_eq!(offline["error"]["reason"], "not_available", "{offline}");
+    mesh.access
+        .set_members(["node-b".to_owned()].into_iter().collect());
+    let ended = loop {
+        let f = receive(&mut feed).await;
+        if f["type"] == "error" && f["subId"] == "artifact-feed" {
+            break f;
+        }
+    };
+    assert_ne!(ended["code"], "artifacts_resync", "{ended}");
+    mesh.close().await;
 }

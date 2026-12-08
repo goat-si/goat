@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "Ouvrir la page de connexion",
   "providers.auth.otherWay": "Utiliser une autre méthode de connexion",
   "providers.auth.pageOpened": "Nous avons ouvert la page de connexion. Une fois que vous approuvez là-bas, l’état se met à jour tout seul.",
+  "providers.auth.pasteCode": "Si la page affiche un code au lieu de se terminer, ou si cette fenêtre est sur un autre appareil, ouvrez le lien ci-dessous et collez le code ici.",
   "providers.auth.routedNoSignIn": "Routé via {endpoint} · aucune connexion nécessaire",
   "providers.auth.send": "Envoyer",
   "providers.auth.signIn": "Se connecter",

@@ -44,6 +44,9 @@ const maxDialFrame = 1 << 20
 // ServiceDialFeature is the status feature naming op service.dial.
 const ServiceDialFeature = "service.dial/1"
 
+// Version is the running build's version, set by main; the status op answers it.
+var Version = "dev"
+
 // release gives the connection's shared control slot back before the connection ends (a service stream).
 func (b boundedConn) release() { b.closed() }
 

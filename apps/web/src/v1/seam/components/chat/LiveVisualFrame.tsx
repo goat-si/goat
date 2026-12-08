@@ -68,6 +68,8 @@ import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { LiveVisualFullscreenDialog } from "./LiveVisualFullscreenDialog";
+import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
+import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
 
 export interface LiveVisualFixRequest {
   readonly id: string;
@@ -620,6 +622,13 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
               {explicitTitle}
             </span>
             <div className="flex shrink-0 items-center gap-1 opacity-70 transition-opacity duration-90 hover:opacity-100 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
+              {props.isFinal ? (
+                <SaveAsArtifactButton
+                  threadRef={props.threadRef}
+                  title={displayTitle}
+                  load={() => buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
+                />
+              ) : null}
               <Tooltip>
                 <TooltipTrigger
                   render={

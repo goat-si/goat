@@ -117,6 +117,21 @@ func TestDownReturnsOnlyOnceTheDaemonHasExited(t *testing.T) {
 	}
 }
 
+// goat2-pen down with no node running still records the person's intent, so a supervisor that is about to start the
+// node again (GOAT's host, between stopping an older node and starting its own) leaves it down.
+func TestDownWithNothingRunningLeavesTheDownMarker(t *testing.T) {
+	st := tmpStore(t)
+	t.Setenv("GOAT2_PEN_HOME", st.Dir)
+	t.Setenv("GOAT2_PEN_SERVICE", "none")
+	var out, errOut bytes.Buffer
+	if code := RunDown(nil, &out, &errOut); code != 0 {
+		t.Fatalf("goat2-pen down exit %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(st.Path(downMarker)); err != nil {
+		t.Fatalf("no down marker after goat2-pen down with nothing running (%v); said %q", err, out.String())
+	}
+}
+
 // storeWithRelay is a founded node whose config.json names relay, as an older pen could write it.
 func storeWithRelay(t *testing.T, relay string) *state.Store {
 	t.Helper()

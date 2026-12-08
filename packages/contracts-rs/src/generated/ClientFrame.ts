@@ -3,6 +3,7 @@ import type { AbsoluteWorktreePath } from "./AbsoluteWorktreePath.ts";
 import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { ArtifactId } from "./ArtifactId.ts";
+import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
@@ -147,7 +148,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_artifacts", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_artifacts", subId: string, machine?: MachineRef, } | { "type": "subscribe_storage_cleanup", subId: string,
 /**
  * Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`
  * is true: an older host drops the unknown field and would answer with its own feed).
@@ -498,7 +499,7 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * The thread's machine when it runs on another one: this host asks that machine for the URL
  * and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
  */
-machine?: MachineRef, attachmentId: string, } | { "type": "artifact_render_open", reqId: string, clientRequestId: string, artifactId: ArtifactId,
+machine?: MachineRef, attachmentId: string, } | { "type": "artifact_list", reqId: string, clientRequestId: string, projectId?: string, threadId?: ThreadId, kind?: ArtifactKind, limit?: number, cursor?: string, machine?: MachineRef, } | { "type": "artifact_get", reqId: string, clientRequestId: string, artifactId: ArtifactId, machine?: MachineRef, } | { "type": "artifact_read_text", reqId: string, clientRequestId: string, artifactId: ArtifactId, version?: number, machine?: MachineRef, } | { "type": "artifact_create", reqId: string, clientRequestId: string, title: string, kind: ArtifactKind, text: string, projectId?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "artifact_promote", reqId: string, clientRequestId: string, threadId: ThreadId, path: string, title?: string, kind?: ArtifactKind, machine?: MachineRef, } | { "type": "artifact_restore", reqId: string, clientRequestId: string, artifactId: ArtifactId, version: number, expectedVersion: number, machine?: MachineRef, } | { "type": "artifact_render_open", reqId: string, clientRequestId: string, artifactId: ArtifactId,
 /**
  * The version to render; none = the latest.
  */

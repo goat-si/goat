@@ -10,6 +10,10 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
+import { RailArtifacts } from "./artifacts/RailArtifacts.tsx";
+import { ArtifactsIcon } from "./artifacts/ArtifactIcons.tsx";
+import { useArtifactsFeed } from "./artifacts/api.ts";
+import { onOpenInArtifacts } from "./artifacts/navigation.ts";
 import { shallowEqual, useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { INITIAL_COMPUTER_USE_STATE } from "./host/client.ts";
 import { useDesktopAgentCursor } from "./host/useDesktopAgentCursor.ts";
@@ -139,6 +143,7 @@ const PullsMode = lazy(() => import("./pulls/PullsMode.tsx").then((m) => ({ defa
 const UsageMode = lazy(() => import("./usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
 const NewBotDialog = lazy(() => import("./bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesMode = lazy(() => import("./settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
+const ArtifactsMode = lazy(() => import("./artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -252,6 +257,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
+  // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
+  useEffect(() => onOpenInArtifacts((artifact) => setUi({ mode: "artifacts", artifact })), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
@@ -460,16 +468,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
 
   const forgeEnabled = useForgeCapability(client);
+  const artifactsFeed = useArtifactsFeed(client);
+  // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
+  const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
   const resolvedRailDestinations = useMemo(() => {
-    const base = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled });
+    const base = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
     const explicitlyHidden = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
     return base.map((item) =>
       item.id === "scheduled" && !explicitlyHidden ? { ...item, shown: true } : item,
     );
-  }, [forgeEnabled, ui.railPrefs]);
+  }, [artifactsAvailable, forgeEnabled, ui.railPrefs]);
   const railCustomized = useMemo(
-    () => isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled }),
-    [forgeEnabled, ui.railPrefs],
+    () => isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }),
+    [artifactsAvailable, forgeEnabled, ui.railPrefs],
   );
 
   const railDestinationMeta = useMemo<Record<Goat2RailDestinationId, {
@@ -642,7 +653,26 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         />
       ),
     },
-  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
+    artifacts: {
+      label: webTForLocale("artifacts.nav", undefined, locale),
+      live: artifactsAvailable,
+      icon: <span style={{ color: "var(--goat2-muted)", display: "inline-flex" }}><ArtifactsIcon size={14} /></span>,
+      onOpen: () => setUi({ mode: "artifacts" }),
+      renderRailItem: (trigger) => (
+        <RailArtifacts
+          key="artifacts"
+          button={railTrigger(btn(
+            webTForLocale("artifacts.nav", undefined, locale),
+            () => setUi({ mode: "artifacts" }),
+            {
+              "data-active": ui.mode === "artifacts",
+              ...(ui.mode === "artifacts" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+  }), [artifactsAvailable, forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>
@@ -1011,6 +1041,18 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         } : null}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
         top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "artifacts") {
+    screen = (
+      <LazyRouteBoundary route="artifacts-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><ArtifactsMode
+        top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
+        selected={ui.artifact ?? null}
+        onSelect={(artifact) => setUi({ artifact })}
+        projectTitle={(machine, projectId) => (machine ? null : projects?.find((p) => p.id === projectId)?.title ?? null)}
+        now={now}
+      /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "pulls") {
     screen = (

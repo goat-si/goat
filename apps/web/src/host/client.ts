@@ -3,6 +3,8 @@ import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteProviderFlowsOutdatedError, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { RemoteStorageCleanupRegistry, remoteStorageOutdatedError, type RemoteStorageCleanupFeed } from "./remoteStorageCleanup.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
+import { ArtifactsFeedController, type ArtifactsFeed } from "./artifacts.ts";
+import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
@@ -651,6 +653,8 @@ export class HostClient {
   private previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
+  private readonly artifactsFeed = new ArtifactsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed, (frame) => this.command(frame));
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
@@ -1131,6 +1135,7 @@ export class HostClient {
       }
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
+      this.artifactsFeed.onOpen();
       this.memoryFeed.onOpen();
       this.hostStatusFeed.onOpen();
       this.remoteSettingsFeeds.onOpen();
@@ -1160,6 +1165,7 @@ export class HostClient {
       }
       this.usagePending.clear();
       this.phonesFeed.onClosed();
+      this.artifactsFeed.onClosed();
       this.memoryFeed.onClosed();
       this.hostStatusFeed.onClosed();
       this.remoteSettingsFeeds.onClosed();
@@ -1761,6 +1767,7 @@ export class HostClient {
       this.clearThreadAgentCursorsInternal(frame.threadId);
     }
     if (this.phonesFeed.onFrame(frame)) return;
+    if (this.artifactsFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       const watch = this.pullRequestSubs.get(frame.subId);
@@ -4156,6 +4163,15 @@ export class HostClient {
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {
     return this.phonesFeed.watch(cb);
+  }
+
+  /** Durable artifacts (artifacts.ts): whether the host has them and every machine scope some view uses. */
+  watchArtifacts(cb: (feed: ArtifactsFeed) => void): () => void {
+    return this.artifactsFeed.watch(cb);
+  }
+  /** Keeps one machine's artifacts (null: this machine) listed and live until the returned release runs. */
+  holdArtifacts(machine: ArtifactsMachineRef | null): () => void {
+    return this.artifactsFeed.use(machine);
   }
 
   /** Live memory and multi-device sync status (subscribe_memory -> memory_status). */

@@ -56,6 +56,29 @@ pub(super) fn box_handle_merge_back_inner<'a>(
     if let Some(routed) = route_remote_projects(host, &mut frame) {
         return routed;
     }
+    // Artifact commands use the store ledger, not command receipts.
+    if matches!(
+        frame,
+        Command::ArtifactList { .. }
+            | Command::ArtifactGet { .. }
+            | Command::ArtifactReadText { .. }
+            | Command::ArtifactCreate { .. }
+            | Command::ArtifactPromote { .. }
+            | Command::ArtifactRestore { .. }
+    ) {
+        return Box::pin(async move {
+            if caller_run.is_some() {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "artifact commands require a UI connection",
+                ));
+            }
+            if is_remote_control(host, &frame) {
+                return forward_thread_command(host, frame, false).await;
+            }
+            crate::mcp::artifacts::ui_command(host, frame).await
+        });
+    }
     // GOAT Artifacts P1-C: a render open belongs to the UI connection that sent it (its bridge
     // handle ends with that connection), never deduplicated: every open is a new frame generation.
     if matches!(frame, Command::ArtifactRenderOpen { .. }) {

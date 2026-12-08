@@ -20,10 +20,22 @@ pub(crate) async fn ui_thread_control(
         },
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
+    let artifact_command = matches!(
+        frame,
+        goat2_contracts::ClientFrame::ArtifactList { .. }
+            | goat2_contracts::ClientFrame::ArtifactGet { .. }
+            | goat2_contracts::ClientFrame::ArtifactReadText { .. }
+            | goat2_contracts::ClientFrame::ArtifactCreate { .. }
+            | goat2_contracts::ClientFrame::ArtifactPromote { .. }
+            | goat2_contracts::ClientFrame::ArtifactRestore { .. }
+    );
     let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
         .await
         .map_err(|result| {
             let mut error = surface_error(result);
+            if artifact_command && error.code == ErrorCode::Unavailable {
+                error.reason = "not_available".into();
+            }
             if error.reason == "remote_outdated" {
                 error.message = format!(
                     "Update GOAT 2 on {}",
@@ -69,6 +81,9 @@ pub(crate) async fn ui_thread_control(
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::Artifacts) if !client.supports_ui_thread_artifacts => {
+            return Err(outdated("Update the remote machine to use its artifacts"));
+        }
         Some(ThreadCommandKind::MergeReceipts) if !client.supports_ui_merge_receipts => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {}",
@@ -238,6 +253,7 @@ pub(crate) async fn ui_thread_control(
         ));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
+    let is_artifact_read = matches!(frame, goat2_contracts::ClientFrame::ArtifactReadText { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
@@ -323,6 +339,18 @@ pub(crate) async fn ui_thread_control(
                 "The remote machine returned an invalid result; retry with the same request key",
             )
         })?;
+    if is_artifact_read
+        && let Ok(value) = &reply
+        && !verify_artifact_text(value)
+    {
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "integrity_failed".into(),
+            message: "The remote artifact text failed its integrity check".into(),
+            retryable: false,
+            details: None,
+        });
+    }
     // A delete receipt names the owning machine's recovery shelf; this host cannot restore it, so
     // a client must not offer Undo against it here.
     reply.map(|mut value| {
@@ -330,6 +358,15 @@ pub(crate) async fn ui_thread_control(
             value.delete_receipt = None;
         }
         value
+    })
+}
+
+/// Refuse text which does not match the version metadata returned by the owner.
+fn verify_artifact_text(value: &crate::api::CommandValue) -> bool {
+    value.artifact_text.as_ref().is_some_and(|item| {
+        let digest = Sha256::digest(item.text.as_bytes());
+        item.text.len() as u64 <= goat2_contracts::ARTIFACT_MAX_TEXT_BYTES
+            && format!("{digest:x}") == item.version.content_sha256
     })
 }
 
@@ -597,5 +634,26 @@ impl crate::assets::remote::RemoteAssetSession for PeerAssetSession {
                 etag: chunk.etag,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod artifact_integrity_tests {
+    use super::*;
+
+    #[test]
+    fn remote_artifact_text_must_match_version_hash() {
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        let mut value: crate::api::CommandValue = serde_json::from_value(json!({
+            "artifactText": {
+                "artifact": {"artifactId":"art_00000000000000000000000000000000", "title":"a", "kind":"html", "status":"active", "latestVersion":1, "latestVersionId":"artv_00000000000000000000000000000000", "createdAtMs":1, "updatedAtMs":1},
+                "version": {"artifactId":"art_00000000000000000000000000000000", "version":1, "versionId":"artv_00000000000000000000000000000000", "contentSha256":hash, "rawBytes":5, "storedBytes":5, "pinned":false, "change":"create", "createdAtMs":1},
+                "text":"hello"
+            }
+        })).unwrap();
+        assert!(verify_artifact_text(&value));
+        value.artifact_text.as_mut().unwrap().text = "tampered".into();
+        assert!(!verify_artifact_text(&value));
+        assert!(!verify_artifact_text(&Default::default()));
     }
 }

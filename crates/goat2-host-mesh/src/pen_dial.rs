@@ -326,8 +326,24 @@ pub(crate) mod uds {
             // Its stream slots are full: nothing was opened.
             Some("busy") => Outcome::Fallback,
             // A plain error comes before any dial: an older node's unknown op, or a request it refused.
-            None if text("error").is_some() => Outcome::Fallback,
+            None if text("error").is_some() => {
+                if text("error").is_some_and(|e| e.contains("unknown op")) {
+                    note_no_service_dial();
+                }
+                Outcome::Fallback
+            }
             _ => Outcome::Failed(PenOpenError::Answer),
+        }
+    }
+
+    /// Says once per host run that the node predates service.dial, so each stream costs a process, instead of paying
+    /// it silently (the supervisor restarts such a node onto the bundled goat2-pen and reports it to diagnostics).
+    fn note_no_service_dial() {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                "the Pen node has no service.dial (it predates it): every service stream runs a goat2-pen pipe process until the node runs the bundled goat2-pen"
+            );
         }
     }
 

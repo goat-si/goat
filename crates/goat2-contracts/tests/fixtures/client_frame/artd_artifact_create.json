@@ -1,0 +1,14 @@
+{
+  "type": "artifact_create",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "title": "Page",
+  "kind": "html",
+  "text": "<p>hello</p>",
+  "threadId": "thread-1",
+  "projectId": "project-1",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

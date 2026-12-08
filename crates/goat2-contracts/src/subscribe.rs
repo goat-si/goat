@@ -644,6 +644,38 @@ pub struct CommandValue {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
+    #[schemars(with = "crate::ArtifactListValue")]
+    pub artifact_list: Option<crate::ArtifactListValue>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ArtifactDetailValue")]
+    pub artifact_detail: Option<crate::ArtifactDetailValue>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ArtifactTextValue")]
+    pub artifact_text: Option<crate::ArtifactTextValue>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ArtifactWriteValue")]
+    pub artifact_write: Option<crate::ArtifactWriteValue>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
     #[schemars(with = "StorageMeasurement")]
     pub storage_measurement: Option<Box<StorageMeasurement>>,
     /// `device_settings`: the device service's JSON for that step.
@@ -2158,6 +2190,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         artifacts: bool,
+        /// Whether artifact commands can be forwarded to another machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_artifacts: bool,
         /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
         /// switch, as a host before this field sends; the UI shows the switch only when present.
         #[serde(default, skip_serializing_if = "Option::is_none")]

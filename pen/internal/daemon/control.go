@@ -318,6 +318,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		s := d.status()
 		s.Direct, s.DirectError = d.directReport()
 		s.LANAdvice = d.currentLANAdvice()
+		s.Version = Version
 		s.Features = Features
 		s.Owner = d.ownerStatus()
 		return s, nil
@@ -508,10 +509,13 @@ type Status struct {
 	// Direct is the direct listener: "off", "failed" (DirectError says why) or the address it serves on; LANAdvice is
 	// this run's advice for connections on this network ("off" or "lan", absent while undecided). Only the status op
 	// carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
-	Direct      string   `json:"direct,omitempty"`
-	DirectError string   `json:"directError,omitempty"`
-	LANAdvice   string   `json:"lanAdvice,omitempty"`
-	Features    []string `json:"features,omitempty"`
+	Direct      string `json:"direct,omitempty"`
+	DirectError string `json:"directError,omitempty"`
+	LANAdvice   string `json:"lanAdvice,omitempty"`
+	// Version is this node's build version (what goat2-pen version prints after "pen "), so a host can tell a node
+	// older than the goat2-pen it ships. Only the status op carries it, ahead of Features.
+	Version  string   `json:"version,omitempty"`
+	Features []string `json:"features,omitempty"`
 	// Owner is the mesh's owner metadata (Pen 2 meshes, once an owner record exists). Only the status and owner
 	// ops carry it.
 	Owner *OwnerStatus `json:"owner,omitempty"`

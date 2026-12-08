@@ -570,6 +570,47 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
         .as_object()
         .ok_or_else(|| D::Error::custom("expected UI command"))?;
     let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("artifact_list") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "projectId",
+            "threadId",
+            "kind",
+            "limit",
+            "cursor",
+        ],
+        Some("artifact_get") => &["type", "reqId", "clientRequestId", "artifactId"],
+        Some("artifact_read_text") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "version"]
+        }
+        Some("artifact_create") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "title",
+            "kind",
+            "text",
+            "projectId",
+            "threadId",
+        ],
+        Some("artifact_promote") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "path",
+            "title",
+            "kind",
+        ],
+        Some("artifact_restore") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "version",
+            "expectedVersion",
+        ],
         Some("send_input") => &[
             "type",
             "reqId",
@@ -1712,5 +1753,38 @@ mod review_hunk_rpc_compat_tests {
                 .remove("threadId");
             assert!(serde_json::from_value::<PeerRpcBody>(unscoped).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod artifact_control_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn artifact_control_is_closed_and_cannot_name_a_machine() {
+        let examples = [
+            json!({"type":"artifact_list"}),
+            json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"x"}),
+            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+            json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+        ];
+        for mut frame in examples {
+            frame["reqId"] = json!("r");
+            frame["clientRequestId"] = json!("c");
+            let request =
+                |frame| json!({"reqId":"r","body":{"op":"ui_thread_control","frame":frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(request(frame.clone())).is_ok(),
+                "{frame}"
+            );
+            frame["machine"] = json!({"nodeId":"peer","name":"Peer"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(request(frame)).is_err());
+        }
+        assert!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_THREAD_ARTIFACTS)
+        );
     }
 }

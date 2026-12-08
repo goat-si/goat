@@ -1,8 +1,9 @@
 // Projects view for ThreadSidebarList.
 // Renders Pinned threads, collapsible project/repository folder groups (always surfacing running &
 // needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
-// per-project "+" new-thread and overflow actions, and an "Add project" CTA.
-import { useState, type MouseEvent, type ReactNode } from "react";
+// per-project "+" new-thread and overflow actions, a "Projects" row whose one button collapses or expands every
+// visible project at once (shown from two projects up), and an "Add project" CTA.
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
@@ -13,11 +14,14 @@ import { openCommandPalette } from "../../../commandPaletteBus.ts";
 import { ProjectMonogram } from "../../../components/ProjectMonogram.tsx";
 import {
   ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   EllipsisIcon,
   FolderPlusIcon,
   MoonIcon,
   PlusIcon,
 } from "../../../components/solar/index.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip.tsx";
 import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { deriveProjectIdentity } from "../../../projectIdentity.ts";
@@ -31,6 +35,44 @@ import type { Goat2SidebarCard } from "./cardShell.ts";
 import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
+import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
+import { artifactsScopeKey, type ArtifactsFeed } from "../../../../host/artifacts.ts";
+
+/** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
+function bucketArtifacts(
+  feed: ArtifactsFeed,
+  bucket: ProjectFolderBucket,
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
+): SidebarArtifactEntry[] {
+  const entries: SidebarArtifactEntry[] = [];
+  const projectIds = new Set(bucket.localProjectIds ?? []);
+  // The threads this group shows, by machine ("" for this machine): an artifact a listed thread made belongs here too.
+  const threadsByMachine = new Map<string, { readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly ids: Set<string> }>();
+  for (const thread of bucket.threads) {
+    const card = cardByKey.get(keyOf(thread));
+    if (!card) continue;
+    const nodeId = card.machine?.nodeId ?? "";
+    const entry = threadsByMachine.get(nodeId) ?? { machine: card.machine ?? null, ids: new Set<string>() };
+    entry.ids.add(card.id);
+    threadsByMachine.set(nodeId, entry);
+    // A local thread's project names the group's project even when it is not a registered project here.
+    if (!card.machine && card.projectId) projectIds.add(card.projectId);
+  }
+  const localThreads = threadsByMachine.get("")?.ids;
+  for (const artifact of feed.scopes[artifactsScopeKey(null)]?.artifacts ?? []) {
+    const byProject = artifact.projectId !== undefined && projectIds.has(artifact.projectId);
+    const byThread = artifact.threadId !== undefined && localThreads?.has(artifact.threadId) === true;
+    if (byProject || byThread) entries.push({ artifact, machine: null });
+  }
+  for (const { machine, ids } of threadsByMachine.values()) {
+    if (machine === null) continue;
+    for (const artifact of feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []) {
+      if (artifact.threadId !== undefined && ids.has(artifact.threadId)) entries.push({ artifact, machine });
+    }
+  }
+  return entries.sort((a, b) => b.artifact.createdAtMs - a.artifact.createdAtMs);
+}
 
 const COLLAPSED_PROJECTS_STORAGE_KEY = "goat2:sidebar:collapsed-projects";
 
@@ -94,6 +136,8 @@ interface ProjectFolderBucket {
   readonly primaryProjectId: string | null;
   readonly workspaceRoot: string | null;
   readonly threads: EnvironmentThreadShell[];
+  /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
+  readonly localProjectIds?: readonly string[];
 }
 
 export interface ThreadSidebarProjectsViewProps {
@@ -118,6 +162,9 @@ export interface ThreadSidebarProjectsViewProps {
   readonly onAddProject?: (() => void) | undefined;
   readonly onSetScopeKeys?: ((keys: ReadonlyArray<string>) => void) | undefined;
   readonly onError?: ((message: string) => void) | undefined;
+  /** GOAT Artifacts P1-D: the artifacts feed (null: the host has none) and the thread whose panel opens one. */
+  readonly artifactFeed?: ArtifactsFeed | null | undefined;
+  readonly activeThreadId?: string | null | undefined;
 }
 
 export function ThreadSidebarProjectsView({
@@ -142,10 +189,14 @@ export function ThreadSidebarProjectsView({
   onAddProject,
   onSetScopeKeys,
   onError,
+  artifactFeed = null,
+  activeThreadId = null,
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
+  // Persist only what React committed: an updater may run twice or be thrown away with an abandoned render.
+  useEffect(() => writeCollapsedProjects(collapsedKeys), [collapsedKeys]);
   const [expandedAllKeys, setExpandedAllKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
 
@@ -171,7 +222,6 @@ export function ThreadSidebarProjectsView({
       const next = new Set(current);
       if (next.has(projectKey)) next.delete(projectKey);
       else next.add(projectKey);
-      writeCollapsedProjects(next);
       return next;
     });
   };
@@ -278,6 +328,7 @@ export function ThreadSidebarProjectsView({
       primaryProjectId,
       workspaceRoot,
       threads: [],
+      localProjectIds: group.memberProjectRefs.filter((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID).map((ref) => String(ref.projectId)),
     });
     for (const ref of group.memberProjectRefs) {
       groupKeyByMemberRef.set(`${ref.environmentId}:${ref.projectId}`, group.projectKey);
@@ -447,6 +498,36 @@ export function ThreadSidebarProjectsView({
     .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
 
+  // Collapse all / Expand all acts on the projects listed now (the project filter applies); projects outside it keep
+  // their own state. One open project is enough to offer Collapse all. Collapsing puts each project back on its
+  // preview, as a single collapse does; running and needs-you threads still show under a collapsed project.
+  const visibleBucketKeys = orderedBuckets.map((bucket) => bucket.key);
+  const allVisibleCollapsed = visibleBucketKeys.every((key) => collapsedKeys.has(key));
+  const toggleAllLabel = allVisibleCollapsed
+    ? webT("sidebar.projects.expandAll")
+    : webT("sidebar.projects.collapseAll");
+  const toggleAllProjects = () => {
+    if (allVisibleCollapsed) {
+      setCollapsedKeys((current) => {
+        const next = new Set(current);
+        for (const key of visibleBucketKeys) next.delete(key);
+        return next;
+      });
+      return;
+    }
+    setExpandedAllKeys((current) => {
+      if (!visibleBucketKeys.some((key) => current.has(key))) return current;
+      const next = new Set(current);
+      for (const key of visibleBucketKeys) next.delete(key);
+      return next;
+    });
+    setCollapsedKeys((current) => {
+      const next = new Set(current);
+      for (const key of visibleBucketKeys) next.add(key);
+      return next;
+    });
+  };
+
   return (
     <ul
       role="presentation"
@@ -461,6 +542,38 @@ export function ThreadSidebarProjectsView({
         </li>
       ) : null}
       {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
+
+      {orderedBuckets.length >= 2 ? (
+        <li
+          key="projects-header"
+          data-testid="sidebar-projects-header"
+          className="mx-0.5 flex h-8 list-none items-center gap-0.5 pr-1 pl-2"
+        >
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-foreground">
+            {webT("sidebar.projects.header")}
+          </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-projects-toggle-all={allVisibleCollapsed ? "expand" : "collapse"}
+                  aria-label={toggleAllLabel}
+                  onClick={toggleAllProjects}
+                  className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                />
+              }
+            >
+              {allVisibleCollapsed ? (
+                <ChevronsUpDownIcon aria-hidden="true" className="size-3.5" />
+              ) : (
+                <ChevronsDownUpIcon aria-hidden="true" className="size-3.5" />
+              )}
+            </TooltipTrigger>
+            <TooltipPopup side="top">{toggleAllLabel}</TooltipPopup>
+          </Tooltip>
+        </li>
+      ) : null}
 
       {bucketViews.map(({ bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount }) => {
 
@@ -585,6 +698,15 @@ export function ThreadSidebarProjectsView({
               <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">
                 {webT("sidebar.projects.noThreads")}
               </p>
+            ) : null}
+            {expanded && artifactFeed !== null ? (
+              <ul role="presentation" className="flex flex-col gap-px pl-2">
+                <SidebarProjectArtifacts
+                  groupKey={bucket.key}
+                  entries={bucketArtifacts(artifactFeed, bucket, cardByKey, keyOf)}
+                  activeThreadId={activeThreadId}
+                />
+              </ul>
             ) : null}
           </li>
         );

@@ -2,9 +2,8 @@
 //! the `artifacts_store_enabled` switch, opening the store at host open, and detaching artifacts
 //! from threads that are deleted for good.
 //!
-//! Off by default (PART1 rule 6: a feature split across lanes ships behind a switch until its last
-//! piece lands). P1-A gives clients nothing to call, so no capability string is advertised; P1-B
-//! adds `artifacts/1` with the `artifact.*` tools.
+//! On by default; `GOAT2_ARTIFACTS_STORE=0` (also `false` or `off`) disables the store.
+//! The `artifacts/1` capability and `artifact.*` tools follow the open store.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -14,13 +13,18 @@ use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
 use crate::core::Host;
 
-/// `GOAT2_ARTIFACTS_STORE=1` turns the store on when `HostOptions::artifacts_store_enabled` is
-/// `None`; any other value or none leaves it off. Read once when the host is made.
+/// When `HostOptions::artifacts_store_enabled` is `None`, `GOAT2_ARTIFACTS_STORE` disables the
+/// default-on store only for `0`, `false`, or `off` (case-insensitive). Read when the host is made.
 pub const SWITCH_ENV: &str = "GOAT2_ARTIFACTS_STORE";
 
 /// The switch as the environment sets it.
 pub fn enabled_from_env() -> bool {
-    std::env::var(SWITCH_ENV).is_ok_and(|v| v.trim() == "1")
+    !std::env::var(SWITCH_ENV).is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
 }
 
 /// Opens the store when the switch is on. A store that cannot open (another process owns it, a

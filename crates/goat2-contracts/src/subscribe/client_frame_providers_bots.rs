@@ -500,6 +500,130 @@ macro_rules! client_frame_providers_bots {
                 machine: Option<crate::MachineRef>,
                 attachment_id: String,
             },
+            #[serde(deserialize_with = "closed_artifact_list")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactList {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                project_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                kind: Option<crate::ArtifactKind>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                limit: Option<u32>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                cursor: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_artifact_get")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactGet {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_artifact_read_text")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactReadText {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                version: Option<u32>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_artifact_create")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactCreate {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                title: String,
+                kind: crate::ArtifactKind,
+                text: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                project_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_artifact_promote")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactPromote {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                path: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull") ]
+                #[ts(optional)]
+                kind: Option<crate::ArtifactKind>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_artifact_restore")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactRestore {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                version: u32,
+                expected_version: u32,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref") ]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability
             /// [crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,
             /// served with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks
