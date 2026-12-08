@@ -20,7 +20,7 @@ W1 adds the entries and wires them; it migrates no call site and changes no beha
 - One pair of files per entry under `apps/web/src/v1/seam/goat2/`: `solarEntry.types.ts` + `solarEntry.ts`,
   `railPrefsEntry.types.ts` + `railPrefsEntry.ts`, `uiHelpersEntry.types.ts` + `uiHelpersEntry.ts`. The `Entry` suffix
   keeps them apart from `sidebar/railPrefs.ts` and the lifted `components/solar` barrel.
-- `@v1/solar` declares the 16 icons GOAT 2 imports today, not all 219: one more icon is one line in each file.
+- `@v1/solar` declares the 16 icons GOAT 2 imports today, not all 217: one more icon is one line in each file.
 - `@v1/rail-prefs` also exports `GOAT2_RAIL_DESTINATIONS` with an exact tuple type, so the v1 typecheck fails when the
   seam adds or drops a destination the declarations do not list.
 - `vite-plugin-v1.ts` resolves all four narrow entries from one `V1_NARROW_ENTRIES` map (a `Map`, so no prototype keys).
@@ -31,7 +31,7 @@ W1 adds the entries and wires them; it migrates no call site and changes no beha
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_w4_w1_web_v1_seam_entries` | PART_HOT W4 lane W1 | entries + wiring + resolution test | see the PR (2026-12-09) |
+| `goat2_w4_w1_web_v1_seam_entries` | PART_HOT W4 lane W1 | entries + wiring + resolution test | code tip `f84d0c7c2c` (2026-12-09), reviewed PASS |
 
 ## Verification Proofs
 Observed on the branch tip:
