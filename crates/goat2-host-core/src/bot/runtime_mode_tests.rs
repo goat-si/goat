@@ -211,3 +211,39 @@ async fn create_bot_applies_a_chosen_runtime_mode_and_defaults_to_full_access() 
     assert_eq!(thread_mode(&host, &plain), RuntimeMode::FullAccess);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_runtime_mode_never_rides_with_a_policy_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    run(
+        &host,
+        update(&main, "sup", Some(RuntimeMode::ApprovalRequired)),
+    )
+    .await
+    .expect("supervised");
+    let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+    caps.chats = false;
+    let mut combined = update(&main, "combined", Some(RuntimeMode::FullAccess));
+    if let ClientFrame::UpdateBot { capabilities, .. } = &mut combined {
+        *capabilities = Some(caps);
+    }
+    assert!(run(&host, combined).await.is_err());
+    let mut isolated = update(&main, "isolated", Some(RuntimeMode::FullAccess));
+    if let ClientFrame::UpdateBot {
+        exclude_shared_memory,
+        ..
+    } = &mut isolated
+    {
+        *exclude_shared_memory = Some(true);
+    }
+    assert!(run(&host, isolated).await.is_err());
+    // Nothing changed: neither the mode nor the policy.
+    let after = host.bot(&main.bot_id).unwrap();
+    assert_eq!(thread_mode(&host, &main), RuntimeMode::ApprovalRequired);
+    assert_eq!(after.runtime_mode, Some(RuntimeMode::ApprovalRequired));
+    assert_eq!(after.capabilities, main.capabilities);
+    assert_eq!(after.exclude_shared_memory, main.exclude_shared_memory);
+    host.shutdown().await;
+}

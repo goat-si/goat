@@ -362,6 +362,19 @@ pub(crate) async fn update_bot_with_memory_isolation(
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
     }
     check_bot_runtime_mode(change.runtime_mode.as_ref())?;
+    // A runtime mode never rides with a policy change (capabilities, tools, memory isolation):
+    // those stop running work, which can fail, so a mode change beside them could end with a
+    // broader mode under the old, broader policy (#4407 review).
+    if change.runtime_mode.is_some()
+        && (change.capabilities.is_some()
+            || change.tools.is_some()
+            || exclude_shared_memory.is_some())
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "change the runtime mode in its own update, apart from capabilities, tools or memory isolation",
+        ));
+    }
     if let Some(tools) = &change.tools {
         if !host.options().bot_tools_enabled {
             return Err(command_error(
@@ -404,30 +417,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         None => None,
     };
-    // A runtime mode moves the bot's own thread (serialized through its actor, as the chat's
-    // runtime mode picker does). A narrower (or equal) mode moves first; a broader one only once
-    // every other change of this update, narrower capabilities or tools included, is saved, so a
-    // failure never leaves a broader mode beside the old, broader policy.
-    let (mode_now, mode_later) = match change.runtime_mode.as_ref() {
-        Some(mode) => {
-            let current = host
-                .store()
-                .card(&bot.session_thread_id)
-                .map(|card| card.engine.runtime_mode);
-            if current
-                .as_ref()
-                .is_some_and(|current| !super::routing::exceeds(current, mode))
-            {
-                (Some(mode.clone()), None)
-            } else {
-                (None, Some(mode.clone()))
-            }
-        }
-        None => (None, None),
-    };
-    if let Some(mode) = &mode_now {
-        apply_bot_runtime_mode(host, &bot.session_thread_id, mode).await?;
-    }
     let mut tools_narrowed = false;
     // The same fence protects provider memory sends and recipient admission checks. Holding it
     // across profile persistence prevents either seam from seeing a partially changed policy.
@@ -487,9 +476,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;
         }
-        if mode_now.is_some() {
-            b.runtime_mode = thread_runtime_mode(host, &b.session_thread_id);
-        }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -506,7 +492,10 @@ pub(crate) async fn update_bot_with_memory_isolation(
     } else if tools_narrowed {
         super::tools::stop_running(host, &updated).await;
     }
-    let updated = match &mode_later {
+    // The runtime mode moves the bot's own thread last, through its actor (as the chat's picker
+    // does), once every other change of this update is saved; the profile then keeps the mode
+    // the thread actually runs with.
+    let updated = match &change.runtime_mode {
         Some(mode) => {
             apply_bot_runtime_mode(host, &updated.session_thread_id, mode).await?;
             registry::update_bot(host, bot_id, |b| {
