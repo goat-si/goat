@@ -150,3 +150,5 @@ Rebased onto `3e5939bfeb`. Formatting, workspace typecheck, ratchets, v1-lift, 5
 fake-host/port tests and 14 picker browser tests passed; contract and Rust gates are refreshing.
 Contract generation passed six tests, round trips passed 44, and the host-core/host
 test-target check passed on `3e5939bfeb`.
+On `3e5939bfeb`, all-target clippy passed for contracts, host-forge, host-peer, host-ports,
+host-ws, host-core and host; the full forge suite passed 429 tests and host wiring passed 71.
