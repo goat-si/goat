@@ -454,6 +454,14 @@ impl CuaAppEngine {
                         self.suppress_overlay_for_privacy(reason);
                         return Err(error);
                     }
+                    // Admitted: a window a refusal took out of live view comes back.
+                    if let Some(b) = inner.bound.get(&key) {
+                        self.restore_live_target_if_missing(
+                            &ctx.thread,
+                            b,
+                            observed_title.as_deref(),
+                        );
+                    }
                 }
                 let active_window_id = inner
                     .bound
@@ -576,6 +584,10 @@ impl CuaAppEngine {
                         guard.suppress(reason);
                     }
                     return Err(error);
+                }
+                // Admitted: a window a refused tree read took out of live view comes back.
+                if let Some(b) = inner.bound.get(&key) {
+                    self.restore_live_target_if_missing(&ctx.thread, b, observed_title.as_deref());
                 }
                 let image = if let Some((picture, metadata)) = outcome.image.as_ref() {
                     let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
