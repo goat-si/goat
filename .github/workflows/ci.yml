@@ -400,6 +400,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
+          # The host raises its soft open-file limit to min(10240, kern.maxfilesperproc) when it starts
+          # (raise_open_file_limit, crates/goat2-host/src/server.rs), and the computer-use engine runs inside it.
+          # A launchd runner service starts with the soft limit 256: goat2-host-cua's tests, each with fake
+          # helpers, pipes and a runtime, ran out of descriptors when many ran at once (EMFILE, then helper hello
+          # timeouts and computer_use_helper_unreachable). Give the tests the limit the host gives itself.
+          want=10240
+          per_proc=$(sysctl -n kern.maxfilesperproc)
+          if (( per_proc < want )); then want=$per_proc; fi
+          hard=$(ulimit -Hn)
+          if [[ $hard != unlimited ]] && (( hard < want )); then want=$hard; fi
+          ulimit -Sn "$want"
+          echo "open file limit (soft): $(ulimit -Sn)"
           read -r -a crates <<< "$MACOS_TEST_CRATES"
           args=()
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
