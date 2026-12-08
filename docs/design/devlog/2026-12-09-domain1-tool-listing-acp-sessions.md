@@ -56,10 +56,10 @@ capabilities from `initialize`).
   one initialize-only process answers, `parse_list_sessions_page` reads it with `can_load` /
   `can_resume` / `can_delete` from `initialize`, and `SessionPageStore::list_at` slices it. Errors:
   `Unsupported` (honest refusal, no request sent), `Page(SessionPageError)`, `Agent(String)`,
-  `TimedOut`. A cursor longer than 2,048 chars sets `truncated: Some(true)` with no `nextCursor`.
-- `session_pages.rs`: `SessionPageStore::holds(token)`.
+  `TimedOut`. A cursor longer than 2,048 chars travels as a stored token (see Decisions).
+- `session_pages.rs`: `SessionPageStore::begin` / `complete` (see Decisions).
 - `crates/goat2-host-engines/src/engine/acp.rs` `RegistryAgentEngine::list_sessions(target, cwd,
-  cursor)` with one `SessionPageStore` per engine, using the instance's resolved launch.
+  cursor)` with one `SessionPageStore` per instance and launch binding (see Decisions), using the instance's resolved launch.
 - Red-first tests with a Python fake ACP agent (the `acp.rs` test pattern): one page with 300
   sessions -> 256 + continuation served without a second process, final page restores the agent
   cursor; an agent without `sessionCapabilities.list` -> `Unsupported` and the fake records no
@@ -67,13 +67,46 @@ capabilities from `initialize`).
 
 ### Not in this PR
 
-A `ClientFrame` command and the Settings UI for listing ACP sessions: a new `ClientFrame` needs a
-shipped TypeScript use (`device-action-and-frame-parity` seam ratchet) and the client files are
-owned by open PRs. The host-engines method is the entry point that command will call.
+A `ClientFrame` command and the Settings UI for listing ACP sessions (see Decisions).
 
 ## Verification plan
 
 `cargo test -p goat2-host-mcp`, `-p goat2-engine-acp`, `-p goat2-host-engines`, the
 `goat2-host` MCP host tests, `cargo check` on changed crates and reverse dependents,
 `cargo fmt --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`.
+
+
+## Decisions
+
+- A-gate round 1 (codex gpt-6.1-terra xhigh, task `thr_3d27fe9979150819e13e71f485db659e`): FAIL
+  with two P1s, both taken:
+  - P1: Unit 2 stops before a host command and client, so the ACP session list is not reachable
+    from the app. No existing route can carry it without a new `ClientFrame`, which needs a shipped
+    TypeScript sender in client files other open PRs own. This PR ships the engine and host-engines
+    path and does not claim the map row closed; the row stays open for the command and client step.
+  - P1: continuations were per engine, and one registry engine serves several instances. The store
+    is now per instance and launch binding (`RegistryAgentEngine::session_pages`, keyed by
+    instance, reset when `binding(settings, instance env, host env)` changes, removed by
+    `clear_deleted_instance`), with a test that another instance and changed settings never read
+    the old tokens.
+- P2s taken: `SessionPageStore` is now `begin` (atomic: serve a stored slice or name the agent cursor
+  to fetch) then `complete` (guard the cursor, slice); the async fetch runs between them without the
+  lock. Agent cursors longer than 2,048 characters travel as a stored `goat-cursor-` token instead
+  of being dropped.
+- P2 accepted and stated: the listing is fixed per agent process (on the grant, like Code Mode);
+  GOAT 1 reads the setting per `tools/list` and sends `list_changed`. GOAT 1 also lists outside
+  clients the full set unless they ask for core and names the listing in `_meta`; GOAT 2 keeps
+  outside clients and Remote MCP on core. Both are parity gaps left for a later slice.
+
+## Verification Proofs
+
+- Unit 1 red: `cargo test -p goat2-host-mcp --lib tool_listing` before the listing change -> 1 failed
+  (`goat_thread_read missing: ["goat_describe", "goat_call", "goat_screen_run"]`);
+  `cargo test -p goat2-host-core --lib host_tokens_tests` before `issue_token` read the setting ->
+  1 failed (`left: Core, right: Full`). Green after: 186 passed and 1 passed.
+- Unit 2: `cargo test -p goat2-engine-acp --test session_list` -> 3 passed; with the capability gate
+  disabled (mutation, reverted) -> `an_agent_without_session_list_is_never_asked` FAILED.
+  `cargo test -p goat2-host-engines --lib listed_session_pages` -> 1 passed; with one shared store
+  and no binding reset (mutation, reverted) -> FAILED. `session_pages` unit tests -> 5 passed.
+- Crate suites, workspace check, ratchets and discipline: recorded in the PR body for the exact head.
 
