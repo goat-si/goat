@@ -30,6 +30,9 @@ fails on a new one with its `file:line (function: reason)`.
   `attemptedAutoConnectRef` matches the route.
 
 ## Decisions
+- Compiling a component can freeze render-time reads of mutable state behind a stable object (React Compiler caches
+  `port.supportsX()` / `client.getSnapshot()` by identity). Such reads in newly compiled functions go through
+  `usePortSupport` (forgePort.ts) and `useOptionalHostSelector` (HostProvider.tsx), both useSyncExternalStore.
 - Latest-value refs move to `useLatestRef` / `useStableCallback` (apps/web/src/lib/useLatest.ts): written in
   `useInsertionEffect`, after commit and before layout effects, passive effects and handlers; no new useMemo/useCallback
   (manual-memo-hooks back to 169), one justified effect in the helper.
@@ -42,10 +45,27 @@ fails on a new one with its `file:line (function: reason)`.
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| goat2_audit_react_compiler_bailouts | lane audit_react_compiler_bailouts | web fixes, audit CLI, ratchets | see PR |
+| goat2_audit_react_compiler_bailouts | lane audit_react_compiler_bailouts | web fixes, audit CLI, ratchets | code at 976f4022343 (2026-12-08); PR linked from the branch |
 
 ## Verification Proofs
-Recorded in the PR body for the exact head.
+Observed on code commit 976f4022343 (Linux lane VM):
+- apps/web/src after: 132 bailouts (50 native, 75 v1/seam, 7 pinned v1), was 184; render-time ref writes in 13 functions
+  (12 seam, 1 pinned v1), was 64; none left in native GOAT 2 files. Dependency-flow triage on the final tree: no P0/P1.
+- Red first: useDirectoryEntries.browser.test.tsx fails on the baseline hook (3647 reads, "Maximum update depth
+  exceeded"), passes after; TurnForkMenu.test.tsx fails before (focus back on the first item), passes after;
+  PullsScreen.browser.test.tsx failed on this branch before the store-read fix (frozen port capability), passes after;
+  guard: a render-time `renders.current = …` added to TurnForkMenu made `pnpm check:ratchets` fail with
+  `TurnForkMenu.tsx:37 (TurnForkMenu: Cannot access refs during render; …)`, reverted.
+- `node --test scripts/lib/react-compiler-bailouts.test.ts`: 9/9. Full audit run: ~5.5 s for 2185 files.
+- `pnpm --filter @goat2/web typecheck` (tsc + tsc-v1): exit 0.
+- `pnpm check:ratchets`: exit 0 (react-compiler-bailouts 132/132, unlisted 0/0, manual-memo-hooks 169/169,
+  react-effect-hooks 194/194, non-null-assertions 320/320).
+- `vitest run --project unit` (apps/web): 815 files, 5608 passed, 1 skipped.
+- `vitest run --project browser` (apps/web, Chromium): 141 files, 769 passed.
+- `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Independent review (codex gpt-6.1-terra, xhigh), two rounds: no P0/P1; round-1 P2s (UTF-8 offsets, per-reason
+  allowlist) fixed.
+NOT RUN: browser-perf project, desktop/mobile suites, Rust, full CI lane; mobile changes none (read-only audit).
 
 ## Open Gaps
 - P2: 17 functions from the fix list still bail (named in scripts/react-compiler-bailouts.json with "P2 follow-up").
