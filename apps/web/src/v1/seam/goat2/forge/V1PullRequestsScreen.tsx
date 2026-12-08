@@ -42,7 +42,7 @@ import {
   filterPullRequests,
   groupPullRequests,
   hasAnyNonDefaultFilter, hasUnavailableLabelFilter,
-  isNoRepositoryError,
+  isNoRepositoryError, isWideSplitViewport,
   mergeExternalPullRequestFilters,
   mergeListedPullRequests,
   partitionPullRequestsByInvolvement,
@@ -62,16 +62,8 @@ import {
   type PullRequestScreenFilters,
 } from "./pullRequestsScreen.logic.ts";
 
-const WIDE_SPLIT_MEDIA_QUERY = "(min-width: 1024px)";
 const INITIAL_EXCERPT_PREFETCH_COUNT = 5;
 const INTENT_PREFETCH_DELAY_MS = 120;
-function isWideSplitViewport(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(WIDE_SPLIT_MEDIA_QUERY).matches
-  );
-}
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -706,7 +698,7 @@ export function V1PullRequestsScreen({
     setDetailMaximized(false);
   };
 
-  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} version={version} onBack={() => setShowIssues(false)} />;
+  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} version={version} onBack={() => setShowIssues(false)} />;
   return (
     <div
       data-pulls-screen=""

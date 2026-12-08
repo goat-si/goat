@@ -108,6 +108,7 @@ it("serves bounded issue capabilities and applies one demo issue comment", async
   await tick();
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { issueWrite: { kind: "capabilities", accountId: "demo-viewer", comment: true } } });
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "comment")).toMatchObject({ ok: true, value: { issueWrite: { kind: "applied" } } });
-  expect(world.forgePullRequests.issues?.find((item) => item.number === 7688)?.commentCount).toBe(3);
+  expect(world.forgePullRequests.issues?.find((item) => item.number === 7688)?.commentCount).toBe(2);
+  expect(world.forgePullRequests.issueComments?.[7688]?.items.at(-1)?.body).toBe("hello");
   host.close();
 });

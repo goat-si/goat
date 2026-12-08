@@ -4,10 +4,12 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { Button } from "../../../components/ui/button";
 import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
+import { NewIssueButton, type IssueRepository } from "./IssueWriteControls.tsx";
+import { issueExecutor } from "./issueWritePort.ts";
 import type { ForgePort } from "./forgePort.ts";
 
 type Project = { id: string; title: string; workspaceRoot: string };
-export function V1IssuesScreen({ port, projects, version, onBack }: { port: ForgePort; projects: readonly Project[]; version: number; onBack: () => void }) {
+export function V1IssuesScreen({ port, projects, repositories, version, onBack }: { port: ForgePort; projects: readonly Project[]; repositories: readonly IssueRepository[]; version: number; onBack: () => void }) {
   const t = useWebT();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
@@ -41,7 +43,7 @@ export function V1IssuesScreen({ port, projects, version, onBack }: { port: Forg
   if (selected && project) return <V1IssueDetailSurface key={`${selected.host}/${selected.repository}#${selected.number}`} port={port} cwd={project.workspaceRoot} issue={selected} threadId={null} onBack={() => setSelected(null)} backLabel={t("pullRequestPanel.issuesBack")} />;
   return <div data-issues-screen="" className="flex min-h-0 flex-1 flex-col overflow-auto bg-background p-5 text-foreground">
     <div className="mx-auto w-full max-w-3xl space-y-4">
-      <div className="flex items-center gap-3"><Button size="xs" variant="outline" onClick={onBack}>{t("pullRequest.backToList")}</Button><h2 className="text-base font-medium">{t("pullRequestPanel.issues")}</h2></div>
+      <div className="flex items-center gap-3"><Button size="xs" variant="outline" onClick={onBack}>{t("pullRequest.backToList")}</Button><h2 className="text-base font-medium">{t("pullRequestPanel.issues")}</h2>{port.supportsIssueWrite?.() && port.issueWrite && project ? <NewIssueButton key={project.id} repositories={repositories.filter((item) => item.cwd === project.workspaceRoot)} execute={issueExecutor(port)} onCreated={() => { setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); setRetry((value) => value + 1); }} /> : null}</div>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
         <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className="block rounded border border-border bg-background p-2 text-foreground" value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesSearch")}<input aria-label={t("pullRequestPanel.issuesSearch")} className="block rounded border border-border bg-background p-2 text-foreground" value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} /></label>

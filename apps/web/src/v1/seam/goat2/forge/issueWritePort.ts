@@ -25,6 +25,6 @@ export function issueRepositoriesForPages(pages: readonly ProjectPullRequestPage
 export function issueExecutor(port: ForgePort): IssueExecute {
   return async (target, input) => {
     if (!port.issueWrite) throw new Error(webT("pullRequestPanel.issueLoadFailed"));
-    return port.issueWrite({ cwd: target.cwd, issue: { host: target.host, repository: target.repository, number: target.number }, input, ...(target.threadId ? { threadId: target.threadId } : {}), ...(target.expectedAccountId ? { expectedAccountId: target.expectedAccountId } : {}) });
+    return port.issueWrite({ cwd: target.cwd, issue: { host: target.host, repository: target.repository, number: target.number }, input, ...(target.threadId ? { threadId: target.threadId } : {}), ...(target.machine ? { machine: target.machine } : {}), ...(target.expectedAccountId ? { expectedAccountId: target.expectedAccountId } : {}) });
   };
 }

@@ -652,3 +652,6 @@ export function isNoRepositoryError(error: Pick<ProjectPullRequestError, "code" 
     error.code === "no_repository"
   );
 }
+export function isWideSplitViewport(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(min-width: 1024px)").matches;
+}

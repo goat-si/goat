@@ -1,13 +1,71 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { installForgePort } from "./forgePort.ts";
 import { createTestForgePort } from "./forgeUi.fixtures.ts";
 import { V1PullRequestsScreen } from "./V1PullRequestsScreen.tsx";
+import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
+import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
+import type { CommandBody } from "../../../../host/wire.ts";
 
 let cleanup = () => {};
 afterEach(() => { cleanup(); installForgePort(null); });
+
+it("creates an issue from the issue list and refreshes the list", async () => {
+  const calls: Array<Omit<CommandBody<"issue_write">, "type">> = [];
+  let searches = 0;
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async () => { searches++; return { items: [], hasMore: false, incomplete: false }; }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
+    calls.push(input);
+    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: true, metadata: true };
+    if (input.input.kind === "candidates") return { kind: "candidates" as const, labels: ["bug"], assignees: [], truncated: false };
+    return { kind: "created" as const, number: 24, url: "https://github.com/goat-si/goat/issues/24" };
+  } };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1IssuesScreen port={port} projects={[{ id: "p", title: "goat", workspaceRoot: "/repo" }]} repositories={[{ title: "goat", cwd: "/repo", host: "github.com", repository: "goat-si/goat" }]} version={1} onBack={() => {}} /></V1Boundary>);
+  await expect.poll(() => searches).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("New issue title");
+  await page.getByRole("checkbox", { name: "bug" }).click();
+  await page.getByRole("button", { name: "Create issue" }).click();
+  await expect.element(page.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", "https://github.com/goat-si/goat/issues/24");
+  await expect.poll(() => searches).toBeGreaterThan(1);
+  expect(calls.find((call) => call.input.kind === "create")).toMatchObject({ cwd: "/repo", expectedAccountId: "viewer-1", input: { kind: "create", title: "New issue title", labels: ["bug"] } });
+});
+
+it("posts a comment and closes the issue from the detail surface", async () => {
+  const calls: Array<Omit<CommandBody<"issue_write">, "type">> = [];
+  let closed = false, commented = false, commentsReads = 0;
+  const issue = { host: "github.com", repository: "goat-si/goat", number: 23 };
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueGet: () => true, getIssue: async () => ({ ...issue, url: "https://github.com/goat-si/goat/issues/23", title: "Repair cache", state: closed ? "closed" as const : "open" as const, stateReason: closed ? "completed" : null, body: "Details", commentCount: commented ? 1 : 0, author: null, labels: [], assignees: [] }), supportsIssueComments: () => true, getIssueComments: async () => { commentsReads++; return { page: 1, hasOlder: false, items: commented ? [{ id: 12, url: "https://github.com/goat-si/goat/issues/23#issuecomment-12", body: "New comment", createdAt: "2026-12-01T00:00:00Z", author: null }] : [] }; }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
+    calls.push(input);
+    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: true, metadata: false };
+    if (input.input.kind === "comment") commented = true;
+    if (input.input.kind === "state") closed = true;
+    return { kind: "applied" as const };
+  } };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1IssueDetailSurface port={port} cwd="/repo" issue={issue} threadId="t1" machine={{ nodeId: "owner", name: "Owner" }} onBack={() => {}} /></V1Boundary>);
+  await page.getByRole("textbox", { name: "Issue comment" }).fill("New comment");
+  await page.getByRole("button", { name: "Post comment" }).click();
+  await expect.element(page.getByText("New comment", { exact: true })).toBeVisible();
+  expect(commentsReads).toBeGreaterThan(1);
+  await page.getByRole("button", { name: "Close issue" }).click();
+  (page.getByRole("button", { name: "Confirm close" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => closed).toBe(true);
+  expect(calls.find((call) => call.input.kind === "comment")).toMatchObject({ expectedAccountId: "viewer-1", machine: { nodeId: "owner" }, threadId: "t1" });
+  expect(calls.find((call) => call.input.kind === "state")).toMatchObject({ input: { kind: "state", state: "closed", stateReason: "completed" } });
+});
+
+it("does not offer editing for a truncated issue body", async () => {
+  const issue = { host: "github.com", repository: "goat-si/goat", number: 23 };
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueGet: () => true, getIssue: async () => ({ ...issue, url: "https://github.com/goat-si/goat/issues/23", title: "Long issue", state: "open" as const, stateReason: null, body: "prefix", bodyTruncated: true, commentCount: 0, author: null, labels: [], assignees: [] }), supportsIssueWrite: () => true, issueWrite: async () => ({ kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: true, metadata: true }) };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1IssueDetailSurface port={port} cwd="/repo" issue={issue} threadId={null} onBack={() => {}} /></V1Boundary>);
+  await expect.element(page.getByRole("button", { name: "Close issue" })).toBeVisible();
+  expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent === "Edit issue")).toBe(false);
+});
 
 it("opens a repository issue list and submits its filters to the host", async () => {
   const requests: unknown[] = [];

@@ -2332,12 +2332,21 @@ export class FakeHost implements Transport {
           const number = Math.max(0, ...scene.issues.map((issue) => issue.number)) + 1;
           const url = `https://${scene.host}/${scene.repository}/issues/${number}`;
           scene.issues.push({ host: scene.host, repository: scene.repository, number, url, title: input.title, body: input.body, state: "open", stateReason: null, commentCount: 0, author: null, labels: (input.labels ?? []).map((name) => ({ name, color: "6688aa" })), assignees: (input.assignees ?? []).map((login) => ({ login, name: null, avatarUrl: null })) });
+          if (scene.issueComments) scene.issueComments[number] = { items: [], hasOlder: false, page: 1 };
           return this.ok({ issueWrite: { kind: "created", number, url } });
         }
         const index = scene.issues.findIndex((issue) => issue.number === frame.issue.number);
         const issue = scene.issues[index];
         if (!issue) return this.fail("not_available", "This issue is unavailable in the demo.");
-        if (input.kind === "comment") scene.issues[index] = { ...issue, commentCount: issue.commentCount + 1 };
+        if (input.kind === "comment") {
+          scene.issues[index] = { ...issue, commentCount: issue.commentCount + 1 };
+          const current = scene.issueComments?.[issue.number];
+          if (current && scene.issueComments) {
+            const id = Math.max(0, ...current.items.map((item) => item.id)) + 1;
+            const items = [...current.items, { id, url: `${issue.url}#issuecomment-${id}`, body: input.body, createdAt: this.opts.now(), author: { login: "jun", name: null, avatarUrl: null } }];
+            scene.issueComments[issue.number] = { ...current, items: items.slice(-20), hasOlder: current.hasOlder || items.length > 20 };
+          }
+        }
         if (input.kind === "state") scene.issues[index] = { ...issue, state: input.state, stateReason: input.stateReason ?? null };
         if (input.kind === "update") scene.issues[index] = { ...issue, ...(input.title === undefined ? {} : { title: input.title }), ...(input.body === undefined ? {} : { body: input.body }), ...(input.labels === undefined ? {} : { labels: input.labels.map((name) => ({ name, color: "6688aa" })) }), ...(input.assignees === undefined ? {} : { assignees: input.assignees.map((login) => ({ login, name: null, avatarUrl: null })) }) };
         return this.ok({ issueWrite: { kind: "applied" } });
