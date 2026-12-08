@@ -273,8 +273,9 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
-    // The owner currently verifies managed-record device/inode identity only on Unix.
-    #[cfg(unix)]
+    // The owner removes only a checkout whose managed-record folder identity it can verify:
+    // device and inode on Unix, volume serial and file index on Windows (managed_record.rs).
+    #[cfg(any(unix, windows))]
     MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_ARTIFACTS,

@@ -315,6 +315,33 @@ fn create_and_make_exact_give_the_exact_descriptor() {
     );
 }
 
+/// A folder this user owns but may not take ownership of (no entry grants it WRITE_OWNER: a
+/// sandbox account's temp folder, Modify only), with another account that may change it, is
+/// still made exact through the owner's implied right to set the DACL.
+#[test]
+fn an_owned_folder_without_write_owner_is_made_exact() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("modify-only");
+    std::fs::create_dir(&dir).unwrap();
+    let sid = user_sid();
+    icacls(
+        &dir,
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            &format!("*{sid}:(OI)(CI)M"),
+            "/grant",
+            "*S-1-1-0:(OI)(CI)M",
+        ],
+    );
+    let pinned = Pinned::open(&dir, Kind::Dir).unwrap();
+    assert_eq!(pinned.verdict().unwrap(), Verdict::Other, "{}", shown(&dir));
+    pinned.make_exact().unwrap();
+    assert_eq!(pinned.verdict().unwrap(), Verdict::Exact, "{}", shown(&dir));
+    drop(pinned);
+    assert!(is_owner_only(&dir).unwrap(), "{}", shown(&dir));
+}
+
 /// R1 P1-1: a pinned object cannot be renamed or deleted (so not swapped) while pinned.
 #[test]
 fn a_pinned_object_cannot_be_moved() {
