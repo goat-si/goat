@@ -1,7 +1,7 @@
 import { capabilityMetadata } from "./provider-writes.ts";
 import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
@@ -229,14 +229,16 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
   } : {};
   // Folder-free reads run glab in a private empty folder whose parent is a git ceiling, so neither
   // glab nor git can find a repository (or a repository's glab configuration) around it.
+  // The folder is resolved to its physical path: the scratch root may sit behind a symlink, and
+  // the child's working directory and the ceiling must name the same path.
   let privateDirectory: string | undefined;
   if (options.credentialContext !== undefined) {
     try {
       const scratch = join(homedir(), ".cache", "goat2", "scratch", "forge");
       await mkdir(scratch, { recursive: true });
-      privateDirectory = await mkdtemp(join(scratch, "glab-cwd-"));
-      const directory = privateDirectory;
+      const directory = await mkdtemp(join(scratch, "glab-cwd-"));
       await runtime.build(Effect.addFinalizer(() => Effect.promise(() => rm(directory, { recursive: true, force: true }))));
+      privateDirectory = await realpath(directory);
     } catch { privateDirectory = undefined; }
   }
   const fence: Record<string, string> = privateDirectory ? { GIT_CEILING_DIRECTORIES: dirname(privateDirectory) } : {};
