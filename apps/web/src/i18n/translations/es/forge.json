@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "No se puede abrir el editor.",
   "forge.featureNoChanges": "No hay cambios para confirmar, por lo que no se puede nombrar una rama de función. Crea una rama o continúa en {branch}.",
   "forge.featureNoCommit": "Esta acción no confirma tus cambios, por lo que no se puede nombrar una rama de función. Crea una rama o continúa en {branch}.",
+  "forge.forkParent": "Bifurcación de {repository}",
+  "forge.forkParentUnavailable": "No se pudo cargar el repositorio original.",
   "forge.gitActionError": "Falló la acción de Git.",
   "forge.gitPullError": "Falló git pull.",
   "forge.hookRunning": "Ejecutando {hook}...",

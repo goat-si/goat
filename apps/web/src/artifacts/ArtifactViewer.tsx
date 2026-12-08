@@ -61,6 +61,8 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
+  /** Header actions. The person's Publish / Unpublish control plugs in here once public publishing ships
+   * (docs/design/artifacts-publish.md section 5); nothing publishes yet. */
   readonly actions?: ReactNode;
   /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
   readonly renderMarkdown: (text: string) => ReactNode;

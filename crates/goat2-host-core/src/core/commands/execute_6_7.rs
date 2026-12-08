@@ -16,11 +16,14 @@ pub(super) async fn execute_6(
             face,
             model_selection,
             approved_fallbacks,
+            runtime_mode,
             ..
         } => {
             if name.trim().is_empty() {
                 return Err(command_error(Reason::InvalidRequest, "a bot needs a name").into());
             }
+            crate::bot::commands::check_bot_runtime_mode(runtime_mode.as_ref())
+                .map_err(Refused::from)?;
             if model_selection.model.trim().is_empty() {
                 return Err(command_error(Reason::InvalidRequest, "a bot needs a model").into());
             }
@@ -64,13 +67,13 @@ pub(super) async fn execute_6(
             let approved_fallbacks = approved_fallbacks.unwrap_or_default();
             goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
                 .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
-            let profile = crate::bot::registry::create_bot(
+            let profile = crate::bot::registry::create_member_bot_with_runtime_mode(
                 host,
                 name,
                 purpose,
                 face,
                 model_selection,
-                BotRole::Member,
+                runtime_mode,
             )
             .map_err(store_error)?;
             // Saved after the bot exists: a crash between leaves it without backups (it never
@@ -193,6 +196,7 @@ pub(super) async fn execute_6(
             capabilities,
             tools,
             approved_fallbacks,
+            runtime_mode,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -206,6 +210,7 @@ pub(super) async fn execute_6(
                 capabilities,
                 tools,
                 approved_fallbacks,
+                runtime_mode,
             },
             exclude_shared_memory,
         )

@@ -17,6 +17,7 @@ export function useGoatBotSettingsSheet(input: {
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly runtimeMode: RuntimeMode | null;
+  readonly onUpdateRuntimeMode?: ((mode: RuntimeMode) => void) | undefined;
 }) {
   const navigation = useNavigation();
   const route = useExistingThreadSettingsRoutePresentation();
@@ -32,6 +33,7 @@ export function useGoatBotSettingsSheet(input: {
         selection,
         options: buildModelOptions(config, selection, undefined, null),
         runtimeMode: input.runtimeMode,
+        onUpdateRuntimeMode: input.onUpdateRuntimeMode,
         prompt: input.prompt,
         onPromptChange: input.onPromptChange,
         select: menu.selectSelection,
@@ -48,7 +50,7 @@ export function useGoatBotSettingsSheet(input: {
     if (!presentation.isActive) return;
     if (value.session) value.route.present(value.session);
     else value.route.clear(input.ownerId);
-  }, [presentation.isActive, selectionKey, input.prompt, input.runtimeMode, input.ownerId, menu?.canChange, menu?.saving, menu?.environmentId, inherited?.selected, inherited?.title, config]);
+  }, [presentation.isActive, selectionKey, input.prompt, input.runtimeMode, input.onUpdateRuntimeMode, input.ownerId, menu?.canChange, menu?.saving, menu?.environmentId, inherited?.selected, inherited?.title, config]);
   useEffect(() => {
     if (!presentation.isVisible || pushed.current) return;
     pushed.current = true;

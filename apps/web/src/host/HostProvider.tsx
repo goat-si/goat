@@ -14,6 +14,7 @@ import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { seedDemoArtifactFleet, seedDemoArtifacts } from "./fakeArtifacts.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
@@ -57,6 +58,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     // immediately and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage.
     void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
     const transport = new HostedPenTransport();
+    // ART-UX: artifact renders and their storage bridge go to the host over this session (hosted/hostedHttp.ts).
+    setHostedHttpSource(() => transport.httpFetch() as typeof fetch | null);
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     return { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null };
   }

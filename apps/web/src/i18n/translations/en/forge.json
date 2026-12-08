@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "Editor opening is unavailable.",
   "forge.featureNoChanges": "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
   "forge.featureNoCommit": "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
+  "forge.forkParent": "Forked from {repository}",
+  "forge.forkParentUnavailable": "Could not load the fork parent.",
   "forge.gitActionError": "Git action failed.",
   "forge.gitPullError": "Git pull failed.",
   "forge.hookRunning": "Running {hook}...",

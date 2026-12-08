@@ -318,6 +318,7 @@ fn non_repo_status() -> GitStatusResult {
         is_repo: false,
         source_control_provider: None,
         has_primary_remote: false,
+        repository_parent: None,
         publish_pending: None,
         is_default_ref: false,
         ref_name: None,

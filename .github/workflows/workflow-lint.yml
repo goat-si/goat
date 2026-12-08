@@ -2,9 +2,7 @@ name: Workflow lint
 on:
   pull_request:
     paths: [ '.github/workflows/**', '.github/actions/**', '.github/actionlint.yaml' ]
-  push:
-    branches: [goat2]
-    paths: [ '.github/workflows/**', '.github/actions/**', '.github/actionlint.yaml' ]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -1998,6 +1998,7 @@ async fn bot_thread_caller(
 ) -> (ThreadId, Caller) {
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("cid-{key}"),

@@ -91,6 +91,12 @@ function liveVisualShellHeadersPlugin(): Plugin {
           res.setHeader("Content-Security-Policy", LIVE_VISUAL_SHELL_CSP);
           res.setHeader("Cache-Control", "no-store");
         }
+        // ART-UX: the hosted web's artifact frame shell (public/_headers /artifact-shell.html): the same policy.
+        if (pathname === "/artifact-shell.html") {
+          res.setHeader("Content-Security-Policy", LIVE_VISUAL_SHELL_CSP);
+          res.setHeader("Permissions-Policy", ARTIFACT_FRAME_PERMISSIONS);
+          res.setHeader("Cache-Control", "no-store");
+        }
         next();
       });
     },

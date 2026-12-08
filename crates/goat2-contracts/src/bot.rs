@@ -309,6 +309,13 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<crate::ApprovedFallback>>")]
     pub approved_fallbacks: Vec<crate::model_policy::ApprovedFallback>,
+    /// The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the
+    /// bot chat's runtime mode picker, `bot.update`). Absent = the host default
+    /// (full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are
+    /// approved; it never widens the bot's capabilities, tools or memory isolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runtime_mode: Option<crate::RuntimeMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -488,6 +495,7 @@ mod tests {
         assert!(reencoded.get("excludeSharedMemory").is_none());
 
         let isolated = BotProfile {
+            runtime_mode: None,
             bot_id: BotId::new("bot-iso"),
             name: "Isolated".into(),
             purpose: "Private".into(),

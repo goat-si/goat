@@ -151,15 +151,53 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // Stop is watched from here on: the pre-run checkpoint below can take seconds on a large
+        // repository (the previous run's seal, the undo refs, the baseline capture), and a Stop
+        // that finds no pending start waits behind it in this actor's mailbox. Registered now, a
+        // Stop marks this start cancelled at once, the checkpoint wait ends, and the start ends as
+        // stopped before it reaches the engine (carried over at the second registration below).
+        let (stopped_before_publish, checkpoint_stop_notify) = self.host.set_start_hold_pending(
+            &self.id,
+            self.pgen,
+            Some(&run_id),
+            Some(Arc::clone(&session)),
+        );
+        // The registration holds the engine session in the host's runtime: if this start is
+        // dropped before it clears it below (the host shutting down drops the actor mid-start),
+        // the guard clears it, so the session cannot keep the host alive.
+        let mut start_watch = helpers::StartWatchGuard::new(&self.host, &self.id, &run_id);
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
-        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run.
+        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run. It runs on its
+        // own task, after any checkpoint an earlier stopped start left running, so checkpoints of
+        // one thread stay in order. A Stop ends only this start's wait: the checkpoint still
+        // finishes (the revert Undo is invalidated and the undo refs archived, as for any run that
+        // was written as started), and no run of this start reaches the engine.
         match &checkpoint_cwd {
             Ok(cwd) => {
-                self.host
-                    .inner
-                    .checkpoints
-                    .before_run_with(&self.id, cwd, &run_id, previous_run)
-                    .await;
+                let earlier = self.abandoned_checkpoint.take();
+                let mut checkpoint = self.host.inner.checkpoints.spawn_before_run(
+                    &self.id,
+                    cwd,
+                    &run_id,
+                    previous_run,
+                    earlier,
+                );
+                if !helpers::run_unless_stopped(
+                    &stopped_before_publish,
+                    &checkpoint_stop_notify,
+                    checkpoint.finished(),
+                )
+                .await
+                {
+                    // The run stays active until its start is marked in the folder: a revert
+                    // (refused while a run is active) or another thread's restore can only begin
+                    // after the mark, and then waits for this checkpoint to end, so the checkpoint
+                    // never takes away a newer revert's Undo. Only a restore already running holds
+                    // the mark back.
+                    checkpoint.marked().await;
+                    self.abandoned_checkpoint = Some(checkpoint);
+                    tracing::info!(thread = %self.id, run = %run_id, "stopped during the pre-run checkpoint; the checkpoint finishes on its own");
+                }
             }
             Err(err) => {
                 tracing::warn!(
@@ -319,6 +357,11 @@ impl Actor {
             Some(&run_id),
             Some(Arc::clone(&session)),
         );
+        // A Stop taken by the first registration (during the checkpoint or the preparation after
+        // it) applies to this one too: publishing the run above cleared that registration.
+        if stopped_before_publish.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.host.stop_pending_start(&self.id).await;
+        }
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -581,6 +624,7 @@ impl Actor {
             }
         };
         self.host.clear_start_hold_pending(&self.id, Some(&run_id));
+        start_watch.disarm();
         let stopped_by_person = stopped_during_start.load(std::sync::atomic::Ordering::SeqCst);
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.

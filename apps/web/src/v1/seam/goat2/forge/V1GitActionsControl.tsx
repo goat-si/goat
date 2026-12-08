@@ -7,6 +7,8 @@ import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
 import { useMachinePrTemplates } from "./useMachinePrTemplates";
 import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
+import { ForkParentNotice } from "./ForkParentNotice";
+import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
@@ -158,6 +160,7 @@ function LocalGitActionsControl({
   const isRemoteScope = Boolean(remoteNodeId);
   const remoteTemplates = useMachinePrTemplates(client, remoteNodeId);
   const canUseTemplates = isRemoteScope ? remoteTemplates : port.supportsPrTemplates?.() === true;
+  const remoteParent = useMachineRepositoryParent(client, remoteNodeId);
   const remoteMachineName = scopeMachine ? scopeMachine.name.trim() || scopeMachine.nodeId : null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
@@ -196,6 +199,7 @@ function LocalGitActionsControl({
   const prCheckedKeyRef = useRef<string | null>(null);
   const scopeMatches = statusEntry.scope === currentScope;
   const gitStatus = scopeMatches ? statusEntry.status : null;
+  const canReadRepositoryParent = !!gitStatus && (!gitStatus.sourceControlProvider || ["github", "unknown"].includes(gitStatus.sourceControlProvider.kind));
   const statusError = scopeMatches ? statusEntry.error : null;
   const remoteTimeoutContext = scopeMatches && statusEntry.remoteTimeout && remoteMachineName ? { remoteMachineName } : undefined;
   const prLoading = prLoadingState.scope === currentScope && prLoadingState.loading;
@@ -497,7 +501,7 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      const canChoosePr = (!isRemoteScope && port.supportsPrBaseSelection?.() === true) || canUseTemplates;
+      const canChoosePr = (!isRemoteScope && port.supportsPrBaseSelection?.() === true) || canUseTemplates || remoteParent;
       if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
       if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
         setDialogCommitAction(quickAction.action);
@@ -889,14 +893,16 @@ function LocalGitActionsControl({
             {activeDialog === "commit" ? (
               <>
                 <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
-                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {dialogCommitAction === "commit_push_pr" && gitCwd && remoteParent && canReadRepositoryParent && port.getRepositoryParent ? <ForkParentNotice cwd={gitCwd} threadId={resolvedThreadId} load={port.getRepositoryParent} /> : null}
+                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} loadParent={canReadRepositoryParent && port.supportsRepositoryParent?.() ? port.getRepositoryParent : undefined} /> : null}
                 {dialogCommitAction === "commit_push_pr" && gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 {dialogCommitAction === "commit_push_pr" && prTemplate ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
               </>
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
-                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {gitCwd && remoteParent && canReadRepositoryParent && port.getRepositoryParent ? <ForkParentNotice cwd={gitCwd} threadId={resolvedThreadId} load={port.getRepositoryParent} /> : null}
+                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} loadParent={canReadRepositoryParent && port.supportsRepositoryParent?.() ? port.getRepositoryParent : undefined} /> : null}
                 {gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>

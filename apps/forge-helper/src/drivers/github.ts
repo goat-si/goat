@@ -1,4 +1,5 @@
 import { diagnoseToken } from "./github-token-diagnostics.ts";
+import { readRepositoryParent } from "./github-repository-parent.ts";
 import { capabilityMetadata } from "./provider-writes.ts";
 import { makeWatchBatchClient, readWatchFingerprintBatch, type WatchKey } from "./github-watch-batch.ts";
 import { createHash } from "node:crypto";
@@ -661,6 +662,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         cursors.add(cursor); after = cursor;
       }
       return { files, truncated: true };
+    },
+    async getRepositoryParent(key, credential, signal) {
+      return readRepositoryParent({ ...key, rest: (path) => read(instance.rest.rest({ host: key.host, operation: "repositoryParent", path }), key, credential, signal) });
     },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,

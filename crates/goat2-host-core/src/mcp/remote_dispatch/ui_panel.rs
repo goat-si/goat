@@ -95,6 +95,23 @@ pub(crate) async fn ui_thread_panel(
     }
     if matches!(
         frame,
+        goat2_contracts::ClientFrame::GitStatus {
+            include_repository_parent: Some(_),
+            ..
+        }
+    ) && !client.supports_ui_remote_repository_parent
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to read fork parents there"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(
+        frame,
         goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
     ) && !client.supports_ui_remote_skills
     {

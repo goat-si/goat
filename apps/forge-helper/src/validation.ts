@@ -1,3 +1,4 @@
+import { repositoryParts } from "./drivers/github-repository-parent.ts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
@@ -224,6 +225,14 @@ export function parseProviderRequest(value: unknown): ForgeProviderRequest {
     ...(value.cwd === undefined ? {} : { cwd: value.cwd as string }),
     ...(Object.hasOwn(value, "credential") ? { credential: parseCredential(value.credential) } : {}),
   };
+}
+
+export function parseRepositoryParentRequest(value: unknown): { key: import("./protocol.ts").RepositoryKey; context: ForgeRequestContext } {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "credential", "pauses"])) throw new ForgeError("bad_request");
+  const parsed = parsePullRequestRequest({ ...value, number: 1 });
+  const { number: _number, ...key } = parsed.key;
+  if (!repositoryParts(key.repository)) throw new ForgeError("bad_request");
+  return { key, context: parsed.context };
 }
 
 export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; context: ForgeRequestContext } {

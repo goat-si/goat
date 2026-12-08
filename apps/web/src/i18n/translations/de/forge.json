@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "Editor kann nicht geöffnet werden.",
   "forge.featureNoChanges": "Keine Änderungen zum Committen; ein Feature-Branch kann nicht benannt werden. Erstelle selbst einen Branch oder fahre auf {branch} fort.",
   "forge.featureNoCommit": "Diese Aktion committet keine Änderungen; ein Feature-Branch kann nicht benannt werden. Erstelle selbst einen Branch oder fahre auf {branch} fort.",
+  "forge.forkParent": "Fork von {repository}",
+  "forge.forkParentUnavailable": "Das ursprüngliche Repository konnte nicht geladen werden.",
   "forge.gitActionError": "Git-Aktion fehlgeschlagen.",
   "forge.gitPullError": "Git Pull fehlgeschlagen.",
   "forge.hookRunning": "{hook} wird ausgeführt...",

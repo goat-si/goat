@@ -153,6 +153,9 @@ pub(crate) struct BotChange {
     pub tools: Option<goat2_contracts::BotTools>,
     /// Replaces `BotProfile.approved_fallbacks` when present.
     pub approved_fallbacks: Option<Vec<goat2_contracts::ApprovedFallback>>,
+    /// `update_bot.runtimeMode`: the bot thread's runtime mode, applied to its own thread and
+    /// saved as `BotProfile.runtime_mode`; None = unchanged.
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
 }
 
 fn apply_memory_capabilities(
@@ -323,6 +326,7 @@ pub async fn set_bot_exclude_shared_memory(
             capabilities: None,
             tools: None,
             approved_fallbacks: None,
+            runtime_mode: None,
         },
         Some(exclude_shared_memory),
     )
@@ -356,6 +360,20 @@ pub(crate) async fn update_bot_with_memory_isolation(
     }
     if change.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
+    }
+    check_bot_runtime_mode(change.runtime_mode.as_ref())?;
+    // A runtime mode never rides with a policy change (capabilities, tools, memory isolation):
+    // those stop running work, which can fail, so a mode change beside them could end with a
+    // broader mode under the old, broader policy (#4407 review).
+    if change.runtime_mode.is_some()
+        && (change.capabilities.is_some()
+            || change.tools.is_some()
+            || exclude_shared_memory.is_some())
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "change the runtime mode in its own update, apart from capabilities, tools or memory isolation",
+        ));
     }
     if let Some(tools) = &change.tools {
         if !host.options().bot_tools_enabled {
@@ -474,6 +492,20 @@ pub(crate) async fn update_bot_with_memory_isolation(
     } else if tools_narrowed {
         super::tools::stop_running(host, &updated).await;
     }
+    // The runtime mode moves the bot's own thread last, through its actor (as the chat's picker
+    // does), once every other change of this update is saved; the profile then keeps the mode
+    // the thread actually runs with.
+    let updated = match &change.runtime_mode {
+        Some(mode) => {
+            apply_bot_runtime_mode(host, &updated.session_thread_id, mode).await?;
+            registry::update_bot(host, bot_id, |b| {
+                b.runtime_mode = thread_runtime_mode(host, &b.session_thread_id);
+            })
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?
+        }
+        None => updated,
+    };
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
@@ -485,6 +517,63 @@ pub(crate) async fn update_bot_with_memory_isolation(
 /// Why a bot's backup models refuse a change, for a person.
 pub(crate) fn backups_refused(why: &str) -> String {
     format!("the bot's backup models do not fit this model: {why}; change or remove them first")
+}
+
+/// A bot's runtime mode must be one this host knows: an unknown one has no approval policy, so it
+/// is refused before anything changes (a thread created by this host never runs one).
+#[allow(clippy::result_large_err)] // reason: the contracts CommandError, as core/commands.rs change()
+pub(crate) fn check_bot_runtime_mode(
+    mode: Option<&goat2_contracts::RuntimeMode>,
+) -> Result<(), crate::api::CommandError> {
+    match mode {
+        Some(goat2_contracts::RuntimeMode::Unknown(other)) => Err(command_error(
+            Reason::InvalidRequest,
+            format!("unknown runtime mode {other}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it
+/// The runtime mode a bot's thread runs with now. A profile saves this (never the mode a request
+/// asked for), so concurrent changes settle on what the thread actually took.
+pub(crate) fn thread_runtime_mode(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+) -> Option<goat2_contracts::RuntimeMode> {
+    host.store()
+        .card(thread_id)
+        .map(|card| card.engine.runtime_mode)
+}
+
+/// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it
+/// already runs with it. Only the approval policy changes: capabilities, tools and memory
+/// isolation stay as the profile sets them.
+pub(crate) async fn apply_bot_runtime_mode(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    mode: &goat2_contracts::RuntimeMode,
+) -> Result<(), crate::api::CommandError> {
+    let current = host
+        .store()
+        .card(thread_id)
+        .map(|card| card.engine.runtime_mode);
+    if current.as_ref() == Some(mode) {
+        return Ok(());
+    }
+    crate::core::commands::change_maybe_serialized(
+        host,
+        thread_id,
+        goat2_contracts::ThreadChanged {
+            runtime_mode: Some(mode.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    if let Some(desk) = host.cua_desk() {
+        desk.bump_live_frames();
+    }
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
@@ -968,6 +1057,7 @@ mod tests {
         let reply = run_cmd(
             host,
             goat2_contracts::ClientFrame::CreateBot {
+                runtime_mode: None,
                 machine: None,
                 req_id: format!("req-{key}"),
                 client_request_id: format!("cid-{key}"),
@@ -1178,6 +1268,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    runtime_mode: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-arch".into(),
@@ -1436,6 +1527,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    runtime_mode: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-restored".into(),
@@ -1957,6 +2049,7 @@ mod tests {
 
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-iso".into(),
@@ -1988,6 +2081,7 @@ mod tests {
             .policy_generation_for(&member.session_thread_id);
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-caps".into(),

@@ -188,6 +188,8 @@ pub struct ArtifactCapabilities {
     pub storage: bool,
     #[serde(default)]
     pub offline_snapshot: bool,
+    /// A published copy of a pinned version exists (public publishing,
+    /// `docs/design/artifacts-publish.md`); always `false` until that design ships.
     #[serde(default)]
     pub share: bool,
 }

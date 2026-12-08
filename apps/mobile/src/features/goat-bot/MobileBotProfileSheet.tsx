@@ -1,5 +1,5 @@
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import type { BotProfile } from "@goat/contracts";
+import type { BotProfile, RuntimeMode } from "@goat/contracts";
 import { COLORS, faceFromId, SHAPES } from "@goat2/bot-face/shapes";
 import { botProfileChanges, type BotProfileValues } from "@goat/client-runtime/state/channels";
 import { useRef, useState, type ReactNode } from "react";
@@ -48,6 +48,7 @@ export function MobileBotProfileSheet(props: {
   const [defaultFace] = useState(() => faceFromId(uuidv4()));
   const [avatar, setAvatar] = useState(props.initial.avatar ?? (props.mode === "create" ? defaultFace.shape : ""));
   const [purpose, setPurpose] = useState(props.initial.purpose);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(props.initial.runtimeMode ?? "full-access");
   const [instructions, setInstructions] = useState(props.initial.instructions ?? "");
   const [color, setColor] = useState<string | null>(props.initial.color ?? (props.mode === "create" ? COLORS[defaultFace.color as keyof typeof COLORS].hex : null));
   const [busy, setBusy] = useState(false);
@@ -86,14 +87,14 @@ export function MobileBotProfileSheet(props: {
       nameRef.current?.focus();
       return;
     }
-    const changes = botProfileChanges(props.mode, props.initial, {
+    const changes = { ...botProfileChanges(props.mode, props.initial, {
       name,
       avatar: mainBot ? (props.initial.avatar ?? "") : avatar,
       purpose,
       ...(!create && props.instructionsEditable === true ? { instructions } : {}),
       // Without the swatches the form never carries a colour, so an older server gets no key.
       ...(props.colorEditable === true ? { color } : {}),
-    });
+    }), ...(!create && runtimeMode !== (props.initial.runtimeMode ?? "full-access") ? { runtimeMode } : {}) };
     if (Object.keys(changes).length === 0 && props.extraChanged !== true) return props.onClose();
     setBusy(true);
     setError(null);
@@ -182,6 +183,22 @@ export function MobileBotProfileSheet(props: {
                 {gt("The bot needs a name.")}
               </Text>
             ) : null}
+            {!create ? <View accessibilityLabel={gt("Runtime mode")} className="gap-1">
+              <Text className="text-foreground">{gt("Runtime mode")}</Text>
+              {([
+                ["approval-required", gt("Supervised")],
+                ["auto-accept-edits", gt("Auto-accept edits")],
+                ["auto", gt("Auto")],
+                ["full-access", gt("Full access")],
+              ] as const).map(([mode, label]) => (
+                <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={label}
+                  accessibilityState={{ checked: runtimeMode === mode, disabled: busy }}
+                  disabled={busy} onPress={() => setRuntimeMode(mode)}
+                  className="min-h-[44px] justify-center">
+                  <Text className={runtimeMode === mode ? "font-semibold text-foreground" : "text-foreground-muted"}>{label}</Text>
+                </Pressable>
+              ))}
+            </View> : null}
             {!mainBot ? <>
             <Text className="text-foreground">{gt("Avatar")}</Text>
             <View className="items-center gap-2">

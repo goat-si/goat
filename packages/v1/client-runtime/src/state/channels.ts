@@ -694,6 +694,7 @@ export interface BotProfileValues {
   readonly avatar: string | null;
   readonly purpose: string;
   readonly instructions?: string;
+  readonly runtimeMode?: import("@goat/contracts").RuntimeMode;
   /** A member's accent; null is the theme's neutral. Absent where the server cannot store one. */
   readonly color?: string | null;
 }

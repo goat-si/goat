@@ -7,7 +7,7 @@ import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { BotModelCard } from "../providers/BotSettings.tsx";
+import { BotModelCard, BotRuntimeModeCard } from "../providers/BotSettings.tsx";
 import { DEFAULT_SELECTION, useBotModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
@@ -199,6 +199,7 @@ function BotsChannelsInner({
               setSent={updateDraft(bot.botId, "identitySent")}
             />
             <BotModelSection bot={bot} editable={editable} online={online} />
+            <BotRuntimeModeCard bot={bot} editable={editable} />
             <InstructionsCard
               bot={bot}
               editable={editable}

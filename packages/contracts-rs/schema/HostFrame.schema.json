@@ -473,6 +473,7 @@
         },
         "share": {
           "default": false,
+          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
           "type": "boolean"
         },
         "storage": {
@@ -1065,6 +1066,17 @@
         },
         "role": {
           "$ref": "#/$defs/BotRole"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the\nbot chat's runtime mode picker, `bot.update`). Absent = the host default\n(full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are\napproved; it never widens the bot's capabilities, tools or memory isolation."
         },
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
@@ -7536,6 +7548,23 @@
             "null"
           ]
         },
+        "repositoryParent": {
+          "description": "Primary repository and its confirmed parent, present only on explicit request.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "string"
+            },
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "type": "array"
+        },
         "sourceControlProvider": {
           "$ref": "#/$defs/SourceControlProviderInfo"
         },
@@ -10714,6 +10743,10 @@
             "$ref": "#/$defs/ServerProviderEntry"
           },
           "type": "array"
+        },
+        "repositoryParent": {
+          "description": "The target peer accepts on-demand repository parent reads.",
+          "type": "boolean"
         },
         "worktreeProjectIds": {
           "description": "Projects whose folders are inside a Git working tree.",

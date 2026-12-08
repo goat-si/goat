@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "Não é possível abrir o editor.",
   "forge.featureNoChanges": "Não há alterações para commit, então não é possível nomear uma branch de recurso. Crie uma branch ou continue em {branch}.",
   "forge.featureNoCommit": "Esta ação não faz commit das alterações, então não é possível nomear uma branch de recurso. Crie uma branch ou continue em {branch}.",
+  "forge.forkParent": "Fork de {repository}",
+  "forge.forkParentUnavailable": "Não foi possível carregar o repositório de origem.",
   "forge.gitActionError": "Falha na ação do Git.",
   "forge.gitPullError": "Falha no git pull.",
   "forge.hookRunning": "Executando {hook}...",

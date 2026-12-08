@@ -160,6 +160,41 @@ pub fn full_access_accepts_command(mode: RuntimeMode, p: &CommandApprovalParams)
             .as_ref()
             .is_none_or(Vec::is_empty)
 }
+
+/// Codex's MCP tool approval question id prefix (codex-rs `core/src/mcp_tool_call.rs`
+/// `MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX`). Codex asks an MCP tool approval as
+/// `item/tool/requestUserInput` when its `tool_call_mcp_elicitation` feature is off (or the
+/// build predates it), instead of the `mcpServer/elicitation/request` form GOAT already
+/// auto-accepts in full access.
+pub const MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX: &str = "mcp_tool_call_approval_";
+/// Codex's accept-once answer to that question (`MCP_TOOL_APPROVAL_ACCEPT`).
+pub const MCP_TOOL_APPROVAL_ACCEPT: &str = "Allow";
+
+/// The answer a full-access thread gives Codex's MCP tool approval question by itself: "Allow"
+/// (this call only, never a session or persistent grant), the same as the elicitation form
+/// auto-accept. None for any other question, which a person still answers, and outside full
+/// access, where the approval stays the person's.
+pub fn full_access_mcp_tool_approval_answer(
+    mode: RuntimeMode,
+    questions: &[UserInputQuestion],
+) -> Option<Value> {
+    if mode != RuntimeMode::FullAccess {
+        return None;
+    }
+    let [question] = questions else {
+        return None;
+    };
+    let offers_accept = question
+        .options
+        .as_ref()
+        .is_some_and(|options| options.iter().any(|o| o.label == MCP_TOOL_APPROVAL_ACCEPT));
+    (question
+        .id
+        .starts_with(MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX)
+        && !question.is_other
+        && offers_accept)
+        .then(|| json!({"answers": {question.id.clone(): {"answers": [MCP_TOOL_APPROVAL_ACCEPT]}}}))
+}
 #[derive(Default)]
 pub struct SessionAllowance {
     mode: Option<RuntimeMode>,

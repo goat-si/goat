@@ -287,10 +287,14 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export interface QuotaReport { readonly resource: "core" | "graphql" | "search" | "code_search"; readonly limit: number; readonly remaining: number; readonly resetAtMs: number; readonly restored: boolean }
 export const MAX_PAUSES = 64;
 
+export type RepositoryKey = Omit<PullRequestKey, "number">;
+export type RepositoryParent = { repository: string; parent: string | null };
+
 export interface ForgeDriver {
   getIssue?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueDetail>;
   getIssueComments?(key: PullRequestKey & { page: number }, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueCommentPage>;
   searchIssues?(key: import("./drivers/github-issue.ts").IssueSearchKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueSearchPage>;
+  getRepositoryParent?(key: RepositoryKey, signal: AbortSignal, context: ForgeRequestContext): Promise<RepositoryParent>;
   getPullRequestViewedFiles?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;

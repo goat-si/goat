@@ -509,10 +509,16 @@ fn referenced_snapshots(
     Ok(refs)
 }
 
-async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
+/// Every folder that may hold snapshot refs (the fork snapshot repository records, every card's
+/// folders, every project root) in path order, so the folder chosen for each repository stays
+/// the same from pass to pass; with the number of unreadable records.
+fn snapshot_root_candidates(
+    host: &crate::core::Host,
+) -> (std::collections::BTreeSet<PathBuf>, usize) {
     use sha2::{Digest, Sha256};
-    let mut roots = std::collections::HashSet::new();
-    let (mut cleaned, mut skipped) = (0, 0);
+    // Path order keeps the folder chosen for each repository the same from pass to pass.
+    let mut roots = std::collections::BTreeSet::new();
+    let mut skipped = 0;
     match std::fs::read_dir(host.inner.opts.data_dir.join("fork-snapshot-repositories")) {
         Ok(entries) => {
             for entry in entries {
@@ -571,139 +577,12 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
             roots.insert(PathBuf::from(project.workspace_root.as_str()));
         }
     }
-    let git = super::git::Git::default();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    // Background work must not pile up stuck probes: after a few folders that did not answer, the
-    // rest of this pass is skipped (every worktree on one stuck volume would otherwise each hold a
-    // blocking thread; macmini 2026-12-05).
-    const STOP_AFTER_NOT_RESPONDING: usize = 3;
-    let mut not_responding = 0;
-    for root in roots {
-        if not_responding >= STOP_AFTER_NOT_RESPONDING {
-            skipped += 1;
-            continue;
-        }
-        // A folder that does not answer (stuck disk, share or macOS permission prompt) is skipped
-        // after one bounded probe, and at once while it is known not to answer: no git is started
-        // there to hang until its deadline and leave a stuck process behind (macmini 2026-12-05
-        // logged one TimedOut scan every 30 s, one per root on the stuck volume).
-        let probe_root = root.clone();
-        if let Err(e) =
-            goat2_host_worktree::fs_gate::probe(root.clone(), move || probe_root.is_dir()).await
-        {
-            if matches!(
-                e,
-                goat2_host_worktree::fs_gate::FsGateError::NotResponding { .. }
-            ) {
-                not_responding += 1;
-            }
-            tracing::warn!(error = %e, "skipping fork snapshot scan");
-            skipped += 1;
-            continue;
-        }
-        let scan_args = repository_git_args(
-            &root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%09%(objectname)%09%(committerdate:unix)",
-                "refs/goat/snapshots/",
-            ],
-        );
-        let listing = git
-            .run(
-                "fork snapshot scan",
-                &root,
-                &scan_args,
-                super::git::GitOptions {
-                    timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let listing = match listing {
-            Ok(listing) => listing,
-            Err(e) => {
-                tracing::warn!(reason = ?e.reason, exit_code = ?e.exit_code, "skipping fork snapshot scan");
-                skipped += 1;
-                continue;
-            }
-        };
-        if let Err(e) = super::git::complete("fork snapshot scan", &root, &listing) {
-            tracing::warn!(reason = ?e.reason, exit_code = ?e.exit_code, "skipping incomplete fork snapshot scan");
-            skipped += 1;
-            continue;
-        }
-        for line in listing.stdout.lines() {
-            let parts: Vec<_> = line.split('\t').collect();
-            if parts.len() != 3 {
-                skipped += 1;
-                continue;
-            }
-            let (reference, oid) = (parts[0], parts[1]);
-            let valid = reference
-                .strip_prefix("refs/goat/snapshots/fork-")
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                .is_some()
-                && matches!(oid.len(), 40 | 64)
-                && oid.bytes().all(|b| b.is_ascii_hexdigit())
-                && parts[2]
-                    .parse::<u64>()
-                    .is_ok_and(|time| now.saturating_sub(time) >= 24 * 60 * 60 && time <= now);
-            if !valid {
-                skipped += 1;
-                continue;
-            }
-            let _admission = host.inner.command_lock.lock("fork_cleanup").await;
-            if !host.inner.in_flight.lock().expect("in flight").is_empty() {
-                skipped += 1;
-                continue;
-            }
-            if !host
-                .inner
-                .fork_cleanup_claims
-                .lock()
-                .expect("fork cleanup claims")
-                .is_empty()
-            {
-                skipped += 1;
-                continue;
-            }
-            if !crate::dev_import::snapshot_ref_unreferenced_across_homes(
-                &host.inner.opts.data_dir,
-                host.inner.opts.dev_data_dir.as_deref(),
-                reference,
-                |dir| referenced_snapshots(dir, None),
-            ) {
-                skipped += 1;
-                continue;
-            }
-            drop(_admission);
-            let delete_args = repository_git_args(&root, &["update-ref", "-d", reference, oid]);
-            match git
-                .run(
-                    "fork snapshot cleanup",
-                    &root,
-                    &delete_args,
-                    super::git::GitOptions {
-                        timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
-                        ..Default::default()
-                    },
-                )
-                .await
-            {
-                Ok(_) => cleaned += 1,
-                Err(e) => {
-                    tracing::warn!(reason = ?e.reason, exit_code = ?e.exit_code, "cannot clean unreferenced fork snapshot");
-                    skipped += 1;
-                }
-            }
-        }
-    }
-    (cleaned, skipped)
+    (roots, skipped)
 }
+
+#[path = "wiring_scan.rs"]
+mod scan;
+use scan::cleanup_unreferenced_refs;
 
 /// Git's `safe.bareRepository=explicit` requires an explicit git-dir when scanning a common
 /// Git directory. Worktree paths from older records continue to use normal discovery.
@@ -971,4 +850,20 @@ pub(crate) mod test_hooks {
     pub(crate) static CLAIM_WAIT_READY: LazyLock<
         Mutex<HashMap<PathBuf, Arc<tokio::sync::Notify>>>,
     > = LazyLock::new(Default::default);
+    /// Git commands the snapshot ref cleanup started, by folder and operation. Tests use their
+    /// own temporary folders as keys, so parallel tests do not see each other's runs.
+    pub(crate) static GIT_RUNS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), usize>>> =
+        LazyLock::new(Default::default);
+
+    pub(crate) fn note_git(root: &std::path::Path, operation: &'static str) {
+        *GIT_RUNS
+            .lock()
+            .unwrap()
+            .entry((root.to_path_buf(), operation))
+            .or_default() += 1;
+    }
 }
+
+#[cfg(test)]
+#[path = "wiring_scan_tests.rs"]
+mod scan_tests;

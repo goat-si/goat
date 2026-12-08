@@ -1398,6 +1398,7 @@ export const client_frame__git_status = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
   "includePr": true,
+  "includeRepositoryParent": true,
   "prTemplatesBase": "main",
   "reqId": "r",
   "threadId": "t1",

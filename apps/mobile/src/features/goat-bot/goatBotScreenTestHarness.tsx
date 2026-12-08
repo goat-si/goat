@@ -9,6 +9,8 @@ import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
 import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-command-id" }));
+
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
 const appearance = vi.hoisted(() => ({
@@ -152,7 +154,7 @@ vi.mock("../../state/threads", async () => {
     ref.environmentId + "\u0000" + ref.threadId;
   return {
     // The visit write is the transport; a test that needs it stands in for useAtomCommand.
-    threadEnvironment: { visit: "visit", respondToApproval: "respond" },
+    threadEnvironment: { visit: "visit", respondToApproval: "respond", setRuntimeMode: { label: "set-runtime-mode" } },
     childThreadApprovalsAtom: () => Atom.make([]),
     environmentThreadShells: {
       childThreadInputsAtom: () => Atom.make([]),

@@ -44,6 +44,8 @@ use futures_util::{FutureExt, future::BoxFuture};
 mod pr_reads;
 #[path = "helper_pr_search.rs"]
 mod pr_search;
+#[path = "helper_repository.rs"]
+mod repository;
 
 static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -572,6 +574,16 @@ impl ScopedForgeBackend for HelperBackend {
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         pr_reads::dispatch(self, request, params, context, identity, value, fence)
     }
+    fn dispatch_repository_parent(
+        &self,
+        request: &super::RepositoryRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        repository::dispatch(self, request, context, identity, value, fence)
+    }
     fn dispatch_list(
         &self,
         request: &PullRequestListRef,
@@ -934,7 +946,8 @@ impl ScopedForgeBackend for HelperBackend {
                 "forge.providers",
                 json!({"cwd":cwd, "credential":credential}),
             ),
-            ForgeOperation::PullRequestList
+            ForgeOperation::RepositoryParent
+            | ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestSearch
             | ForgeOperation::IssueGet
             | ForgeOperation::IssueComments
@@ -991,7 +1004,8 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::ProviderStatus => {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
-                    ForgeOperation::PullRequestList
+                    ForgeOperation::RepositoryParent
+                    | ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestSearch
                     | ForgeOperation::IssueGet
                     | ForgeOperation::IssueComments

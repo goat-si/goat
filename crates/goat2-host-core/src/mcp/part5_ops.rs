@@ -3359,6 +3359,7 @@ mod tests {
 
         let created_bot = host
             .command(ClientFrame::CreateBot {
+                runtime_mode: None,
                 machine: None,
                 req_id: "create-bot-unit".into(),
                 client_request_id: "create-bot-unit".into(),

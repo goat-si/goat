@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "Impossible d’ouvrir l’éditeur.",
   "forge.featureNoChanges": "Aucune modification à commiter : impossible de nommer une branche de fonctionnalité. Créez une branche ou continuez sur {branch}.",
   "forge.featureNoCommit": "Cette action ne commite pas vos modifications : impossible de nommer une branche de fonctionnalité. Créez une branche ou continuez sur {branch}.",
+  "forge.forkParent": "Dérivé de {repository}",
+  "forge.forkParentUnavailable": "Impossible de charger le dépôt parent.",
   "forge.gitActionError": "Échec de l’action Git.",
   "forge.gitPullError": "Échec de git pull.",
   "forge.hookRunning": "Exécution de {hook}...",
