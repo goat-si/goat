@@ -13,6 +13,7 @@ use crate::core::Host;
 pub(crate) use crate::secrets::redact::redact_value;
 use crate::secrets::redact::{redact_text_with_sorted, redact_value_with_sorted};
 
+pub mod decommission;
 pub mod fleet_http;
 pub(crate) mod gate;
 pub mod machine;

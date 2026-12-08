@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 278] = [
+pub const ROOTS: [&str; 280] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -100,6 +100,8 @@ pub const ROOTS: [&str; 278] = [
     "PullRequestActionMcpInput",
     "PullRequestActionMcpResult",
     "MachineRef",
+    "MachineDecommissionRecord",
+    "MachineDecommissionOptions",
     "MachineStatus",
     "HostSample",
     "FleetMachineWork",
@@ -418,6 +420,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestActionMcpInput>(&cfg)?;
         export::<PullRequestActionMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
+        export::<MachineDecommissionRecord>(&cfg)?;
+        export::<MachineDecommissionOptions>(&cfg)?;
         export::<MachineStatus>(&cfg)?;
         export::<HostSample>(&cfg)?;
         export::<FleetMachineWork>(&cfg)?;
@@ -997,6 +1001,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");
     schema_file::<PullRequestActionMcpResult>(&mut files, "PullRequestActionMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
+    schema_file::<MachineDecommissionRecord>(&mut files, "MachineDecommissionRecord");
+    schema_file::<MachineDecommissionOptions>(&mut files, "MachineDecommissionOptions");
     schema_file::<MachineStatus>(&mut files, "MachineStatus");
     schema_file::<HostSample>(&mut files, "HostSample");
     schema_file::<FleetMachineWork>(&mut files, "FleetMachineWork");
@@ -1282,6 +1288,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_action_mcp_input",
         "pull_request_action_mcp_result",
         "machine_ref",
+        "machine_decommission_record",
+        "machine_decommission_options",
         "direct_route",
         "host_engine_group",
         "server_owner_log_line",

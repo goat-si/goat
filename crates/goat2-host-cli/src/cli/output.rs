@@ -325,6 +325,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Trusted Pen node {pen} for device {dev}.");
             }
         }
+        Some(CliCommand::MachinesDecommission(_) | CliCommand::MachinesDecommissions { .. }) => {
+            if let Some(text) = crate::cli::domains::decommission_cmd::format_record(value) {
+                return text;
+            }
+        }
         Some(CliCommand::MachinesForget { .. }) => {
             if let Some(node_id) = value.get("nodeId").and_then(Value::as_str) {
                 return format!("Forgot machine {node_id}.");

@@ -1,0 +1,68 @@
+{
+  "nodeId": "cc-11",
+  "name": "cc-11",
+  "penNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "options": {
+    "mode": "wait_for_active_runs",
+    "waitTimeoutSecs": 3600,
+    "wipe": {
+      "goatData": true,
+      "worktrees": true,
+      "providerAuth": false,
+      "caches": true
+    },
+    "uninstall": true,
+    "leaveMesh": true,
+    "forgetAcrossFleet": true,
+    "powerOff": "provider_hook"
+  },
+  "state": "waiting",
+  "stages": [
+    {
+      "stage": "drain",
+      "status": "done",
+      "detail": "Drained for the whole fleet: no hub places new work there.",
+      "attempts": 1,
+      "startedAtMs": 1765180000000,
+      "finishedAtMs": 1765180000500,
+      "data": {
+        "drainState": "draining",
+        "fleetWide": true,
+        "scope": "fleet"
+      }
+    },
+    {
+      "stage": "wait_runs",
+      "status": "waiting",
+      "detail": "Draining: waiting on 1 active run(s), then the machine is wiped and shut down.",
+      "reason": "active_runs_remaining",
+      "attempts": 1,
+      "startedAtMs": 1765180000600
+    },
+    {
+      "stage": "uninstall_wipe",
+      "status": "pending",
+      "attempts": 0
+    },
+    {
+      "stage": "pen_leave",
+      "status": "pending",
+      "attempts": 0
+    },
+    {
+      "stage": "fleet_forget",
+      "status": "pending",
+      "attempts": 0
+    },
+    {
+      "stage": "poweroff_hook",
+      "status": "pending",
+      "attempts": 0
+    }
+  ],
+  "dryRun": false,
+  "activeRuns": 1,
+  "waitDeadlineMs": 1765183600600,
+  "createdAtMs": 1765180000000,
+  "updatedAtMs": 1765180000700
+}

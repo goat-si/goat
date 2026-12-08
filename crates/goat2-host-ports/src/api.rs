@@ -1826,6 +1826,34 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `machine.decommission`: drain, wait, uninstall/wipe, leave, forget and power off a machine (#4437).
+    async fn machine_decommission(
+        &self,
+        caller: &Caller,
+        args: MachineDecommissionArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.decommission is not supported here",
+            false,
+        )
+    }
+    /// `machine.decommission_status`: the decommissions this host keeps (#4437).
+    async fn machine_decommission_status(
+        &self,
+        caller: &Caller,
+        args: MachineDecommissionStatusArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.decommission_status is not supported here",
+            false,
+        )
+    }
     /// `machine.placement`: rank eligible fleet machines for workload placement.
     async fn machine_placement(
         &self,

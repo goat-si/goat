@@ -270,6 +270,10 @@ pub(crate) struct PeerRpcClient {
     supports_fleet_update_apply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN] (#4438).
     supports_machine_drain: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DECOMMISSION] (#4437).
+    supports_machine_decommission: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_FORGET] (#4437).
+    supports_machine_forget: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].

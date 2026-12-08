@@ -9,6 +9,7 @@
 //! themselves.
 
 pub mod config;
+pub mod decommission;
 pub mod host_process;
 pub mod service;
 pub mod ssh;

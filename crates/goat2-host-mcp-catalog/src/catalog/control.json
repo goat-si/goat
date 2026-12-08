@@ -926,6 +926,161 @@
     }
   },
   {
+    "path": "machine.decommission",
+    "name": "goat_machine_decommission",
+    "summary": "Retire a remote machine: drain, wait, wipe, leave the mesh, forget, power off.",
+    "description": "Retire a bound remote machine (host or nodeId) in six resumable stages with receipts: drain, wait_runs, uninstall_wipe, pen_leave, fleet_forget, poweroff_hook. Preview with dryRun; a real run needs confirm (its device id or name) and a person's approval. Call again with the same options to resume; abort stops it. Progress: machine.decommission_status.",
+    "guide": "Use to retire a VM (for example host 'cc-11' when scaling down). 1) Call with dryRun true: nothing changes, and the record shows each stage's plan, the machine's active runs and the exact paths it would remove. 2) Call again with the same options, dryRun false and confirm set to the machine's device id or name: a person approves this exact machine and plan, every runtime mode included. The machine is drained for the whole fleet; with mode wait_for_active_runs (default) the call returns state waiting while runs remain and the hub carries on by itself once the last run ends (bounded by waitTimeoutSecs, default 3600). fail_if_busy stops with active_runs_remaining; interrupt_and_stop has the machine interrupt its runs. wipe is off unless asked: goatData (the machine's GOAT 2 data folder; needs uninstall and leaveMesh), worktrees (GOAT-managed worktrees), caches (~/.cache/goat2), providerAuth (only ~/.codex/auth.json, ~/.claude/.credentials.json, ~/.config/gh/hosts.yml; never SSH keys). The machine checks every path (never its home folder, a folder above it, or anything outside GOAT's folders) and never follows a symbolic link. powerOff provider_hook runs the hook configured for this machine in decommission-hooks.json in this hub's data folder ({\"machines\": {\"<deviceId>\": {\"provider\": \"aws\", \"argv\": [\"/abs/stop-vm\", \"{name}\"], \"timeoutSecs\": 120}}, \"default\": ...}; providers cursor-cloud, aws, gcp, fly, tart, local-vm, custom-cmd; placeholders {nodeId}, {name}, {penNodeId}; no shell). A failed stage keeps its reason; calling again with the same options resumes from it, and finished stages never run again. abort true stops a running or waiting decommission (the machine stays drained; machine.uncordon returns it to work). A machine cannot decommission itself.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.decommission_status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Device id of the bound remote machine to retire; optional when host is given."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The machine's device id, Pen node id or unique name. Use instead of nodeId, or name the same machine."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["wait_for_active_runs", "fail_if_busy", "interrupt_and_stop"],
+          "description": "What wait_runs does while the machine still has active runs (default wait_for_active_runs)."
+        },
+        "waitTimeoutSecs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "description": "Upper bound of the wait_for_active_runs wait, in seconds (default 3600)."
+        },
+        "wipe": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Local data the machine removes; every category is off unless set.",
+          "properties": {
+            "goatData": { "type": "boolean", "description": "The machine's GOAT 2 data folder (needs uninstall and leaveMesh)." },
+            "worktrees": { "type": "boolean", "description": "GOAT-managed worktrees in its data folder." },
+            "providerAuth": { "type": "boolean", "description": "Provider sign-in files (Codex, Claude, gh); never SSH keys." },
+            "caches": { "type": "boolean", "description": "~/.cache/goat2." }
+          }
+        },
+        "uninstall": {
+          "type": "boolean",
+          "description": "Stop the machine's GOAT 2 host and remove its service unit (default true)."
+        },
+        "leaveMesh": {
+          "type": "boolean",
+          "description": "The machine leaves the Pen 2 mesh; this hub revokes it if it does not (default true)."
+        },
+        "forgetAcrossFleet": {
+          "type": "boolean",
+          "description": "Every hub of the fleet forgets the machine (default true)."
+        },
+        "powerOff": {
+          "type": "string",
+          "enum": ["none", "provider_hook"],
+          "description": "Run this hub's configured power-off hook for the machine at the end (default none)."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Preview every stage; nothing changes and nothing is kept."
+        },
+        "confirm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The machine's device id or name, exactly: required for a real run."
+        },
+        "abort": {
+          "type": "boolean",
+          "description": "Stop this machine's running or waiting decommission."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Preview retiring a VM",
+        "args": {
+          "host": "cc-11",
+          "wipe": { "goatData": true, "worktrees": true, "caches": true },
+          "dryRun": true,
+          "clientRequestId": "decommission-cc-11-preview"
+        }
+      },
+      {
+        "title": "Retire it once its last run ends, then power it off",
+        "args": {
+          "host": "cc-11",
+          "wipe": { "goatData": true, "worktrees": true, "caches": true },
+          "powerOff": "provider_hook",
+          "confirm": "cc-11",
+          "clientRequestId": "decommission-cc-11"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Decommission a machine",
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "machine.decommission_status",
+    "name": "goat_machine_decommission_status",
+    "summary": "Read machine decommission progress and stage receipts.",
+    "description": "Read the decommission records this host keeps: one machine (host or nodeId) or all. Each record has its options, state (running, waiting, done, failed, aborted) and one receipt per stage (status, detail, reason, attempts, data).",
+    "guide": "Use after machine.decommission to follow a waiting or failed decommission: the wait_runs receipt says how many runs remain and activeRuns is the last count; a failed stage's reason says what to fix before calling machine.decommission again with the same options. A forgotten machine is found by its device id (nodeId).",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Device id of the machine; omit (with host) to list every decommission."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The machine's device id, Pen node id or unique name (while it is still bound)."
+        }
+      }
+    },
+    "examples": [
+      {
+        "title": "Follow a VM's decommission",
+        "args": { "nodeId": "cc-11" }
+      }
+    ],
+    "annotations": {
+      "title": "Read machine decommissions",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "machine.placement",
     "name": "goat_machine_placement",
     "summary": "Rank eligible fleet machines for workload placement.",

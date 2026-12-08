@@ -408,6 +408,11 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // Another machine sets this machine's own cordon/drain state (#4438): owner-trusted full
         // peers only, the same trust as changing this machine's settings.
         PeerRpcBody::MachineDrain { .. } => PeerCapability::ManageSettings,
+        // The hub retiring this machine plans or runs its teardown, or asks it to forget a retired machine
+        // (#4437): owner-trusted full peers only.
+        PeerRpcBody::MachineDecommission { .. } | PeerRpcBody::MachineForget { .. } => {
+            PeerCapability::ManageSettings
+        }
         // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading and
         // applying this machine's updates: owner-trusted full peers only.
         PeerRpcBody::OpencodexChildSync { .. }
@@ -545,6 +550,26 @@ mod tests {
                 PeerCapability::ManageSettings
             );
         }
+        // #4437: only a full peer plans or runs this machine's decommission, or makes it forget a machine.
+        for step in [
+            crate::rpc::MachineDecommissionStep::Plan,
+            crate::rpc::MachineDecommissionStep::Finalize,
+        ] {
+            assert_eq!(
+                required_peer_rpc_capability(&PeerRpcBody::MachineDecommission {
+                    step,
+                    confirm_device_id: "cc-11".into(),
+                    request: Default::default(),
+                }),
+                PeerCapability::ManageSettings
+            );
+        }
+        assert_eq!(
+            required_peer_rpc_capability(&PeerRpcBody::MachineForget {
+                device_id: "cc-11".into()
+            }),
+            PeerCapability::ManageSettings
+        );
         // Another machine applies this machine's updates only as a full peer.
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateApply {

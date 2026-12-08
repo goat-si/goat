@@ -313,6 +313,25 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("machine.unhide");
         SurfaceResult::ok(json!({}))
     }
+    async fn machine_decommission(
+        &self,
+        _: &api::Caller,
+        _: api::MachineDecommissionArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.decommission");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_decommission_status(
+        &self,
+        _: &api::Caller,
+        _: api::MachineDecommissionStatusArgs,
+    ) -> SurfaceResult {
+        self.routes
+            .lock()
+            .unwrap()
+            .push("machine.decommission_status");
+        SurfaceResult::ok(json!({}))
+    }
     async fn machine_placement(
         &self,
         _: &api::Caller,
@@ -2118,6 +2137,12 @@ fn registry_examples_decode() {
                 "machine.hide" | "machine.unhide" => {
                     serde_json::from_value::<api::MachineHideArgs>(a).map(|_| ())
                 }
+                "machine.decommission" => {
+                    serde_json::from_value::<api::MachineDecommissionArgs>(a).map(|_| ())
+                }
+                "machine.decommission_status" => {
+                    serde_json::from_value::<api::MachineDecommissionStatusArgs>(a).map(|_| ())
+                }
                 "machine.placement" => {
                     serde_json::from_value::<api::MachinePlacementArgs>(a).map(|_| ())
                 }
@@ -2787,6 +2812,8 @@ fn registry_schema_fields_match_structs() {
             "machine.drain" => fields::<api::MachineDrainArgs>(e),
             "machine.complete_drain" => fields::<api::MachineCompleteDrainArgs>(e),
             "machine.hide" | "machine.unhide" => fields::<api::MachineHideArgs>(e),
+            "machine.decommission" => fields::<api::MachineDecommissionArgs>(e),
+            "machine.decommission_status" => fields::<api::MachineDecommissionStatusArgs>(e),
             "machine.placement" => fields::<api::MachinePlacementArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
@@ -3226,6 +3253,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "machine.complete_drain"
                 | "machine.hide"
                 | "machine.unhide"
+                | "machine.decommission"
+                | "machine.decommission_status"
                 | "machine.placement"
                 | "memory.search"
                 | "memory.read"
@@ -5018,6 +5047,8 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "machine.complete_drain",
                 "machine.hide",
                 "machine.unhide",
+                "machine.decommission",
+                "machine.decommission_status",
                 "machine.placement",
                 "machine.color_set",
             ],

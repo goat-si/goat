@@ -1,5 +1,5 @@
 //! Fleet control HTTP for the local UI (`/api/fleet/drain-state`, `cordon`, `uncordon`, `drain`,
-//! `complete-drain`, `hide`, `unhide`) and the CORS helpers the host's HTTP routes share. Moved out of the
+//! `complete-drain`, `hide`, `unhide`, `decommission`, `decommissions`) and the CORS helpers the host's HTTP routes share. Moved out of the
 //! goat2-host facade (#4438); drain mutations go fleet-wide through [crate::control::machine::set_machine_drain].
 
 use axum::Router;
@@ -68,6 +68,22 @@ struct FleetControlState {
 #[serde(rename_all = "camelCase")]
 struct FleetDrainMutationBody {
     node_id: String,
+}
+
+/// `POST /api/fleet/decommission` (#4437): the person's Fleet dialog. The UI token is the person, so there is no
+/// agent approval; a real run still needs `confirm` naming the machine.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FleetDecommissionBody {
+    node_id: String,
+    #[serde(default)]
+    options: goat2_contracts::MachineDecommissionOptions,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    confirm: Option<String>,
+    #[serde(default)]
+    abort: bool,
 }
 
 fn fleet_auth_ok(headers: &axum::http::HeaderMap, ui_token: &str) -> bool {
@@ -324,7 +340,77 @@ pub fn fleet_control_router(
         .await
     }
 
+    async fn get_decommissions(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+    ) -> axum::response::Response {
+        let mut resp = if !fleet_auth_ok(&headers, &state.ui_token) {
+            StatusCode::UNAUTHORIZED.into_response()
+        } else {
+            let mut res = crate::control::decommission::decommission_status(&state.host, None);
+            if let crate::api::SurfaceResult::Ok { ref mut value, .. } = res {
+                crate::control::redact_host_value(&state.host, value);
+            }
+            surface_to_http(res)
+        };
+        attach_origin_cors(&state.http_guard, &headers, &mut resp);
+        resp
+    }
+
+    /// Start, preview, resume or abort a machine decommission (#4437).
+    async fn post_decommission(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+        body: Body,
+    ) -> axum::response::Response {
+        let mut resp = if !fleet_auth_ok(&headers, &state.ui_token) {
+            StatusCode::UNAUTHORIZED.into_response()
+        } else {
+            match axum::body::to_bytes(body, FLEET_MUTATION_MAX_BODY_BYTES).await {
+                Err(_) => (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    axum::Json(json!({"status": "error", "error": {"code": "invalid_request", "reason": "payload_too_large", "message": "request body exceeds size limit", "retryable": false}})),
+                )
+                    .into_response(),
+                Ok(bytes) => match serde_json::from_slice::<FleetDecommissionBody>(&bytes) {
+                    Ok(b) => {
+                        let mut res = crate::control::decommission::run_decommission(
+                            &state.host,
+                            crate::control::decommission::DecommissionRequest {
+                                node_id: b.node_id,
+                                options: b.options,
+                                dry_run: b.dry_run,
+                                confirm: b.confirm,
+                                abort: b.abort,
+                            },
+                        )
+                        .await;
+                        if let crate::api::SurfaceResult::Ok { ref mut value, .. } = res {
+                            crate::control::redact_host_value(&state.host, value);
+                        }
+                        surface_to_http(res)
+                    }
+                    Err(_) => (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"status": "error", "error": {"code": "invalid_request", "reason": "invalid_json", "message": "request body must be a decommission request", "retryable": false}})),
+                    )
+                        .into_response(),
+                },
+            }
+        };
+        attach_origin_cors(&state.http_guard, &headers, &mut resp);
+        resp
+    }
+
     Router::new()
+        .route(
+            "/api/fleet/decommissions",
+            get(get_decommissions).options(preflight_get),
+        )
+        .route(
+            "/api/fleet/decommission",
+            post(post_decommission).options(preflight_post),
+        )
         .route(
             "/api/fleet/drain-state",
             get(get_drain_state).options(preflight_get),

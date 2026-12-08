@@ -677,6 +677,55 @@ pub(crate) async fn machine_drain_rpc(
     }
 }
 
+/// Which fleet capability a [fleet_peer_call] needs the member to advertise (#4437).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FleetPeerCap {
+    Decommission,
+    Forget,
+}
+
+/// Sends one decommission-family request (#4437: [PeerRpcBody::MachineDecommission] or [PeerRpcBody::MachineForget])
+/// to the Pen member `device_id`, which must advertise `cap`. A member without it gets nothing
+/// ([MachineDrainAnswer::Outdated]); a request that left without an answer is [MachineDrainAnswer::Unknown].
+pub(crate) async fn fleet_peer_call(
+    host: &Host,
+    device_id: &str,
+    cap: FleetPeerCap,
+    body: PeerRpcBody,
+) -> MachineDrainAnswer {
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await {
+        Ok(client) => client,
+        Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
+            return MachineDrainAnswer::Outdated;
+        }
+        Err(SurfaceResult::Error { error }) => {
+            return MachineDrainAnswer::Unreachable(error.message);
+        }
+        Err(_) => {
+            return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
+        }
+    };
+    if client.peer_device_id != device_id {
+        let mut client = client;
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Unreachable("the machine's identity changed".to_owned());
+    }
+    let supported = match cap {
+        FleetPeerCap::Decommission => client.supports_machine_decommission,
+        FleetPeerCap::Forget => client.supports_machine_forget,
+    };
+    if !supported {
+        let mut client = client;
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Outdated;
+    }
+    match send_peer_rpc(client, body).await {
+        Ok((response, _, _)) => MachineDrainAnswer::Answered(Box::new(response.into_surface())),
+        Err(SurfaceResult::Error { error }) => MachineDrainAnswer::Unknown(error.message),
+        Err(_) => MachineDrainAnswer::Unknown("the answer was lost".to_owned()),
+    }
+}
+
 /// Asks one Pen member (by its device id) to apply its own rows `server_ids` and `runtime_ids` (keyed `local:...`),
 /// waiting at most `wait` from dial to answer. Anything after the request went out without an answer, including an
 /// answer this build cannot read, is an unknown outcome: the updates may have run there.

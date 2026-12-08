@@ -62,6 +62,8 @@ export interface FleetHostMenuProps {
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
   readonly hidden?: boolean | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
+  /** Opens the decommission dialog (#4437); undefined leaves the action out (this machine, or no live host). */
+  readonly onDecommission?: ((machineId: string) => void) | undefined;
 }
 
 export function FleetHostMenu(props: FleetHostMenuProps) {
@@ -313,6 +315,14 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
           className="hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)]"
           style={itemStyle(true)} onClick={() => { props.onHideMachine?.(machineId, !props.hidden); setOpen(false); triggerRef.current?.focus(); }}>
           {webT(props.hidden ? "fleet.visibility.show" : "fleet.visibility.hide")}
+        </button>
+      ) : null}
+      {props.onDecommission ? (
+        <button type="button" role="menuitem" data-fleet-action="decommission"
+          className="hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)]"
+          style={{ ...itemStyle(true), color: "var(--signal-danger, var(--goat2-danger, #D83A3A))" }}
+          onClick={() => { setOpen(false); props.onDecommission?.(machineId); }}>
+          {webT("fleet.decommission.menu")}
         </button>
       ) : null}
     </div>

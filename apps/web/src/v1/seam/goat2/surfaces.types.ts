@@ -5,6 +5,8 @@ export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from "react";
 import type { El } from "../../../paper/parts";
+import type { MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
+import type { DecommissionAction } from "../../../fleet/fleetDecommissionClient.ts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads;
@@ -1654,6 +1656,16 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void | Promise<void>) | undefined;
   readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  /** The host's machine decommissions by device id (#4437). */
+  readonly decommissions?: Readonly<Record<string, MachineDecommissionRecord>> | undefined;
+  /** Previews, runs or aborts a machine's decommission (#4437). */
+  readonly onDecommission?:
+    | ((
+        machineId: string,
+        options: MachineDecommissionOptions,
+        action: DecommissionAction,
+      ) => Promise<MachineDecommissionRecord>)
+    | undefined;
   /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
   readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */

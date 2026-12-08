@@ -66,6 +66,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
             | "machine.complete_drain"
             | "machine.hide"
             | "machine.unhide"
+            | "machine.decommission"
             | "machine.color_set"
             | "ssh.host_add"
             | "ssh.host_forget"
@@ -593,6 +594,7 @@ mod tests {
             "machine.complete_drain",
             "machine.hide",
             "machine.unhide",
+            "machine.decommission",
             "machine.color_set",
             "ssh.host_add",
             "ssh.host_forget",

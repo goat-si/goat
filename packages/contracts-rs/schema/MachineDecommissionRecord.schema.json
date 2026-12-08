@@ -1,0 +1,331 @@
+{
+  "$defs": {
+    "MachineDecommissionMode": {
+      "description": "What the `wait_runs` stage does when the machine still has active runs.",
+      "oneOf": [
+        {
+          "const": "wait_for_active_runs",
+          "description": "Wait (bounded by `waitTimeoutSecs`) until the machine's last run ends, then continue on its own.",
+          "type": "string"
+        },
+        {
+          "const": "fail_if_busy",
+          "description": "Stop at `wait_runs` with `active_runs_remaining` while any run is active (resume later).",
+          "type": "string"
+        },
+        {
+          "const": "interrupt_and_stop",
+          "description": "Continue at once: the machine interrupts its own runs before it stops and wipes.",
+          "type": "string"
+        }
+      ]
+    },
+    "MachineDecommissionOptions": {
+      "additionalProperties": false,
+      "description": "The options of one decommission. A resumed decommission must name the same options.",
+      "properties": {
+        "forgetAcrossFleet": {
+          "default": true,
+          "description": "Every hub of the fleet forgets the machine (default true).",
+          "type": "boolean"
+        },
+        "leaveMesh": {
+          "default": true,
+          "description": "The machine leaves the Pen 2 mesh (default true); the hub revokes it when it does not.",
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/MachineDecommissionMode",
+          "default": "wait_for_active_runs"
+        },
+        "powerOff": {
+          "$ref": "#/$defs/MachineDecommissionPowerOff",
+          "default": "none"
+        },
+        "uninstall": {
+          "default": true,
+          "description": "Stop the machine's GOAT 2 host and remove its service unit (default true).",
+          "type": "boolean"
+        },
+        "waitTimeoutSecs": {
+          "default": 3600,
+          "description": "Upper bound of the `wait_for_active_runs` wait, in seconds (default 3600, at most 86400).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wipe": {
+          "$ref": "#/$defs/MachineDecommissionWipe",
+          "default": {
+            "caches": false,
+            "goatData": false,
+            "providerAuth": false,
+            "worktrees": false
+          }
+        }
+      },
+      "type": "object"
+    },
+    "MachineDecommissionPowerOff": {
+      "description": "Whether the hub powers the machine off after a clean teardown.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Leave the machine (VM) running.",
+          "type": "string"
+        },
+        {
+          "const": "provider_hook",
+          "description": "Run the power-off hook configured for this machine on the hub (`<data>/decommission-hooks.json`).",
+          "type": "string"
+        }
+      ]
+    },
+    "MachineDecommissionStage": {
+      "description": "The six stages, in the order they run.",
+      "enum": [
+        "drain",
+        "wait_runs",
+        "uninstall_wipe",
+        "pen_leave",
+        "fleet_forget",
+        "poweroff_hook"
+      ],
+      "type": "string"
+    },
+    "MachineDecommissionStageReceipt": {
+      "description": "One stage's receipt.",
+      "properties": {
+        "attempts": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data": {
+          "description": "Stage-specific facts (the paths the machine will remove, the hubs that forgot it, the hook's argv, ...)."
+        },
+        "detail": {
+          "description": "A short human sentence about the stage's outcome or plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finishedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "A stable machine-readable reason for `failed` (and some `done`/`waiting` outcomes).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "$ref": "#/$defs/MachineDecommissionStage"
+        },
+        "startedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MachineDecommissionStageStatus"
+        }
+      },
+      "required": [
+        "stage",
+        "status"
+      ],
+      "type": "object"
+    },
+    "MachineDecommissionStageStatus": {
+      "description": "Where one stage is.",
+      "oneOf": [
+        {
+          "enum": [
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Not reached yet (in a dry run: what would run).",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Running now.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "`wait_runs` only: the machine still has active runs; the hub checks again on its own.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Not asked for by the options.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Stopped here; `reason` says why. Calling `machine.decommission` again retries this stage.",
+          "type": "string"
+        }
+      ]
+    },
+    "MachineDecommissionState": {
+      "description": "Where the whole decommission is.",
+      "oneOf": [
+        {
+          "enum": [
+            "running",
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "planned",
+          "description": "A dry run's preview: nothing ran and nothing was kept.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "Waiting for the machine's last active run; the hub continues on its own.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "A stage failed; calling again resumes from it.",
+          "type": "string"
+        },
+        {
+          "const": "aborted",
+          "description": "Stopped by the person; the machine stays drained (`machine.uncordon` reverses that).",
+          "type": "string"
+        }
+      ]
+    },
+    "MachineDecommissionWipe": {
+      "additionalProperties": false,
+      "description": "Which local data the machine removes in the `uninstall_wipe` stage. Every category is off unless asked for.",
+      "properties": {
+        "caches": {
+          "default": false,
+          "description": "GOAT 2 caches (`~/.cache/goat2`).",
+          "type": "boolean"
+        },
+        "goatData": {
+          "default": false,
+          "description": "The machine's GOAT 2 data folder (threads, settings, its Pen node files). Needs `uninstall` and `leaveMesh`.",
+          "type": "boolean"
+        },
+        "providerAuth": {
+          "default": false,
+          "description": "The provider sign-in files GOAT uses (`~/.codex/auth.json`, `~/.claude/.credentials.json`,\n`~/.config/gh/hosts.yml`). Never SSH keys.",
+          "type": "boolean"
+        },
+        "worktrees": {
+          "default": false,
+          "description": "GOAT-managed worktrees (`<data>/worktrees`).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One machine's decommission, as the hub that runs it keeps it.",
+  "properties": {
+    "activeRuns": {
+      "description": "The machine's active runs at the last check.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "createdAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dryRun": {
+      "default": false,
+      "type": "boolean"
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nodeId": {
+      "description": "The machine's device id.",
+      "type": "string"
+    },
+    "options": {
+      "$ref": "#/$defs/MachineDecommissionOptions"
+    },
+    "penNodeId": {
+      "description": "The Pen node the machine was bound to when the decommission started (for the leave check and revoke).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stages": {
+      "description": "One receipt per stage, in run order.",
+      "items": {
+        "$ref": "#/$defs/MachineDecommissionStageReceipt"
+      },
+      "type": "array"
+    },
+    "state": {
+      "$ref": "#/$defs/MachineDecommissionState"
+    },
+    "updatedAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "waitDeadlineMs": {
+      "description": "When `wait_runs` gives up (`wait_for_active_runs`).",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "nodeId",
+    "options",
+    "state",
+    "stages",
+    "createdAtMs",
+    "updatedAtMs"
+  ],
+  "title": "MachineDecommissionRecord",
+  "type": "object"
+}

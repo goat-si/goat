@@ -1,9 +1,10 @@
 import { HostMachineConnection, MachineConnectionStatus } from "../../../../fleet/MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
-import type { HostSample, MachineStatus } from "@goat2/contracts-rs";
+import type { HostSample, MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT } from "../../../../i18n/index.ts";
 import { knownMachinePath } from "../../../../fleet/machinePath.ts";
+import { decommissionPill } from "../../../../fleet/fleetDecommissionClient.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
@@ -35,6 +36,47 @@ const text = (size: number, line: number, color: string, weight?: number): CSSPr
   lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
 });
+
+/** A machine's decommission progress on its row (#4437): waiting on runs, running, stopped, done or aborted. */
+function DecommissionPillTag({ record }: { readonly record: MachineDecommissionRecord | undefined }) {
+  const webT = useWebT();
+  const pill = decommissionPill(record);
+  if (pill === null) return null;
+  const label =
+    pill.key === "fleet.decommission.pill.waiting"
+      ? webT(pill.key, { count: pill.count })
+      : pill.key === "fleet.decommission.pill.failed"
+        ? webT(pill.key, { reason: pill.reason })
+        : webT(pill.key);
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="status"
+            data-decommission-pill={record?.state}
+            style={{
+              ...text(11, 14, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
+              borderRadius: 6,
+              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              // Shrinks before the machine's name does; the tooltip shows the whole line.
+              flexShrink: 4,
+              maxWidth: 96,
+              minWidth: 0,
+              overflow: "hidden",
+              paddingInline: 6,
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          />
+        }
+      >
+        {label}
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
   return (
@@ -220,6 +262,10 @@ export interface FleetMachinesTableProps {
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
+  /** Decommissions by device id (#4437): a row shows its progress pill. */
+  readonly decommissions?: Readonly<Record<string, MachineDecommissionRecord>> | undefined;
+  /** Opens the decommission dialog for a remote machine (#4437). */
+  readonly onDecommission?: ((machineId: string) => void) | undefined;
   readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
   readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
@@ -311,6 +357,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           </div>
           {isHome ? <HomeHostTag /> : null}
           {isHidden(machine.id) ? <span>{webT("fleet.visibility.hidden")}</span> : null}
+          <DecommissionPillTag record={props.decommissions?.[machine.id]} />
           <HostControlTag mode={controlMode} />
         </div>
 
@@ -411,6 +458,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             onOpenSettings={props.onOpenSettings}
             hidden={isHidden(machine.id)}
             onHideMachine={machine.id !== view.currentMachineId ? props.onHideMachine : undefined}
+            onDecommission={machine.id !== view.currentMachineId ? props.onDecommission : undefined}
           />
           {props.fallbackNotices?.[machine.id] ? <span role="status">{webT(props.fallbackNotices[machine.id] === "older" ? "fleet.visibility.older" : props.fallbackNotices[machine.id] === "local_resume" ? "fleet.visibility.localResume" : props.fallbackNotices[machine.id] === "local_kept" ? "fleet.visibility.localKept" : "fleet.visibility.unreachable", { name: machine.label })}</span> : null}
         </div>

@@ -1226,6 +1226,67 @@ pub struct MachineHideArgs {
     pub client_request_id: String,
 }
 
+/// `machine.decommission` (`goat_machine_decommission`, #4437) arguments: the machine (`host` or `nodeId`), the
+/// decommission options, and `dryRun` (preview only), `confirm` (the machine's device id or name, required for a
+/// real run) or `abort`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineDecommissionArgs {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub mode: goat2_contracts::MachineDecommissionMode,
+    #[serde(default)]
+    pub wait_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub wipe: goat2_contracts::MachineDecommissionWipe,
+    #[serde(default)]
+    pub uninstall: Option<bool>,
+    #[serde(default)]
+    pub leave_mesh: Option<bool>,
+    #[serde(default)]
+    pub forget_across_fleet: Option<bool>,
+    #[serde(default)]
+    pub power_off: goat2_contracts::MachineDecommissionPowerOff,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub confirm: Option<String>,
+    #[serde(default)]
+    pub abort: bool,
+    pub client_request_id: String,
+}
+
+impl MachineDecommissionArgs {
+    /// The decommission options these arguments name (defaults for what they leave out).
+    #[must_use]
+    pub fn options(&self) -> goat2_contracts::MachineDecommissionOptions {
+        let d = goat2_contracts::MachineDecommissionOptions::default();
+        goat2_contracts::MachineDecommissionOptions {
+            mode: self.mode,
+            wait_timeout_secs: self.wait_timeout_secs.unwrap_or(d.wait_timeout_secs),
+            wipe: self.wipe,
+            uninstall: self.uninstall.unwrap_or(d.uninstall),
+            leave_mesh: self.leave_mesh.unwrap_or(d.leave_mesh),
+            forget_across_fleet: self.forget_across_fleet.unwrap_or(d.forget_across_fleet),
+            power_off: self.power_off,
+        }
+    }
+}
+
+/// `machine.decommission_status` (`goat_machine_decommission_status`, #4437) arguments: one machine (`host` or
+/// `nodeId`), or every decommission this host keeps when both are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineDecommissionStatusArgs {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
 /// `machine.placement` (`goat_machine_placement`) arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
