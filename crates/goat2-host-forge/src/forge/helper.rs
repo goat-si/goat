@@ -304,6 +304,7 @@ struct PendingState {
     late: HashMap<u64, Late>,
 }
 struct Late {
+    identity: Option<CredentialIdentity>,
     dispatched: bool,
     expires: tokio::time::Instant,
     kind: LateKind,
@@ -1484,6 +1485,7 @@ impl Generation {
             pending.late.insert(
                 id,
                 Late {
+                    identity: call.identity,
                     dispatched: true,
                     expires,
                     kind: LateKind::Request,
@@ -1492,6 +1494,7 @@ impl Generation {
             pending.late.insert(
                 cancel_id,
                 Late {
+                    identity: None,
                     dispatched: false,
                     expires,
                     kind: LateKind::Cancel,
@@ -1838,6 +1841,71 @@ fn parse_quota(value: &Value) -> Option<Vec<QuotaBucket>> {
     Some(buckets)
 }
 
+fn record_refusals(generation: &Generation, identity: &CredentialIdentity, report: &Value) -> bool {
+    let Some(items) = report.as_array().filter(|items| items.len() <= 32) else {
+        return false;
+    };
+    let mut parsed = Vec::<Refusal>::new();
+    for item in items {
+        let Ok(event) = serde_json::from_value::<Refusal>(item.clone()) else {
+            return false;
+        };
+        if event.sequence == 0
+            || event.sequence > MAX_ID
+            || event.until == 0
+            || event.until > MAX_ID
+            || event.status > 599
+            || event.attempt == 0
+            || event.attempt > 64
+            || event.operation.is_empty()
+            || event.operation.len() > 64
+            || !event.operation.bytes().enumerate().all(|(i, c)| {
+                c.is_ascii_alphabetic() || (i > 0 && (c.is_ascii_digit() || c == b'_' || c == b'.'))
+            })
+            || !matches!(
+                event.resource.as_str(),
+                "core" | "graphql" | "search" | "code_search" | "unknown"
+            )
+            || !matches!(event.kind.as_str(), "primary" | "secondary")
+            || parsed
+                .last()
+                .is_some_and(|previous| previous.sequence >= event.sequence)
+        {
+            return false;
+        }
+        parsed.push(event);
+    }
+    if !parsed.is_empty() {
+        let Some(owner) = generation.owner.upgrade() else {
+            return false;
+        };
+        let mut sequences = generation
+            .refusal_sequences
+            .lock()
+            .expect("forge refusal sequences poisoned");
+        if sequences.len() >= 64 && !sequences.contains_key(identity) {
+            sequences.clear();
+        }
+        let last = sequences.get(identity).copied().unwrap_or(0);
+        let mut stored = owner.refusals.lock().expect("forge refusals poisoned");
+        if stored.len() >= 64 && !stored.contains_key(identity) {
+            stored.clear();
+        }
+        let events = stored.entry(identity.clone()).or_default();
+        for event in parsed.iter().filter(|event| event.sequence > last) {
+            tracing::warn!(operation = %event.operation, status = event.status, resource = %event.resource, has_retry_after = event.has_retry_after, has_reset = event.has_reset, kind = %event.kind, attempt = event.attempt, until = event.until, "GitHub rate limit refusal");
+            events.push(event.clone());
+        }
+        if events.len() > 32 {
+            events.drain(..events.len() - 32);
+        }
+        if let Some(event) = parsed.last() {
+            sequences.insert(identity.clone(), last.max(event.sequence));
+        }
+    }
+    true
+}
+
 fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return false;
@@ -1988,64 +2056,8 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 let Some(identity) = call.identity.as_ref() else {
                     return false;
                 };
-                let Some(items) = report.as_array().filter(|items| items.len() <= 32) else {
+                if !record_refusals(generation, identity, report) {
                     return false;
-                };
-                let mut parsed = Vec::<Refusal>::new();
-                for item in items {
-                    let Ok(event) = serde_json::from_value::<Refusal>(item.clone()) else {
-                        return false;
-                    };
-                    if event.sequence == 0
-                        || event.sequence > MAX_ID
-                        || event.until == 0
-                        || event.until > MAX_ID
-                        || event.status > 599
-                        || event.attempt == 0
-                        || event.attempt > 64
-                        || event.operation.is_empty()
-                        || event.operation.len() > 64
-                        || !event.operation.bytes().enumerate().all(|(i, c)| {
-                            c.is_ascii_alphabetic()
-                                || (i > 0 && (c.is_ascii_digit() || c == b'_' || c == b'.'))
-                        })
-                        || !matches!(
-                            event.resource.as_str(),
-                            "core" | "graphql" | "search" | "code_search" | "unknown"
-                        )
-                        || !matches!(event.kind.as_str(), "primary" | "secondary")
-                        || parsed
-                            .last()
-                            .is_some_and(|previous| previous.sequence >= event.sequence)
-                    {
-                        return false;
-                    }
-                    parsed.push(event);
-                }
-                if !parsed.is_empty() {
-                    let Some(owner) = generation.owner.upgrade() else {
-                        return false;
-                    };
-                    let mut sequences = generation
-                        .refusal_sequences
-                        .lock()
-                        .expect("forge refusal sequences poisoned");
-                    let last = sequences.get(identity).copied().unwrap_or(0);
-                    let mut stored = owner.refusals.lock().expect("forge refusals poisoned");
-                    if stored.len() >= 64 && !stored.contains_key(identity) {
-                        stored.clear();
-                    }
-                    let events = stored.entry(identity.clone()).or_default();
-                    for event in parsed.iter().filter(|event| event.sequence > last) {
-                        tracing::warn!(operation = %event.operation, status = event.status, resource = %event.resource, has_retry_after = event.has_retry_after, has_reset = event.has_reset, kind = %event.kind, attempt = event.attempt, until = event.until, "GitHub rate limit refusal");
-                        events.push(event.clone());
-                    }
-                    if events.len() > 32 {
-                        events.drain(..events.len() - 32);
-                    }
-                    if let Some(event) = parsed.last() {
-                        sequences.insert(identity.clone(), last.max(event.sequence));
-                    }
                 }
             }
             if let Some(report) = object.get("quota") {
@@ -2072,9 +2084,93 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             }
             Some(pending.calls.remove(&id).expect("pending call").answer)
         } else if let Some(late) = pending.late.remove(&id) {
-            // A cancelled call's pauses and quota are dropped: the next answer reports them again.
+            // Keep newly observed refusals from a canceled call. A repeated old report must not
+            // resurrect a pause that a newer response has already cleared.
             if !late.dispatched {
                 return false;
+            }
+            let mut fresh_refusal = false;
+            if let Some(report) = object.get("refusals") {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let last = generation
+                    .refusal_sequences
+                    .lock()
+                    .expect("forge refusal sequences poisoned")
+                    .get(identity)
+                    .copied()
+                    .unwrap_or(0);
+                fresh_refusal = report
+                    .as_array()
+                    .and_then(|items| items.last())
+                    .and_then(|item| item.get("sequence"))
+                    .and_then(Value::as_u64)
+                    .is_some_and(|sequence| sequence > last);
+                if !record_refusals(generation, identity, report) {
+                    return false;
+                }
+            }
+            if let Some(updates) = object.get("pauses") {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let Some(updates) = updates.as_array().filter(|items| items.len() <= 10) else {
+                    return false;
+                };
+                let mut parsed = Vec::new();
+                for update in updates {
+                    let Some(update) = update.as_object().filter(|item| item.len() == 3) else {
+                        return false;
+                    };
+                    if update.get("identity") != Some(&wire_identity(identity)) {
+                        return false;
+                    }
+                    let Some(mechanism) = update
+                        .get("mechanism")
+                        .and_then(Value::as_str)
+                        .and_then(PauseMechanism::parse)
+                    else {
+                        return false;
+                    };
+                    let Some(until) = update
+                        .get("until")
+                        .and_then(Value::as_u64)
+                        .filter(|value| *value > 0 && *value <= MAX_ID)
+                    else {
+                        return false;
+                    };
+                    if parsed.iter().any(|(previous, _)| *previous == mechanism) {
+                        return false;
+                    }
+                    parsed.push((mechanism, until));
+                }
+                if fresh_refusal {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut pauses = owner.pauses.lock().expect("forge pauses poisoned");
+                    pauses.retain(|_, until| *until > epoch_ms());
+                    if generation.retired.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let additional = parsed
+                        .iter()
+                        .filter(|(mechanism, until)| {
+                            *until > epoch_ms()
+                                && !pauses.contains_key(&(identity.clone(), *mechanism))
+                        })
+                        .count();
+                    if pauses.len() + additional > 64 {
+                        return false;
+                    }
+                    for (mechanism, until) in parsed {
+                        if until > epoch_ms() {
+                            let entry = pauses.entry((identity.clone(), mechanism)).or_default();
+                            *entry = (*entry).max(until);
+                        }
+                    }
+                }
             }
             if matches!(late.kind, LateKind::Cancel)
                 && !matches!(&result, Ok(value) if value.as_object().is_some_and(|object| object.is_empty()))
@@ -2777,6 +2873,7 @@ mod tests {
         generation.pending.lock().unwrap().late.insert(
             cancel.id,
             Late {
+                identity: None,
                 dispatched: true,
                 expires: tokio::time::Instant::now() + Duration::from_secs(1),
                 kind: LateKind::Cancel,
@@ -2803,6 +2900,7 @@ mod tests {
                     pending.late.insert(
                         test_wire_id(),
                         Late {
+                            identity: None,
                             dispatched: true,
                             expires: tokio::time::Instant::now() + Duration::from_secs(1),
                             kind: LateKind::Request,
@@ -4106,6 +4204,45 @@ mod credential_writer_tests {
         ] {
             assert!(!receive(malformed));
         }
+        let late_id = test_wire_id();
+        generation.pending.lock().unwrap().late.insert(
+            late_id,
+            Late {
+                identity: Some(identity.clone()),
+                dispatched: true,
+                expires: tokio::time::Instant::now() + Duration::from_secs(5),
+                kind: LateKind::Request,
+            },
+        );
+        let late = json!({"id": late_id, "error": {"code": "cancelled", "message": "cancelled"}, "refusals": [{"sequence": 2, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": false, "kind": "secondary", "attempt": 2, "until": until}], "pauses": [{"identity": wire_identity(&identity), "mechanism": "rate-limit-backoff", "until": until}]});
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&late).unwrap()
+        ));
+        assert_eq!(backend.quota_report()[0].refusals.len(), 2);
+        assert!(
+            backend.quota_report()[0]
+                .pauses
+                .contains(&("rate-limit-backoff", until))
+        );
+        // A stale canceled response must not resurrect a pause a newer response cleared.
+        assert!(receive(json!({"pauses": []})));
+        let stale_id = test_wire_id();
+        generation.pending.lock().unwrap().late.insert(
+            stale_id,
+            Late {
+                identity: Some(identity.clone()),
+                dispatched: true,
+                expires: tokio::time::Instant::now() + Duration::from_secs(5),
+                kind: LateKind::Request,
+            },
+        );
+        let stale = json!({"id": stale_id, "error": {"code": "cancelled", "message": "cancelled"}, "refusals": [{"sequence": 1, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}], "pauses": [{"identity": wire_identity(&identity), "mechanism": "rate-limit-backoff", "until": until}]});
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&stale).unwrap()
+        ));
+        assert!(backend.quota_report()[0].pauses.is_empty());
         assert!(!format!("{:?}", backend.quota_report()).contains("CANARY-quota-secret"));
     }
 

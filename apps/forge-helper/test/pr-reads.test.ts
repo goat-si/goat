@@ -178,3 +178,20 @@ test("timeline bounds optional review hunks without dropping comments", async ()
   assert.equal(((await send(4, "pr.timeline", { ...key, credential }))?.error as { code: string }).code, "transport");
   await server.close();
 });
+
+test("a refusal recorded before cancellation still reaches host diagnostics", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  let ready: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { ready = resolve; });
+  const refusal = { sequence: 1, operation: "getIssue", status: 403, resource: "core", hasRetryAfter: false, hasReset: false, kind: "secondary", attempt: 1, until: Date.now() + 60_000 };
+  const driver = { getPullRequest: (_key: unknown, signal: AbortSignal) => new Promise<never>((_resolve, reject) => { ready?.(); signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }), refusalReport: async () => [refusal], pauseUpdates: async () => [{ mechanism: "rate-limit-backoff", until: refusal.until }] } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = (id: number, method: string, params: unknown) => server.handleLine(JSON.stringify({ id, method, params }));
+  try {
+    send(1, "initialize", { protocol: 1, driver: "fake" }); await tick();
+    send(2, "pr.get", { ...key, credential: { provider: "github", origin: "https://example.test", account: "alice", sourceFingerprint: "fixture", value: "secret-canary" } }); await started;
+    send(3, "cancel", { targetId: 2 });
+    for (let i = 0; i < 10 && !replies.some((r) => r.id === 3); i++) await tick();
+    const result = replies.find((r) => r.id === 2); assert.deepEqual(result?.refusals, [refusal]); assert.equal((result?.pauses as Array<{ mechanism: string }>)[0]?.mechanism, "rate-limit-backoff"); assert.ok(!JSON.stringify(result).includes("secret-canary"));
+  } finally { await server.close(); }
+});

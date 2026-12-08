@@ -207,7 +207,7 @@ export function createServer(options: ServerOptions) {
       operations.delete(entry);
       entry.releaseOperation();
       late.delete(id);
-      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled") } : frame);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled"), ...(isObject(frame) && Array.isArray(frame.refusals) ? { refusals: frame.refusals } : {}), ...(isObject(frame) && Array.isArray(frame.pauses) && frame.pauses.length ? { pauses: frame.pauses } : {}) } : frame);
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
@@ -216,17 +216,17 @@ export function createServer(options: ServerOptions) {
       let quota: ReadonlyArray<QuotaReport> | undefined;
       let refusals: ReturnType<typeof parseRefusalReport> | undefined;
       try {
-        if (heldCredential !== undefined && driver?.refusalReport && !entry.abort.signal.aborted) {
-          refusals = parseRefusalReport(await driver.refusalReport(heldCredential, entry.abort.signal));
+        if (heldCredential !== undefined && driver?.refusalReport) {
+          refusals = parseRefusalReport(await driver.refusalReport(heldCredential, AbortSignal.timeout(1_000)));
           if (credentialFence.contains(refusals)) throw new ForgeError("transport");
         }
         if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
           quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
           if (credentialFence.contains(quota)) throw new ForgeError("transport");
         }
-        if (heldCredential !== undefined && driver?.pauseUpdates && !entry.abort.signal.aborted) {
+        if (heldCredential !== undefined && driver?.pauseUpdates) {
           reported = true;
-          const updates = parsePauses(await driver.pauseUpdates(heldCredential, entry.abort.signal));
+          const updates = parsePauses(await driver.pauseUpdates(heldCredential, AbortSignal.timeout(1_000)));
           const identity = {
             provider: heldCredential.provider, origin: heldCredential.origin, account: heldCredential.account,
             sourceFingerprint: heldCredential.sourceFingerprint,

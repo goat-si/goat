@@ -134,7 +134,7 @@ function rateLimitAttributes(
     if (headers[header] !== undefined && Number.isFinite(value)) attributes[name] = value;
   }
   const resource = headers["x-ratelimit-resource"];
-  if (resource !== undefined) attributes["github.ratelimit.resource"] = resource;
+  if (resource !== undefined) attributes["github.ratelimit.resource"] = ["core", "graphql", "search", "code_search"].includes(resource) ? resource : "unknown";
   return attributes;
 }
 
@@ -274,12 +274,13 @@ export const make = Effect.gen(function* () {
     send: (headers: Readonly<Record<string, string>>) => Effect.Effect<GitHubAnswer<A>, E, R>,
   ) {
     const host = normalizeHost(input.host);
-    const context = { host, operation: input.operation };
+    const { token, fingerprint } = yield* credential(host);
+    const operation = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/u.test(input.operation) && !input.operation.includes(Redacted.value(token)) ? input.operation : "unknown";
+    const context = { host, operation };
     yield* Effect.annotateCurrentSpan({
       "github.host": host,
-      "github.operation": input.operation,
+      "github.operation": operation,
     });
-    const { token, fingerprint } = yield* credential(host);
     const scope = yield* SourceControlRateLimit.CredentialScope;
     // Secondary refusals pause the credential on this host; primary refusals use a bucket key.
     const key = { provider: SourceControlProviderKind.make("github"), host };
@@ -308,8 +309,6 @@ export const make = Effect.gen(function* () {
           const recorded = yield* limits.recordRateLimit({ ...limitKey, lease, retryAt, decayIntervalMs: 900_000, ...(primary ? {} : { minimumCooldownMs: 60_000 }) });
           const headerResource = answer.headers["x-ratelimit-resource"];
           const resource = headerResource === "core" || headerResource === "graphql" || headerResource === "search" || headerResource === "code_search" ? headerResource : "unknown";
-          const rawOperation = input.operation;
-          const operation = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/u.test(rawOperation) && !rawOperation.includes(Redacted.value(token)) ? rawOperation : "unknown";
           const historyKey = `${host}\0${scope || fingerprint}`;
           yield* Ref.update(history, (state) => {
             const next = new Map(state.byScope);

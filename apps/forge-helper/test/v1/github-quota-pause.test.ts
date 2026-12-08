@@ -158,3 +158,14 @@ test("quota snapshots keep search and code-search separate", async () => {
     assert.equal((yield* Effect.exit(quota.admit("github.com", "graphql")))._tag, "Success");
   }));
 });
+
+test("an untrusted resource header never reaches refusal diagnostics", async () => {
+  const token = "syntheticSensitiveToken";
+  const h = harness(() => ({ status: 403, headers: { "x-ratelimit-resource": token }, body: { message: "rate limit exceeded" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime); const owner = credential(token);
+    await assert.rejects(adapter.getIssue!(key, owner, signal()));
+    const report = await adapter.refusalReport(owner, signal());
+    assert.equal(report[0]?.resource, "unknown"); assert.equal(report[0]?.kind, "secondary"); assert.equal(report[0]?.status, 403); assert.ok(!JSON.stringify(report).includes(token));
+  } finally { await h.runtime.dispose(); }
+});
