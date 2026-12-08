@@ -157,7 +157,7 @@ pub(super) fn dispatch(
     Ok(async move {
         let result = tokio::time::timeout_at(deadline, async {
             let generation = inner.ready(deadline).await?;
-            let frame = inner.restore_frame(frame)?;
+            let frame = inner.restore_frame(&generation, frame)?;
             let value = generation.call_prepared(frame, false, deadline).await?;
             let result = validate(value, &request, &scope_id, &scope_hash);
             if result.is_err() {

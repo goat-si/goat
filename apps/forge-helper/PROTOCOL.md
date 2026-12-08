@@ -91,7 +91,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
 | `pr.milestone_candidates` | PR identity, credential, optional `query` (1–100 UTF-16 units) | `{candidates: [{number, title, description, dueOn, isCurrent}], truncated}` |
 | `pr.set_milestone` | PR identity and credential, required `{milestone: number | null}` | `{}` |
-| `pr.watch_fingerprints` | GitHub PR identity and credential, `{items: [{repository, number}]}` (1–10, same host) | `{fingerprints: ({status, remarks} | null)[]}`; one aliased GraphQL request; per PR, `status` is a SHA-256 of state, mergeability, head and check counts and `remarks` a SHA-256 of comment, review and review-thread counts and newest edits; `null` means full-read fallback; a quota refusal answers `rate_limited` |
+| `pr.watch_fingerprints` | GitHub PR identity and credential, `{items: [{repository, number}]}` (1–10, same host) | `{fingerprints: ({status, remarks, updated} | null)[]}`; one aliased GraphQL request; per PR, `status` is a SHA-256 of state, mergeability, head and check counts, `remarks` a SHA-256 of comment, review and review-thread counts and newest edits, and `updated` a SHA-256 of `updatedAt` (linked PR summaries); `null` means full-read fallback; a quota refusal answers `rate_limited` |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.deployments` | PR identity and credential | `{headSha, deployments, pendingReviews, truncated}`; at most 30 deployments and reviews for the named PR head, with latest status and HTTPS environment URLs. Pending reviews include the current viewer's eligibility. |
@@ -315,14 +315,24 @@ Credentialed `pr.get`, `pr.detail` and `forge.providers` requests may carry `pau
 of at most two `{mechanism, until}` objects, with one entry per mechanism. `mechanism` is
 `primary-quota-reserve` or `rate-limit-backoff`; `until` is a positive safe integer epoch
 millisecond timestamp. The helper restores active pauses under the current request's exact credential
-scope before invoking the provider. A recovered reserve conservatively blocks both supported GitHub
-resources until its deadline; it does not restore provider header values or arbitrary resource text.
+scope before invoking the provider. The host sends a credential's stored pauses only with the first
+request of each helper process for that credential; the running helper keeps its own state after that.
+A recovered reserve conservatively blocks both supported GitHub resources until its deadline or until
+GitHub reports the real balance: a background read refused by a recovered reserve first asks GitHub's
+free `GET /rate_limit` (at most once a minute per credential), and any real quota observation replaces
+the recovered one. It does not restore provider header values or arbitrary resource text.
 
-Successful or failed credentialed responses may carry `pauses`, a closed array of at most two
-`{identity, mechanism, until}` objects. Identity contains only `provider`, `origin`, `account`,
-`sourceFingerprint`, and paired optional `credentialId`/`generation`, copied from the admitted
-credential. It never contains `value`. The host checks identity against the request, rejects malformed
-or excess updates, keeps at most 64 active identity/mechanism entries, and only extends deadlines.
-Expired entries are pruned. Updates from a retired generation cannot alter state. If the helper dies
-before a response is received the host retains the longest previously observed pause and invents none;
-a quota change that was never reported cannot be recovered. No pause state survives host restart.
+Successful or failed credentialed responses carry `pauses` whenever the driver reports pauses: a closed
+array of at most two `{identity, mechanism, until}` objects, empty when nothing is paused. Identity
+contains only `provider`, `origin`, `account`, `sourceFingerprint`, and paired optional
+`credentialId`/`generation`, copied from the admitted credential. It never contains `value`. The host
+checks identity against the request, rejects malformed or excess updates, and replaces that
+credential's stored pauses with the reported set (an empty array lifts them), keeping at most 64 active
+identity/mechanism entries. Expired entries are pruned. Updates from a retired generation cannot alter
+state, and a cancelled call's late answer is dropped. If the helper dies before a response is received
+the host retains the last reported pauses and invents none. No pause state survives host restart.
+
+GitHub responses also carry `quota`, a closed array of at most two
+`{resource, limit, remaining, resetAtMs, restored}` objects (`resource` is `core` or `graphql`,
+numbers only, `restored` true for a recovered reserve not yet seen on GitHub). The host keeps the
+last report per credential for host diagnostics (`forgeQuota`) and never persists it.

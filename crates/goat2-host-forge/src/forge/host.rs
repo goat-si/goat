@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
     ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
     GitDeleteBranchResult, GitInitResult, GitPullResult, GitPushStepStatus, GitStatusResult,
@@ -64,8 +63,11 @@ mod pr_reads;
 #[path = "pr_search.rs"]
 mod pr_search;
 pub use pr_search::PullRequestSearchInput;
+#[path = "linked_refresh.rs"]
+mod linked_refresh;
 #[path = "pr_writes.rs"]
 mod pr_writes;
+pub use linked_refresh::{ForgeQuotaEntry, LinkedRefresh};
 #[path = "publish_fence.rs"]
 mod publish_fence;
 
@@ -824,6 +826,8 @@ pub struct ForgeHost {
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     pr_refresh_tx: watch::Sender<u64>,
     active_surfaces: Arc<AtomicUsize>,
+    /// Linked pull requests' fingerprints as of their last summary read (linked_refresh.rs).
+    linked_seen: Mutex<linked_refresh::LinkedSeen>,
 }
 
 impl ForgeHost {
@@ -940,6 +944,7 @@ impl ForgeHost {
             pr_invalidated,
             pr_refresh_tx,
             active_surfaces: Arc::new(AtomicUsize::new(0)),
+            linked_seen: Mutex::new(HashMap::new()),
         })
     }
 
@@ -3115,20 +3120,58 @@ impl ForgeHost {
             });
         }
         if self.service.is_some() {
-            let fetched: Vec<_> = stream::iter(linked.into_iter().map(|entry| async move {
-                let pr_ref = goat2_contracts::PullRequestRef {
-                    host: entry.summary.host.clone(),
-                    repository: entry.summary.repository.clone(),
-                    number: entry.summary.number,
-                };
-                let result = self
-                    .pull_request_get(entry.cwd.clone(), pr_ref, true, refresh)
-                    .await;
-                (entry, result)
-            }))
-            .buffered(THREAD_PR_FETCH_CONCURRENCY)
-            .collect()
-            .await;
+            // Only the primary (newest open) pull request's detail is shown, so only it is read in
+            // full; the others go through the batched fingerprint, and merged or closed ones are
+            // kept as linked (linked_refresh.rs).
+            // With no open one, the newest linked PR is shown; its detail is read only on an
+            // explicit refresh (a merged or closed PR does not change).
+            let primary = linked
+                .iter()
+                .rposition(|entry| entry.summary.state == PullRequestState::Open)
+                .or_else(|| refresh.then(|| linked.len() - 1));
+            let others: Vec<_> = linked
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| Some(*index) != primary)
+                .map(|(_, entry)| (entry.cwd.clone(), entry.summary.clone()))
+                .collect();
+            let primary_read = async {
+                match primary.map(|index| &linked[index]) {
+                    Some(entry) => {
+                        let pr_ref = goat2_contracts::PullRequestRef {
+                            host: entry.summary.host.clone(),
+                            repository: entry.summary.repository.clone(),
+                            number: entry.summary.number,
+                        };
+                        Some(
+                            self.pull_request_get(entry.cwd.clone(), pr_ref, true, refresh)
+                                .await,
+                        )
+                    }
+                    None => None,
+                }
+            };
+            // One after the other: together they would exceed THREAD_PR_FETCH_CONCURRENCY.
+            let others = self
+                .refresh_linked_summaries(thread_id, others, refresh)
+                .await;
+            let mut primary_read = primary_read.await;
+            let mut others = others.into_iter();
+            let fetched: Vec<_> = linked
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let result = if Some(index) == primary {
+                        primary_read.take().expect("primary read")
+                    } else {
+                        match others.next().expect("linked refresh per entry") {
+                            LinkedRefresh::Kept(summary) => Ok((summary, None)),
+                            LinkedRefresh::Read(result) => result.map(|summary| (summary, None)),
+                        }
+                    };
+                    (entry, result)
+                })
+                .collect();
 
             let mut refreshed: Vec<(PullRequestSummary, Option<PullRequestDetail>)> =
                 Vec::with_capacity(fetched.len());
@@ -3141,8 +3184,9 @@ impl ForgeHost {
                         }
                         refreshed.push((summary, detail));
                     }
-                    Err(ForgeHostError::Unavailable(_)) => {
-                        // Fall back to the cached linked summary if forge helper/credential is unavailable.
+                    Err(ForgeHostError::Unavailable(_) | ForgeHostError::RateLimited { .. }) => {
+                        // Fall back to the cached linked summary if forge helper/credential is
+                        // unavailable or the forge is paused for quota (one note per pause, not per PR).
                         refreshed.push((entry.summary, None));
                     }
                     Err(err) => {

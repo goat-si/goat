@@ -195,6 +195,10 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// any bytes leave the process. Rotation after that write is an in-flight request; the service
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
+    /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
+    fn quota_report(&self) -> Vec<helper::QuotaReport> {
+        Vec::new()
+    }
     /// Prepare a single PR operation under the admitted credential; mutations are never retried.
     fn dispatch_pr_write(
         &self,
@@ -497,6 +501,13 @@ impl ForgeService {
     /// `read_fresh_scoped`). False for credential-free fake test backends.
     pub fn is_scoped(&self) -> bool {
         matches!(self.backend, Backend::Scoped(_))
+    }
+    /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
+    pub fn quota_report(&self) -> Vec<helper::QuotaReport> {
+        match &self.backend {
+            Backend::Scoped(backend) => backend.quota_report(),
+            _ => Vec::new(),
+        }
     }
     fn construct(backend: Backend) -> Self {
         Self {
@@ -1448,6 +1459,8 @@ impl Drop for FreshAdmission {
     }
 }
 
+#[cfg(test)]
+mod linked_refresh_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

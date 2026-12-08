@@ -163,7 +163,7 @@ impl ScopedForgeBackend for CountingForge {
                 let number = u32::try_from(item["number"].as_u64().unwrap()).unwrap();
                 state.fingerprints.get(&number).map_or(
                     Value::Null,
-                    |(status, remarks)| json!({"status": status, "remarks": remarks}),
+                    |(status, remarks)| json!({"status": status, "remarks": remarks, "updated": "c".repeat(64)}),
                 )
             })
             .collect();

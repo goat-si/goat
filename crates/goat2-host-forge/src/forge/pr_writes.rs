@@ -296,9 +296,13 @@ impl ForgeHost {
                 })
             };
             for (entry, fingerprint) in current.into_iter().zip(reply.fingerprints) {
-                let Some((status, remarks)) = fingerprint
-                    .and_then(|value| Some((digest(&value.status)?, digest(&value.remarks)?)))
-                else {
+                let Some((status, remarks, updated)) = fingerprint.and_then(|value| {
+                    Some((
+                        digest(&value.status)?,
+                        digest(&value.remarks)?,
+                        digest(&value.updated)?,
+                    ))
+                }) else {
                     continue;
                 };
                 if !entry
@@ -309,8 +313,11 @@ impl ForgeHost {
                 {
                     continue;
                 }
-                output[entry.0] =
-                    WatchFingerprintRead::Found(PullRequestWatchFingerprint { status, remarks });
+                output[entry.0] = WatchFingerprintRead::Found(PullRequestWatchFingerprint {
+                    status,
+                    remarks,
+                    updated,
+                });
             }
         }
         Ok(output)

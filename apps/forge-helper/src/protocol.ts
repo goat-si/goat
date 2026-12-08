@@ -282,6 +282,8 @@ export interface PullRequestActivity {
 
 export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff";
 export interface Pause { readonly mechanism: PauseMechanism; readonly until: number }
+/** Value-free quota of one GitHub bucket for the admitted credential (host diagnostics). */
+export interface QuotaReport { readonly resource: "core" | "graphql"; readonly limit: number; readonly remaining: number; readonly resetAtMs: number; readonly restored: boolean }
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
@@ -296,6 +298,7 @@ export interface ForgeDriver {
   getPullRequestDiff?(key: DiffKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffFileContentsResult>;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
+  quotaReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<QuotaReport>>;
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   resolveGitLabCliCredential?(input: { cwd: string; origin: string; account: string | null }, signal: AbortSignal): Promise<GitLabCliIdentity>;
   dispose?(): Promise<void>;

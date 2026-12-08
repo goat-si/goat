@@ -842,7 +842,9 @@ test("quota reserve survives adapter restart and remains scoped", async () => {
     await fresh.restorePauses(a, pauses, signal());
     await assert.rejects(fresh.getPullRequest(key, a, signal()), (error: any) => error.code === "rate_limited");
     await fresh.getPullRequest(key, b, signal());
-    assert.deepEqual(second.requests.map((r) => r.authorization), ["Bearer synthetic-b"]);
+    // A restored reserve asks GitHub's free rate_limit endpoint once; nothing else is sent for a.
+    assert.deepEqual(second.requests.filter((r) => !new URL(r.url).pathname.endsWith("/rate_limit")).map((r) => r.authorization), ["Bearer synthetic-b"]);
+    assert.ok(second.requests.filter((r) => new URL(r.url).pathname.endsWith("/rate_limit")).every((r) => r.authorization === "Bearer synthetic-a"));
     assert.ok(!JSON.stringify(pauses).includes("synthetic-a"));
   } finally { await first.runtime.dispose(); await second.runtime.dispose(); }
 });
@@ -907,7 +909,8 @@ test("real GitHub observations travel over the helper wire and restore into a ne
       assert.equal(blocked.error.code, "rate_limited");
       assert.equal(blocked.error.retryAt, pauses[0].until);
       assert.ok((await after(5, "pr.get", { ...key, credential: b })).result);
-      assert.deepEqual(second.requests.map((request) => request.authorization), ["Bearer synthetic-wire-b"]);
+      // A restored reserve may ask GitHub's free rate_limit endpoint; nothing else is sent for a.
+      assert.deepEqual(second.requests.filter((request) => !new URL(request.url).pathname.endsWith("/rate_limit")).map((request) => request.authorization), ["Bearer synthetic-wire-b"]);
     } finally { for (const server of servers) await server.close(); await first.runtime.dispose(); await second.runtime.dispose(); }
   }
 });

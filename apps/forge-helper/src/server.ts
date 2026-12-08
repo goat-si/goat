@@ -3,8 +3,9 @@ import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
   type CredentialSnapshot, type PullRequestKey,
+  type QuotaReport,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
@@ -209,8 +210,16 @@ export function createServer(options: ServerOptions) {
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
+      // Present whenever the driver reports pauses: an empty list tells the host they are lifted.
+      let reported = false;
+      let quota: ReadonlyArray<QuotaReport> | undefined;
       try {
+        if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
+          quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
+          if (credentialFence.contains(quota)) throw new ForgeError("transport");
+        }
         if (heldCredential !== undefined && driver?.pauseUpdates && !entry.abort.signal.aborted) {
+          reported = true;
           const updates = parsePauses(await driver.pauseUpdates(heldCredential, entry.abort.signal));
           const identity = {
             provider: heldCredential.provider, origin: heldCredential.origin, account: heldCredential.account,
@@ -225,7 +234,7 @@ export function createServer(options: ServerOptions) {
         const acceptedRuns = cause instanceof ForgeError ? cause.acceptedRuns : undefined;
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
-        const extra = pauses.length ? { pauses } : {};
+        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }) };
         if (cause === undefined && method === "pr.list" && result !== undefined && !credentialFence.contains(result)) {
           const key = parsePullRequestListRequest(params).key;
           let page = result as PullRequestListResult;

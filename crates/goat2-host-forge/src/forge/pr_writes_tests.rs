@@ -2006,7 +2006,8 @@ impl ScopedForgeBackend for WatchBatchBackend {
             }
             .boxed());
         }
-        let pair = json!({"status": "a".repeat(64), "remarks": "b".repeat(64)});
+        let pair =
+            json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": "c".repeat(64)});
         Ok(async move {
             Ok(json!({"fingerprints": (0..count).map(|i| if i == 1 { Value::Null } else { pair.clone() }).collect::<Vec<_>>() }))
         }

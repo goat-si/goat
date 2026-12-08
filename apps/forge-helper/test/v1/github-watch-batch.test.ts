@@ -9,7 +9,7 @@ const keys = [
 ];
 const counts = (state: string, count: number) => [{ state, count }];
 const row = {
-  number: 1, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", isDraft: false, headRefOid: "abc",
+  number: 1, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", isDraft: false, headRefOid: "abc", updatedAt: "2026-12-07T00:00:00Z",
   comments: { totalCount: 3, nodes: [{ lastEditedAt: null }] }, reviews: { totalCount: 2, nodes: [] }, reviewThreads: { totalCount: 1 },
   mergeQueueRemovals: { filteredCount: 0 },
   commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: counts("IN_PROGRESS", 2), statusContextCountsByState: [] } } } }] },
@@ -68,7 +68,7 @@ test("batch RPC validates bounds and is a read", async () => {
   assert.equal(isMutationMethod("pr.watch_fingerprints"), false);
   assert.equal(parseWriteRequest("pr.watch_fingerprints", request).input.items instanceof Array, true);
   assert.throws(() => parseWriteRequest("pr.watch_fingerprints", { ...request, items: Array(WATCH_BATCH_MAX + 1).fill(request.items[0]) }));
-  const pair = { status: "a".repeat(64), remarks: "b".repeat(64) };
+  const pair = { status: "a".repeat(64), remarks: "b".repeat(64), updated: "c".repeat(64) };
   assert.equal(isWriteResult("pr.watch_fingerprints", { fingerprints: [pair, null] }), true);
   assert.equal(isWriteResult("pr.watch_fingerprints", { fingerprints: ["a".repeat(64)] }), false);
   assert.equal(isWriteResult("pr.watch_fingerprints", { fingerprints: [{ ...pair, extra: "x" }] }), false);

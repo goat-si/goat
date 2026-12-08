@@ -2787,6 +2787,8 @@ impl WsHost for Host {
         snapshot.folders_not_responding = folders_not_responding;
         snapshot.memory_withdrawals = Some(self.memory_withdrawals());
         snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
+        snapshot.forge_quota =
+            crate::diagnostics::forge_quota_diagnostics(&self.inner.forge.forge_quota());
         Some(snapshot)
     }
 

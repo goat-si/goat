@@ -9,6 +9,7 @@ import { SourceControlProviderKind } from "@goat/contracts";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import * as Layer from "effect/Layer";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { withOwnServices } from "../../v1/packages/source-control-core/src/server/driver.ts";
 import * as GitHubPullRequestApi from "../../v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "../../v1/packages/source-control-github/src/server/GitHubPullRequestProvider.ts";
@@ -200,6 +201,8 @@ export interface GitHubAdapter extends ProviderAdapter {
 }
 
 const OPTIONAL_ASSIGNEE_DEADLINE_MS = 5_000;
+/** GitHub's rate_limit endpoint is free; still, ask it at most once a minute per credential. */
+const QUOTA_PROBE_INTERVAL_MS = 60_000;
 
 export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: AbortSignal, options?: { optionalAssigneeDeadlineMs?: number }): Promise<GitHubAdapter> => {
   // Build the same v1 services once, including its raw reader so we can distinguish incomplete
@@ -220,14 +223,69 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     requiredContexts: makeRequiredContextsClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
     search: makeSearchClient,
+    http: HttpClient.HttpClient,
   }), services));
   const pr = instance.pullRequests;
   const conditionalCache = new ConditionalRestCache();
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
   const summary = pr.getChangeRequestSummary;
 
+  /** When each credential last asked GitHub for its balance (by credential fingerprint). */
+  const probedAt = new Map<string, number>();
+  /**
+   * Asks GitHub's free rate_limit endpoint for this credential's current core and GraphQL balance
+   * (it spends no quota) and replaces what the helper kept, so a reserve restored after a restart,
+   * or one GitHub has since refilled, ends at once. At most once a minute per credential.
+   */
+  async function probeQuota(snapshot: CredentialSnapshot, requestedHost: string, signal: AbortSignal): Promise<boolean> {
+    const pinned = bind(snapshot, requestedHost);
+    const now = Date.now();
+    if ((probedAt.get(pinned.credentialFingerprint) ?? 0) + QUOTA_PROBE_INTERVAL_MS > now) return false;
+    if (probedAt.size >= 256) probedAt.clear();
+    probedAt.set(pinned.credentialFingerprint, now);
+    const effect = Effect.gen(function* () {
+      const request = HttpClientRequest.get(gitHubApiUrls(pinned.host).rest + "/rate_limit").pipe(HttpClientRequest.setHeaders({
+        accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "goat",
+        authorization: "Bearer " + Redacted.value(pinned.token),
+      }));
+      const response = yield* instance.http.execute(request).pipe(Effect.timeout("10 seconds"));
+      if (response.status !== 200) return false;
+      const body = (yield* response.json) as { resources?: Record<string, { limit?: unknown; remaining?: unknown; reset?: unknown }> };
+      let refreshed = false;
+      for (const resource of ["core", "graphql"] as const) {
+        const entry = body?.resources?.[resource];
+        const limit = entry?.limit, remaining = entry?.remaining, reset = entry?.reset;
+        if (typeof limit !== "number" || typeof remaining !== "number" || typeof reset !== "number" ||
+            !Number.isSafeInteger(limit) || !Number.isSafeInteger(remaining) || !Number.isSafeInteger(reset) || limit <= 0 || remaining < 0 || remaining > limit) continue;
+        yield* instance.quota.refresh(pinned.host, resource, { limit, remaining, resetAtMs: reset * 1_000 });
+        refreshed = true;
+      }
+      return refreshed;
+    }).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint));
+    try { return await runtime.run(effect, { signal, credential: requestCredential(snapshot) }); }
+    catch { if (signal.aborted) throw new ForgeError("cancelled"); return false; }
+  }
+
+  async function restoredReserve(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<boolean> {
+    try { return (await quotaState(snapshot, signal)).primary.some((entry) => entry.restored === true && entry.resetAtMs > Date.now()); }
+    catch { return false; }
+  }
+
   async function read<A, E>(effect: Effect.Effect<A, E>, key: Pick<PullRequestKey, "host">, snapshot: CredentialSnapshot, signal: AbortSignal,
     mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure, noWriteReplay = false): Promise<A> {
+    try { return await readOnce(effect, key, snapshot, signal, mapFailure, noWriteReplay); }
+    catch (error) {
+      // A read refused by a reserve restored from the host (not one GitHub reported) may be refused
+      // by stale state: ask GitHub, and read once more if it answered. A write is never repeated,
+      // and a limit GitHub itself reported stands until its reset.
+      if (noWriteReplay || !(error instanceof ForgeError) || error.code !== "rate_limited" ||
+          !(await restoredReserve(snapshot, signal)) || !(await probeQuota(snapshot, key.host, signal))) throw error;
+      return readOnce(effect, key, snapshot, signal, mapFailure, noWriteReplay);
+    }
+  }
+
+  async function readOnce<A, E>(effect: Effect.Effect<A, E>, key: Pick<PullRequestKey, "host">, snapshot: CredentialSnapshot, signal: AbortSignal,
+    mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError, noWriteReplay: boolean): Promise<A> {
     const pinned = bind(snapshot, key.host);
     try {
       return await runtime.run(effect.pipe(
@@ -581,6 +639,12 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
     quotaState,
+    async quotaReport(snapshot, signal) {
+      const state = await quotaState(snapshot, signal);
+      return state.primary.flatMap((entry) => entry.resource === "core" || entry.resource === "graphql"
+        ? [{ resource: entry.resource, limit: entry.limit, remaining: entry.remaining, resetAtMs: entry.resetAtMs, restored: entry.restored === true }]
+        : []);
+    },
     async pauseUpdates(snapshot, signal) {
       const state = await quotaState(snapshot, signal);
       const now = Date.now();

@@ -128,6 +128,8 @@ pub struct PullRequestCheck {
 pub struct PullRequestWatchFingerprint {
     pub status: String,
     pub remarks: String,
+    /// Follows the pull request's `updatedAt` (title, labels, reviews): linked PR summaries.
+    pub updated: String,
 }
 /// What [`pull_request_watch_fingerprints`] learned about one pull request.
 ///
