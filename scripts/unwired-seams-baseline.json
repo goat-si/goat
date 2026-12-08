@@ -2,21 +2,11 @@
   "baselineCommit": "6c49e20b8fe",
   "seams": {
     "phone-command-wiring": {
-      "count": 12,
+      "count": 2,
       "description": "PhoneCommand variants (goat2-phone protocol.rs) missing from the phone adapter/engine, the screen-run phone port or the screen.phone() prelude",
       "items": [
-        "prelude:PressKey (phone_press_key)",
-        "prelude:ReleaseHid (phone_release_hid)",
         "prelude:WaitAuth (phone_wait_auth)",
-        "prelude:WaitFor (phone_wait_for)",
-        "prelude:WaitGone (phone_wait_gone)",
-        "prelude:WaitStable (phone_wait_stable)",
-        "screen_run:PressKey (phone_press_key)",
-        "screen_run:ReleaseHid (phone_release_hid)",
-        "screen_run:WaitAuth (phone_wait_auth)",
-        "screen_run:WaitFor (phone_wait_for)",
-        "screen_run:WaitGone (phone_wait_gone)",
-        "screen_run:WaitStable (phone_wait_stable)"
+        "screen_run:WaitAuth (phone_wait_auth)"
       ]
     },
     "builtin-skill-core-wiring": {
@@ -25,19 +15,13 @@
       "items": []
     },
     "device-action-and-frame-parity": {
-      "count": 10,
+      "count": 4,
       "description": "DeviceActionInput, ClientFrame and HostFrame variants with no production Rust use or no shipped TypeScript use",
       "items": [
         "ts:client_frame:set_cards_open",
-        "ts:client_frame:subscribe_fleet_summary",
-        "ts:client_frame:subscribe_fleet_usage",
         "ts:device_action:shake",
         "ts:host_frame:bot_proposal_changed",
-        "ts:host_frame:fleet_usage",
-        "ts:host_frame:fleet_usage_delta",
-        "ts:host_frame:launch_fold",
-        "ts:host_frame:mesh_hello",
-        "ts:host_frame:pull_request_refreshes"
+        "ts:host_frame:launch_fold"
       ]
     },
     "ts-orphan-exports-and-stubs": {

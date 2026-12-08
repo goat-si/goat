@@ -20,6 +20,8 @@ import {
   baselineFrom,
   evaluateSeams,
   macroPartVariants,
+  PEER_ONLY_HOST_FRAMES,
+  isShippedClientCode,
   updateBaseline,
   variantTag,
   type SeamRepo,
@@ -125,8 +127,9 @@ test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through 
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({
   [DEVICE_TYPES]: "#[serde(tag = \"type\", rename_all = \"camelCase\")]\npub enum DeviceActionInput {\n    #[serde(rename_all = \"camelCase\")]\n    SetAppearance { device_id: String },\n    Shake { device_id: String },\n}\nimpl DeviceActionInput { pub fn device_id(&self) -> &str { match self { Self::SetAppearance { device_id } | Self::Shake { device_id } => device_id } } }",
   [SUBSCRIBE_DIR + "client_frame_a.rs"]: "macro_rules! client_frame_a {\n    ($($variants:tt)*) => {\n        client_frame_enum! {\n            $($variants)*\n            /// Ping the host.\n            Ping { req_id: String },\n            #[serde(rename = \"hello_there\")]\n            Hello {},\n        }\n    };\n}",
-  [SUBSCRIBE_DIR + "host_frame_a.rs"]: "macro_rules! host_frame_a {\n    ($($variants:tt)*) => {\n        host_frame_enum! {\n            $($variants)*\n            Pong {},\n            CardsChanged { cards: Vec<u8> },\n            Built { at: (u8, u8) },\n        }\n    };\n}",
+  [SUBSCRIBE_DIR + "host_frame_a.rs"]: "macro_rules! host_frame_a {\n    ($($variants:tt)*) => {\n        host_frame_enum! {\n            $($variants)*\n            Pong {},\n            CardsChanged { cards: Vec<u8> },\n            Built { at: (u8, u8) },\n            MeshHello { hello: u8 },\n        }\n    };\n}",
   [SUBSCRIBE_FILE]: "impl HostFrame { pub fn built() -> Self { Self::Built { at: (0, 0) } } }",
+  "crates/x/src/peer.rs": "fn hello() -> HostFrame { HostFrame::MeshHello { hello: 1 } }",
   "crates/x/src/lib.rs": "fn h(f: ClientFrame) { match f { ClientFrame::Ping { .. } => send(HostFrame::Pong {}), _ => {} } let _ = HostFrame::built(); let a = DeviceActionInput::SetAppearance { device_id: d }; push(\"{\\\"type\\\":\\\"cards_changed\\\"}\"); }" + rust,
   "crates/x/src/lib_tests.rs": "fn t() { let _ = ClientFrame::Hello {}; let _ = DeviceActionInput::Shake { device_id: d }; }",
   "apps/web/src/client.ts": "send({ type: \"ping\" }); if (f.type === 'pong' || f.type === \"cards_changed\" || f.type === \"built\") {} act({ type: \"setAppearance\" });" + ts,
@@ -148,6 +151,29 @@ test("device-action-and-frame-parity reports variants no production Rust or ship
   ]);
   const wired = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" }); send({ type: \"hello_there\" });");
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(wired)), []);
+});
+
+test("the GOAT 2 runtime under packages/v1/client-runtime/src/goat2 counts as shipped client code, its testing doubles do not", () => {
+  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/fleetFeed.ts"), true);
+  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/testing/hostDouble.ts"), false);
+  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/fleetFeed.test.ts"), false);
+  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/state/launchFold.ts"), false);
+  const files = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" });");
+  files["packages/v1/client-runtime/src/goat2/session.ts"] = "wire.subscribe({ type: \"hello_there\" });";
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
+  delete files["packages/v1/client-runtime/src/goat2/session.ts"];
+  files["packages/v1/client-runtime/src/goat2/testing/hostDouble.ts"] = "send({ type: \"hello_there\" });";
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["ts:client_frame:hello_there"]);
+});
+
+test("a peer-only host frame needs no shipped TS use but still needs production Rust, and a stale exemption is reported", () => {
+  assert.ok((PEER_ONLY_HOST_FRAMES.mesh_hello ?? "").length > 0, "mesh_hello carries a rationale");
+  const files = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" }); send({ type: \"hello_there\" });");
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
+  delete files["crates/x/src/peer.rs"];
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["rust:host_frame:MeshHello"]);
+  files[SUBSCRIBE_DIR + "host_frame_a.rs"] = (files[SUBSCRIBE_DIR + "host_frame_a.rs"] ?? "").replace("MeshHello { hello: u8 },", "");
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["stale:host_frame:mesh_hello"]);
 });
 
 // ---------- Seam D ----------
