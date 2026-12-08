@@ -71,7 +71,8 @@ async fn signed_out_message_names_goats_claude_home() {
         "{message}"
     );
     assert!(
-        message.contains("GOAT keeps this sign-in in its own Claude home (CLAUDE_CONFIG_DIR)"),
+        message
+            .contains("GOAT keeps this sign-in in this instance's Claude home (CLAUDE_CONFIG_DIR)"),
         "{message}"
     );
     assert!(

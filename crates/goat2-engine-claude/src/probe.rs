@@ -722,6 +722,94 @@ fn has_env_api_key(options: &LaunchOptions) -> bool {
     has_env_keys(options, &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
 }
 
+/// The Claude home the instance environment sets (the host's `<dataDir>/claude-home` or an
+/// instance's own home); a `CLAUDE_CONFIG_DIR` the host merely inherited is not GOAT's home.
+fn instance_config_dir(options: &LaunchOptions) -> Option<&str> {
+    options
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")
+            } else {
+                k == "CLAUDE_CONFIG_DIR"
+            }
+        })
+        .map(|(_, v)| v.as_str())
+}
+
+/// The signed-out message without an instance Claude home: GOAT's own sign-in.
+const SIGNED_OUT_MESSAGE: &str =
+    "Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude.";
+
+/// The probe's signed-out message. GOAT runs Claude with its own home (`CLAUDE_CONFIG_DIR`; the
+/// default instance's is `<dataDir>/claude-home`), so a plain `claude auth login` in a terminal
+/// signs in to `~/.claude` and the probe keeps reporting signed out. The message points at GOAT's
+/// sign-in first (Settings > Providers > Claude, on every OS). When the home is a path under the
+/// person's home that ends in `claude-home`, it also names the terminal command with that
+/// home-relative path; any other home gets a path-free hint. Probe output never carries an absolute
+/// path, user name or instance folder (probe results are relayed to other machines).
+fn signed_out_probe_message(
+    config_dir: Option<&str>,
+    user_home: Option<&str>,
+    windows: bool,
+) -> String {
+    let Some(dir) = config_dir.map(str::trim).filter(|dir| !dir.is_empty()) else {
+        return SIGNED_OUT_MESSAGE.to_string();
+    };
+    let normalize = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        if windows {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_owned()
+        }
+    };
+    let relative = user_home
+        .map(str::trim)
+        .filter(|home| !home.is_empty())
+        .and_then(|home| {
+            let (dir_key, home_key) = (normalize(dir), normalize(home));
+            let rest = dir_key.strip_prefix(&home_key)?.strip_prefix('/')?;
+            // Keep the original spelling of the part under home.
+            let original = dir.replace('\\', "/");
+            let original = original.trim_end_matches('/');
+            Some(original[original.len() - rest.len()..].to_owned())
+        })
+        .map(|rest| rest.split('/').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|parts| {
+            parts.last().is_some_and(|last| last == "claude-home")
+                && parts.iter().all(|part| {
+                    !part.is_empty()
+                        && part != ".."
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                })
+        });
+    let Some(parts) = relative else {
+        return format!(
+            "{SIGNED_OUT_MESSAGE} GOAT keeps this sign-in in this instance's Claude home (CLAUDE_CONFIG_DIR), separate from the `claude` command in your own terminal."
+        );
+    };
+    let command = if windows {
+        format!(
+            "$env:CLAUDE_CONFIG_DIR = \"$env:USERPROFILE\\{}\"; claude auth login",
+            parts.join("\\")
+        )
+    } else {
+        format!(
+            "CLAUDE_CONFIG_DIR=\"$HOME/{}\" claude auth login",
+            parts.join("/")
+        )
+    };
+    format!(
+        "{SIGNED_OUT_MESSAGE} Or run `{command}` in a terminal on this machine, then check again; a plain `claude auth login` signs in to ~/.claude instead."
+    )
+}
+
 async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     let checked_at = util::now_rfc3339();
     let binary_path = {
@@ -785,7 +873,9 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         ServerProviderAuthStatus::Unauthenticated => (
             ServerProviderState::Error,
             Some(signed_out_probe_message(
-                env_value(options, "CLAUDE_CONFIG_DIR").as_deref(),
+                instance_config_dir(options),
+                env_value(options, if cfg!(windows) { "USERPROFILE" } else { "HOME" }).as_deref(),
+                cfg!(windows),
             )),
         ),
         ServerProviderAuthStatus::Unknown => (
@@ -1350,23 +1440,59 @@ pub(crate) async fn probe_with_usage_budget(
     }
 }
 
-/// The probe's signed-out message. GOAT runs Claude with its own home (`CLAUDE_CONFIG_DIR`,
-/// `<dataDir>/claude-home` by default), so a login in the person's own terminal lands elsewhere:
-/// the message points at GOAT's sign-in and, when the home is set, says so. The path itself stays
-/// out: probe results are relayed to other machines.
-pub fn signed_out_probe_message(config_dir: Option<&str>) -> String {
-    let base = "Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude.";
-    match config_dir.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(_) => format!(
-            "{base} GOAT keeps this sign-in in its own Claude home (CLAUDE_CONFIG_DIR), separate from the `claude` command in your own terminal."
-        ),
-        None => base.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4441 (Bongrak): GOAT's sign-in first; GOAT's `claude-home` under the person's home also gets
+    /// the platform command with a home-relative path; no absolute path or user name ever.
+    #[test]
+    fn signed_out_message_points_at_goat_claude_home() {
+        assert_eq!(
+            signed_out_probe_message(None, Some("/Users/fixture"), false),
+            SIGNED_OUT_MESSAGE
+        );
+        assert_eq!(
+            signed_out_probe_message(Some("  "), Some(r"C:\Users\Fixture"), true),
+            SIGNED_OUT_MESSAGE
+        );
+        let windows = signed_out_probe_message(
+            Some(r"C:\Users\Fixture\.goat2\claude-home"),
+            Some(r"c:\users\fixture"),
+            true,
+        );
+        assert!(windows.starts_with(SIGNED_OUT_MESSAGE), "{windows}");
+        assert!(
+            windows.contains(
+                r#"`$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.goat2\claude-home"; claude auth login`"#
+            ),
+            "{windows}"
+        );
+        assert!(!windows.contains("Fixture"), "user name leaked: {windows}");
+        let unix = signed_out_probe_message(
+            Some("/Users/fixture/.goat2/claude-home/"),
+            Some("/Users/fixture"),
+            false,
+        );
+        assert!(unix.starts_with(SIGNED_OUT_MESSAGE), "{unix}");
+        assert!(
+            unix.contains(r#"`CLAUDE_CONFIG_DIR="$HOME/.goat2/claude-home" claude auth login`"#),
+            "{unix}"
+        );
+        assert!(!unix.contains("/Users/fixture"), "home leaked: {unix}");
+        // An instance's own home (or a folder outside home) is never printed.
+        for (dir, home) in [
+            ("/tmp/goat2-claude-probe/signed-out", "/Users/fixture"),
+            ("/Users/fixture/work/signed-out", "/Users/fixture"),
+            ("/Users/fixture/a b/claude-home", "/Users/fixture"),
+            ("/Users/fixturex/.goat2/claude-home", "/Users/fixture"),
+        ] {
+            let message = signed_out_probe_message(Some(dir), Some(home), false);
+            assert!(message.starts_with(SIGNED_OUT_MESSAGE), "{message}");
+            assert!(message.contains("this instance's Claude home"), "{message}");
+            assert!(!message.contains("/Users"), "path leaked: {message}");
+        }
+    }
 
     #[test]
     fn selected_home_accepts_windows_profile_without_home() {
