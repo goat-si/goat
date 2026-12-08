@@ -1,6 +1,7 @@
 import ts from "typescript";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 
@@ -31,6 +32,44 @@ export function isWebCode(filePath: string): boolean {
   return normalizeRepoPath(filePath).startsWith("apps/web/");
 }
 
+/**
+ * Seam modules that hold an adapted v1 lift instead of GOAT 2 authored code: a "bridge:<v1 path> <sha256>" line in
+ * scripts/v1-lift.d pins the seam module's bytes, and scripts/v1-lift.py --check fails when they drift, as it does for
+ * the adapted lifts the web used to keep under apps/web/src/v1/packages/ (devlog
+ * 2026-12-08-v1-packages-mirror-cleanup-phase3). isBudgetedFile also requires MIGRATED_LIFT_SEAM_FILES.
+ */
+export function pinnedLiftSeamFiles(liftListDir: string): ReadonlySet<string> {
+  const pinned = new Set<string>();
+  if (!NodeFS.existsSync(liftListDir)) return pinned;
+  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
+    if (!name.endsWith(".txt")) continue;
+    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
+      const v1Path = /^bridge:(\S+)\s+[0-9a-f]{64}$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
+      if (v1Path === undefined) continue;
+      const seamPath = v1Path.startsWith("apps/web/src/") ? v1Path.slice("apps/web/src/".length) : v1Path;
+      pinned.add(`apps/web/src/v1/seam/${seamPath}`);
+    }
+  }
+  return pinned;
+}
+
+/**
+ * The adapted lifts moved out of the deleted apps/web/src/v1/packages/client-runtime copy (devlog
+ * 2026-12-08-v1-packages-mirror-cleanup-phase3). A seam leaves the code budget only when it is listed here, where a
+ * reviewer sees the exemption, and its bridge: line pins its bytes; pinning an authored seam alone does not exempt it.
+ */
+export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
+  "apps/web/src/v1/seam/packages/client-runtime/src/device/frame.ts",
+  "apps/web/src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts",
+  "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
+  "apps/web/src/v1/seam/packages/client-runtime/src/providerSkills.ts",
+  "apps/web/src/v1/seam/packages/client-runtime/src/state/decisionInbox.ts",
+]);
+
+const PINNED_LIFT_SEAM_FILES = pinnedLiftSeamFiles(
+  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
+);
+
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
@@ -42,6 +81,7 @@ export function isBudgetedFile(filePath: string): boolean {
   if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
     return false;
   }
+  if (MIGRATED_LIFT_SEAM_FILES.has(file) && PINNED_LIFT_SEAM_FILES.has(file)) return false;
   return true;
 }
 

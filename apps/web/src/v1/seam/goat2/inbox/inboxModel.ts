@@ -1,7 +1,7 @@
 // Pure inbox view-model helpers: category classification, search/filter, decision/approval/question
 // payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
 import type { DecisionItem as HostDecisionItem, MachineRef } from "@goat2/contracts-rs";
-import type { DecisionItem } from "../../../packages/client-runtime/src/state/decisionInbox";
+import type { DecisionItem } from "../../packages/client-runtime/src/state/decisionInbox";
 import type { HostClient } from "../../../../host/client.ts";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { webT, type WebTranslationKey } from "../../../../i18n/index.ts";

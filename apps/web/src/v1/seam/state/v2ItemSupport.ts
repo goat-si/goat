@@ -23,7 +23,7 @@ import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import {
   EMPTY_V2_ITEM_SUPPORT,
   type V2ItemSupport,
-} from "../../packages/client-runtime/src/state/itemSupport";
+} from "../../../../../../packages/v1/client-runtime/src/state/itemSupport";
 import {
   useTimelineIsGitRepo,
   useTimelineProjectedItems,

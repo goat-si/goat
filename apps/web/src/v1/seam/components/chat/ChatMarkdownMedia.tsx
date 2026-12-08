@@ -18,7 +18,7 @@ import {
 } from "react";
 import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import { mediaFileReference, mediaUrlReference } from "../../../packages/client-runtime/src/mediaReference.ts";
+import { mediaFileReference, mediaUrlReference } from "../../../../../../../packages/v1/client-runtime/src/mediaReference.ts";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { RotateCwIcon, TriangleAlertIcon } from "../../../components/solar";

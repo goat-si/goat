@@ -6,7 +6,7 @@ import type {
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 import {
   applyTerminalAttachStreamEvent, nextTerminalAttachSeedState, type TerminalBufferState,
-} from "../../packages/client-runtime/src/state/terminalSession";
+} from "../../../../../../packages/v1/client-runtime/src/state/terminalSession";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";

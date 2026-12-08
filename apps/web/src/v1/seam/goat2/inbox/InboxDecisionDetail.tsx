@@ -6,7 +6,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   orderDecisionQueue,
   type DecisionItem,
-} from "../../../packages/client-runtime/src/state/decisionInbox";
+} from "../../packages/client-runtime/src/state/decisionInbox";
 import { Button } from "../../../components/ui/button";
 import { CheckIcon, ChevronRightIcon } from "../../../components/solar";
 import {
