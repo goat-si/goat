@@ -48,3 +48,24 @@ test("a failed issue comment response is unknown and never replayed by the real 
     assert.equal(h.noReplay.at(-1), true);
   } finally { await h.runtime.dispose(); }
 });
+
+test("the real adapter sends a single guarded issue state or edit PATCH", async () => {
+  for (const [method, input, returned] of [
+    ["issue.state", { state: "closed", stateReason: "not_planned" }, { number: 7, state: "closed", state_reason: "not_planned" }],
+    ["issue.state", { state: "open", stateReason: "reopened" }, { number: 7, state: "open", state_reason: "reopened" }],
+    ["issue.update", { title: "Updated", body: "Details" }, { number: 7, title: "Updated", body: "Details" }],
+  ] as const) {
+    const h = harness((request) => {
+      if (request.query.includes("IssueWritePermissions")) return { body: { data: { repository: caps, viewer: { id: "viewer-1" } } } };
+      if (request.method === "GET" && request.url.endsWith("/repos/acme/web/issues/7")) return { body: { number: 7 } };
+      if (request.method === "PATCH" && request.url.endsWith("/repos/acme/web/issues/7")) return { body: returned };
+      throw new Error("unexpected request");
+    });
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      assert.deepEqual(await adapter.writePullRequest!(method, key, input, credential("fixture"), signal()), {});
+      assert.equal(h.requests.filter((request) => request.method === "PATCH").length, 1);
+      assert.equal(h.noReplay.at(-1), true);
+    } finally { await h.runtime.dispose(); }
+  }
+});

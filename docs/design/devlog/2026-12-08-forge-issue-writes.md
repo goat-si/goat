@@ -10,6 +10,8 @@ The host binds the target to the checkout's configured origin, obtains a pinned 
 
 The create dialog is reachable from Pulls. Until GH-35c lands, comment, edit, close and reopen are available in the issue preview. The create and edit pickers bound each result page and allow searching; selected values are revalidated on the host. A viewer who cannot be verified is refused rather than guessing permissions. The token's own GitHub scope is enforced by GitHub at the mutation endpoint.
 
+Capability and candidate requests are reads: they use read routing and do not create permanent write receipts. Mutations reserve a durable unknown-outcome receipt before dispatch. A preview preserves a pending or unknown result while closed; after an unknown result the viewer must acknowledge checking GitHub before submitting another action, and the issue is reloaded.
+
 ## Verification in progress
 
 The helper test first failed because the write driver did not exist; the host-handler test failed first with E0599 for the missing handler; the browser test failed first because the controls did not exist. The focused helper tests, real adapter tests and browser tests subsequently passed. The host-handler test passed after the initial implementation, and the websocket create test passed with a duplicate client request dispatched once. The demo Playwright create flow passed and captured `gh35d-new-issue.png`; Vite logged its existing ResizeObserver warning and duplicate demo PR keys.

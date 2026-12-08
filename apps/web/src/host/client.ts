@@ -5022,7 +5022,8 @@ export class HostClient {
   }
   issueWrite(input: Omit<CommandBody<"issue_write">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "issue_write", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    const readOnly = input.input.kind === "capabilities" || input.input.kind === "candidates";
+    return this.command({ type: "issue_write", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

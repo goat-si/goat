@@ -22,6 +22,7 @@ it("creates an issue from the selected repository with bounded candidates", asyn
   await expect.poll(() => execute.mock.calls.some(([, input]) => input.kind === "create")).toBe(true);
   expect(execute.mock.calls.find(([, input]) => input.kind === "create")?.[1]).toEqual({ kind: "create", title: "Bug", body: "Details", labels: ["bug"], assignees: ["alice"] });
   expect(execute.mock.calls.find(([, input]) => input.kind === "create")?.[0].expectedAccountId).toBe("viewer-1");
+  await expect.element(page.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", "https://github.com/acme/web/issues/8");
 });
 
 it("does not resubmit an issue after an uncertain create outcome", async () => {
@@ -37,6 +38,16 @@ it("does not resubmit an issue after an uncertain create outcome", async () => {
   await expect.element(page.getByRole("alert")).toHaveTextContent("The issue may have changed. Check GitHub before trying again.");
   await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
   expect(execute.mock.calls.filter(([, input]) => input.kind === "create")).toHaveLength(1);
+});
+
+it("keeps creation disabled when fresh permissions refuse it", async () => {
+  const execute = vi.fn(async (_target: IssueTarget, _input: IssueInput): Promise<IssueResult> => ({ kind: "capabilities", accountId: "viewer-1", create: false, comment: false, update: false, close: false, reopen: false, metadata: false }));
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<V1Boundary><NewIssueButton repositories={[{ title: "Web", cwd: "/repo", host: "github.com", repository: "acme/web" }]} execute={execute} /></V1Boundary>);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("Bug");
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
+  expect(execute.mock.calls.filter(([, input]) => input.kind === "create")).toHaveLength(0);
 });
 
 it("edits an issue and sends only changed metadata", async () => {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import * as Effect from "effect/Effect";
 import { writeGitHubIssue } from "../src/drivers/github-issue-writes.ts";
 import { parseIssueCapabilities, parseIssueCandidates } from "../src/drivers/github-issue-validation.ts";
-import { parseWriteRequest } from "../src/pr-writes.ts";
+import { isMutationMethod, parseWriteRequest } from "../src/pr-writes.ts";
 
 const context = { host: "github.com", repository: "owner/repo" };
 const response = (value: unknown, status = 200) => ({ status, body: JSON.stringify(value), headers: {}, truncated: false, invalidUtf8: false });
@@ -18,6 +18,9 @@ test("issue helper methods are closed, GitHub-only and bounded", () => {
   assert.throws(() => parseWriteRequest("issue.create", { ...base, title: " ", body: "" }));
   assert.throws(() => parseWriteRequest("issue.state", { ...base, state: "open", stateReason: "not_planned" }));
   assert.throws(() => parseWriteRequest("issue.comment", { ...base, credential: { ...base.credential, provider: "gitlab" }, body: "hello" }));
+  assert.equal(isMutationMethod("issue.capabilities"), false);
+  assert.equal(isMutationMethod("issue.candidates"), false);
+  assert.equal(isMutationMethod("issue.comment"), true);
 });
 
 test("issue permissions and candidate pages fail closed when malformed", () => {

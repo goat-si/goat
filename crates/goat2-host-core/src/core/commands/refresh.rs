@@ -22,6 +22,7 @@ pub(super) fn spawn_detached_start(host: &Host, start: DetachedStart) {
             host: &owned_host,
             key: &key,
             answered: Some(answered),
+            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -370,6 +371,7 @@ pub(super) async fn refresh_command(
         host,
         key: &key,
         answered: Some(answered),
+        issue_write: false,
         persist_unknown_on_drop: false,
         unknown_on_drop: false,
     };

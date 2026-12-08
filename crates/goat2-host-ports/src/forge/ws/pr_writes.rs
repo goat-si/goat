@@ -29,6 +29,30 @@ fn issue_request(input: Box<goat2_contracts::IssueWriteInput>) -> (&'static str,
 #[allow(clippy::result_large_err)]
 pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, pull_request, method, input) = match frame {
+        ClientFrame::IssueWrite {
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            issue,
+            input,
+            expected_account_id,
+            ..
+        } if !input.is_mutation() => {
+            let (method, mut input) = issue_request(input);
+            if let Some(account) = expected_account_id {
+                input["expectedAccountId"] = Value::String(account);
+            }
+            (
+                req_id,
+                client_request_id,
+                cwd,
+                thread_id,
+                issue.into(),
+                method,
+                input,
+            )
+        }
         ClientFrame::PullRequestReviewerCandidates {
             req_id,
             client_request_id,
@@ -157,7 +181,7 @@ fn take_write(frame: ClientFrame) -> Result<PrWriteRequest, ClientFrame> {
             input,
             expected_account_id,
             ..
-        } => {
+        } if input.is_mutation() => {
             let (method, mut input) = issue_request(input);
             if let Some(account) = expected_account_id {
                 input["expectedAccountId"] = Value::String(account);
@@ -572,6 +596,20 @@ pub async fn execute(
 mod assignee_routing_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn issue_reads_and_mutations_take_separate_paths() {
+        let base = json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","issue":{"host":"github.com","repository":"a/b","number":1},"input":{"kind":"capabilities"}});
+        let read: ClientFrame = serde_json::from_value(base.clone()).unwrap();
+        assert!(take_read(read.clone(), json!({})).is_ok());
+        assert!(take_write(read).is_err());
+        let mut mutation = base;
+        mutation["input"] = json!({"kind":"comment","body":"hello"});
+        mutation["expectedAccountId"] = json!("viewer-1");
+        let write: ClientFrame = serde_json::from_value(mutation).unwrap();
+        assert!(take_read(write.clone(), json!({})).is_err());
+        assert!(take_write(write).is_ok());
+    }
 
     #[test]
     fn milestone_read_and_write_route_to_forge() {

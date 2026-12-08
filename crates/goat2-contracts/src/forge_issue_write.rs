@@ -144,6 +144,10 @@ pub enum IssueWriteResult {
 }
 
 impl IssueWriteInput {
+    pub fn is_mutation(&self) -> bool {
+        !matches!(self, Self::Capabilities | Self::Candidates { .. })
+    }
+
     pub fn valid(&self) -> bool {
         let title_ok =
             |value: &str| !value.trim().is_empty() && value.encode_utf16().count() <= 1024;

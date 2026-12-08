@@ -366,6 +366,27 @@ async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
             .await
             .is_err()
         );
+        let capabilities = host
+            .issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.capabilities",
+                json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capabilities["accountId"], "viewer-1");
+        assert_eq!(
+            host.issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.candidates",
+                json!({"expectedAccountId":"viewer-1"})
+            )
+            .await
+            .is_ok(),
+            allowed
+        );
         assert!(
             host.issue_write(
                 dir.path().into(),
@@ -396,6 +417,10 @@ async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
                 json!({"state":"closed","stateReason":"completed","expectedAccountId":"viewer-1"}),
             ),
             (
+                "issue.state",
+                json!({"state":"open","stateReason":"reopened","expectedAccountId":"viewer-1"}),
+            ),
+            (
                 "issue.update",
                 json!({"title":"changed","expectedAccountId":"viewer-1"}),
             ),
@@ -413,7 +438,7 @@ async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
         }
         assert_eq!(
             backend.writes.load(Ordering::SeqCst),
-            if allowed { 4 } else { 0 }
+            if allowed { 5 } else { 0 }
         );
         if allowed {
             let error = host
@@ -426,7 +451,7 @@ async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
                 .await
                 .unwrap_err();
             assert!(ForgeHost::is_pull_request_write_outcome_unknown(&error));
-            assert_eq!(backend.writes.load(Ordering::SeqCst), 5);
+            assert_eq!(backend.writes.load(Ordering::SeqCst), 6);
         }
     }
 }

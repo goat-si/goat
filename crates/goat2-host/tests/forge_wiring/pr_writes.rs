@@ -104,6 +104,23 @@ async fn ws_issue_create_is_admitted_and_replayed_once() {
         ],
     );
     let thread = start_thread(&host, &work).await;
+    for (req, input, expected_account_id) in [
+        ("issue-capabilities", json!({"kind":"capabilities"}), None),
+        (
+            "issue-candidates",
+            json!({"kind":"candidates"}),
+            Some("viewer-1"),
+        ),
+    ] {
+        let mut frame = json!({"type":"issue_write","reqId":req,"clientRequestId":req,"cwd":work,"threadId":thread,"issue":{"host":"github.com","repository":"owner/repo","number":1},"input":input});
+        if let Some(account) = expected_account_id {
+            frame["expectedAccountId"] = json!(account);
+        }
+        send_json(&mut ws, frame).await;
+        let reply = recv_until(&mut ws, |value| value["reqId"] == req).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["value"]["issueWrite"].is_object());
+    }
     let frame = json!({"type":"issue_write","reqId":"issue-create","clientRequestId":"issue-create","cwd":work,"threadId":thread,"issue":{"host":"github.com","repository":"owner/repo","number":1},"expectedAccountId":"viewer-1","input":{"kind":"create","title":"Bug","body":"details","labels":["bug"]}});
     for _ in 0..2 {
         send_json(&mut ws, frame.clone()).await;

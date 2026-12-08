@@ -1301,7 +1301,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestDiffFileContents { .. }
                                     | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
-                            ) {
+                            ) || matches!(&frame, ClientFrame::IssueWrite { input, .. } if !input.is_mutation()) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
                                 if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
                                     send(&tx, HostFrame::command_err(req_id.expect("forge read request"), error));

@@ -10,7 +10,7 @@ export function parseIssueCapabilities(value: unknown): IssueCapabilities {
   const issue = repo.issue;
   if (issue !== null && (!object(issue) || typeof issue.viewerCanUpdate !== "boolean" || typeof issue.viewerCanClose !== "boolean" || typeof issue.viewerCanReopen !== "boolean" || !(issue.viewerCanUpdateMetadata === null || typeof issue.viewerCanUpdateMetadata === "boolean"))) throw new Error("invalid issue permissions");
   const issueWriter = writer || repo.viewerPermission === "TRIAGE";
-  return { accountId: value.viewer.id, create: repo.viewerCanCreateIssues as boolean, comment: object(issue) && (issueWriter || issue.viewerCanUpdate === true), update: object(issue) && issue.viewerCanUpdate === true, close: object(issue) && issue.viewerCanClose === true, reopen: object(issue) && issue.viewerCanReopen === true, metadata: issueWriter || (object(issue) && issue.viewerCanUpdateMetadata === true) };
+  return { accountId: value.viewer.id, create: repo.viewerCanCreateIssues as boolean, comment: object(issue) && issueWriter, update: object(issue) && issue.viewerCanUpdate === true, close: object(issue) && issue.viewerCanClose === true, reopen: object(issue) && issue.viewerCanReopen === true, metadata: issueWriter || (object(issue) && issue.viewerCanUpdateMetadata === true) };
 }
 
 export function parseIssueCandidates(value: unknown): { labels: string[]; assignees: string[]; truncated: boolean } {
