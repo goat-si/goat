@@ -2,7 +2,7 @@ import type { OrchestrationV2ProjectedTurnItem, RunId } from "@goat/contracts";
 
 import type { TimelineEntry } from "../../session-logic";
 import { goatThreadCallOf } from "./goatThreadCalls";
-import type { MessagesTimelineRow } from "./messages-timeline/types";
+import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 /** A thread a turn started or messaged, shown as a card at the end of that turn. */
 export interface TurnThreadTarget {

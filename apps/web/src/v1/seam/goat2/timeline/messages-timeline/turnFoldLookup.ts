@@ -1,7 +1,7 @@
 import type { RunId } from "@goat/contracts";
-import { deriveTerminalAssistantMessageIds } from "../terminalAssistantMessages";
-import { failedTimelineRunIds } from "../timelineFailedRuns";
-import { deriveUnsettledRunId, timelineIsWorking } from "../timelineLiveRun";
+import { deriveTerminalAssistantMessageIds } from "../../../../components/chat/terminalAssistantMessages";
+import { failedTimelineRunIds } from "../../../../components/chat/timelineFailedRuns";
+import { deriveUnsettledRunId, timelineIsWorking } from "../../../../components/chat/timelineLiveRun";
 import {
   deriveActiveVisualResponseRunIds,
   deriveTurnFolds,

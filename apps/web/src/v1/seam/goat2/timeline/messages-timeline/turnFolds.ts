@@ -6,9 +6,9 @@ import {
   timelineEntryIsPersistentResourceCard,
   workEntryDisplayIndicatesToolFailure,
   type TimelineEntry,
-} from "../../../session-logic";
-import { timelineEntryFailedItem } from "../timelineFailedRuns";
-import type { TimelineLatestRun } from "../timelineLatestRun";
+} from "../../../../session-logic";
+import { timelineEntryFailedItem } from "../../../../components/chat/timelineFailedRuns";
+import type { TimelineLatestRun } from "../../../../components/chat/timelineLatestRun";
 import {
   lastResponseBoundaryIndex,
   responseBoundaryRunId,
@@ -16,7 +16,7 @@ import {
   timelineEntryIsCompaction,
   timelineEntryIsSteer,
   timelineEntryStartsResponse,
-} from "../timelineResponseBoundary";
+} from "../../../../components/chat/timelineResponseBoundary";
 import { computeElapsedMs, maxIsoTimestamp } from "./timing";
 import type { TurnFoldStatus } from "./types";
 import { timelineEntryRunId } from "./workEntryLabels";

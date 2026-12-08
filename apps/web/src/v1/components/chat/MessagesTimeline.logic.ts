@@ -1,10 +1,10 @@
-// Public entry for the messages timeline row logic; the implementation lives in ./messages-timeline.
+// Public entry for the messages timeline row logic; the implementation lives in seam/goat2/timeline/messages-timeline.
 import { replaceStreamingMessageRows } from "./timelineStreamingRows";
-import { deriveMessagesTimelineRows } from "./messages-timeline/deriveRows";
+import { deriveMessagesTimelineRows } from "../../seam/goat2/timeline/messages-timeline/deriveRows";
 import type {
   MessagesTimelineRowsInput,
   MessagesTimelineRowsProjection,
-} from "./messages-timeline/types";
+} from "../../seam/goat2/timeline/messages-timeline/types";
 
 export { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
 export { toolGroupAction } from "@goat/client-runtime/work-log/presentation";
@@ -21,7 +21,7 @@ export type {
   TimelineDurationMessage,
   TimelineToolPresentation,
   TurnFoldStatus,
-} from "./messages-timeline/types";
+} from "../../seam/goat2/timeline/messages-timeline/types";
 export {
   liveWorkEntryLabel,
   threadReadLabelPrefix,
@@ -31,18 +31,18 @@ export {
   workEntryDisplayLabel,
   workEntryIsVisibleInGroup,
   workEntryReadOutput,
-} from "./messages-timeline/workEntryLabels";
-export { computeMessageDurationStart } from "./messages-timeline/timing";
-export { deriveMessagesTimelineRows } from "./messages-timeline/deriveRows";
+} from "../../seam/goat2/timeline/messages-timeline/workEntryLabels";
+export { computeMessageDurationStart } from "../../seam/goat2/timeline/messages-timeline/timing";
+export { deriveMessagesTimelineRows } from "../../seam/goat2/timeline/messages-timeline/deriveRows";
 export {
   timelineEntryTurnFoldRunId,
   timelineTurnFoldRunIdsByEntryId,
-} from "./messages-timeline/turnFoldLookup";
+} from "../../seam/goat2/timeline/messages-timeline/turnFoldLookup";
 export {
   computeStableMessagesTimelineRows,
   handoffRunsSignature,
   sameRowsInput,
-} from "./messages-timeline/rowStability";
+} from "../../seam/goat2/timeline/messages-timeline/rowStability";
 
 export function deriveMessagesTimelineRowsWithState(
   input: MessagesTimelineRowsInput,

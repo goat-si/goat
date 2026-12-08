@@ -17,11 +17,11 @@ import type { ToolCallVisibility } from "@goat/contracts/settings";
 import type { GoatMcpToolPresentation } from "@goat/shared/goatMcpToolPresentation";
 import type { HtmlRenderReference } from "@goat/shared/htmlRender";
 import type { McpAppReference } from "@goat/shared/mcpApp";
-import type { TimelineEntry, WorkLogEntry } from "../../../session-logic";
-import type { ChatMessage, ProposedPlan, TurnDiffSummary } from "../../../types";
-import type { TurnArtifactTarget } from "../../../seam/components/chat/turnArtifactTargets";
-import type { TimelineLatestRun } from "../timelineLatestRun";
-import type { TurnThreadTarget } from "../turnThreadTargets";
+import type { TimelineEntry, WorkLogEntry } from "../../../../session-logic";
+import type { ChatMessage, ProposedPlan, TurnDiffSummary } from "../../../../types";
+import type { TurnArtifactTarget } from "../../../components/chat/turnArtifactTargets";
+import type { TimelineLatestRun } from "../../../../components/chat/timelineLatestRun";
+import type { TurnThreadTarget } from "../../../../components/chat/turnThreadTargets";
 
 export interface TimelineDurationMessage {
   id: string;

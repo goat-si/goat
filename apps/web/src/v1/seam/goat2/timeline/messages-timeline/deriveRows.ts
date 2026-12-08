@@ -26,13 +26,13 @@ import {
   workLogEntryIsToolLike,
   type TimelineEntry,
   type WorkLogEntry,
-} from "../../../session-logic";
-import { attachTurnArtifactCards } from "../../../seam/components/chat/turnArtifactTargets";
-import { deriveTerminalAssistantMessageIds } from "../terminalAssistantMessages";
-import { failedTimelineRunIds, itemizedFailedRunIds } from "../timelineFailedRuns";
-import { deriveUnsettledRunId, timelineIsWorking } from "../timelineLiveRun";
-import { lastResponseBoundaryIndex, timelineEntryIsCompaction } from "../timelineResponseBoundary";
-import { attachTurnThreadCards } from "../turnThreadTargets";
+} from "../../../../session-logic";
+import { attachTurnArtifactCards } from "../../../components/chat/turnArtifactTargets";
+import { deriveTerminalAssistantMessageIds } from "../../../../components/chat/terminalAssistantMessages";
+import { failedTimelineRunIds, itemizedFailedRunIds } from "../../../../components/chat/timelineFailedRuns";
+import { deriveUnsettledRunId, timelineIsWorking } from "../../../../components/chat/timelineLiveRun";
+import { lastResponseBoundaryIndex, timelineEntryIsCompaction } from "../../../../components/chat/timelineResponseBoundary";
+import { attachTurnThreadCards } from "../../../../components/chat/turnThreadTargets";
 import { scanCompactionRuns } from "./compaction";
 import {
   attachTrailingToolGroupsToAssistant,

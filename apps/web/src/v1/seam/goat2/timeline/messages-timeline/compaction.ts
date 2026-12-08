@@ -5,8 +5,8 @@ import {
   type OrchestrationV2IdleCompaction,
   type RunId,
 } from "@goat/contracts";
-import type { TimelineEntry } from "../../../session-logic";
-import { timelineEntryIsCompaction } from "../timelineResponseBoundary";
+import type { TimelineEntry } from "../../../../session-logic";
+import { timelineEntryIsCompaction } from "../../../../components/chat/timelineResponseBoundary";
 
 /**
  * Maps each compaction run to its idle reason, the runs whose compaction item has landed, and

@@ -21,14 +21,14 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@goat/shared/toolActivity";
-import { formatWorkspaceRelativePath } from "../../../filePathDisplay";
+import { formatWorkspaceRelativePath } from "../../../../filePathDisplay";
 import {
   workEntryIndicatesToolNeutralStatus,
   workLogEntryIsToolLike,
   type TimelineEntry,
   type WorkLogEntry,
-} from "../../../session-logic";
-import type { ThreadShell } from "../../../types";
+} from "../../../../session-logic";
+import type { ThreadShell } from "../../../../types";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {

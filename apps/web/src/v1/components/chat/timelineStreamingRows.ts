@@ -10,7 +10,7 @@ import type {
   MessagesTimelineRow,
   MessagesTimelineRowsInput,
   MessagesTimelineRowsProjection,
-} from "./messages-timeline/types";
+} from "./MessagesTimeline.logic";
 
 function sameCheckpointSummaries(
   previous: MessagesTimelineRowsInput["turnDiffSummaries"],

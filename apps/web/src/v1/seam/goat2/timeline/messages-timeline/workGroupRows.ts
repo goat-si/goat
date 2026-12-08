@@ -1,6 +1,6 @@
 import { turnItemOutputImages } from "@goat/client-runtime/work-log/item-detail";
 import { workEntriesViewedImagePaths } from "@goat/client-runtime/work-log/presentation";
-import type { WorkLogEntry } from "../../../session-logic";
+import type { WorkLogEntry } from "../../../../session-logic";
 import type { InlineToolOutputImageRef, MessagesTimelineRow } from "./types";
 
 export function workGroupId(timelineEntryId: string): string {

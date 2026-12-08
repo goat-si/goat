@@ -2,11 +2,11 @@ import { isLiveSubagentTurnItem } from "@goat/client-runtime/state/subagentRunti
 import type { RunId } from "@goat/contracts";
 import { resolveGoatMcpItemCall } from "@goat/shared/goatMcpToolPresentation";
 import { compactDynamicToolOutput } from "@goat/shared/toolOutput";
-import { workEntryDisplayIndicatesToolFailure, type TimelineEntry } from "../../../session-logic";
+import { workEntryDisplayIndicatesToolFailure, type TimelineEntry } from "../../../../session-logic";
 import {
   entriesShownForToolCallVisibility,
   type ToolCallVisibilityInput,
-} from "../MessagesTimeline.toolCallVisibility";
+} from "../../../../components/chat/MessagesTimeline.toolCallVisibility";
 import { retainedAssistantReplyEntryIds } from "./turnFolds";
 
 // Hide delegation rows only when task ids identify durable child cards; prompts can repeat.
