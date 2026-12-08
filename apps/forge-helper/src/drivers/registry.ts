@@ -159,6 +159,15 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       catch (error) { if (signal.aborted) throw new ForgeError("cancelled"); return []; }
       return adapter.pauseUpdates ? adapter.pauseUpdates(credential, signal) : [];
     },
+    async quotaReport(credential, signal) {
+      if (signal.aborted) throw new ForgeError("cancelled");
+      const pending = instances.get(credential.provider);
+      if (!pending) return [];
+      let adapter: ProviderAdapter;
+      try { adapter = await wait(pending, signal); }
+      catch { if (signal.aborted) throw new ForgeError("cancelled"); return []; }
+      return adapter.quotaReport ? adapter.quotaReport(credential, signal) : [];
+    },
     async restorePauses(credential, pauses, signal) {
       if (!pauses.length) return;
       const adapter = await select(credential.provider, signal);

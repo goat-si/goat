@@ -1181,9 +1181,9 @@
       "path": "packages/source-control-github/src/server/GitHubQuota.ts",
       "upstream": "packages/source-control-github/src/server/GitHubQuota.ts",
       "upstreamSha256": "21a534d078d3cbd9de474994a00763a6f3e182e908667f670fdfda19ac6fe5d7",
-      "sha256": "406129d10ad9cdb4fbda078f58296b99e385a5a211a161d8d3c3909571702cde",
+      "sha256": "0603c47ba6a29aa2e11e6881c7e804750b22171e7d5381bc60cfdb3fef13f019",
       "kind": "adapted",
-      "adaptation": "Expose value-free quota snapshots scoped to the admitted credential for host-owned recovery. WP2-08: restore host-owned credential-scoped pause without shortening an existing pause."
+      "adaptation": "Expose value-free quota snapshots scoped to the admitted credential for host-owned recovery. WP2-08: restore host-owned credential-scoped pause without shortening an existing pause. PRW-QUOTA: a restored reserve is marked restored, any real observation replaces it, and refresh() applies GitHub's free rate_limit balance."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubRepositoryLookup.test.ts",

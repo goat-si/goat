@@ -743,6 +743,14 @@ impl CredentialStore {
             reader,
         }
     }
+    /// Whether a configured credential is GOAT's GitHub App sign-in (diagnostics; nothing secret
+    /// leaves the store).
+    pub fn is_app_sign_in(&self, id: &CredentialId) -> bool {
+        self.load(id)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.app.is_some())
+    }
     /// Find the first active (non-tombstone) credential id whose normalized origin matches
     /// `origin`. Returns metadata only — never secret material.
     pub fn find_for_origin(&self, origin: &str) -> Result<Option<CredentialId>, CredentialError> {

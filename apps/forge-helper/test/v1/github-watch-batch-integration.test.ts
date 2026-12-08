@@ -5,7 +5,7 @@ import { ForgeError } from "../../src/protocol.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
 
 const pr = {
-  number: 7, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", isDraft: false, headRefOid: "abc",
+  number: 7, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", isDraft: false, headRefOid: "abc", updatedAt: "2026-12-07T00:00:00Z",
   comments: { totalCount: 3, nodes: [] }, reviews: { totalCount: 2, nodes: [] }, reviewThreads: { totalCount: 1 },
   mergeQueueRemovals: { filteredCount: 0 },
   commits: { nodes: [{ commit: { statusCheckRollup: null } }] },

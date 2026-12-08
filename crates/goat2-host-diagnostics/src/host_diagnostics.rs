@@ -137,6 +137,48 @@ pub struct HostDiagnosticsSnapshot {
     /// Per-agent memory limits (PERF-P1-07).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_memory_limit: Option<AgentMemoryLimitReport>,
+    /// Each forge credential's quota and pauses as the forge helper last reported them. The host
+    /// fills it; [HostDiagnostics::collect_snapshot] leaves it empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forge_quota: Vec<ForgeQuotaDiagnostics>,
+}
+
+/// One forge credential's quota and pauses (no secret, no token fingerprint).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeQuotaDiagnostics {
+    pub provider: String,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// `settings` (a token saved in Settings), `github-app` (GOAT's GitHub App sign-in) or
+    /// `cli` (`GH_TOKEN` / `GITHUB_TOKEN`, else the gh CLI login).
+    pub source: String,
+    /// GitHub's balance per bucket (`core`, `graphql`) as of `observed_at`.
+    pub buckets: Vec<ForgeQuotaBucket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+    /// Active pauses: background reads are refused until `until`.
+    pub pauses: Vec<ForgeQuotaPause>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeQuotaBucket {
+    pub resource: String,
+    pub limit: u64,
+    pub remaining: u64,
+    pub reset_at: String,
+    /// Restored from the host after a helper restart, not yet seen on GitHub.
+    pub restored: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeQuotaPause {
+    /// `primary-quota-reserve` (under 10% of a bucket) or `rate-limit-backoff` (GitHub refused).
+    pub mechanism: String,
+    pub until: String,
 }
 
 /// Per-agent memory limits (PERF-P1-07): whether agent sessions run in memory-limited scopes on
@@ -428,6 +470,7 @@ impl HostDiagnostics {
             recent_logs,
             mcp_servers: None,
             agent_memory_limit,
+            forge_quota: Vec::new(),
         }
     }
 }

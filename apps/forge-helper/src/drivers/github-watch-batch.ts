@@ -1,7 +1,8 @@
 // GitHub watch fingerprints for many pull requests in one aliased GraphQL request. The status and
 // remarks parts follow GOAT 1 / v1 pullRequestBatches.graphql PullRequestWatchFingerprint and
 // gitHubPullRequestJson.ts toPullRequestWatchFingerprint: the host reads detail only when status
-// changes and activity only when remarks change. A missing or malformed alias answers null, and
+// changes and activity only when remarks change; `updated` follows updatedAt for linked PR
+// summaries. A missing or malformed alias answers null, and
 // the host then falls back to its full reads for that pull request.
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
@@ -12,11 +13,11 @@ import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/sr
 export const WATCH_BATCH_MAX = 10;
 export interface WatchKey { readonly host: string; readonly repository: string; readonly number: number }
 export interface WatchBatch { readonly query: string; readonly variables: Record<string, string | number | boolean> }
-export interface WatchFingerprint { readonly status: string; readonly remarks: string }
+export interface WatchFingerprint { readonly status: string; readonly remarks: string; readonly updated: string }
 export type WatchBatchCall = (request: WatchBatch) => Effect.Effect<unknown, unknown>;
 
 const COUNTS = "{state count}";
-const FIELDS = "number state mergeable mergeStateStatus isDraft headRefOid" +
+const FIELDS = "number state mergeable mergeStateStatus isDraft headRefOid updatedAt" +
   " comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}}" +
   " reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount}" +
   " mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount}" +
@@ -76,7 +77,7 @@ const digest = (parts: ReadonlyArray<unknown>) => createHash("sha256").update(JS
 function fingerprint(value: unknown, key: WatchKey, mergeQueue: boolean): WatchFingerprint | null {
   const repository = object(value), pr = object(repository?.pullRequest);
   if (typeof repository?.nameWithOwner !== "string" || repository.nameWithOwner.toLowerCase() !== key.repository.toLowerCase() || !pr || pr.number !== key.number) return null;
-  if (!text(pr.state, 32) || !text(pr.mergeable, 32) || !text(pr.mergeStateStatus, 32) || typeof pr.isDraft !== "boolean" || !text(pr.headRefOid)) return null;
+  if (!text(pr.state, 32) || !text(pr.mergeable, 32) || !text(pr.mergeStateStatus, 32) || typeof pr.isDraft !== "boolean" || !text(pr.headRefOid) || !text(pr.updatedAt, 64)) return null;
   const comments = edited(pr.comments), reviews = edited(pr.reviews), threads = object(pr.reviewThreads)?.totalCount;
   if (!comments || !reviews || !count(threads)) return null;
   const removals = mergeQueue ? object(pr.mergeQueueRemovals)?.filteredCount : 0;
@@ -92,6 +93,8 @@ function fingerprint(value: unknown, key: WatchKey, mergeQueue: boolean): WatchF
   return {
     status: digest([pr.state, pr.mergeable, pr.mergeStateStatus, pr.isDraft, pr.headRefOid, runs, statuses, removals]),
     remarks: digest([...comments, ...reviews, threads]),
+    // Title, labels, reviews and other summary fields move updatedAt (linked PR summaries).
+    updated: digest([pr.updatedAt]),
   };
 }
 

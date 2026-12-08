@@ -7,6 +7,47 @@
 
 pub use goat2_host_diagnostics::*;
 
+/// The forge's quota and pause state per credential for the host diagnostics snapshot.
+pub(crate) fn forge_quota_diagnostics(
+    entries: &[crate::forge::host::ForgeQuotaEntry],
+) -> Vec<ForgeQuotaDiagnostics> {
+    let at = |ms: u64| {
+        i64::try_from(ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map_or_else(String::new, |time| time.to_rfc3339())
+    };
+    entries
+        .iter()
+        .map(|entry| ForgeQuotaDiagnostics {
+            provider: entry.provider.clone(),
+            origin: entry.origin.clone(),
+            account: entry.account.clone(),
+            source: entry.source.to_owned(),
+            buckets: entry
+                .buckets
+                .iter()
+                .map(|bucket| ForgeQuotaBucket {
+                    resource: bucket.resource.clone(),
+                    limit: bucket.limit,
+                    remaining: bucket.remaining,
+                    reset_at: at(bucket.reset_at_ms),
+                    restored: bucket.restored,
+                })
+                .collect(),
+            observed_at: entry.observed_at_ms.map(at),
+            pauses: entry
+                .pauses
+                .iter()
+                .map(|(mechanism, until)| ForgeQuotaPause {
+                    mechanism: (*mechanism).to_owned(),
+                    until: at(*until),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 // Tests that need the facade: a whole `Host`.
 #[cfg(test)]
 mod tests {

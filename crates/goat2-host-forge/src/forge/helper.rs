@@ -5,7 +5,7 @@
 //! process group. Windows can terminate only the direct child.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
     process::Stdio,
@@ -222,6 +222,32 @@ struct Inner {
     machine: Mutex<Machine>,
     changed: watch::Sender<u64>,
     pauses: Mutex<HashMap<(CredentialIdentity, PauseMechanism), u64>>,
+    /// The helper's last value-free quota report per credential (host diagnostics).
+    quota: Mutex<HashMap<CredentialIdentity, QuotaSeen>>,
+}
+
+/// One credential's GitHub buckets as the helper last reported them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuotaSeen {
+    pub buckets: Vec<QuotaBucket>,
+    pub observed_at_ms: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuotaBucket {
+    pub resource: String,
+    pub limit: u64,
+    pub remaining: u64,
+    pub reset_at_ms: u64,
+    /// Restored from the host after a helper restart, not yet seen on GitHub.
+    pub restored: bool,
+}
+/// One credential's quota and pauses for host diagnostics (no secret, no source fingerprint).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuotaReport {
+    pub identity: CredentialIdentity,
+    pub quota: Option<QuotaSeen>,
+    /// (mechanism, until in ms since the epoch).
+    pub pauses: Vec<(&'static str, u64)>,
 }
 
 enum Machine {
@@ -252,6 +278,9 @@ struct Generation {
     retired: AtomicBool,
     closing: AtomicBool,
     timeout: Duration,
+    /// Credentials this helper process already answered with its own pause report (so it applied
+    /// the stored pauses sent with every earlier request): it keeps its own state afterwards.
+    restored: Mutex<HashSet<CredentialIdentity>>,
 }
 
 struct PendingState {
@@ -341,8 +370,48 @@ impl HelperBackend {
                 machine: Mutex::new(Machine::Stopped),
                 changed,
                 pauses: Mutex::new(HashMap::new()),
+                quota: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// Every credential's last quota report and current pauses (host diagnostics).
+    pub fn quota_report(&self) -> Vec<QuotaReport> {
+        let now = epoch_ms();
+        let pauses = self
+            .inner
+            .pauses
+            .lock()
+            .expect("forge pauses poisoned")
+            .clone();
+        let quota = self
+            .inner
+            .quota
+            .lock()
+            .expect("forge quota poisoned")
+            .clone();
+        let mut identities: Vec<CredentialIdentity> = quota.keys().cloned().collect();
+        for (identity, _) in pauses.keys() {
+            if !identities.contains(identity) {
+                identities.push(identity.clone());
+            }
+        }
+        identities
+            .into_iter()
+            .map(|identity| {
+                let mut active: Vec<_> = pauses
+                    .iter()
+                    .filter(|((key, _), until)| *key == identity && **until > now)
+                    .map(|((_, mechanism), until)| (mechanism.wire(), *until))
+                    .collect();
+                active.sort();
+                QuotaReport {
+                    quota: quota.get(&identity).cloned(),
+                    pauses: active,
+                    identity,
+                }
+            })
+            .collect()
     }
 
     /// Drain and reap within the configured deadline. A timeout is reported while the
@@ -458,6 +527,9 @@ impl ForgeBackend for HelperBackend {
 }
 
 impl ScopedForgeBackend for HelperBackend {
+    fn quota_report(&self) -> Vec<QuotaReport> {
+        HelperBackend::quota_report(self)
+    }
     fn dispatch_pr_read(
         &self,
         request: &PullRequestRef,
@@ -582,7 +654,7 @@ impl ScopedForgeBackend for HelperBackend {
         Ok(async move {
             let result = tokio::time::timeout_at(deadline, async {
                 let generation = inner.ready(deadline).await?;
-                let frame = inner.restore_frame(frame)?;
+                let frame = inner.restore_frame(&generation, frame)?;
                 let value = generation.call_prepared(frame, false, deadline).await?;
                 let validate = || -> Result<ForgeRead, ForgeError> {
                     let page: goat2_contracts::PullRequestListResult =
@@ -762,7 +834,7 @@ impl ScopedForgeBackend for HelperBackend {
         Ok(async move {
             let result = tokio::time::timeout_at(deadline, async {
                 let generation = inner.ready(deadline).await?;
-                let frame = inner.restore_frame(frame)?;
+                let frame = inner.restore_frame(&generation, frame)?;
                 generation.call_prepared(frame, false, deadline).await
             })
             .await
@@ -855,7 +927,7 @@ impl ScopedForgeBackend for HelperBackend {
         Ok(async move {
             let result = tokio::time::timeout_at(deadline, async {
                 let generation = inner.ready(deadline).await?;
-                let frame = inner.restore_frame(frame)?;
+                let frame = inner.restore_frame(&generation, frame)?;
                 let value = generation.call_prepared(frame, false, deadline).await?;
                 let result = match operation {
                     ForgeOperation::PullRequestSummary => {
@@ -962,10 +1034,25 @@ pub(super) const ALLOWED_ENV_VARS: &[&str] = &[
 ];
 
 impl Inner {
-    fn restore_frame(&self, mut frame: PreparedFrame) -> Result<PreparedFrame, ForgeError> {
+    /// Hands a credential's stored pauses to a helper process with every request until the
+    /// process answers one with its own pause report ([receive_frame]): a refused, cancelled or
+    /// still running first request cannot lose them, and a concurrent one restores them too.
+    fn restore_frame(
+        &self,
+        generation: &Generation,
+        mut frame: PreparedFrame,
+    ) -> Result<PreparedFrame, ForgeError> {
         let Some(identity) = &frame.identity else {
             return Ok(frame);
         };
+        if generation
+            .restored
+            .lock()
+            .expect("forge restored poisoned")
+            .contains(identity)
+        {
+            return Ok(frame);
+        }
         let mut pauses = self.pauses.lock().expect("forge pauses poisoned");
         pauses.retain(|_, until| *until > epoch_ms());
         let updates: Vec<_> = pauses
@@ -1113,6 +1200,7 @@ impl Inner {
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             timeout: self.config.timeout,
+            restored: Mutex::new(HashSet::new()),
         });
         Ok((generation, child, stdin, stdout, receiver))
     }
@@ -1655,6 +1743,35 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }
 }
 
+/// The helper's value-free quota report: at most one entry per GitHub bucket, plain numbers only.
+fn parse_quota(value: &Value) -> Option<Vec<QuotaBucket>> {
+    let items = value.as_array().filter(|items| items.len() <= 2)?;
+    let mut buckets: Vec<QuotaBucket> = Vec::new();
+    for item in items {
+        let item = item.as_object().filter(|item| item.len() == 5)?;
+        let resource = item
+            .get("resource")
+            .and_then(Value::as_str)
+            .filter(|resource| matches!(*resource, "core" | "graphql"))?;
+        if buckets.iter().any(|bucket| bucket.resource == resource) {
+            return None;
+        }
+        let number = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= MAX_ID)
+        };
+        buckets.push(QuotaBucket {
+            resource: resource.to_owned(),
+            limit: number("limit")?,
+            remaining: number("remaining")?,
+            reset_at_ms: number("resetAtMs")?,
+            restored: item.get("restored").and_then(Value::as_bool)?,
+        });
+    }
+    Some(buckets)
+}
+
 fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return false;
@@ -1662,9 +1779,9 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    if !(object.len() == 2 || (object.len() == 3 && object.contains_key("pauses")))
-        || !object.contains_key("id")
-    {
+    let extras =
+        usize::from(object.contains_key("pauses")) + usize::from(object.contains_key("quota"));
+    if object.len() != 2 + extras || !object.contains_key("id") {
         return false;
     }
     let Some(id) = object
@@ -1785,16 +1902,47 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 if pauses.len() + additional > 64 {
                     return false;
                 }
+                // The helper reports its whole current state for this credential: a pause it no
+                // longer reports was lifted (GitHub showed quota again). Requests sent before this
+                // answer carried the stored pauses, so the helper already applied them.
+                generation
+                    .restored
+                    .lock()
+                    .expect("forge restored poisoned")
+                    .insert(identity.clone());
+                pauses.retain(|(key, _), _| key != identity);
                 for (mechanism, until) in parsed {
                     if until > epoch_ms() {
-                        let entry = pauses.entry((identity.clone(), mechanism)).or_insert(until);
-                        *entry = (*entry).max(until);
+                        pauses.insert((identity.clone(), mechanism), until);
                     }
                 }
             }
+            if let Some(report) = object.get("quota") {
+                let Some(identity) = call.identity.as_ref() else {
+                    return false;
+                };
+                let Some(buckets) = parse_quota(report) else {
+                    return false;
+                };
+                let Some(owner) = generation.owner.upgrade() else {
+                    return false;
+                };
+                let mut quota = owner.quota.lock().expect("forge quota poisoned");
+                if quota.len() >= 64 && !quota.contains_key(identity) {
+                    quota.clear();
+                }
+                quota.insert(
+                    identity.clone(),
+                    QuotaSeen {
+                        buckets,
+                        observed_at_ms: epoch_ms(),
+                    },
+                );
+            }
             Some(pending.calls.remove(&id).expect("pending call").answer)
         } else if let Some(late) = pending.late.remove(&id) {
-            if object.contains_key("pauses") || !late.dispatched {
+            // A cancelled call's pauses and quota are dropped: the next answer reports them again.
+            if !late.dispatched {
                 return false;
             }
             if matches!(late.kind, LateKind::Cancel)
@@ -2172,6 +2320,7 @@ mod tests {
                 retired: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
+                restored: Mutex::new(HashSet::new()),
             }),
             receiver,
         )
@@ -3052,6 +3201,7 @@ mod credential_writer_tests {
                 retired: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
+                restored: Mutex::new(HashSet::new()),
             }),
             receiver,
         )
@@ -3489,7 +3639,7 @@ mod credential_writer_tests {
     }
 
     #[test]
-    fn pause_updates_are_bounded_identity_bound_and_never_shorten() {
+    fn pause_updates_are_bounded_identity_bound_and_follow_the_helper() {
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),
             args: vec![],
@@ -3531,6 +3681,7 @@ mod credential_writer_tests {
         let id = test_wire_id();
         pending(id);
         assert!(receive(id, json!([update(short)])));
+        // The helper's latest report is its current state (a later answer is a later state).
         assert_eq!(
             backend
                 .inner
@@ -3538,7 +3689,7 @@ mod credential_writer_tests {
                 .lock()
                 .unwrap()
                 .get(&(identity.clone(), PauseMechanism::RateLimitBackoff)),
-            Some(&long)
+            Some(&short)
         );
         for malformed in [
             json!([update(long), update(long)]),
@@ -3555,7 +3706,7 @@ mod credential_writer_tests {
         generation.retired.store(true, Ordering::SeqCst);
         let id = test_wire_id();
         pending(id);
-        assert!(!receive(id, json!([update(short)])));
+        assert!(!receive(id, json!([update(long)])));
         assert_eq!(
             backend
                 .inner
@@ -3563,12 +3714,208 @@ mod credential_writer_tests {
                 .lock()
                 .unwrap()
                 .get(&(identity.clone(), PauseMechanism::RateLimitBackoff)),
-            Some(&long)
+            Some(&short)
         );
         assert!(
             !format!("{:?} {:?}", identity, backend.inner.pauses.lock().unwrap())
                 .contains("CANARY-pause-secret")
         );
+    }
+
+    /// A pause the helper stops reporting (it saw fresh quota) must leave the host's mirror, or the
+    /// host keeps handing it back to the helper until its old deadline.
+    #[test]
+    fn a_pause_the_helper_no_longer_reports_is_cleared() {
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        let (mut generation, _receiver) = generation();
+        Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
+        let snapshot =
+            CredentialSnapshot::external(metadata(), SecretValue::new("CANARY-lift-secret"))
+                .unwrap();
+        let identity = snapshot.identity().clone();
+        let until = epoch_ms() + 3_600_000;
+        let receive = |pauses: Value| {
+            let id = test_wire_id();
+            let (answer, _rx) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: Some(identity.clone()),
+                },
+            );
+            receive_frame(
+                &generation,
+                &serde_json::to_vec(&json!({"id":id, "result":{}, "pauses":pauses})).unwrap(),
+            )
+        };
+        let reserve = json!({"identity": wire_identity(&identity), "mechanism": "primary-quota-reserve", "until": until});
+        assert!(receive(json!([reserve])));
+        assert!(
+            backend
+                .inner
+                .pauses
+                .lock()
+                .unwrap()
+                .contains_key(&(identity.clone(), PauseMechanism::PrimaryQuotaReserve))
+        );
+        assert!(receive(json!([])));
+        assert_eq!(
+            backend
+                .inner
+                .pauses
+                .lock()
+                .unwrap()
+                .get(&(identity.clone(), PauseMechanism::PrimaryQuotaReserve)),
+            None,
+            "the helper's current report replaces the host's copy"
+        );
+    }
+
+    /// The host keeps pauses only to restore them into a restarted helper. Sent with every request,
+    /// they overwrite whatever fresh quota the running helper observed since.
+    #[test]
+    fn a_stored_pause_goes_only_into_the_first_request_of_a_helper_generation() {
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        let snapshot =
+            CredentialSnapshot::external(metadata(), SecretValue::new("CANARY-restore-secret"))
+                .unwrap();
+        let identity = snapshot.identity().clone();
+        backend.inner.pauses.lock().unwrap().insert(
+            (identity.clone(), PauseMechanism::PrimaryQuotaReserve),
+            epoch_ms() + 3_600_000,
+        );
+        let frame = || PreparedFrame {
+            id: test_wire_id(),
+            bytes: serde_json::to_vec(&json!({"id": 1, "method": "pr.get", "params": {}})).unwrap(),
+            fence: None,
+            identity: Some(identity.clone()),
+        };
+        let sent =
+            |frame: PreparedFrame| -> Value { serde_json::from_slice(&frame.bytes).unwrap() };
+        let (mut running, _receiver) = generation();
+        Arc::get_mut(&mut running).unwrap().owner = Arc::downgrade(&backend.inner);
+        let first = sent(backend.inner.restore_frame(&running, frame()).unwrap());
+        assert_eq!(
+            first["params"]["pauses"][0]["mechanism"],
+            "primary-quota-reserve"
+        );
+        // Until the helper answers, every request carries them: the first may be refused or
+        // cancelled before it ran, and a concurrent one must not run without them.
+        let concurrent = sent(backend.inner.restore_frame(&running, frame()).unwrap());
+        assert_eq!(
+            concurrent["params"]["pauses"][0]["mechanism"],
+            "primary-quota-reserve"
+        );
+        let id = test_wire_id();
+        let (answer, _rx) = oneshot::channel();
+        running.pending.lock().unwrap().calls.insert(
+            id,
+            Pending {
+                answer,
+                dispatched: true,
+                shutdown: false,
+                identity: Some(identity.clone()),
+            },
+        );
+        let until = epoch_ms() + 3_600_000;
+        assert!(receive_frame(
+            &running,
+            &serde_json::to_vec(&json!({"id": id, "result": {}, "pauses": [{"identity": wire_identity(&identity), "mechanism": "primary-quota-reserve", "until": until}]})).unwrap(),
+        ));
+        let second = sent(backend.inner.restore_frame(&running, frame()).unwrap());
+        assert!(
+            second["params"].get("pauses").is_none(),
+            "a running helper keeps its own pause state: {second}"
+        );
+        // A restarted helper gets the stored pause once more.
+        let (restarted, _receiver) = generation();
+        let third = sent(backend.inner.restore_frame(&restarted, frame()).unwrap());
+        assert_eq!(
+            third["params"]["pauses"][0]["mechanism"],
+            "primary-quota-reserve"
+        );
+    }
+
+    #[test]
+    fn quota_reports_are_kept_per_credential_and_malformed_ones_refused() {
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        let (mut generation, _receiver) = generation();
+        Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
+        let snapshot =
+            CredentialSnapshot::external(metadata(), SecretValue::new("CANARY-quota-secret"))
+                .unwrap();
+        let identity = snapshot.identity().clone();
+        let until = epoch_ms() + 600_000;
+        let receive = |extra: Value| {
+            let id = test_wire_id();
+            let (answer, _rx) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: Some(identity.clone()),
+                },
+            );
+            let mut frame = json!({"id": id, "result": {}});
+            for (key, value) in extra.as_object().unwrap() {
+                frame[key] = value.clone();
+            }
+            receive_frame(&generation, &serde_json::to_vec(&frame).unwrap())
+        };
+        let bucket = |resource: &str, remaining: u64| json!({"resource": resource, "limit": 5000, "remaining": remaining, "resetAtMs": until, "restored": false});
+        assert!(receive(json!({
+            "pauses": [{"identity": wire_identity(&identity), "mechanism": "primary-quota-reserve", "until": until}],
+            "quota": [bucket("core", 100), bucket("graphql", 4948)],
+        })));
+        let reports = backend.quota_report();
+        assert_eq!(reports.len(), 1);
+        let report = &reports[0];
+        assert_eq!(report.identity, identity);
+        assert_eq!(report.pauses, vec![("primary-quota-reserve", until)]);
+        let buckets = &report.quota.as_ref().unwrap().buckets;
+        assert_eq!(
+            buckets
+                .iter()
+                .map(|b| (b.resource.as_str(), b.remaining))
+                .collect::<Vec<_>>(),
+            vec![("core", 100), ("graphql", 4948)]
+        );
+        for malformed in [
+            json!({"quota": [bucket("search", 1)]}),
+            json!({"quota": [bucket("core", 1), bucket("core", 2)]}),
+            json!({"quota": [{"resource": "core", "limit": 1, "remaining": 1, "resetAtMs": until, "restored": false, "value": "CANARY-quota-secret"}]}),
+            json!({"quota": {"core": 1}}),
+            json!({"other": []}),
+        ] {
+            assert!(!receive(malformed));
+        }
+        assert!(!format!("{:?}", backend.quota_report()).contains("CANARY-quota-secret"));
     }
 
     #[cfg(unix)]

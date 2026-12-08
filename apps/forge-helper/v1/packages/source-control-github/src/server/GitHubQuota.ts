@@ -15,8 +15,11 @@ interface QuotaSnapshot {
   readonly limit: number;
   readonly remaining: number;
   readonly resetAtMs: number;
+  /** Restored from the host after a restart, not observed: any real observation replaces it. */
+  readonly restored?: boolean;
 }
 export interface GitHubQuotaState extends QuotaSnapshot { readonly resource: string }
+export interface GitHubQuotaBalance { readonly limit: number; readonly remaining: number; readonly resetAtMs: number }
 
 function quotaFromHeaders(
   headers: Readonly<Record<string, string | undefined>>,
@@ -54,6 +57,8 @@ export class GitHubQuota extends Context.Service<
     /** Value-free state for the current credential scope; restart persistence is host-owned. */
     readonly snapshot: (host: string) => Effect.Effect<ReadonlyArray<GitHubQuotaState>>;
     readonly restore: (host: string, until: number) => Effect.Effect<void>;
+    /** GitHub's own current balance (the free rate_limit answer): it replaces what was kept. */
+    readonly refresh: (host: string, resource: "core" | "graphql", balance: GitHubQuotaBalance) => Effect.Effect<void>;
   }
 >()("@goat/source-control-github/server/GitHubQuota") {}
 
@@ -85,8 +90,9 @@ const make = Effect.gen(function* () {
       const key = keyOf(host, quota.resource, yield* SourceControlRateLimit.CredentialScope);
       yield* Ref.update(snapshots, (current) => {
         const previous = current.get(key);
-        // Regional responses can increase the balance within a window.
-        if (previous !== undefined && quota.resetAtMs < previous.resetAtMs) return current;
+        // Regional responses can increase the balance within a window. A restored reserve is a
+        // stand-in until GitHub answers, so any real observation replaces it.
+        if (previous !== undefined && previous.restored !== true && quota.resetAtMs < previous.resetAtMs) return current;
         const next = new Map(current);
         next.set(key, {
           limit: quota.limit,
@@ -112,21 +118,31 @@ const make = Effect.gen(function* () {
   });
   // The recovery packet deliberately does not carry provider resource/header text. A restored
   // reserve therefore applies conservatively to both resources read by this helper.
+  // A balance this process observed on GitHub (still in its window) wins over a restored one.
   const restore: GitHubQuota["Service"]["restore"] = Effect.fn("GitHubQuota.restore")(function* (host, until) {
     const scope = yield* SourceControlRateLimit.CredentialScope;
+    const now = yield* Clock.currentTimeMillis;
     yield* Ref.update(snapshots, (current) => {
       const next = new Map(current);
       for (const resource of ["core", "graphql"]) {
         const key = keyOf(host, resource, scope);
         const previous = current.get(key);
-        if (previous === undefined || previous.resetAtMs < until || previous.remaining >= previous.limit * RESERVE_RATIO) {
-          next.set(key, { limit: 1, remaining: 0, resetAtMs: Math.max(until, previous?.resetAtMs ?? 0) });
+        if (previous === undefined || previous.restored === true || previous.resetAtMs <= now) {
+          next.set(key, { limit: 1, remaining: 0, resetAtMs: Math.max(until, previous?.resetAtMs ?? 0), restored: true });
         }
       }
       return next;
     });
   });
-  return GitHubQuota.of({ admit, observe, snapshot, restore });
+  const refresh: GitHubQuota["Service"]["refresh"] = Effect.fn("GitHubQuota.refresh")(function* (host, resource, balance) {
+    const scope = yield* SourceControlRateLimit.CredentialScope;
+    yield* Ref.update(snapshots, (current) => {
+      const next = new Map(current);
+      next.set(keyOf(host, resource, scope), { limit: balance.limit, remaining: balance.remaining, resetAtMs: balance.resetAtMs });
+      return next;
+    });
+  });
+  return GitHubQuota.of({ admit, observe, snapshot, restore, refresh });
 });
 
 export const layer = Layer.effect(GitHubQuota, make);

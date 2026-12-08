@@ -21,8 +21,9 @@ pub mod test_support;
 mod tests;
 
 pub use host_diagnostics::{
-    AgentMemoryLimitReport, DataDirVolumeProblem, HostDiagnostics, HostDiagnosticsOptions,
-    HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
+    AgentMemoryLimitReport, DataDirVolumeProblem, ForgeQuotaBucket, ForgeQuotaDiagnostics,
+    ForgeQuotaPause, HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot,
+    MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

@@ -2,7 +2,7 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
   ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
-  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause, type QuotaReport,
 } from "./protocol.ts";
 import { listScopeHash } from "./list-cursor.ts";
 import type { FakeOptions } from "./fake.ts";
@@ -181,6 +181,20 @@ export function parsePauses(value: unknown): ReadonlyArray<Pause> {
     seen.add(item.mechanism);
   }
   return value as Pause[];
+}
+
+/** At most one entry per GitHub bucket, all plain bounded numbers: nothing else reaches the host. */
+export function parseQuotaReport(value: unknown): ReadonlyArray<QuotaReport> {
+  if (!Array.isArray(value) || value.length > 2) throw new ForgeError("transport");
+  const seen = new Set<string>();
+  const bounded = (item: unknown) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0 && item <= 0xffff_ffff_ffff;
+  return value.map((item) => {
+    if (!isObject(item) || !hasOnlyKeys(item, ["resource", "limit", "remaining", "resetAtMs", "restored"]) ||
+        (item.resource !== "core" && item.resource !== "graphql") || seen.has(item.resource) ||
+        !bounded(item.limit) || !bounded(item.remaining) || !bounded(item.resetAtMs) || typeof item.restored !== "boolean") throw new ForgeError("transport");
+    seen.add(item.resource);
+    return { resource: item.resource, limit: item.limit as number, remaining: item.remaining as number, resetAtMs: item.resetAtMs as number, restored: item.restored };
+  });
 }
 
 export function parseProviderRequest(value: unknown): ForgeProviderRequest {

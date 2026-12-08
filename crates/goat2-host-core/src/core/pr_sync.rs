@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
-    PullRequestRef, PullRequestState, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
+    PullRequestRef, PullRequestState, PullRequestSummary, ThreadCard, ThreadId, ThreadKind,
+    ThreadStatus,
 };
 use tokio::sync::broadcast;
 
 use super::{Host, Inner};
 use crate::api::CardUpdate;
+use crate::forge::host::LinkedRefresh;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const SYNC_CONCURRENCY: usize = 4;
@@ -141,31 +143,35 @@ pub(crate) async fn sync_thread_now(
 
     // Refresh open linked PR snapshots when a forge service is configured so state transitions
     // (open -> merged/closed, checks, review decision, mergeability) reach ThreadCard without
-    // requiring a UI click.
+    // requiring a UI click. Merged and closed PRs are not read again, and open ones only when the
+    // batched GitHub fingerprint changed (ForgeHost::refresh_linked_summaries).
     let mut refresh_err: Option<String> = None;
     if host.forge().serves_forge() {
-        let linked = host.forge().linked_thread_prs(&card.id);
-        for entry in linked {
-            if entry.summary.state != PullRequestState::Open && !refresh {
+        let linked: Vec<(PathBuf, PullRequestSummary)> = host
+            .forge()
+            .linked_thread_prs(&card.id)
+            .into_iter()
+            .map(|entry| {
+                let fetch_cwd = if entry.cwd.as_os_str().is_empty() {
+                    cwd.clone().unwrap_or_default()
+                } else {
+                    entry.cwd.clone()
+                };
+                (fetch_cwd, entry.summary)
+            })
+            .collect();
+        let refreshed = host
+            .forge()
+            // A turn end (`refresh`) is automatic: only changes are read.
+            .refresh_linked_summaries(&card.id, linked.clone(), false)
+            .await;
+        for ((fetch_cwd, cached), result) in linked.into_iter().zip(refreshed) {
+            let LinkedRefresh::Read(result) = result else {
                 continue;
-            }
-            let pr_ref = PullRequestRef {
-                host: entry.summary.host.clone(),
-                repository: entry.summary.repository.clone(),
-                number: entry.summary.number,
             };
-            let fetch_cwd = if entry.cwd.as_os_str().is_empty() {
-                cwd.clone().unwrap_or_default()
-            } else {
-                entry.cwd.clone()
-            };
-            match host
-                .forge()
-                .pull_request_get(fetch_cwd.clone(), pr_ref, false, refresh)
-                .await
-            {
-                Ok((summary, _)) => {
-                    let was_open = entry.summary.state == PullRequestState::Open;
+            match result {
+                Ok(summary) => {
+                    let was_open = cached.state == PullRequestState::Open;
                     let is_terminal = matches!(
                         summary.state,
                         PullRequestState::Merged | PullRequestState::Closed
@@ -188,7 +194,7 @@ pub(crate) async fn sync_thread_now(
                 Err(err) => {
                     tracing::debug!(
                         thread = %card.id,
-                        pr = entry.summary.number.get(),
+                        pr = cached.number.get(),
                         error = %err,
                         "headless PR snapshot refresh failed"
                     );
