@@ -2615,7 +2615,15 @@ pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
 /// show-environment` (bounded 500 ms) exactly as a driver launch would be.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_linux_session_gate() -> Option<&'static str> {
-    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    // vars_os: a non-UTF-8 variable must not panic the gate.
+    let mut env: Vec<(String, String)> = std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
     super::driver::hydrate_linux_display_env_sync(&mut env);
     linux_session_gate(&env)
 }

@@ -2455,10 +2455,10 @@ impl AppEngine for CuaAppEngine {
         // driver starts and waits on a display or a portal prompt nobody can answer.
         #[cfg(target_os = "linux")]
         {
+            // A gate that could not run refuses too: fail closed.
             let gate = tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate)
                 .await
-                .ok()
-                .flatten();
+                .unwrap_or(Some("computer_use_unavailable"));
             if let Some(ready) = linux_session_not_ready(gate) {
                 *self.ready.lock().expect("ready cache") =
                     Some((std::time::Instant::now(), ready.clone()));

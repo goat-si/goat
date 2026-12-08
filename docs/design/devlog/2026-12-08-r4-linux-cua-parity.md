@@ -76,7 +76,28 @@ Gaps found on the baseline:
 
 ## Verification
 
-To be filled with commands and results.
+Linux lane machine (x86_64-unknown-linux-gnu), on the final branch head:
+
+- `cargo test -p goat2-host-cua --lib`: 614 passed, 0 failed, 7 ignored.
+- New tests: `pinned_linux_driver_refusals_route_honestly` and
+  `only_effect_none_proven_before_input_reads_as_refused` (desktop/driver_replies.rs),
+  `linux_session_gate_refuses_headless_sessions_and_keeps_real_desktops` and
+  `linux_preflight_names_the_driver_dependent_blocks` (permissions.rs),
+  `linux_preflight_blocks_answer_with_their_typed_code` (engine/tests/readiness_redaction_tests.rs).
+- Red before green: with `normalize_driver_effect` disabled the Linux fixture test fails
+  (`foreground_unavailable` + `effect: "none"` read as `downstream_failure`) and the normalization test
+  fails (`effect` stays `"none"`); with only `linux_lifted_code` disabled it fails on the locked Hyprland
+  session (`unsupported` instead of Tier 1 `screen_locked`).
+- `cargo clippy -p goat2-host-cua --tests --no-deps -- -D warnings`: exit 0.
+- `cargo check --workspace --tests`: exit 0.
+- `cargo fmt --all --check`: exit 0.
+- `pnpm check:ratchets`: exit 0. `python3 scripts/check-layers.py --manifests`: ok, 0 violations.
+  `node scripts/check-discipline.ts origin/goat2`: 0 findings.
+
+NOT RUN: macOS and Windows compile/clippy (no such target on this machine; the Windows clippy fixes and
+the `cfg(target_os = "linux")` readiness block are reasoned, not compiled there). NOT RUN: a live
+X11/Wayland/Hyprland session against the pinned driver, and a live headless readiness call (the gate
+is proven by the pure decision table and the readiness mapping test).
 
 ## Plan audit (Codex gpt-6.1-terra xhigh, read-only)
 
@@ -94,3 +115,17 @@ Also taken: `uinput_unavailable` sits in `cause`; Hyprland `stale_geometry` arri
 normalize before `mark_unverified`; the readiness gate reuses `evaluate_linux_preflight` so compositor
 sockets, session precedence and XWayland behave as before; the guard's `Drop` impl is gated with its type.
 New readiness codes map to `AppAvailabilityReason::DriverUnavailable` (the default arm), which is correct.
+
+## Code review (Codex gpt-6.1-terra xhigh) on `fc29aa34e3`
+
+No P0/P1. P2s:
+
+- The readiness gate dropped a failed gate task and went on to start a driver; now a task that could
+  not run answers `computer_use_unavailable` (fail closed), and the gate reads the environment with
+  `vars_os` so a non-UTF-8 variable cannot panic it. Fixed.
+- The gate refuses an X11/SSH environment without `DBUS_SESSION_BUS_ADDRESS` or a valid
+  `XDG_RUNTIME_DIR`, and `systemctl --user` hydration is skipped when `DISPLAY` is already set (SSH X
+  forwarding). Kept on purpose: the baseline preflight already blocks exactly these environments
+  (`evaluate_linux_preflight`), only after starting a probe driver and with "Quit and reopen GOAT 2";
+  the gate makes the same decision earlier and typed. Changing what counts as a usable session is
+  out of scope.
