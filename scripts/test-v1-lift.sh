@@ -16,7 +16,8 @@
 #      inside the package, and fails both modes when its seam module is missing or, when the line pins it with a
 #      SHA-256, differs from the pin.
 #   8. the seam modules an adapted lift was split into (split: line) are scanned as part of that lift: without the line
-#      the bridges and aliases only they import fail --check, and a split: line naming no adapted lift fails.
+#      the bridges and aliases only they import fail --check, a split: line naming no adapted lift fails, and a change
+#      inside the folder that keeps its imports fails until the line's SHA-256 records it.
 # Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
 # V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
 set -euo pipefail
@@ -189,6 +190,14 @@ if [ -n "$lists" ]; then
       fail "--check names the split: line without an adapted lift"; fi
   cp "$keep" "$lists"
   lift --check || fail "--check after removing the bad split: line"
+  folder="$(grep -h '^split:' "$lists" | head -1 | awk '{print $2}')"
+  part="$(find "$tree/$folder" -type f -name '*.tsx' | sort | head -1)"
+  cp "$part" "$work/part"
+  printf '// body-only change\n' >>"$part"
+  if lift --check; then fail "--check passes with a changed split module"; else
+    grep -qF "split folder differs from its pinned SHA-256: $folder" "$out" || fail "--check names the changed split folder"; fi
+  cp "$work/part" "$part"
+  lift --check || fail "--check after restoring the split module"
 fi
 
 [ "$fails" -eq 0 ] || { echo "test-v1-lift: $fails failure(s)"; exit 1; }

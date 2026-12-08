@@ -24,10 +24,17 @@ hooks and the intent handler reads none of their values.
 - The lift derives `aliases.json`, `workspace-bridges.json`, `tsconfig.v1.paths.json` and the bridge re-exports from
   lifted files' imports. Moved out of the lifted file, the imports dropped `@goat/client-runtime/connection`,
   `thread-reference` and `thread-pull-request-compatibility` from the alias map (other seam files and a test still
-  import them) and orphaned 22 bridge re-exports. New `split:<adapted path> <seam folder>` line
-  (`scripts/v1-lift.d/palette.txt`): the lift scans the folder's modules as part of that lift. Result: 1436 lifted,
+  import them) and orphaned 22 bridge re-exports. New `split:<adapted path> <seam folder> <sha256>` line
+  (`scripts/v1-lift.d/palette.txt`): the lift scans the folder's modules as part of that lift, and the SHA-256 pins the
+  folder (file names and bytes) as the `adapted:` SHA used to pin the whole file (Terra review P2). Result: 1436 lifted,
   228 bridges, 56 externals, 0 problems, as before; only the generated inventory's importer rows changed.
-  `scripts/test-v1-lift.sh` case 8 covers it (removing the line fails --check; a split: line without an adapted lift fails).
+  `scripts/test-v1-lift.sh` case 8 covers it (removing the line fails --check; a split: line without an adapted lift
+  fails; a body-only change in a split module fails until the pin is recorded).
+
+## Review
+
+Terra (`gpt-6.1-terra`, xhigh), round 1 on `00c533d0ccd`: PASS, no P0/P1. AST comparison found all 263 original
+top-level statements exactly once. P2 (split body not pinned) fixed in the follow-up commit.
 - The hard-coded UI text gate skips lifted GOAT 1 files and covers seam; the moved GOAT 1 strings counted as new (11).
   `scripts/lib/web-i18n-hardcoded.ts` now also skips the `split:` folders, so coverage equals what it was inside the
   lifted file. The baseline was not touched.

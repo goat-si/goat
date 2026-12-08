@@ -57,8 +57,9 @@ def read_lists():
     verifies a checked-in adaptation instead of copying it; "bridge:<path>" never lifts that module (not even when a
     lifted file imports it or a pkg: line names it) and answers it from the seam module apps/web/src/v1/seam/<path>,
     and "bridge:<path> <sha256>" also pins that seam module's bytes;
-    "split:<adapted path> <repo folder>" names the GOAT 2 modules (under apps/web/src/v1/seam/) an adapted lift was split
-    into: the lift scans their imports as part of that file, so the split keeps the aliases, bridges and re-exports;
+    "split:<adapted path> <repo folder> <sha256>" names the GOAT 2 modules (under apps/web/src/v1/seam/) an adapted lift
+    was split into: the lift scans their imports as part of that file, so the split keeps the aliases, bridges and
+    re-exports, and the SHA-256 pins the folder (file names and bytes, split_digest) like the adapted: line pins the file;
     "#" starts a comment."""
     files, dirs, pkgs, adapted, bridged = [], [], set(), {}, set()
     for name in sorted(os.listdir(LIFT_D)):
@@ -73,8 +74,8 @@ def read_lists():
                 bridged.add(path)
                 if pin: BRIDGE_PINS[path] = pin[0]
             elif line.startswith("split:"):
-                path, folder = line[len("split:"):].split()
-                SPLITS.setdefault(path, []).append(folder)
+                path, folder, *pin = line[len("split:"):].split()
+                SPLITS.setdefault(path, []).append((folder, pin[0] if pin else None))
             elif line.startswith("adapted:"):
                 path, digest = line.removeprefix("adapted:").split()
                 files.append(path)
@@ -86,7 +87,7 @@ def read_lists():
 # apps/web/src/v1/packages/ copy); its bytes are pinned like an adapted: record and the code-budget ratchets skip it
 # (scripts/lib/ratchet-source.ts pinnedLiftSeamFiles).
 BRIDGE_PINS = {}
-# "split:<adapted v1 path> <repo folder>": {adapted path: [folders]} (read_lists).
+# "split:<adapted v1 path> <repo folder> <sha256>": {adapted path: [(folder, pin)]} (read_lists).
 SPLITS = {}
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED, BRIDGED = read_lists()
 
@@ -159,13 +160,24 @@ def split_parts():
     and GOAT 2 code by resolve_seam."""
     parts = {}
     for folders in SPLITS.values():
-        for folder in folders:
+        for folder, _ in folders:
             for d, dirs, names in os.walk(os.path.join(ROOT, folder)):
                 dirs.sort()
                 for n in sorted(names):
                     if n.endswith((".ts", ".tsx")) and not re.search(r"\.(test|browser\.test)\.tsx?$", n):
                         parts["apps/web/src/" + os.path.relpath(os.path.join(d, n), OUT)] = os.path.join(d, n)
     return parts
+
+def split_digest(folder):
+    """SHA-256 over every file of a split: folder, in path order: its relative path, a NUL, its bytes, a NUL."""
+    h = hashlib.sha256()
+    root = os.path.join(ROOT, folder)
+    for d, dirs, names in os.walk(root):
+        dirs.sort()
+        for n in sorted(names):
+            full = os.path.join(d, n)
+            h.update(os.path.relpath(full, root).replace(os.sep, "/").encode() + b"\0" + open(full, "rb").read() + b"\0")
+    return h.hexdigest()
 
 def pkg_exports(pkg):
     meta = json.loads(show(f"packages/{pkg}/package.json"))
@@ -320,9 +332,11 @@ def main(check):
     parts = split_parts()
     for path, folders in sorted(SPLITS.items()):
         if path not in ADAPTED: problems.append(f"split: line names no adapted: lift: {path}")
-        for folder in folders:
+        for folder, pin in folders:
             if not os.path.isdir(os.path.join(ROOT, folder)) or not os.path.join(ROOT, folder).startswith(SEAM + os.sep):
                 problems.append(f"split: folder is not a folder under apps/web/src/v1/seam/: {folder}")
+            elif split_digest(folder) != pin:
+                problems.append(f"split folder differs from its pinned SHA-256: {folder} (record {split_digest(folder)} in its split: line)")
     externals = {}
     def scan(f, text):
         """Classify the imports of lifted file (or split part) f into rows, aliases, bridges and externals."""

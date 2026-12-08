@@ -49,8 +49,8 @@ export interface HardcodedUiText {
 }
 
 /**
- * Seam folders holding the body of an adapted GOAT 1 lift ("split:<adapted path> <folder>" in scripts/v1-lift.d, which
- * scripts/v1-lift.py scans as part of that lift): their text is GOAT 1's, as it was inside the lifted file.
+ * Seam folders holding the body of an adapted GOAT 1 lift ("split:<adapted path> <folder> <sha256>" in scripts/v1-lift.d,
+ * which scripts/v1-lift.py scans and pins as part of that lift): their text is GOAT 1's, as it was inside the lifted file.
  */
 export function liftSplitFolders(liftListDir: string): readonly string[] {
   if (!NodeFS.existsSync(liftListDir)) return [];
@@ -58,7 +58,7 @@ export function liftSplitFolders(liftListDir: string): readonly string[] {
   for (const name of NodeFS.readdirSync(liftListDir).sort()) {
     if (!name.endsWith(".txt")) continue;
     for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
-      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
+      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)\s+[0-9a-f]{64}$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
       if (folder !== undefined) folders.push(folder.replace(/\/$/u, "") + "/");
     }
   }
