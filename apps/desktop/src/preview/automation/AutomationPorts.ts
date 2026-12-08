@@ -735,7 +735,11 @@ export function createAutomationPorts(deps: {
             for (const listener of [...own]) listener({ kind: "cdp", ref, leaseId, method, params: projected });
           }),
         );
-        focusEmulated = await enableLeaseFocusEmulation(session, () => leaseLive && !disposed && !destroyed);
+        const waitForDialogOpen = deps.tabs.waitForDialogOpen;
+        focusEmulated = await enableLeaseFocusEmulation(session, () => leaseLive && !disposed && !destroyed, {
+          hasOpen: () => deps.tabs.hasOpenDialog?.(ref.tabId) === true,
+          ...(waitForDialogOpen ? { waitForOpen: () => waitForDialogOpen(ref.tabId) } : {}),
+        });
         const lease: CdpLease = {
           leaseId,
           ref,
@@ -854,7 +858,8 @@ export function createAutomationPorts(deps: {
           draft = scrubPopupObservationDraft(draft);
           if (draft.url) recheck.tab.url = draft.url;
         }
-        const dialog = deps.tabs.observedDialog?.(ref.tabId) ?? null;
+        // Only a dialog that is still open is reported: an alert the tab already accepted cannot be answered.
+        const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
         const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false

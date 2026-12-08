@@ -221,17 +221,56 @@ export async function runWithDragIntercept<T>(input: {
   }
 }
 
-/** BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await. */
+/** Upper bound on enabling focus emulation; the command normally answers within milliseconds. */
+export const FOCUS_EMULATION_TIMEOUT_MS = 2_000;
+
+/** The tab's JS dialog state, as far as focus emulation needs it. */
+export interface LeaseDialogProbe {
+  readonly hasOpen: () => boolean;
+  readonly waitForOpen?: () => { readonly promise: Promise<unknown>; readonly cancel: () => void };
+}
+
+/**
+ * BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await.
+ * A confirm()/prompt() paused in the page blocks the renderer, and Emulation commands do not answer until it is
+ * closed, so the lease must not wait on them: emulation is skipped while a dialog is open, given up when one opens
+ * mid-flight, and bounded by a timeout. An enable that lands after it was given up is turned off again.
+ */
 export async function enableLeaseFocusEmulation(
   session: Pick<AutomationCdpSession, "send">,
   isStillActive: () => boolean,
+  dialogs?: LeaseDialogProbe,
+  timeoutMs: number = FOCUS_EMULATION_TIMEOUT_MS,
 ): Promise<boolean> {
+  if (dialogs?.hasOpen() === true) return false;
+  const disable = () => void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+  const enabled = session.send("Emulation.setFocusEmulationEnabled", { enabled: true }).then(
+    () => true,
+    () => false,
+  );
+  const dialogWait = dialogs?.waitForOpen?.();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    if (isStillActive()) return true;
-    void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    const outcome = await Promise.race([
+      enabled.then((ok) => (ok ? ("enabled" as const) : ("failed" as const))),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      }),
+      ...(dialogWait ? [dialogWait.promise.then(() => "dialog" as const)] : []),
+    ]);
+    if (outcome === "enabled") {
+      if (isStillActive()) return true;
+      disable();
+      return false;
+    }
+    if (outcome !== "failed") {
+      void enabled.then((ok) => {
+        if (ok) disable();
+      });
+    }
     return false;
-  } catch {
-    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    dialogWait?.cancel();
   }
 }
