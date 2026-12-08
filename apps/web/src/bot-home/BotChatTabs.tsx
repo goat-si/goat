@@ -22,17 +22,14 @@ export function BotChatTabs({ bot, activeThreadId }: { bot: BotProfile; activeTh
   const run = async (action: Action) => {
     setBusy(true);
     setError(null);
-    try {
-      const r = await client.command({ type: "bot_chat_tab", botId: bot.botId, action });
-      if (!r.ok) {
-        setError(r.error?.message ?? webT("app.hostRefused"));
-        return;
-      }
-      if (action.op === "close") rememberBotChat(bot.botId, chatAfterClose(bot, action.threadId, activeThreadId));
-      else if (r.value?.threadId) rememberBotChat(bot.botId, r.value.threadId);
-    } finally {
-      setBusy(false);
+    // Promise.finally keeps the busy reset on a throw; React Compiler cannot compile try/finally without catch.
+    const r = await client.command({ type: "bot_chat_tab", botId: bot.botId, action }).finally(() => setBusy(false));
+    if (!r.ok) {
+      setError(r.error?.message ?? webT("app.hostRefused"));
+      return;
     }
+    if (action.op === "close") rememberBotChat(bot.botId, chatAfterClose(bot, action.threadId, activeThreadId));
+    else if (r.value?.threadId) rememberBotChat(bot.botId, r.value.threadId);
   };
   const rename = async (threadId: string, title: string) => {
     const r = await client.command({ type: "rename_thread", threadId, title });
