@@ -14,6 +14,7 @@ import type {
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
 } from "@goat/client-runtime/state/thread-requests";
+import { approvalRequestKind, trimNonEmpty } from "@goat2/client";
 import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
 import { resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import {
@@ -40,24 +41,7 @@ export function inboxDockRequests(
 type FeedItem = DecisionFeed["items"][number];
 type Card = Goat2InboxSource["cards"][string];
 
-const trimNonEmpty = (value: unknown): string | undefined => {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-};
 
-const clampApprovalKind = (kind: string): ProviderRequestKind => {
-  switch (kind) {
-    case "command":
-    case "file-read":
-    case "file-change":
-    case "mcp-elicitation":
-    case "permission":
-      return kind;
-    default:
-      return "permission";
-  }
-};
 
 const isOpenHostInboxItem = (item: HostDecisionItem): boolean =>
   item.status === "open" && item.kind !== "usage_limit";
@@ -226,7 +210,7 @@ function projectHostDecisionItem(
         ...(item.pending?.approval !== undefined
           ? {
               approval: {
-                kind: clampApprovalKind(item.pending.approval.kind),
+                kind: approvalRequestKind(item.pending.approval.kind),
                 ...(typeof item.pending.approval.prompt === "string"
                   ? { prompt: item.pending.approval.prompt }
                   : {}),
@@ -350,7 +334,7 @@ function hostItemToPendingRequest(
       kind: "approval",
       request: {
         requestId,
-        requestKind: clampApprovalKind(item.pending?.approval?.kind ?? "permission"),
+        requestKind: approvalRequestKind(item.pending?.approval?.kind ?? "permission"),
         createdAt: item.createdAt,
         detail,
         ...(reason !== undefined ? { reason } : {}),

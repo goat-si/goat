@@ -79,6 +79,40 @@ function makePrHost(options: { readonly holdRefreshes?: boolean } = {}) {
 
 const PR_STATUS = { type: "host_status", subId: "status", pullRequestMethods: ["pull_request_get"], threadPrTracking: true };
 
+describe("GOAT 2 pull request check statuses", () => {
+  it("reads a check status it does not know as neutral on the phone like the web", async () => {
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "pull_request_get"
+          ? {
+              type: "command_result",
+              ok: true,
+              value: {
+                pullRequestDetail: {
+                  summary: SUMMARY,
+                  checks: [
+                    { name: "ci", status: "queued", description: null, url: null },
+                    { name: "lint", status: "success", description: null, url: null },
+                  ],
+                },
+              },
+            }
+          : undefined,
+    });
+    const checks = await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      host.push(PR_STATUS);
+      recordGoat2ProjectRoot(wire, "p", "/work/app");
+      return yield* getGoat2PullRequestChecks(wire, REF);
+    })));
+    expect(checks.checks.map((check) => [check.name, check.status])).toEqual([
+      ["ci", "neutral"],
+      ["lint", "success"],
+    ]);
+  });
+});
+
 describe("GOAT 2 pull request checks read freshness", () => {
   it("asks the host for fresh checks instead of its cached answer", async () => {
     const pr = makePrHost();
