@@ -1,8 +1,9 @@
 // Projects view for ThreadSidebarList.
 // Renders Pinned threads, collapsible project/repository folder groups (always surfacing running &
 // needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
-// per-project "+" new-thread and overflow actions, and an "Add project" CTA.
-import { useState, type MouseEvent, type ReactNode } from "react";
+// per-project "+" new-thread and overflow actions, a "Projects" row whose one button collapses or expands every
+// visible project at once (shown from two projects up), and an "Add project" CTA.
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
@@ -13,11 +14,14 @@ import { openCommandPalette } from "../../../commandPaletteBus.ts";
 import { ProjectMonogram } from "../../../components/ProjectMonogram.tsx";
 import {
   ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   EllipsisIcon,
   FolderPlusIcon,
   MoonIcon,
   PlusIcon,
 } from "../../../components/solar/index.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip.tsx";
 import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { deriveProjectIdentity } from "../../../projectIdentity.ts";
@@ -146,6 +150,8 @@ export function ThreadSidebarProjectsView({
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
+  // Persist only what React committed: an updater may run twice or be thrown away with an abandoned render.
+  useEffect(() => writeCollapsedProjects(collapsedKeys), [collapsedKeys]);
   const [expandedAllKeys, setExpandedAllKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
 
@@ -171,7 +177,6 @@ export function ThreadSidebarProjectsView({
       const next = new Set(current);
       if (next.has(projectKey)) next.delete(projectKey);
       else next.add(projectKey);
-      writeCollapsedProjects(next);
       return next;
     });
   };
@@ -447,6 +452,36 @@ export function ThreadSidebarProjectsView({
     .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
 
+  // Collapse all / Expand all acts on the projects listed now (the project filter applies); projects outside it keep
+  // their own state. One open project is enough to offer Collapse all. Collapsing puts each project back on its
+  // preview, as a single collapse does; running and needs-you threads still show under a collapsed project.
+  const visibleBucketKeys = orderedBuckets.map((bucket) => bucket.key);
+  const allVisibleCollapsed = visibleBucketKeys.every((key) => collapsedKeys.has(key));
+  const toggleAllLabel = allVisibleCollapsed
+    ? webT("sidebar.projects.expandAll")
+    : webT("sidebar.projects.collapseAll");
+  const toggleAllProjects = () => {
+    if (allVisibleCollapsed) {
+      setCollapsedKeys((current) => {
+        const next = new Set(current);
+        for (const key of visibleBucketKeys) next.delete(key);
+        return next;
+      });
+      return;
+    }
+    setExpandedAllKeys((current) => {
+      if (!visibleBucketKeys.some((key) => current.has(key))) return current;
+      const next = new Set(current);
+      for (const key of visibleBucketKeys) next.delete(key);
+      return next;
+    });
+    setCollapsedKeys((current) => {
+      const next = new Set(current);
+      for (const key of visibleBucketKeys) next.add(key);
+      return next;
+    });
+  };
+
   return (
     <ul
       role="presentation"
@@ -461,6 +496,38 @@ export function ThreadSidebarProjectsView({
         </li>
       ) : null}
       {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
+
+      {orderedBuckets.length >= 2 ? (
+        <li
+          key="projects-header"
+          data-testid="sidebar-projects-header"
+          className="mx-0.5 flex h-8 list-none items-center gap-0.5 pr-1 pl-2"
+        >
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-foreground">
+            {webT("sidebar.projects.header")}
+          </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-projects-toggle-all={allVisibleCollapsed ? "expand" : "collapse"}
+                  aria-label={toggleAllLabel}
+                  onClick={toggleAllProjects}
+                  className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                />
+              }
+            >
+              {allVisibleCollapsed ? (
+                <ChevronsUpDownIcon aria-hidden="true" className="size-3.5" />
+              ) : (
+                <ChevronsDownUpIcon aria-hidden="true" className="size-3.5" />
+              )}
+            </TooltipTrigger>
+            <TooltipPopup side="top">{toggleAllLabel}</TooltipPopup>
+          </Tooltip>
+        </li>
+      ) : null}
 
       {bucketViews.map(({ bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount }) => {
 

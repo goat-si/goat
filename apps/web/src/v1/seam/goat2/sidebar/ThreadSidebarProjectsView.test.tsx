@@ -672,3 +672,112 @@ describe("ThreadSidebarProjectsView pinned thread isolation", () => {
     expect(pinnedIds).toEqual(["pin-first", "pin-second"]);
   });
 });
+
+describe("ThreadSidebarProjectsView Collapse all / Expand all", () => {
+  it("collapses every visible project with one control, flips it to Expand all, and keeps it after a reload", () => {
+    const cards = [
+      makeCard("alpha-idle", { title: "Alpha idle" }),
+      makeCard("alpha-running", { title: "Alpha running", status: "running" }),
+      makeCard("beta-idle", { title: "Beta idle", projectId: "proj-beta" }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [
+      makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"),
+      makeProjectGroup("proj-beta", "Beta Repo", "/work/beta"),
+    ];
+    const props = {
+      roots: shells,
+      pinnedRows: [],
+      projectGroups: groups,
+      scopedKeys: null,
+      cardByKey,
+      activeRootKey: null,
+      sidebarThreadSortOrder: "updated_at" as const,
+      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+      keyOf,
+      sectionOf: () => "settled" as const,
+      renderRow: (t: EnvironmentThreadShell) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    };
+    const { host } = mount(createElement(ThreadSidebarProjectsView, props));
+    const toggleAll = () => host.querySelector<HTMLButtonElement>("[data-projects-toggle-all]");
+    const expandedOf = (key: string) =>
+      host.querySelector(`[data-project-group-toggle="${key}"]`)?.getAttribute("aria-expanded");
+    const rowIds = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
+
+    expect(toggleAll()?.getAttribute("aria-label")).toBe("Collapse all");
+    expect(toggleAll()?.dataset.projectsToggleAll).toBe("collapse");
+
+    // One open project is enough for Collapse all; it folds every visible project, the running thread still peeks.
+    act(() => host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-beta"]')?.click());
+    expect(toggleAll()?.getAttribute("aria-label")).toBe("Collapse all");
+    act(() => toggleAll()?.click());
+    expect(expandedOf("repo:proj-alpha")).toBe("false");
+    expect(expandedOf("repo:proj-beta")).toBe("false");
+    expect(rowIds()).toEqual(["alpha-running"]);
+    expect(toggleAll()?.getAttribute("aria-label")).toBe("Expand all");
+    expect(toggleAll()?.dataset.projectsToggleAll).toBe("expand");
+    expect(JSON.parse(window.localStorage.getItem("goat2:sidebar:collapsed-projects") ?? "[]").toSorted()).toEqual([
+      "repo:proj-alpha",
+      "repo:proj-beta",
+    ]);
+
+    // A reload reads the stored state back: everything folded, the control still offers Expand all.
+    for (const fn of cleanups.splice(0).reverse()) fn();
+    const reloaded = mount(createElement(ThreadSidebarProjectsView, props));
+    const reloadedToggle = () => reloaded.host.querySelector<HTMLButtonElement>("[data-projects-toggle-all]");
+    expect(reloadedToggle()?.getAttribute("aria-label")).toBe("Expand all");
+    act(() => reloadedToggle()?.click());
+    expect(
+      [...reloaded.host.querySelectorAll("[data-project-group-toggle]")].map((el) => el.getAttribute("aria-expanded")),
+    ).toEqual(["true", "true"]);
+    expect(reloadedToggle()?.getAttribute("aria-label")).toBe("Collapse all");
+    expect(window.localStorage.getItem("goat2:sidebar:collapsed-projects")).toBeNull();
+  });
+
+  it("leaves projects outside the current filter as they were and hides the control below two projects", () => {
+    window.localStorage.setItem("goat2:sidebar:collapsed-projects", JSON.stringify(["repo:proj-gamma"]));
+    const cards = [
+      makeCard("alpha-idle", { title: "Alpha idle" }),
+      makeCard("beta-idle", { title: "Beta idle", projectId: "proj-beta" }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [
+      makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"),
+      makeProjectGroup("proj-beta", "Beta Repo", "/work/beta"),
+      makeProjectGroup("proj-gamma", "Gamma Repo", "/work/gamma"),
+    ];
+    const base = {
+      roots: shells,
+      pinnedRows: [],
+      projectGroups: groups,
+      cardByKey,
+      activeRootKey: null,
+      sidebarThreadSortOrder: "updated_at" as const,
+      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+      keyOf,
+      sectionOf: () => "settled" as const,
+      renderRow: (t: EnvironmentThreadShell) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    };
+    const twoInScope = new Set([`${GOAT2_ENVIRONMENT_ID}:proj-alpha`, `${GOAT2_ENVIRONMENT_ID}:proj-beta`]);
+    const { host, rerender } = mount(createElement(ThreadSidebarProjectsView, { ...base, scopedKeys: twoInScope }));
+    const toggleAll = () => host.querySelector<HTMLButtonElement>("[data-projects-toggle-all]");
+
+    act(() => toggleAll()?.click());
+    act(() => toggleAll()?.click());
+    // Expand all opened the two filtered projects and kept Gamma, outside the filter, folded.
+    expect(JSON.parse(window.localStorage.getItem("goat2:sidebar:collapsed-projects") ?? "[]")).toEqual([
+      "repo:proj-gamma",
+    ]);
+
+    rerender(
+      createElement(ThreadSidebarProjectsView, {
+        ...base,
+        roots: shells.filter((shell) => shell.id === "alpha-idle"),
+        scopedKeys: new Set([`${GOAT2_ENVIRONMENT_ID}:proj-alpha`]),
+      }),
+    );
+    expect(host.querySelectorAll("[data-project-group-toggle]")).toHaveLength(1);
+    expect(toggleAll()).toBeNull();
+    expect(host.querySelector('[data-testid="sidebar-projects-header"]')).toBeNull();
+  });
+});
