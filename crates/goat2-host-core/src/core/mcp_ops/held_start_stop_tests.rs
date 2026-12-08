@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, LogEvent, RunId, RunOutcome, StoppedBy, ThreadId};
-use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+use goat2_engine_api::brain_deadline::test_clock;
+use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
 
 use super::task_cancel_pending_start_tests::{
     Fixture, HANG_GUARD, REASON, assert_nothing_left, cancel_args, fixture, gate_hook,
@@ -88,24 +89,17 @@ async fn run_accepted(
     .expect("the run is accepted");
 }
 
-/// A brain deadline whose wall clock is already past: refused at once.
-fn passed_deadline() -> BrainDeadline {
-    BrainDeadline {
-        // discipline-allow: test-wall-clock BrainDeadline is on the real clocks by design; the past wall time decides here
-        until: std::time::Instant::now() + Duration::from_secs(3600),
-        until_wall_ms: 0,
-    }
+/// A call's brain deadline far ahead on the real clocks; a test runs it out with
+/// [test_clock::expire] at the exact point it needs.
+fn open_deadline() -> BrainDeadline {
+    BrainDeadline::after(Duration::from_secs(3600))
 }
 
-/// Waits until the real wall clock is past `deadline` (the brain deadline has no fake clock).
-async fn wait_until_passed(deadline: BrainDeadline) {
-    let wait = Duration::from_millis(deadline.until_wall_ms.saturating_sub(wall_now_ms()) + 1);
-    tokio::task::spawn_blocking(move || {
-        // discipline-allow: test-fixed-sleep waits for the real wall clock to pass a brain deadline, which has no fake clock; the caller asserts it passed
-        std::thread::sleep(wait)
-    })
-    .await
-    .unwrap();
+/// A call's brain deadline that has already run out.
+fn passed_deadline() -> BrainDeadline {
+    let deadline = open_deadline();
+    test_clock::expire(deadline);
+    deadline
 }
 
 #[tokio::test(start_paused = true)]
@@ -216,11 +210,8 @@ async fn a_deferred_capability_stop_taken_after_its_brain_deadline_is_dropped() 
     let start_hold = fx.fake.hold_all_turn_starts();
     let run = held_start(&fx, &mut armed).await;
 
-    let open = BrainDeadline {
-        // discipline-allow: test-wall-clock BrainDeadline is on the real clocks by design; its wall time is the one that runs out here
-        until: std::time::Instant::now() + Duration::from_secs(3600),
-        until_wall_ms: wall_now_ms() + 1_000,
-    };
+    let open = open_deadline();
+    assert!(!open.passed());
     let answered = tokio::time::timeout(
         HANG_GUARD,
         CALL_BRAIN_DEADLINE.scope(
@@ -231,8 +222,9 @@ async fn a_deferred_capability_stop_taken_after_its_brain_deadline_is_dropped() 
     .await
     .expect("the capability stop must answer while the start is held");
     assert!(answered.is_ok(), "{answered:?}");
-    // The call's deadline runs out while the start is still held.
-    wait_until_passed(open).await;
+    // The call's deadline runs out while the start is still held, before the actor can take the
+    // deferred stop: it takes it only once begin_run is done.
+    test_clock::expire(open);
     assert!(open.passed());
     assert_eq!(fx.fake.turn_starts_held_by_all(), 1);
 
