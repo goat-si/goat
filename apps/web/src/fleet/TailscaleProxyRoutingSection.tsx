@@ -1,6 +1,6 @@
 // Unified Network & Tailscale Proxy Routing + Runtime Tiers (OpenCodex 1st-class / CLI Proxy 2nd-class optional).
 // Shared single source of truth mounted in both Fleet -> Routing and Settings -> Machines -> Relay (#260, #264).
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { ChevronDownIcon, RefreshCwIcon, ShieldCheckIcon } from "../v1/components/solar/index.tsx";
@@ -13,7 +13,7 @@ import {
   type FleetRuntimeStoreSnapshot,
   type TailscaleStatusReason,
 } from "./fleetRuntimeClient.ts";
-import { RemoteMcpMachineScope } from "./RemoteMcpMachineScope.tsx";
+import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
@@ -220,11 +220,21 @@ function ToggleSwitch({
   );
 }
 
-export function TailscaleProxyRoutingSection({
+export function TailscaleProxyRoutingSection(props: TailscaleProxyRoutingSectionProps) {
+  // Fleet > Routing for this machine or another one of the fleet (the choice sits above the bands).
+  return (
+    <RoutingMachineScope
+      {...(props.isRemoteSession !== undefined ? { isRemoteSession: props.isRemoteSession } : {})}
+      render={(remoteMcpBand) => <TailscaleProxyRoutingBody {...props} remoteMcpBand={remoteMcpBand} />}
+    />
+  );
+}
+
+function TailscaleProxyRoutingBody({
   runtimeOverride,
   onSyncOpenCodex,
-  isRemoteSession,
-}: TailscaleProxyRoutingSectionProps) {
+  remoteMcpBand,
+}: TailscaleProxyRoutingSectionProps & { readonly remoteMcpBand: ReactNode }) {
   const tr = useWebT();
   const liveRuntime = useFleetRuntimeStatus();
   const runtime = runtimeOverride ?? liveRuntime;
@@ -574,7 +584,7 @@ export function TailscaleProxyRoutingSection({
       </section>
 
       {/* Band 3: Remote MCP Connect (M5, #363 / #364) */}
-      <RemoteMcpMachineScope {...(isRemoteSession !== undefined ? { isRemoteSession } : {})} />
+      {remoteMcpBand}
     </div>
   );
 }

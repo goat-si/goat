@@ -110,6 +110,102 @@ async fn remote_mcp_connect_answers_from_the_target() {
     mesh.close().await;
 }
 
+fn settings_of(host: &goat2_host::core::Host) -> goat2_contracts::HostSettings {
+    WsHost::watch_settings(host).unwrap().borrow().clone()
+}
+
+/// Mac B's proxy routing is read and changed from Mac A's window, with Mac B's own checks.
+#[tokio::test]
+async fn proxy_routing_is_read_and_changed_on_the_target_only() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    let status = command(
+        &mut ws,
+        "rs-1",
+        routing("rs-k1", json!({"kind": "runtimeStatus"})),
+    )
+    .await;
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(
+        status["value"]["fleetRouting"]["managedRelay"]["allowProxy"], false,
+        "{status}"
+    );
+    assert_eq!(
+        status["value"]["fleetRouting"]["cliProxy"]["enabled"], false,
+        "{status}"
+    );
+
+    let changed = command(
+        &mut ws,
+        "rset-1",
+        routing(
+            "rset-k1",
+            json!({"kind": "routingSettings", "cliProxyEnabled": true,
+            "cliProxyEndpoint": "http://127.0.0.1:8787"}),
+        ),
+    )
+    .await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(
+        changed["value"]["fleetRouting"]["cliProxy"]["routeClass"], "loopback",
+        "{changed}"
+    );
+    let on_b = settings_of(&mesh.b.host);
+    let on_a = settings_of(&mesh.a.host);
+    assert!(on_b.cli_proxy_enabled);
+    assert_eq!(
+        on_b.cli_proxy_endpoint.as_deref(),
+        Some("http://127.0.0.1:8787")
+    );
+    assert!(!on_a.cli_proxy_enabled, "nothing changes on Mac A");
+    assert_eq!(on_a.cli_proxy_endpoint, None);
+
+    // Mac B's own endpoint check: only loopback or Tailscale hosts.
+    let refused = command(
+        &mut ws,
+        "rset-2",
+        routing(
+            "rset-k2",
+            json!({"kind": "routingSettings", "cliProxyEndpoint": "http://example.com:8787"}),
+        ),
+    )
+    .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        settings_of(&mesh.b.host).cli_proxy_endpoint.as_deref(),
+        Some("http://127.0.0.1:8787")
+    );
+
+    // An empty endpoint clears it there.
+    let cleared = command(
+        &mut ws,
+        "rset-3",
+        routing(
+            "rset-k3",
+            json!({"kind": "routingSettings", "cliProxyEnabled": false, "cliProxyEndpoint": ""}),
+        ),
+    )
+    .await;
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert_eq!(settings_of(&mesh.b.host).cli_proxy_endpoint, None);
+
+    // Without thread control on Mac B the routing change is refused.
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+    let res = command(
+        &mut ws,
+        "rset-4",
+        routing(
+            "rset-k4",
+            json!({"kind": "routingSettings", "tailscaleProxyRouting": true}),
+        ),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert!(!settings_of(&mesh.b.host).tailscale_proxy_routing);
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn fleet_routing_without_settings_trust_is_refused() {
     let mesh = Mesh::new().await;

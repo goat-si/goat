@@ -3,4 +3,4 @@
 /**
  * One Fleet > Routing step on the machine named by the frame.
  */
-export type FleetRoutingRequest = { "kind": "remoteMcpStatus" } | { "kind": "remoteMcpSettings", enabled?: boolean, defaultScope?: string, } | { "kind": "remoteMcpGrant", label: string, scope: string, ttlDays: number, confirmAutonomous?: boolean, } | { "kind": "remoteMcpRevoke", grantId: string, } | { "kind": "remoteMcpRevokeAll" };
+export type FleetRoutingRequest = { "kind": "remoteMcpStatus" } | { "kind": "remoteMcpSettings", enabled?: boolean, defaultScope?: string, } | { "kind": "remoteMcpGrant", label: string, scope: string, ttlDays: number, confirmAutonomous?: boolean, } | { "kind": "remoteMcpRevoke", grantId: string, } | { "kind": "remoteMcpRevokeAll" } | { "kind": "runtimeStatus" } | { "kind": "routingSettings", tailscaleProxyRouting?: boolean, cliProxyEnabled?: boolean, cliProxyEndpoint?: string, };

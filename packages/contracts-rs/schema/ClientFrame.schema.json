@@ -1174,6 +1174,53 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Managed relay, Tailscale, OpenCodex and CLI proxy status (`GET /api/fleet/runtime-status`).",
+          "properties": {
+            "kind": {
+              "const": "runtimeStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tailscale proxy routing, the CLI proxy switch and its endpoint\n(`POST /api/fleet/routing-settings`). An empty `cliProxyEndpoint` clears it; the endpoint is\nchecked there, fail-closed (loopback or Tailscale only).",
+          "properties": {
+            "cliProxyEnabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cliProxyEndpoint": {
+              "maxLength": 256,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "routingSettings",
+              "type": "string"
+            },
+            "tailscaleProxyRouting": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },

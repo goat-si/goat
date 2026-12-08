@@ -1,6 +1,6 @@
 //! Fleet > Routing for another Pen-linked machine (`fleet_routing`): what the home window asks that
-//! machine's Remote MCP Connect. Each request is what the local `/api/fleet/remote-mcp/*` route of the
-//! same name does.
+//! machine's routing (`/api/fleet/runtime-status`, `/api/fleet/routing-settings`) and its Remote MCP
+//! Connect (`/api/fleet/remote-mcp/*`). Each request is what the local route of the same name does.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -48,11 +48,28 @@ pub enum FleetRoutingRequest {
     /// Turn Remote MCP Connect off and revoke every client token
     /// (`POST /api/fleet/remote-mcp/revoke-all`).
     RemoteMcpRevokeAll,
+    /// Managed relay, Tailscale, OpenCodex and CLI proxy status (`GET /api/fleet/runtime-status`).
+    RuntimeStatus,
+    /// Tailscale proxy routing, the CLI proxy switch and its endpoint
+    /// (`POST /api/fleet/routing-settings`). An empty `cliProxyEndpoint` clears it; the endpoint is
+    /// checked there, fail-closed (loopback or Tailscale only).
+    RoutingSettings {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tailscale_proxy_routing: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cli_proxy_enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 256))]
+        cli_proxy_endpoint: Option<String>,
+    },
 }
 
 impl FleetRoutingRequest {
-    /// True for every step except reading the status.
+    /// True for every step except reading a status.
     pub fn changes_setup(&self) -> bool {
-        !matches!(self, Self::RemoteMcpStatus)
+        !matches!(self, Self::RemoteMcpStatus | Self::RuntimeStatus)
     }
 }
