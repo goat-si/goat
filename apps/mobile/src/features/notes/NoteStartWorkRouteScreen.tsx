@@ -2,6 +2,7 @@ import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-
 import { EnvironmentId, type ModelSelection, type NoteWorkTarget } from "@goat/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { AppBar } from "../../components/ui/AppBar";
@@ -27,6 +28,7 @@ export function NoteStartWorkRouteScreen({
 }: StaticScreenProps<{ environmentId: string; path: string }>) {
   const gt = useSafeGT();
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const attemptKey = JSON.stringify([environmentId, route.params.path]);
   const [attempt, setAttempt] = useState(
@@ -139,7 +141,8 @@ export function NoteStartWorkRouteScreen({
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
-        contentContainerClassName="gap-4 p-4 pb-10"
+        contentContainerClassName="gap-4 p-4"
+        bottomPadding={insets.bottom + 24}
       >
         <Text className="text-foreground-muted">{route.params.path}</Text>
         <Text className="font-goat-bold text-lg text-foreground">{gt("Node")}</Text>

@@ -14,7 +14,6 @@ mod peer_open;
 pub mod phone;
 mod preview;
 mod push;
-mod push_fold;
 mod remote_artifacts;
 pub mod remote_panel;
 mod remote_projects;
@@ -110,7 +109,7 @@ pub struct WsOptions {
     /// ([FIRST_REMOTE_CAUGHT_UP_WAIT]; tests set their own so a loaded machine cannot race it).
     pub first_remote_wait: Duration,
     /// Serve the push budget (capability [goat2_contracts::PUSH_CAPABILITY]: `set_push`,
-    /// `set_cards_open`, `subscribe_cards.options`). On by default since the phone consumes it
+    /// `subscribe_cards.options`). On by default since the phone consumes it
     /// (goat2_perf_mobile_fleet); `GOAT2_PUSH=0` turns it off ([push_from_env]). Clients that send none
     /// of those frames get the same frames either way.
     pub push: bool,
@@ -285,8 +284,6 @@ struct Sub {
     /// A preview subscription's hold on `(thread_id, surface)` so `Unsubscribe`, `sub_id`
     /// replacement, or disconnect synchronously releases any active live-view takeover lease.
     _preview_guard: Option<PreviewSubGuard>,
-    /// A push/1 cards subscription's `set_cards_open` input.
-    cards_open: Option<mpsc::UnboundedSender<Vec<goat2_contracts::CardKey>>>,
 }
 impl Sub {
     fn new(
@@ -300,7 +297,6 @@ impl Sub {
             live,
             _focus: None,
             _preview_guard: None,
-            cards_open: None,
         }
     }
     fn with_focus(mut self, focus: push::FocusGuard) -> Self {
@@ -1525,15 +1521,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
                                 if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
-                                let (open_tx, open_rx) = mpsc::unbounded_channel();
-                                let push = app.options.push.then(|| CardsPush { policy: push_policy.clone(), options: options.unwrap_or_default(), open: open_rx });
-                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,push).await }); let mut sub=Sub::new(handle,None,live); if app.options.push { sub.cards_open=Some(open_tx); } subs.insert(sub_id,sub);
-                            }
-                            ClientFrame::SetCardsOpen { sub_id, open } => {
-                                if !app.options.push { error(&tx,Some(sub_id),None,"not_available","this host does not serve push/1"); }
-                                else if open.len() > goat2_contracts::CARDS_OPEN_MAX { error(&tx,Some(sub_id),None,"bad_frame","too many open cards"); }
-                                else if let Some(sender) = subs.get(&sub_id).and_then(|s| s.cards_open.as_ref()) { let _ = sender.send(open); }
-                                else { error(&tx,Some(sub_id),None,"bad_frame","no cards subscription with this subId"); }
+                                let push = app.options.push.then(|| CardsPush { policy: push_policy.clone(), options: options.unwrap_or_default() });
+                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,push).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SetPush { coalesce_ms } => {
                                 if !app.options.push { error(&tx,None,None,"not_available","this host does not serve push/1"); }

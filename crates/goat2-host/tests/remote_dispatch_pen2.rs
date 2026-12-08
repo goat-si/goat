@@ -2923,7 +2923,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
         Arc::new(IdentityAlerts::default()),
         None,
     );
-    *peer_b.host.inner.pen_links.lock().unwrap() = Some(links);
+    *peer_b.host.pen_links_slot().lock().unwrap() = Some(links);
 
     // Bound: the older card is served naming the device id, and stays as it was on disk.
     let stored = peer_b.host.store().card(&older).unwrap();
@@ -3202,7 +3202,7 @@ async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_
         Arc::new(IdentityAlerts::default()),
         None,
     );
-    *peer.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *peer.host.pen_links_slot().lock().unwrap() = Some(links.clone());
 
     // A ledger whose launches from "coordinator" onto Remote Box are eight and ten days old (past
     // the card hold) and onto New Box an hour old.
@@ -3364,7 +3364,7 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
         Arc::new(IdentityAlerts::default()),
         None,
     );
-    *peer_a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *peer_a.host.pen_links_slot().lock().unwrap() = Some(links.clone());
     let view = WsHost::open_remote_thread_view(&peer_a.host).expect("remote views");
     let machine = |id: &str| -> MachineRef {
         serde_json::from_value(serde_json::json!({"nodeId": id, "name": id})).unwrap()

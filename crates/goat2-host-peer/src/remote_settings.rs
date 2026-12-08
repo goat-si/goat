@@ -505,6 +505,7 @@ const ALLOWED_PROVIDER_FLOW_TYPES: &[&str] = &[
     "accept_acp_registry_url_auth",
     "search_acp_registry",
     "prepare_acp_registry_agent",
+    "list_acp_registry_sessions",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiProviderFlow`: accepts only the provider step frames
@@ -549,6 +550,7 @@ pub fn is_provider_flow_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
             | ClientFrame::SearchAcpRegistry { .. }
             | ClientFrame::PrepareAcpRegistryAgent { .. }
+            | ClientFrame::ListAcpRegistrySessions { .. }
     )
 }
 
@@ -560,7 +562,8 @@ pub fn provider_flow_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ProviderAuthCancel { machine, .. }
         | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
         | ClientFrame::SearchAcpRegistry { machine, .. }
-        | ClientFrame::PrepareAcpRegistryAgent { machine, .. } => machine.as_ref(),
+        | ClientFrame::PrepareAcpRegistryAgent { machine, .. }
+        | ClientFrame::ListAcpRegistrySessions { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -574,7 +577,8 @@ pub fn clear_provider_flow_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ProviderAuthCancel { machine, .. }
         | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
         | ClientFrame::SearchAcpRegistry { machine, .. }
-        | ClientFrame::PrepareAcpRegistryAgent { machine, .. } => {
+        | ClientFrame::PrepareAcpRegistryAgent { machine, .. }
+        | ClientFrame::ListAcpRegistrySessions { machine, .. } => {
             *machine = None;
             true
         }
@@ -603,6 +607,9 @@ pub fn provider_flow_request_id_mut(frame: &mut ClientFrame) -> Option<&mut Stri
         }
         | ClientFrame::PrepareAcpRegistryAgent {
             client_request_id, ..
+        }
+        | ClientFrame::ListAcpRegistrySessions {
+            client_request_id, ..
         } => Some(client_request_id),
         _ => None,
     }
@@ -610,9 +617,13 @@ pub fn provider_flow_request_id_mut(frame: &mut ClientFrame) -> Option<&mut Stri
 
 /// True for provider steps that change the owning machine (a sign-in, a prepared registry agent):
 /// a transport drop mid-flight reports `unknown_outcome`, and the owning peer finishes the step
-/// even if the stream closes. A registry search only reads.
+/// even if the stream closes. A registry search and a session listing only read.
 pub fn is_mutating_provider_flow_frame(frame: &ClientFrame) -> bool {
-    is_provider_flow_frame(frame) && !matches!(frame, ClientFrame::SearchAcpRegistry { .. })
+    is_provider_flow_frame(frame)
+        && !matches!(
+            frame,
+            ClientFrame::SearchAcpRegistry { .. } | ClientFrame::ListAcpRegistrySessions { .. }
+        )
 }
 
 #[cfg(test)]

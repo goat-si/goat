@@ -156,17 +156,26 @@ export function museDockBottomClearance(input: {
 }
 
 /**
- * Android docks the bottom navigation bar below the tab pane instead of overlaying iOS's
- * floating Muse dock, so tab lists use the workspace bottom clearance instead of reserving
- * 98–148dp of empty space.
+ * Computes workspace tab list bottom clearance for both the floating Muse dock (iOS and Android
+ * phones) and docked tablet/split-view chrome (Android navigation rail).
  */
 export function resolveWorkspaceTabBottomClearance(input: {
   readonly platform: string;
   readonly bottomInset: number;
   readonly showsComposer: boolean;
+  readonly usesFloatingDock?: boolean | undefined;
+  readonly keyboardVisible?: boolean | undefined;
   readonly workspaceBottomClearance?: number | undefined;
 }): number {
   if (input.platform === "android") {
+    if (input.usesFloatingDock) {
+      return input.keyboardVisible
+        ? 16
+        : museDockBottomClearance({
+            bottomInset: input.bottomInset,
+            showsComposer: input.showsComposer,
+          });
+    }
     return input.workspaceBottomClearance ?? Math.max(input.bottomInset, 16);
   }
   return museDockBottomClearance({

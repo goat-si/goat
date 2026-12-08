@@ -322,19 +322,19 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
     });
 
     let remote_links = RemoteLinks::new();
-    let _ = local.inner.remote_links.set(remote_links.clone());
+    let _ = local.set_remote_links(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
-    let sched = local.inner.sched.clone();
+    let sched = local.scheduler().clone();
     let pen_links = PenLinks::with_transport_and_config(
         transport,
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
-        local.inner.identity_alerts.clone(),
+        local.identity_alerts().clone(),
         Some(Arc::new(move || sched.touch())),
         config,
     );
-    *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
+    *local.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
 
     // Sync the Pen snapshot on local and wait for TOFU binding of Remote Box.
     pen_links.sync(&[
@@ -392,7 +392,7 @@ async fn ui_start_exact_binding_requires_member_and_no_identity_alert() {
         fixture.pen_links.resolve_bound_device(REMOTE_PEN_NODE),
         None
     );
-    fixture.local.inner.identity_alerts.raise(
+    fixture.local.identity_alerts().raise(
         REMOTE_PEN_NODE,
         "changed-device",
         goat2_host::pen_links::Refusal::NodeChanged {
@@ -404,7 +404,7 @@ async fn ui_start_exact_binding_requires_member_and_no_identity_alert() {
         fixture.pen_links.resolve_bound_device(REMOTE_DEVICE_ID),
         None
     );
-    fixture.local.inner.identity_alerts.clear(REMOTE_PEN_NODE);
+    fixture.local.identity_alerts().clear(REMOTE_PEN_NODE);
     fixture
         .pen_links
         .sync(&[member(LOCAL_PEN_NODE, "Local Mac", true)]);
@@ -748,7 +748,7 @@ async fn fleet_reports_backoff_and_retry_recovers_the_link() {
 #[tokio::test]
 async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     let fx = setup_two_hosts().await;
-    let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
+    let dialer = PenPeerDialer::new(fx.local.pen_links_slot().clone());
     assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
     assert!(!dialer.is_bound_peer("unknown-node"));
     assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
@@ -1490,10 +1490,10 @@ async fn spoofed_device_id_on_peer_host_status_is_refused_with_identity_alert() 
         LOCAL_PEN_NODE.to_owned(),
         RemoteLinks::new(),
         bindings,
-        local.inner.identity_alerts.clone(),
+        local.identity_alerts().clone(),
         None,
     );
-    *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
+    *local.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
     pen_links.sync(&[member(REMOTE_PEN_NODE, "Remote Box", true)]);
 
     let SurfaceResult::Error { error } = host_status::execute(
@@ -1509,9 +1509,9 @@ async fn spoofed_device_id_on_peer_host_status_is_refused_with_identity_alert() 
     };
     assert_eq!(error.code, ErrorCode::PermissionDenied);
     assert_eq!(error.reason, "machine_identity_mismatch");
-    assert_eq!(local.inner.identity_alerts.list().len(), 1);
+    assert_eq!(local.identity_alerts().list().len(), 1);
     assert_eq!(
-        local.inner.identity_alerts.list()[0].key,
+        local.identity_alerts().list()[0].key,
         format!("{REMOTE_PEN_NODE}:identity")
     );
 
@@ -1532,7 +1532,7 @@ async fn pen_links_drop_and_stop_release_all_tasks_and_links() {
         let weak = Arc::downgrade(&fx.pen_links);
         fx.pen_links.stop();
         assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
-        *fx.local.inner.pen_links.lock().unwrap() = None;
+        *fx.local.pen_links_slot().lock().unwrap() = None;
         weak
     };
     // Give any woken background task a tick to observe Weak::upgrade() == None and exit.
@@ -1620,10 +1620,10 @@ async fn host_status_times_out_strictly_on_hung_peer() {
         LOCAL_PEN_NODE.to_owned(),
         RemoteLinks::new(),
         bindings,
-        local.inner.identity_alerts.clone(),
+        local.identity_alerts().clone(),
         None,
     );
-    *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
+    *local.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
     pen_links.sync(&[member(REMOTE_PEN_NODE, "Hung Box", true)]);
 
     let started = std::time::Instant::now();
@@ -1834,7 +1834,7 @@ async fn mux_falls_back_to_legacy_host_status_when_peer_lacks_mux_route() {
         LOCAL_PEN_NODE.to_owned(),
         RemoteLinks::new(),
         bindings,
-        local.inner.identity_alerts.clone(),
+        local.identity_alerts().clone(),
         None,
     );
     pen_links.sync(&[member(REMOTE_PEN_NODE, "Legacy Box", true)]);

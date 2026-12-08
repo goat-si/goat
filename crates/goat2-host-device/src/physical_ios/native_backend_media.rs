@@ -310,10 +310,6 @@ impl NativeRustIosBackend {
         );
         if let Some(resp) = shot_res? {
             let detail = resp.get("detail").filter(|v| v.is_object());
-            // Fail closed on any conflict between top-level and `detail` flags: neither layer may
-            // assert `true` or a non-boolean value, and at least one must explicitly prove `false`.
-            let layers: Vec<&Value> = std::iter::once(&resp).chain(detail).collect();
-            check_capture_flags(&layers, false)?;
             let has_lock_banner = |v: &Value| {
                 v.get("banners").is_some_and(|b| match b.as_array() {
                     Some(arr) => arr
@@ -322,9 +318,27 @@ impl NativeRustIosBackend {
                     None => true,
                 })
             };
+            let has_lock_unknown_banner = |v: &Value| {
+                v.get("banners")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .any(|item| item.as_str() == Some("lock_state_unknown"))
+                    })
+            };
             if has_lock_banner(&resp) || detail.is_some_and(has_lock_banner) {
                 return Err(PhysicalIosError::DeviceLocked);
             }
+            if has_lock_unknown_banner(&resp) || detail.is_some_and(has_lock_unknown_banner) {
+                if daemon_lock == LockStateReport::Locked {
+                    return Err(PhysicalIosError::DeviceLocked);
+                }
+                return Err(PhysicalIosError::LockStateUnknown);
+            }
+            // Fail closed on any conflict between top-level and `detail` flags: neither layer may
+            // assert `true` or a non-boolean value, and at least one must explicitly prove `false`.
+            let layers: Vec<&Value> = std::iter::once(&resp).chain(detail).collect();
+            check_capture_flags(&layers, false)?;
             // Every layer that reports `locked` must agree with the daemon; a locked anywhere
             // wins, and an answer with no lock field at all is not known unlocked.
             let mut states: Vec<LockStateReport> = layers

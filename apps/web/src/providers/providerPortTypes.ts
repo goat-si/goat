@@ -11,6 +11,7 @@ export type ProviderPortMethod =
   | "server.prepareAcpRegistryAgent"
   | "server.uninstallAcpRegistryManagedBinary"
   | "server.acceptAcpRegistryUrlAuth"
+  | "server.listAcpRegistrySessions"
   | "goat2.setProviderInstance"
   | "providerInstall.start"
   | "providerInstall.cancel"

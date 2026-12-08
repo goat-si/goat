@@ -64,6 +64,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -73,11 +74,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AppState, FlatList, Pressable, View } from "react-native";
+import { AppState, FlatList, Platform, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { runWithFinally } from "../../lib/asyncFinally";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
-import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { ScreenScrollView, ScreenScrollViewBottomInset } from "../../components/ui/ScreenScrollView";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { useThreadShell, useProjects } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -212,10 +214,17 @@ export function SettingsMemoryRouteScreen({
 }
 function MemoryChooser() {
   const gt = useSafeGT();
+  const insets = useSafeAreaInsets();
+  const dockInset = use(ScreenScrollViewBottomInset);
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <FlatList
       contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={
+        Platform.OS === "android"
+          ? { paddingBottom: Math.max(insets.bottom + 24, dockInset) }
+          : undefined
+      }
       data={Object.values(savedConnectionsById)}
       keyExtractor={(connection) => connection.environmentId}
       renderItem={({ item }) => <MemoryEnvironmentEntry environmentId={item.environmentId} />}
@@ -786,6 +795,8 @@ function ScopedMemoryBrowser({
   readonly retireImport: React.RefObject<() => Promise<void>>;
 }) {
   const gt = useSafeGT();
+  const insets = useSafeAreaInsets();
+  const dockInset = use(ScreenScrollViewBottomInset);
   const registry = useContext(RegistryContext);
   const canWrite = useAtomValue(memory.upsert.permissionAtom(params.environmentId));
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(params.environmentId))
@@ -947,6 +958,11 @@ function ScopedMemoryBrowser({
       data={page?.items ?? []}
       keyExtractor={(item) => item.memoryId}
       contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={
+        Platform.OS === "android"
+          ? { paddingBottom: Math.max(insets.bottom + 24, dockInset) }
+          : undefined
+      }
       ListHeaderComponent={
         <>
           <MemoryConversationSettings environmentId={params.environmentId} />

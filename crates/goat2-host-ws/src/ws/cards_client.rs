@@ -18,11 +18,6 @@ pub(super) struct CardsClient {
     pub(super) local_sent: Option<u64>,
     /// push/1: the card versions a cursorless client holds (answered while it has no cursor).
     pub(super) known: Option<goat2_contracts::KnownCards>,
-    /// push/1 `foldLaunched`: which launched threads fold, what they were sent, their summaries.
-    pub(super) fold: Option<push_fold::LaunchFolds>,
-    /// push/1 `foldLaunched`: the cards the last answer sent (or confirmed through `known`), the
-    /// only versions the fold may treat as the client's after it ([CardsClient::refold]).
-    pub(super) answer_sent: Vec<goat2_contracts::ThreadCard>,
     /// push/1: the next caught_up goes whole, never as a delta: an answer for the client's cursor (it may
     /// have sent a cards_reset) or a machine-scoped reset came since the last one, so the client's cursor
     /// may have dropped entries a delta would leave out (goat2_perf_mobile_fleet P2).
@@ -33,8 +28,6 @@ pub(super) struct CardsClient {
 pub(super) struct CardsPush {
     pub(super) policy: Arc<push::PushPolicy>,
     pub(super) options: goat2_contracts::CardsOptions,
-    /// `set_cards_open` frames for this subscription.
-    pub(super) open: mpsc::UnboundedReceiver<Vec<goat2_contracts::CardKey>>,
 }
 
 impl CardsClient {
@@ -59,28 +52,6 @@ impl CardsClient {
     /// One card frame: held under the policy, else sent now (after dropping an older held one).
     pub(super) fn card_frame(&mut self, tx: &Tx, sub_id: &str, card: goat2_contracts::ThreadCard) {
         let key = push::key_of(&card);
-        if let Some(fold) = self.fold.as_mut() {
-            let focused = self.policy.as_ref().is_some_and(|p| p.focused(&key));
-            if fold.on_card(&card, focused) == push_fold::Verdict::Withhold {
-                return;
-            }
-        }
-        self.send_card(tx, sub_id, key, card);
-        self.release_unfolded(tx, sub_id);
-        // a summary waits for the flush only while cards are held (it follows them)
-        if !self.coalescing() || self.held.is_empty() {
-            self.send_folds(tx, sub_id);
-        }
-    }
-
-    /// A card frame past the fold: held under the policy, else sent now.
-    pub(super) fn send_card(
-        &mut self,
-        tx: &Tx,
-        sub_id: &str,
-        key: push::CardKey,
-        card: goat2_contracts::ThreadCard,
-    ) {
         match self
             .policy
             .as_ref()
@@ -116,124 +87,14 @@ impl CardsClient {
                 self.held.forget(&key);
                 self.flush_held(tx, sub_id);
                 send_remote_change(tx, sub_id, machine, change);
-                if let Some(fold) = self.fold.as_mut() {
-                    fold.on_removed(&key);
-                }
-                self.release_unfolded(tx, sub_id);
-                self.send_folds(tx, sub_id);
             }
         }
     }
 
-    /// A machine-scoped reset is about to go out: what is held goes first, and the fold forgets
-    /// that machine's cards.
-    pub(super) fn machine_reset(&mut self, tx: &Tx, sub_id: &str, node: &str) {
+    /// A machine-scoped reset is about to go out: what is held goes first.
+    pub(super) fn machine_reset(&mut self, tx: &Tx, sub_id: &str) {
         self.flush_held(tx, sub_id);
         self.whole_next = true;
-        if let Some(fold) = self.fold.as_mut() {
-            fold.drop_machine(node);
-        }
-        self.release_unfolded(tx, sub_id);
-        self.send_folds(tx, sub_id);
-    }
-
-    /// Launched threads that just stopped being folded (their launcher snoozed, settled, removed, or an
-    /// answer started over) get the version the client lacks, through the same hold rules.
-    pub(super) fn release_unfolded(&mut self, tx: &Tx, sub_id: &str) {
-        let Some(fold) = self.fold.as_mut() else {
-            return;
-        };
-        for card in fold.release() {
-            let key = push::key_of(&card);
-            self.send_card(tx, sub_id, key, card);
-        }
-    }
-
-    /// `launch_fold` for every launcher whose summary changed (after what is held).
-    pub(super) fn send_folds(&mut self, tx: &Tx, sub_id: &str) {
-        let Some(fold) = self.fold.as_mut() else {
-            return;
-        };
-        let changed = fold.take_changed();
-        if changed.is_empty() {
-            return;
-        }
-        if !self.held.is_empty() {
-            self.held.flush(tx, sub_id);
-        }
-        for (launcher, summary) in changed {
-            send(
-                tx,
-                HostFrame::LaunchFold {
-                    sub_id: sub_id.to_owned(),
-                    launcher,
-                    summary,
-                },
-            );
-        }
-    }
-
-    /// After an answer: the fold starts over from every card the client now holds.
-    pub(super) fn refold(
-        &mut self,
-        host: &Arc<dyn WsHost>,
-        remote: Option<&RemoteSide>,
-        tx: &Tx,
-        sub_id: &str,
-    ) {
-        let sent = std::mem::take(&mut self.answer_sent);
-        let Some(fold) = self.fold.as_mut() else {
-            return;
-        };
-        let mut deferred = Vec::new();
-        let mut all: Vec<goat2_contracts::ThreadCard> = host
-            .store()
-            .cards_after(None)
-            .cards
-            .into_iter()
-            .map(|card| {
-                let (card, unknown) = host.serve_snapshot_card(card);
-                if unknown {
-                    deferred.push(card.id.clone());
-                }
-                card
-            })
-            .collect();
-        if let Some(r) = remote {
-            for m in r.hub.answer(None).machines {
-                if !r.machines.contains_key(&m.cursor.node_id) {
-                    continue;
-                }
-                for change in m.changes {
-                    if let CardChange::Changed(card) = change {
-                        all.push((*card).clone());
-                    }
-                }
-            }
-        }
-        fold.reset(all.iter(), &sent);
-        self.release_unfolded(tx, sub_id);
-        self.send_folds(tx, sub_id);
-        host.refresh_snapshot_cards(deferred);
-    }
-
-    /// `set_cards_open`: threads that stop being folded get their newest version now.
-    pub(super) fn set_open(&mut self, tx: &Tx, sub_id: &str, open: &[goat2_contracts::CardKey]) {
-        let Some(fold) = self.fold.as_mut() else {
-            error(
-                tx,
-                Some(sub_id.to_owned()),
-                None,
-                "bad_frame",
-                "set_cards_open needs foldLaunched",
-            );
-            return;
-        };
-        for card in fold.set_open(open) {
-            let key = push::key_of(&card);
-            self.send_card(tx, sub_id, key, card);
-        }
-        self.send_folds(tx, sub_id);
     }
 
     /// Send what is held before any other frame of the subscription.
@@ -289,7 +150,6 @@ pub(super) fn flush_push(
     remote: Option<&mut RemoteSide>,
 ) {
     client.flush_held(tx, sub_id);
-    client.send_folds(tx, sub_id);
     match remote {
         Some(r) => {
             if r.waiting.is_none() {

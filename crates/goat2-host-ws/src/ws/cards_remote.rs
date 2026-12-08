@@ -61,7 +61,6 @@ impl RemoteSide {
         sub_id: &str,
         after: Option<&CardCursor>,
         known: Option<&goat2_contracts::KnownCards>,
-        mut sent: Option<&mut Vec<goat2_contracts::ThreadCard>>,
     ) {
         let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
         let had_entry =
@@ -82,11 +81,6 @@ impl RemoteSide {
                 Some(reason) if self.may_reset => {
                     send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
                     for change in &m.changes {
-                        if let (Some(sent), CardChange::Changed(card)) =
-                            (sent.as_deref_mut(), change)
-                        {
-                            sent.push((**card).clone());
-                        }
                         send_remote_change(tx, sub_id, &m.machine, change);
                     }
                 }
@@ -115,11 +109,6 @@ impl RemoteSide {
                         .unwrap_or_default();
                     let mut present: HashSet<&ThreadId> = HashSet::new();
                     for change in &m.changes {
-                        if let (Some(sent), CardChange::Changed(card)) =
-                            (sent.as_deref_mut(), change)
-                        {
-                            sent.push((**card).clone());
-                        }
                         if let CardChange::Changed(card) = change
                             && !held.is_empty()
                         {
@@ -198,7 +187,7 @@ impl RemoteSide {
                     std::collections::btree_map::Entry::Vacant(e) => {
                         if may_reset {
                             new_to_client = true;
-                            client.machine_reset(tx, sub_id, &machine.node_id);
+                            client.machine_reset(tx, sub_id);
                             send_machine_reset(
                                 tx,
                                 sub_id,
@@ -251,7 +240,7 @@ impl RemoteSide {
                     let node = machine.node_id.clone();
                     if self.may_reset {
                         // then a caught_up without its entry (lane C (a), 2026-11-30)
-                        client.machine_reset(tx, sub_id, &machine.node_id);
+                        client.machine_reset(tx, sub_id);
                         send_machine_reset(
                             tx,
                             sub_id,
@@ -409,7 +398,7 @@ impl RemoteSide {
         // (lane C (a))
         for (machine, epoch) in left_early {
             if !self.machines.contains_key(&machine.node_id) {
-                client.machine_reset(tx, sub_id, &machine.node_id);
+                client.machine_reset(tx, sub_id);
                 send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
                 self.caught_up_soon();
             }
@@ -422,13 +411,10 @@ impl RemoteSide {
             let Some(m) = self.hub.answer_one(&node) else {
                 continue;
             };
-            client.machine_reset(tx, sub_id, &m.machine.node_id);
+            client.machine_reset(tx, sub_id);
             send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
             for change in &m.changes {
                 send_remote_change(tx, sub_id, &m.machine, change);
-                if let (Some(fold), CardChange::Changed(card)) = (client.fold.as_mut(), change) {
-                    fold.note_sent(card);
-                }
             }
             self.machines.insert(
                 node,
@@ -441,17 +427,6 @@ impl RemoteSide {
             );
             self.caught_up_soon();
         }
-    }
-}
-
-/// The next frame on an optional channel; never when there is none or it closed.
-pub(super) async fn recv_or_never<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
-    match rx {
-        Some(rx) => match rx.recv().await {
-            Some(v) => Some(v),
-            None => std::future::pending().await,
-        },
-        None => std::future::pending().await,
     }
 }
 

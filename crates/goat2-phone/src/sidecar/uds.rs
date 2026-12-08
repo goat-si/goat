@@ -221,6 +221,10 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             code: err.code,
             reason: err.message,
         },
+        "launch_rejected" => PhoneError::PolicyDenied {
+            code: "launch_rejected".to_owned(),
+            reason: "application launch rejected".to_owned(),
+        },
         "tainted_session" => PhoneError::TaintedSession {
             call_id: 0,
             reason: err.message,

@@ -55,6 +55,7 @@ import {
   AndroidWorkspaceNavigation,
   ANDROID_WORKSPACE_RAIL_WIDTH,
 } from "../workspace/AndroidWorkspaceNavigation";
+import { WorkspaceMuseDock } from "../workspace/WorkspaceMuseDock";
 import { AndroidWorkspaceSidebar } from "../workspace/AndroidWorkspaceSidebar";
 import {
   selectWorkspaceDetail,
@@ -938,14 +939,12 @@ function AdaptiveWorkspaceLayoutContent(
             <WorkspaceSettledContentWidthContext
               value={Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null}
             >
-              {/* Compact Settings keeps the bottom navigation under all of its pages. */}
-              <SafeAreaInsetsContext
-                value={compactAndroidSettings ? { ...safeAreaInsets, bottom: 0 } : safeAreaInsets}
-              >
+              {/* Compact Settings keeps the floating Muse dock over its pages, matching iOS. */}
+              <SafeAreaInsetsContext value={safeAreaInsets}>
                 <View className="flex-1">{children}</View>
               </SafeAreaInsetsContext>
               {compactAndroidSettings ? (
-                <AndroidWorkspaceNavigation onNewThread={handleStartNewTask} />
+                <WorkspaceMuseDock onNewTask={handleStartNewTask} />
               ) : null}
             </WorkspaceSettledContentWidthContext>
           </WorkspaceContentWidthContext>

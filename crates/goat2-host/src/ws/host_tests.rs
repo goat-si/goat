@@ -1461,8 +1461,7 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
 
     // 1. Mutating environment theme emits `appearance_updated` with the new theme record.
-    host.inner
-        .appearance
+    host.appearance_store()
         .set_environment_theme(goat2_contracts::EnvironmentThemeRecord {
             id: "studio-night".into(),
             label: "Studio Night".into(),
@@ -1485,8 +1484,7 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
     );
 
     // 2. Mutating machine color emits `appearance_updated` carrying the updated machineColor.
-    host.inner
-        .appearance
+    host.appearance_store()
         .set_machine_color(goat2_contracts::MachineColorRecord {
             color: Some("#0169cc".into()),
             label: Some("Cobalt".into()),
@@ -1502,7 +1500,7 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
     assert_eq!(color_frame["appearance"]["machineColor"]["label"], "Cobalt");
 
     // 3. Clearing the environment theme emits `appearance_updated` with environmentTheme absent.
-    host.inner.appearance.clear_environment_theme().unwrap();
+    host.appearance_store().clear_environment_theme().unwrap();
     let clear_frame = read(&mut ws).await;
     assert_eq!(clear_frame["type"], "appearance_updated", "{clear_frame}");
     assert!(clear_frame["appearance"].get("environmentTheme").is_none());

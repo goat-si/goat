@@ -96,6 +96,9 @@ pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
         "device_paused" => {
             "The person paused this device: stop device actions and wait until they resume it from the Device panel."
         }
+        "launch_rejected" => {
+            "The requested app could not be launched on this device: verify the bundle or package identifier is installed and launchable."
+        }
         _ => return None,
     })
 }

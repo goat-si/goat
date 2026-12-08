@@ -383,6 +383,48 @@ pub struct AcpRegistryPrepareResult {
     pub prepared: bool,
 }
 
+/// v1 `AcpRegistrySession` (`acpRegistry.ts:146-154`): one session an ACP agent keeps, as
+/// `list_acp_registry_sessions` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRegistrySession {
+    #[schemars(length(min = 1, max = 1024))]
+    pub session_id: String,
+    #[schemars(length(min = 1, max = 4096))]
+    pub cwd: String,
+    #[schemars(length(max = 32))]
+    pub additional_directories: Vec<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub title: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub updated_at: Option<String>,
+    /// The GOAT thread this session was imported into (v1); GOAT 2 does not import yet: null.
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub imported_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub native_history_pending: Option<bool>,
+}
+
+/// v1 `AcpRegistryListSessionsResult` (`acpRegistry.ts:171-179`, `list_acp_registry_sessions`): at
+/// most 256 sessions; `nextCursor` (an agent cursor or a host continuation token, `""` included)
+/// asks for the next page, null when there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRegistryListSessionsResult {
+    #[schemars(length(max = 256))]
+    pub sessions: Vec<AcpRegistrySession>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub next_cursor: Option<String>,
+    pub can_load: bool,
+    pub can_resume: bool,
+    pub can_delete: bool,
+}
+
 /// `set_provider_instance.config`: driver settings merged key by key into the instance's stored
 /// config (v1 `ProviderUpdateInput.config`); `null` removes a key. Keys a GOAT 2 driver honours
 /// (for example Codex `binaryPath`, `homePath`, `shadowHomePath`, `launchArgs`) are validated by the

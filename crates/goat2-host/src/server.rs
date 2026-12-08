@@ -695,21 +695,12 @@ async fn start_inner(
             .add(machine, source, goat2_mesh::connect::DialRank::Direct)
             .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
     }
-    let _ = host.inner.remote_links.set(links.clone());
+    let _ = host.set_remote_links(links.clone());
     // The test-only overflow trigger: the same object registers this host's cards subscriptions and serves
     // POST /debug/overflow below.
-    let overflow = mesh_test.then(|| {
-        host.inner
-            .overflow_trigger
-            .get_or_init(|| Arc::new(crate::ws::OverflowTrigger::default()))
-            .clone()
-    });
+    let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
     // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
-    let phones = host
-        .inner
-        .phones
-        .get_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)))
-        .clone();
+    let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
     // This host's embedded Raft control plane (`goat2-control`): opt-in / resume-if-present so
     // standalone local hosts start with zero overhead, fail closed if superseded, and degrade to
     // `Failed` on startup error without blocking local host startup (review P2-2).
@@ -733,10 +724,10 @@ async fn start_inner(
             crate::control_plane::ControlPlaneHandle::failed(err.to_string())
         }
     };
-    let _ = host.inner.control_plane.set(control_plane.clone());
+    let _ = host.set_control_plane(control_plane.clone());
     // Hook authoritative drain-state registry into both live fleet wakeups and Pen PeerAccess.
     let drain_registry = crate::control::machine::drain_registry_for_host(&host);
-    let drain_sched_touch = host.inner.sched.clone();
+    let drain_sched_touch = host.scheduler().clone();
     let drain_listener_id =
         drain_registry.add_change_listener(Arc::new(move || drain_sched_touch.touch()));
     let drain_listener = DrainListenerGuard {
@@ -750,33 +741,30 @@ async fn start_inner(
     // Pen router so paired phones can reach `/ws/speech/{session_id}` and `/api/voice/*`).
     let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
-    let sched_touch = host.inner.sched.clone();
-    let _ = host
-        .inner
-        .pen_service
-        .set(crate::pen_service::spawn_managed(
-            Arc::new(host.clone()),
-            data_dir.clone(),
-            crate::ws::WsOptions::default(),
-            crate::pen_service::MeshParts {
-                links,
-                bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
-                alerts: host.inner.identity_alerts.clone(),
-                current: host.inner.pen_links.clone(),
-                phones,
-                on_change: Some(Arc::new(move || sched_touch.touch())),
-                lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
-                    switch: host.inner.lan.clone(),
-                    settings: host.inner.settings.clone(),
-                }),
-                control_plane: Some(control_plane.clone()),
-                drain_registry: Some(drain_registry),
-                local_device_id: Some(control_machine_id),
-                raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
-                speech: Some(speech.clone()),
-                diagnostics: host.inner.diagnostics.clone(),
-            },
-        ));
+    let sched_touch = host.scheduler().clone();
+    let _ = host.set_pen_service(crate::pen_service::spawn_managed(
+        Arc::new(host.clone()),
+        data_dir.clone(),
+        crate::ws::WsOptions::default(),
+        crate::pen_service::MeshParts {
+            links,
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
+            alerts: host.identity_alerts().clone(),
+            current: host.pen_links_slot().clone(),
+            phones,
+            on_change: Some(Arc::new(move || sched_touch.touch())),
+            lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
+                switch: host.lan_switch().clone(),
+                settings: host.settings_store().clone(),
+            }),
+            control_plane: Some(control_plane.clone()),
+            drain_registry: Some(drain_registry),
+            local_device_id: Some(control_machine_id),
+            raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
+            speech: Some(speech.clone()),
+            diagnostics: host.diagnostics().cloned(),
+        },
+    ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
@@ -871,18 +859,18 @@ async fn start_inner(
             http_guard.clone(),
         ))
         .merge(goat2_host_ws::auth_routing_router(
-            (Arc::new(host.clone()), host.inner.settings.clone()),
+            (Arc::new(host.clone()), host.settings_store().clone()),
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),
         ))
-        .merge(crate::assets::router(host.inner.assets.clone()))
-        .merge(crate::assets::upload_router(host.inner.uploads.clone()))
+        .merge(crate::assets::router(host.asset_service().clone()))
+        .merge(crate::assets::upload_router(host.attachment_uploads()))
         .merge(host.artifact_render_router())
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
         ));
-    let app = match (host.inner.remote_links.get(), overflow) {
+    let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),
             crate::api::WsHost::ui_token(&host),
@@ -907,7 +895,7 @@ async fn start_inner(
     let mut runs = host.watch_active_runs();
     let (activity_tx, activity_rx) = tokio::sync::watch::channel(*runs.borrow() > 0);
     let (enabled_rx, settings_bridge) =
-        keep_awake_setting_watch(host.inner.settings.watch(), use_keep_awake_setting);
+        keep_awake_setting_watch(host.settings_store().watch(), use_keep_awake_setting);
     let (keep_awake_stop, stop_rx) = tokio::sync::watch::channel(false);
     let keep_awake = tokio::spawn(async move {
         let bridge = tokio::spawn(async move {
@@ -1004,7 +992,11 @@ pub(crate) fn code_cell_scripts_router(
             attach_origin_cors(&state.http_guard, &headers, &mut resp);
             return resp;
         }
-        let mut resp = match state.host.inner.ephemeral_scripts.get(&thread_id, &blob_id) {
+        let mut resp = match state
+            .host
+            .ephemeral_script_store()
+            .get(&thread_id, &blob_id)
+        {
             Some(script) => (
                 StatusCode::OK,
                 [

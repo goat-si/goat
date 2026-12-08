@@ -17,7 +17,7 @@ export type StartCommandType =
   | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
-  | "search_acp_registry" | "prepare_acp_registry_agent" | "set_provider_instance" | "delete_provider_instance"
+  | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
@@ -247,6 +247,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "accept_acp_registry_url_auth":
       case "search_acp_registry":
       case "prepare_acp_registry_agent":
+      case "list_acp_registry_sessions":
       case "set_provider_instance": {
         if (frame.type === "set_provider_instance") this.deletedProviders.delete(frame.instanceId);
         // Provider scenes answer from fakeProviders.ts; without a provider world the demo host says it does not serve them.

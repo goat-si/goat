@@ -1,0 +1,118 @@
+//! [Host] accessors for the `goat2-host` facade (PART_HOT W4 lane A0). The facade and its tests read
+//! host state only through these and the other public [Host] methods, so every [Inner] field stays
+//! `pub(crate)` or private and the compiler keeps the facade off `Inner`. Each method returns or sets the
+//! field it names, nothing more.
+
+use super::*;
+
+impl Host {
+    /// Install this host's remote card links once (`OnceLock::set`: a second call returns the links back).
+    pub fn set_remote_links(
+        &self,
+        links: Arc<crate::remote_links::RemoteLinks>,
+    ) -> Result<(), Arc<crate::remote_links::RemoteLinks>> {
+        self.inner.remote_links.set(links)
+    }
+
+    /// This host's remote card links, once installed.
+    pub fn remote_links(&self) -> Option<&Arc<crate::remote_links::RemoteLinks>> {
+        self.inner.remote_links.get()
+    }
+
+    /// Install this host's embedded control plane once (`OnceLock::set`).
+    pub fn set_control_plane(
+        &self,
+        control_plane: Arc<crate::control_plane::ControlPlaneHandle>,
+    ) -> Result<(), Arc<crate::control_plane::ControlPlaneHandle>> {
+        self.inner.control_plane.set(control_plane)
+    }
+
+    /// The test-only overflow trigger, created on first use.
+    pub fn overflow_trigger_or_init(&self) -> Arc<crate::ws::OverflowTrigger> {
+        self.inner
+            .overflow_trigger
+            .get_or_init(|| Arc::new(crate::ws::OverflowTrigger::default()))
+            .clone()
+    }
+
+    /// This machine's paired phones, loaded by `init` on first use.
+    pub fn phones_or_init(
+        &self,
+        init: impl FnOnce() -> Arc<crate::phones::Phones>,
+    ) -> Arc<crate::phones::Phones> {
+        self.inner.phones.get_or_init(init).clone()
+    }
+
+    /// Install the task running this host's Pen service once (`OnceLock::set`).
+    pub fn set_pen_service(
+        &self,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Result<(), tokio::task::JoinHandle<()>> {
+        self.inner.pen_service.set(task)
+    }
+
+    /// The scheduler background work is touched through.
+    pub fn scheduler(&self) -> &Arc<Scheduler> {
+        &self.inner.sched
+    }
+
+    /// The Pen identity alerts this host raises and clears.
+    pub fn identity_alerts(&self) -> &Arc<crate::pen_links::IdentityAlerts> {
+        &self.inner.identity_alerts
+    }
+
+    /// The shared slot holding this host's current Pen links.
+    pub fn pen_links_slot(&self) -> &Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>> {
+        &self.inner.pen_links
+    }
+
+    /// The LAN switch of this host's Pen service.
+    pub fn lan_switch(&self) -> &Arc<goat2_host_kit::lan_switch::LanSwitch> {
+        &self.inner.lan
+    }
+
+    /// The host settings store.
+    pub fn settings_store(&self) -> &Arc<crate::settings::SettingsStore> {
+        &self.inner.settings
+    }
+
+    /// The asset service behind the asset routes.
+    pub fn asset_service(&self) -> &Arc<crate::assets::AssetService> {
+        &self.inner.assets
+    }
+
+    /// The ephemeral code-cell scripts served to the screen runner.
+    pub fn ephemeral_script_store(&self) -> &Arc<crate::screen::journal::EphemeralScriptStore> {
+        &self.inner.ephemeral_scripts
+    }
+
+    /// The provider instances registry.
+    pub fn provider_registry(&self) -> &Arc<crate::providers::Providers> {
+        &self.inner.providers
+    }
+
+    /// A raw subscription to every card update this host broadcasts.
+    pub fn subscribe_card_updates(&self) -> broadcast::Receiver<CardUpdate> {
+        self.inner.cards_tx.subscribe()
+    }
+
+    /// The card forwarder (its `pause` lock holds card relays while it is written).
+    pub fn card_forward(&self) -> &card_forward::CardForward {
+        &self.inner.card_forward
+    }
+
+    /// The browser tab relay.
+    pub fn tab_relay(&self) -> &Arc<crate::screen::relay::TabRelay> {
+        &self.inner.screen_relay
+    }
+
+    /// The current computer-use control state.
+    pub fn computer_use_control_state(&self) -> goat2_contracts::ComputerUseControlState {
+        self.inner.computer_use_state.borrow().clone()
+    }
+
+    /// The appearance store (environment theme, machine color).
+    pub fn appearance_store(&self) -> &Arc<crate::appearance::AppearanceStore> {
+        &self.inner.appearance
+    }
+}

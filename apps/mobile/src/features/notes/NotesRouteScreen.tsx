@@ -1,6 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
@@ -31,13 +32,15 @@ export function NotesRouteScreen() {
   const environment =
     environments.find((entry) => entry.environmentId === selected) ?? environments[0];
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   return (
     <View className="flex-1 bg-sheet">
       <AppBar title="Notes" sidebar={false} onBack={() => navigation.goBack()} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
-        contentContainerClassName="gap-4 p-4 pb-10"
+        contentContainerClassName="gap-4 p-4"
+        bottomPadding={insets.bottom + 24}
         keyboardShouldPersistTaps="handled"
       >
         <Text className="text-sm text-foreground-muted">

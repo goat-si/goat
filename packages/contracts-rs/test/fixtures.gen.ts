@@ -1620,6 +1620,15 @@ export const client_frame__link_thread_pull_request = {
   "url": "https://github.com/owner/repo/pull/42"
 } satisfies ClientFrame;
 
+export const client_frame__list_acp_registry_sessions = {
+  "clientRequestId": "c",
+  "cursor": "",
+  "instanceId": "acp-example-agent",
+  "projectId": "p",
+  "reqId": "r",
+  "type": "list_acp_registry_sessions"
+} satisfies ClientFrame;
+
 export const client_frame__list_bot_notes = {
   "botId": "b",
   "clientRequestId": "c",
@@ -2965,20 +2974,6 @@ export const client_frame__set_auto_settle = {
   "type": "set_auto_settle"
 } satisfies ClientFrame;
 
-export const client_frame__set_cards_open = {
-  "open": [
-    {
-      "threadId": "launcher"
-    },
-    {
-      "nodeId": "machine-a",
-      "threadId": "child"
-    }
-  ],
-  "subId": "cards",
-  "type": "set_cards_open"
-} satisfies ClientFrame;
-
 export const client_frame__set_machine_enabled = {
   "clientRequestId": "enable-1",
   "enabled": false,
@@ -3229,7 +3224,6 @@ export const client_frame__subscribe_cards_options = {
   "after": null,
   "includeRemote": true,
   "options": {
-    "foldLaunched": true,
     "known": {
       "cards": [
         {
@@ -3249,12 +3243,7 @@ export const client_frame__subscribe_cards_options = {
           "nodeId": "machine-a"
         }
       ]
-    },
-    "open": [
-      {
-        "threadId": "launcher"
-      }
-    ]
+    }
   },
   "subId": "cards",
   "type": "subscribe_cards"
@@ -5062,24 +5051,6 @@ export const host_frame__bot_changed = {
   "type": "bot_changed"
 } satisfies HostFrame;
 
-export const host_frame__bot_proposal_changed = {
-  "proposal": {
-    "expiresAt": "2026-12-12T00:00:00Z",
-    "face": {
-      "color": "zinc",
-      "goat": false,
-      "shape": "squircle"
-    },
-    "name": "Helper",
-    "proposalId": "proposal-1",
-    "purpose": "Help",
-    "reason": "The team needs help",
-    "status": "pending"
-  },
-  "subId": "s",
-  "type": "bot_proposal_changed"
-} satisfies HostFrame;
-
 export const host_frame__bot_removed = {
   "botId": "example",
   "subId": "example",
@@ -5533,6 +5504,41 @@ export const host_frame__command_result = {
   "ok": true,
   "reqId": "example",
   "type": "command_result"
+} satisfies HostFrame;
+
+export const host_frame__command_result_acp_sessions = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "acpSessions": {
+      "canDelete": false,
+      "canLoad": true,
+      "canResume": false,
+      "nextCursor": "goat-sessions-abc-0000000000000001",
+      "sessions": [
+        {
+          "additionalDirectories": [
+            "/extra"
+          ],
+          "cwd": " /work/ padded ",
+          "importedThreadId": null,
+          "sessionId": "s-1",
+          "title": "Fix the build",
+          "updatedAt": "2026-12-09T00:00:00Z"
+        },
+        {
+          "additionalDirectories": [],
+          "cwd": "/work",
+          "importedThreadId": null,
+          "nativeHistoryPending": true,
+          "sessionId": "s-2",
+          "title": null,
+          "updatedAt": null
+        }
+      ]
+    }
+  }
 } satisfies HostFrame;
 
 export const host_frame__command_result_artifact_render = {
@@ -7086,51 +7092,6 @@ export const host_frame__keybindings_updated = {
     }
   ],
   "type": "keybindings_updated"
-} satisfies HostFrame;
-
-export const host_frame__launch_fold = {
-  "launcher": {
-    "threadId": "launcher"
-  },
-  "subId": "cards",
-  "summary": {
-    "attention": 1,
-    "dots": [
-      {
-        "card": {
-          "threadId": "a"
-        },
-        "state": "attention"
-      },
-      {
-        "card": {
-          "nodeId": "machine-a",
-          "threadId": "b"
-        },
-        "state": "working"
-      },
-      {
-        "card": {
-          "threadId": "c"
-        },
-        "state": "finished"
-      }
-    ],
-    "finished": 1,
-    "total": 3,
-    "unread": 1,
-    "working": 1
-  },
-  "type": "launch_fold"
-} satisfies HostFrame;
-
-export const host_frame__launch_fold_cleared = {
-  "launcher": {
-    "nodeId": "machine-a",
-    "threadId": "launcher"
-  },
-  "subId": "cards",
-  "type": "launch_fold"
 } satisfies HostFrame;
 
 export const host_frame__live_view_control_changed = {

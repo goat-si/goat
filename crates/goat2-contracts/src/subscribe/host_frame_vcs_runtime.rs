@@ -112,11 +112,6 @@ macro_rules! host_frame_vcs_runtime {
                 sub_id: String,
                 bot: Box<BotProfile>,
             },
-            /// A proposed bot changed state (on the `subscribe_cards` stream).
-            BotProposalChanged {
-                sub_id: String,
-                proposal: Box<crate::BotProposal>,
-            },
             /// A bot was removed (on the `subscribe_cards` stream).
             BotRemoved { sub_id: String, bot_id: BotId },
             /// A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).
