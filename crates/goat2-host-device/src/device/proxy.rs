@@ -65,6 +65,7 @@ pub(crate) const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct ProxyState {
     pub(crate) serve_emu_idle: super::serve_emu_idle::ServeEmuViewerTracker,
     pub(crate) adb_rate_limiter: super::android_routes::AdbRateLimiter,
+    pub(crate) android_identity: super::android_routes::AndroidIdentityLookup,
     pub(crate) service: Arc<DeviceService>,
     pub(crate) http_guard: HttpGuard,
     pub(crate) tickets: MediaTicketStore,
@@ -90,6 +91,7 @@ pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
     let state = ProxyState {
         serve_emu_idle: Default::default(),
         adb_rate_limiter: Default::default(),
+        android_identity: Default::default(),
         service,
         http_guard,
         tickets: MediaTicketStore::default(),

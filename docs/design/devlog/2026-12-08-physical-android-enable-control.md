@@ -28,9 +28,13 @@ phone always answered `control_disabled`, and nothing in the product could chang
   its grant (a reconnect starts read-only); `POST /api/device/adb/disconnect` revokes before dropping the transport.
   Emergency stop pauses the phone as before (policy answers `device_paused`) and keeps the grant until the operator
   resumes, matching physical iOS.
-- **Aliases**: each adb transport row needs its own grant. A revoke also revokes the USB serial and its mDNS Wireless
-  debugging name (derived from the serial), and, when other grants remain on the host, the `ip:port` transports adb
-  reports with the same hardware serial.
+- **Aliases (fail closed)**: each adb transport row needs its own grant. A grant records the hardware serial adb reports
+  for that transport (`ro.serialno`, read in the route before the grant; tests substitute a fixed table). A revoke, from
+  the route or from `POST /api/device/adb/disconnect` (row listed or not), drops under one lock the target and every
+  other grant on the host not proven to be a different phone: both grants must carry hardware serials and differ.
+  Serials that derive from each other (USB serial and its mDNS name) always count as the same phone. adb never runs on
+  a revoke path, so no alias stays usable while a revoke waits on adb. Round 1 review (P1 x2) found the earlier
+  version left an `ip:port` grant live when adb discovery failed and skipped hardware aliases on disconnect.
 - **Route**: `POST /api/device/android/control-mode {serial, allowControl, hostId?}` with the same UI-bearer and origin
   checks as `/api/device/android/resume` (agent tokens refused), `deny_unknown_fields`, 4096 B body cap. Unknown
   serial 404, emulator or bad serial 400, other host 503, device support off 403 `device_support_disabled`.
@@ -47,7 +51,7 @@ phone always answered `control_disabled`, and nothing in the product could chang
 Observed on the branch before commit:
 
 - `cargo test -p goat2-host-device -p goat2-host-core`: 243 and 1451 passed, 0 failed.
-- New tests: `device::android_control_tests` (3), `android_routes::tests::android_control_mode_route_is_operator_only_and_validates_the_device`,
+- New tests: `device::android_control_tests` (4), `android_routes::tests::android_control_mode_route_is_operator_only_and_validates_the_device`,
   `phone_policy::tests::host_phone_access_policy_gates_physical_android_on_operator_grant`. Red first: with the publish
   overlay disabled the host-core policy test fails.
 - Web: vitest on the device, preview-session and settings suites (103 files, 808 tests) green; red first, 12 new

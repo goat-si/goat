@@ -55,6 +55,40 @@ impl Default for AdbRateLimiter {
     }
 }
 
+type IdentityFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+
+/// Reads the hardware serial (`ro.serialno`) behind an adb serial when the operator grants control,
+/// so a later revoke can tell this phone's other transports from different phones. Real adb by
+/// default; tests substitute a fixed table.
+#[derive(Clone)]
+pub(crate) struct AndroidIdentityLookup(Arc<dyn Fn(String) -> IdentityFuture + Send + Sync>);
+
+impl AndroidIdentityLookup {
+    #[cfg(test)]
+    pub(crate) fn fixed(table: &[(&str, &str)]) -> Self {
+        let table: std::collections::HashMap<String, String> = table
+            .iter()
+            .map(|(serial, hw)| ((*serial).to_owned(), (*hw).to_owned()))
+            .collect();
+        Self(Arc::new(move |serial| {
+            let hw = table.get(&serial).cloned();
+            Box::pin(async move { hw })
+        }))
+    }
+
+    async fn hardware_serial(&self, serial: &str) -> Option<String> {
+        (self.0)(serial.to_owned()).await
+    }
+}
+
+impl Default for AndroidIdentityLookup {
+    fn default() -> Self {
+        Self(Arc::new(|serial| {
+            Box::pin(async move { android_adb::hardware_serial(&serial).await })
+        }))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AdbPairRequest {
@@ -221,14 +255,12 @@ pub(crate) async fn post_adb_disconnect(
         Ok(address) => address,
         Err(err) => return device_error_response(&state.http_guard, &headers, err),
     };
-    // A phone that leaves adb loses its control grant before the transport goes away, so a later
-    // reconnect starts read-only again.
-    if state.service.has_physical_android_control_grants(None) {
-        let _ = state
-            .service
-            .set_physical_android_control(None, &address, false)
-            .await;
-    }
+    // A phone that leaves adb loses its control grant, and so does every grant not proven to be a
+    // different phone, before the transport goes away; a later reconnect starts read-only.
+    state
+        .service
+        .revoke_physical_android_control(None, &address)
+        .await;
     // Disconnecting drops the transport, so put the phone's screen settings back while adb can
     // still reach it.
     state
@@ -302,8 +334,9 @@ pub(crate) async fn post_android_resume(
 
 /// `POST /api/device/android/control-mode`: operator-only (UI bearer) grant or revoke of agent
 /// control for one physical Android phone. Agent tokens are refused like any other wrong token.
-/// Unknown serials answer 404, emulators 400; a revoke also revokes the other adb transports of
-/// the same phone and ends any agent control lease before answering.
+/// Unknown serials answer 404, emulators 400. A grant records the phone's hardware serial; a revoke
+/// also revokes every grant not proven to be a different phone and ends any agent control lease
+/// before answering.
 pub(crate) async fn post_android_control_mode(
     State(state): State<ProxyState>,
     headers: HeaderMap,
@@ -340,9 +373,14 @@ pub(crate) async fn post_android_control_mode(
         );
     }
     let host_id = req.host_id.as_deref();
+    let hardware_serial = if req.allow_control {
+        state.android_identity.hardware_serial(&req.serial).await
+    } else {
+        None
+    };
     if let Err(err) = state
         .service
-        .set_physical_android_control(host_id, &req.serial, req.allow_control)
+        .set_physical_android_control(host_id, &req.serial, req.allow_control, hardware_serial)
         .await
     {
         if err.code == "permission_denied" {
@@ -355,15 +393,6 @@ pub(crate) async fn post_android_control_mode(
             );
         }
         return device_error_response(&state.http_guard, &headers, err);
-    }
-    if !req.allow_control
-        && state.service.has_physical_android_control_grants(host_id)
-        && let Some(entries) = android_adb::list_adb_device_entries().await
-    {
-        state
-            .service
-            .revoke_physical_android_hardware_aliases(host_id, &req.serial, &entries)
-            .await;
     }
     json_ok(
         &state.http_guard,
@@ -595,17 +624,22 @@ mod tests {
         use crate::device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
         let fake = FakeDeviceHost::with_android(vec![
             FakeHubDevice::android("R5CT1", "Pixel").booted().physical(),
+            FakeHubDevice::android("192.168.0.7:5555", "Pixel")
+                .booted()
+                .physical(),
             FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
         ]);
         let tmp = tempfile::tempdir().unwrap();
         let svc = DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake);
         enable_device_support(&svc, true).await;
         let agent_token = svc.issue_physical_ios_agent_token(None).unwrap();
-        let state = proxy_state(
+        let mut state = proxy_state(
             &svc,
             &MediaTicketStore::default(),
             &WebRtcPeerRegistry::new(),
         );
+        // adb can read the USB transport's hardware serial but not the Wi-Fi one.
+        state.android_identity = AndroidIdentityLookup::fixed(&[("R5CT1", "HW-1")]);
         let (addr, server) = spawn_router(router_with_state(state)).await;
         let client = reqwest::Client::new();
         let url = format!("http://{addr}/api/device/android/control-mode");
@@ -704,6 +738,15 @@ mod tests {
         );
         assert_eq!(allow(&svc).await, Some(true));
 
+        // The Wi-Fi transport is granted too; its identity is unknown, so revoking USB revokes it.
+        let wifi = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(r#"{"serial":"192.168.0.7:5555","allowControl":true}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wifi.status(), StatusCode::OK);
         let revoke = client
             .post(&url)
             .bearer_auth("test-token")
@@ -713,6 +756,14 @@ mod tests {
             .unwrap();
         assert_eq!(revoke.status(), StatusCode::OK);
         assert_eq!(allow(&svc).await, Some(false));
+        let wifi_allow = svc
+            .state()
+            .await
+            .devices
+            .into_iter()
+            .find(|d| d.id == "192.168.0.7:5555")
+            .and_then(|d| d.allow_control);
+        assert_eq!(wifi_allow, Some(false));
 
         // Device support off: the route answers 403 and grants nothing.
         svc.configure(crate::device::DeviceConfigureInput {

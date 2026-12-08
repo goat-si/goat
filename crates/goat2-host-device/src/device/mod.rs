@@ -192,11 +192,12 @@ struct DeviceServiceInner {
     /// for open Android emulator sessions (AND-01). Cleaned up on close/stop/disable.
     android_avd_aliases: HashMap<(String, String), String>,
     /// Operator grants of agent control for physical Android phones, keyed by
-    /// `(host_id, adb serial)`. Absent means read-only (`allowControl: false`). Kept in memory
-    /// only, so a host restart revokes every grant; a phone that drops out of discovery, an adb
-    /// disconnect, device support off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is
-    /// its own row and needs its own grant; revoking one revokes its known aliases.
-    android_control_grants: std::collections::HashSet<(String, String)>,
+    /// `(host_id, adb serial)` with the hardware serial adb reported when the grant was made (if
+    /// any). Absent means read-only (`allowControl: false`). Kept in memory only, so a host restart
+    /// revokes every grant; a phone that drops out of discovery, an adb disconnect, device support
+    /// off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is its own row and needs its own
+    /// grant; revoking one revokes every grant not proven to be a different phone.
+    android_control_grants: HashMap<(String, String), Option<String>>,
     shutting_down: bool,
 }
 
@@ -505,7 +506,7 @@ impl DeviceService {
             physical_ios_wait_auth: HashMap::new(),
             paused_devices: std::collections::HashSet::new(),
             android_avd_aliases: HashMap::new(),
-            android_control_grants: std::collections::HashSet::new(),
+            android_control_grants: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -937,7 +938,7 @@ impl DeviceService {
         let mut next = update(&prev, &mut guard.discovery_details);
         overlay_paused_devices(&mut next, &guard.paused_devices);
         if devices_updated && !guard.android_control_grants.is_empty() {
-            guard.android_control_grants.retain(|(h, serial)| {
+            guard.android_control_grants.retain(|(h, serial), _| {
                 next.devices.iter().any(|d| {
                     d.host_id == *h
                         && d.id == *serial
@@ -1714,14 +1715,16 @@ impl DeviceService {
     /// route takes only the UI bearer, and the phone engine's `claimControl` only reads the result
     /// through the published device state.
     ///
-    /// Rejects unknown serials and emulators. A revoke also drops the grant of every alias of the
-    /// same phone this host can tell from the serial alone (USB serial and its mDNS Wi-Fi name)
-    /// and tells the phone engine to end any control lease right away.
+    /// Rejects unknown serials and emulators. A grant records `hardware_serial` (adb's `ro.serialno`
+    /// for this transport, when the caller could read it). A revoke runs
+    /// [`revoke_android_grants_locked`] and tells the phone engine to end any control lease before
+    /// returning.
     pub async fn set_physical_android_control(
         &self,
         host_id: Option<&str>,
         serial: &str,
         allow_control: bool,
+        hardware_serial: Option<String>,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
         let revoked: Vec<String> = {
@@ -1743,19 +1746,13 @@ impl DeviceService {
                 ));
             }
             if allow_control {
-                guard
-                    .android_control_grants
-                    .insert((host.to_owned(), serial.to_owned()));
+                guard.android_control_grants.insert(
+                    (host.to_owned(), serial.to_owned()),
+                    hardware_serial.filter(|s| !s.is_empty()),
+                );
                 Vec::new()
             } else {
-                let mut revoked = Vec::new();
-                guard.android_control_grants.retain(|(h, s)| {
-                    let hit = h == host && (s == serial || android_serial_alias(s, serial));
-                    if hit {
-                        revoked.push(s.clone());
-                    }
-                    !hit
-                });
+                let mut revoked = revoke_android_grants_locked(&mut guard, host, serial);
                 if !revoked.iter().any(|s| s == serial) {
                     revoked.push(serial.to_owned());
                 }
@@ -1767,47 +1764,29 @@ impl DeviceService {
         Ok(next)
     }
 
-    /// Revokes the control grant of every adb transport of the same phone as `serial`, matched
-    /// by the hardware serial (`ro.serialno`) adb reported for each entry, so a phone reachable over
-    /// both USB and `adb connect ip:port` loses control on both rows after an operator revoke.
-    pub async fn revoke_physical_android_hardware_aliases(
+    /// Revokes control for a physical Android transport that is leaving adb (`adb disconnect`),
+    /// whether or not its row is still listed, with the same fail-closed alias rule as an operator
+    /// revoke. Returns the serials whose grant was dropped.
+    pub async fn revoke_physical_android_control(
         &self,
         host_id: Option<&str>,
         serial: &str,
-        entries: &[android_adb::AdbDeviceEntry],
     ) -> Vec<String> {
         let Ok(host) = Self::ensure_local_host_id(host_id) else {
             return Vec::new();
         };
-        let Some(hardware) = entries
-            .iter()
-            .find(|e| e.serial == serial)
-            .and_then(|e| e.hardware_serial.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            return Vec::new();
-        };
-        let same_phone: std::collections::HashSet<&str> = entries
-            .iter()
-            .filter(|e| e.hardware_serial.as_deref() == Some(hardware.as_str()))
-            .map(|e| e.serial.as_str())
-            .collect();
-        let revoked: Vec<String> = {
+        let revoked = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let mut revoked = Vec::new();
-            guard.android_control_grants.retain(|(h, s)| {
-                let hit = h == host && same_phone.contains(s.as_str());
-                if hit {
-                    revoked.push(s.clone());
-                }
-                !hit
-            });
-            revoked
+            revoke_android_grants_locked(&mut guard, host, serial)
         };
         if !revoked.is_empty() {
             self.publish(false, |cur, _| cur.clone());
-            self.revoke_phone_control(&revoked).await;
         }
+        let mut notify = revoked.clone();
+        if !notify.iter().any(|s| s == serial) {
+            notify.push(serial.to_owned());
+        }
+        self.revoke_phone_control(&notify).await;
         revoked
     }
 
@@ -1818,7 +1797,7 @@ impl DeviceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .android_control_grants
-            .iter()
+            .keys()
             .any(|(h, _)| h == host)
     }
 
@@ -3341,11 +3320,11 @@ fn resolve_device_alias_locked(
 /// `None`, so every publish runs this to keep the access policy fail-closed.
 fn overlay_android_control(
     next: &mut DeviceServiceState,
-    grants: &std::collections::HashSet<(String, String)>,
+    grants: &HashMap<(String, String), Option<String>>,
 ) {
     for d in &mut next.devices {
         if d.platform == DevicePlatform::Android && d.physical {
-            d.allow_control = Some(grants.contains(&(d.host_id.clone(), d.id.clone())));
+            d.allow_control = Some(grants.contains_key(&(d.host_id.clone(), d.id.clone())));
         }
     }
 }
@@ -3355,6 +3334,39 @@ fn overlay_android_control(
 fn clear_android_control_grants_locked(inner: &mut DeviceServiceInner) {
     inner.android_control_grants.clear();
     overlay_android_control(&mut inner.state, &inner.android_control_grants);
+}
+
+/// Drops the control grant of `serial` on `host` and of every other grant on that host not proven
+/// to be a different phone, all under one lock so no alias stays usable while the revoke runs. Two
+/// grants are proven different only when both carry a hardware serial and they differ; serials that
+/// derive from each other (USB serial and its mDNS name) are always the same phone. With no
+/// recorded identity for `serial` every other grant on the host goes, which may revoke more than the
+/// operator meant but never leaves a second transport of the same phone in control. Returns the
+/// serials whose grant was dropped.
+fn revoke_android_grants_locked(
+    inner: &mut DeviceServiceInner,
+    host: &str,
+    serial: &str,
+) -> Vec<String> {
+    let target_hw = inner
+        .android_control_grants
+        .get(&(host.to_owned(), serial.to_owned()))
+        .cloned()
+        .flatten();
+    let mut revoked = Vec::new();
+    inner.android_control_grants.retain(|(h, s), hw| {
+        if h != host {
+            return true;
+        }
+        let proven_other = s != serial
+            && !android_serial_alias(s, serial)
+            && matches!((&target_hw, hw.as_deref()), (Some(t), Some(o)) if t != o);
+        if !proven_other {
+            revoked.push(s.clone());
+        }
+        proven_other
+    });
+    revoked
 }
 
 /// Whether two adb serials name the same physical Android phone, judged from the serials alone: a
