@@ -96,6 +96,10 @@ export interface FakeWorld {
   /** Skills of threads on other machines by nodeId: host_status remoteSkills, and rescan_global_skills with
    * `machine` answers that machine's list (H4). */
   remoteSkills?: Record<string, GlobalSkillEntry[]>;
+  /** Projects of other machines by nodeId (#4631 relay): host_status remoteProjects (with remotePanels, which every
+   * such host has), and subscribe_projects with `machine` answers that machine's list. A machine not listed answers
+   * remote_outdated in goat2-host's words, as its sender gate does for an owner without ui_remote_panels.projects/1. */
+  remoteProjects?: Record<string, Project[]>;
 }
 
 export interface FakeOptions {

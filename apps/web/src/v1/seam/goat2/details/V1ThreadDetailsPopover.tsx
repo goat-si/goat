@@ -257,6 +257,13 @@ function Details({ card, threadId, agents, density, stamp }: {
           scripts={project.scripts} preferredScriptId={null} onRunScript={undefined} onAddScript={refused}
           onUpdateScript={refused} onDeleteScript={refused} />
       ))}
+      {/* A thread on another machine: that machine's project scripts, read there and run in the thread's forwarded
+          terminal; the control says why when they cannot be read (terminal/projectScripts.tsx). */}
+      {card.machine && client ? (
+        <AppAtomRegistryProvider>
+          <ThreadProjectScriptsControl threadId={threadId} cwd={writable.cwd} displayMode="panel" />
+        </AppAtomRegistryProvider>
+      ) : null}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title={t("details.versionControl")} showHeading={false} separated={density === "full"}>
       {/* A thread on another machine gets the same controls: the host sends its git, diff and PR frames to the machine

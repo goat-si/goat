@@ -141,6 +141,13 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.world.projects = projects;
     for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
   }
+  /** e2e: another machine's projects changed; its open feeds get the new list, as goat2-host's relay sends a change. */
+  replaceRemoteProjects(nodeId: string, projects: NonNullable<FakeWorld["projects"]>) {
+    this.world.remoteProjects = { ...this.world.remoteProjects, [nodeId]: projects };
+    for (const [subId, node] of this.remoteProjectSubs) {
+      if (node === nodeId) this.emit({ type: "projects", subId, projects: projects.filter((p) => p.deletedAt === null) });
+    }
+  }
   protected emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
   protected endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
@@ -199,6 +206,7 @@ export abstract class FakeHostScenes extends FakeHostState {
           }
         : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
+      ...(this.world.remoteProjects ? { remoteProjects: true, remotePanels: true } : {}),
       ...(this.remoteCheckpointsServed ? { remotePanels: true, remoteThreadCommands: true, remoteSideChatFork: true } : {}),
       ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),

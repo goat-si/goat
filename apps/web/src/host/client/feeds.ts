@@ -12,6 +12,7 @@ import { backoffCeilingMs, type ElevatedMachineInterest, type MachineInterestHol
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "./shared.ts";
 import { HostClientWorkspace } from "./workspace.ts";
 import type { FleetUsageFeed } from "./fleetUsageFeed.ts";
+import type { MachineProjectsFeed } from "./remoteProjectsFeed.ts";
 
 export abstract class HostClientFeeds extends HostClientWorkspace {
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
@@ -337,8 +338,17 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     return this.command({ type: "cancel_project_clone", cloneId }, clientRequestId);
   }
 
-  /** The host's projects; the latest feed is replayed to a new watcher. */
-  watchProjects(cb: (feed: ProjectsFeed) => void): () => void {
+  /**
+   * The host's projects; the latest feed is replayed to a new watcher. With `machine`: that machine's own projects,
+   * read there by this host (remoteProjectsFeed.ts), with the relay's state.
+   */
+  watchProjects(cb: (feed: ProjectsFeed) => void): () => void;
+  watchProjects(cb: (feed: MachineProjectsFeed) => void, machine: MachineRef): () => void;
+  watchProjects(cb: ((feed: ProjectsFeed) => void) | ((feed: MachineProjectsFeed) => void), machine?: MachineRef): () => void {
+    if (machine) return this.remoteProjectsFeed.watch(machine, cb as (feed: MachineProjectsFeed) => void);
+    return this.watchLocalProjects(cb as (feed: ProjectsFeed) => void);
+  }
+  private watchLocalProjects(cb: (feed: ProjectsFeed) => void): () => void {
     this.projectWatchers.add(cb);
     if (this.projectWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeProjects();
     else if (this.lastProjects) cb(this.lastProjects);

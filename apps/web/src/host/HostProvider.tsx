@@ -20,7 +20,7 @@ import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachine
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
@@ -78,6 +78,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
+    : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
+    : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
   // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
   const frozen = fakeScene !== null;

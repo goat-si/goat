@@ -267,6 +267,30 @@ export function withRefusedProjects(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Remote project scripts (#4631 follow-up): t-copy runs on Studio Mac, whose own web-dashboard project has other
+ * scripts than this host's project with the same id (withProjectScripts). "current": the connected host relays Studio
+ * Mac's projects; "outdated": Studio Mac is older (remote_outdated); "host-outdated": the connected host is older (no
+ * host_status.remoteProjects). Used by seam/goat2/terminal/projectScripts.browser.test.tsx and the PR screenshots. */
+export const REMOTE_SCRIPTS_MACHINE = { nodeId: "peer-studio", name: "Studio Mac" };
+export function withRemoteProjectScripts(w: FakeWorld, owner: "current" | "outdated" | "host-outdated" = "current"): FakeWorld {
+  withProjectScripts(w);
+  const thread = w.threads["t-copy"];
+  if (thread) thread.card = { ...thread.card, machine: REMOTE_SCRIPTS_MACHINE, projectId: "web-dashboard" };
+  const project = (id: string, scripts: Project["scripts"]): Project => ({
+    id, title: id, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
+    createdAt: at(9, 0), updatedAt: at(9, 0), deletedAt: null,
+  });
+  if (owner === "current") {
+    w.remoteProjects = { [REMOTE_SCRIPTS_MACHINE.nodeId]: [
+      project("web-dashboard", [{ id: "serve", name: "Serve", command: "pnpm serve", icon: "play", runOnWorktreeCreate: false }]),
+      project("api-server", []),
+    ] };
+  } else if (owner === "outdated") {
+    w.remoteProjects = {};
+  }
+  return w;
+}
+
 /** Verification scene "agents-running" (goat2_ts_agents_panel_render, owner bug 2026-12-05): a person's thread with four
  * delegated child threads, one of them 46 minutes into a second round that a two-character follow-up ("ㄱㄱ") started,
  * with enough work in it that its timeline scrolls. The right panel's Agents tab and its subagent detail are checked and

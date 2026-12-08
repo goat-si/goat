@@ -54,6 +54,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_assets: false,
         remote_artifacts: false,
         remote_skills: false,
+        remote_projects: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
         fleet_usage: false,

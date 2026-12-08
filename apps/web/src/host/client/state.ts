@@ -15,6 +15,7 @@ import { PhonesFeedController } from "../phones.ts";
 import { PullRequestRefreshesFeedController } from "../pullRequestRefreshes.ts";
 import { MemoryStatusFeedController } from "../memory.ts";
 import { FleetUsageFeedController } from "./fleetUsageFeed.ts";
+import { RemoteProjectsFeedController } from "./remoteProjectsFeed.ts";
 import type { FleetUpdateCommandType } from "../fleetUpdateRpc.ts";
 import { type WorkspaceFileScope, type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, type MachineOpenState, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, type AgentCursorFrameEvent, type BrowserOwnerEvent, type VcsAnswer, type CacheStorage, type CardWatcher, type HostSnapshot, newId, type TerminalWatch, type WorkspaceWatch, type PullRequestWatch, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameWatch } from "./shared.ts";
 
@@ -273,6 +274,8 @@ export abstract class HostClientState {
   protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
   protected readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
+  protected readonly remoteProjectsFeed = new RemoteProjectsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
     isOpen: () => this.snapshot.connection === "open",

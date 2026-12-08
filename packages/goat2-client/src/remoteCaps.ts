@@ -43,6 +43,7 @@ const FLAGS: { readonly [K in RemoteHostCapabilityFlag]: true } = {
   remoteSecretAnswers: true,
   remoteAssets: true,
   remoteSkills: true,
+  remoteProjects: true,
   remotePreview: true,
   remoteArtifacts: true,
   remoteThreadContext: true,
