@@ -1,5 +1,4 @@
 //! Host-level forge coordinator: wires `ForgeService`, `HelperBackend`, `CredentialStore`,
-//! Fork PR REST creation adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
 //! thread-to-PR links, per-repo Git action serialization, and PR surface polling leases.
 //!
 //! Behaviour references (GOAT v1 @ 916b5ccc1b2):

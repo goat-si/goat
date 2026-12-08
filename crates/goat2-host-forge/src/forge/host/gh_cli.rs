@@ -1,4 +1,5 @@
 //! Production GitHub CLI pull request driver (gh pr list / gh pr create).
+//! Fork PR REST creation adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
 
 use super::*;
 

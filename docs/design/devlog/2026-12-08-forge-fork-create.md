@@ -176,3 +176,9 @@ forge tests (443), host-port tests (117) and forge wiring tests (80) passed. The
 host-swap tests cover admission, template discovery, push and create boundaries.
 The separate helper `check:v1` reports three upstream vendor drifts in files unchanged by
 this slice; the repository v1 lift gate passes.
+
+Restacked over landed fork-parent squash `a199bf71e6` and ported admission, parent reads,
+and GitHub CLI creation into the split host modules. Workspace typecheck, ratchets, v1 lift,
+formatting, contract bless (6), host test-target check, strict all-target Clippy, forge (444),
+host-ports (122), forge wiring (81), fake-host/forge-port unit (59), and picker browser (27)
+passed. The watcher case that has failed on this machine also passed in this run.
