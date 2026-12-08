@@ -7,6 +7,6 @@ The 2026-11-28 Light-only draft that previously lived here has been superseded b
 ## Related references
 
 - **Canonical Design System & IA SSOT:** [`../DESIGN.md`](../DESIGN.md)
-- **Operational UI Skill Reference:** [`../goat2-skill/references/08_design_system.md`](../goat2-skill/references/08_design_system.md)
+- **Operational UI Skill Reference:** [`../.agents/skills/goat2/references/design-system.md`](../.agents/skills/goat2/references/design-system.md)
 - **Motion Choreography:** [`MOTION.md`](MOTION.md)
 - **Durable Product & UI Decisions:** [`DECISIONS.md`](DECISIONS.md)

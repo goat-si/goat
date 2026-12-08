@@ -29,3 +29,8 @@ find "$W/target" -newermt '-2 hours' -print -quit                           # no
 Then `kache clean --dry-run "$W"` and `kache clean --yes "$W"` (pass the folder that holds `target/`). A finished
 worktree goes whole with `scripts/sweep-lane.sh <worktree>` (dry run), then `--yes`. Use `git ls-remote` to ask
 whether a branch is pushed: a checkout that fetches only `goat2` cannot see other branches.
+
+## Devices
+
+Simulators, emulators and DerivedData follow `AGENTS.md` section 8: reuse the shared devices, delete what a task
+created, leave nothing booted.

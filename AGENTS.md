@@ -297,7 +297,7 @@ Done means the capability is reachable through the packaged app and live host, w
 
 ## Design philosophy & UI invariants
 
-Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face`, or Inline Visualize assets **must read root [`DESIGN.md`](./DESIGN.md) and [`goat2-skill/references/08_design_system.md`](./goat2-skill/references/08_design_system.md)** before changing UI code.
+Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face`, or Inline Visualize assets **must read root [`DESIGN.md`](./DESIGN.md) and [`.agents/skills/goat2/references/design-system.md`](./.agents/skills/goat2/references/design-system.md)** before changing UI code.
 
 - **Preserve existing UX & muscle memory:** never alter control order (topbar 4-chip right cluster, 44px rail, sidebar controls, composer footer), keyboard shortcuts, or `origin/goat2` host behavior unless explicitly requested.
 - **Tokens, not literals:** consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`, `--composer-float`, `--bottom-merge`) for pure carbon Light (`#F5F5F5 -> #FAFAFA -> #FFFFFF`) and OLED deep black Dark (`#0B0B0C -> #070708 -> #020203`); leave zero hardcoded hex/rgb/px literals and zero unwired `Planned` stubs on shipped surfaces.
