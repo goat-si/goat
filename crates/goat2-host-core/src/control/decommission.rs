@@ -562,7 +562,7 @@ async fn preview(
         ))
         .with_data(json!({"drainState": drain.as_str(), "bound": member.is_some()})),
     );
-    let target = target_request(&req.options);
+    let target = target_request(&req.options, 0);
     let answer = if member.is_some() {
         Some(
             fleet_peer_call(
@@ -689,12 +689,16 @@ fn other_hubs(host: &Host, node_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn target_request(o: &MachineDecommissionOptions) -> MachineDecommissionTargetRequest {
+fn target_request(
+    o: &MachineDecommissionOptions,
+    operation: u64,
+) -> MachineDecommissionTargetRequest {
     MachineDecommissionTargetRequest {
         uninstall: o.uninstall,
         wipe: o.wipe,
         leave_mesh: o.leave_mesh,
         interrupt_runs: o.mode == MachineDecommissionMode::InterruptAndStop,
+        operation,
     }
 }
 
@@ -911,7 +915,9 @@ async fn run_stage(host: &Host, rec: &MachineDecommissionRecord, stage: Stage) -
     match stage {
         Stage::Drain => stage_drain(host, rec).await,
         Stage::WaitRuns => stage_wait_runs(host, rec).await,
-        Stage::UninstallWipe => stage_finalize(host, rec, target_request(&rec.options)).await,
+        Stage::UninstallWipe => {
+            stage_finalize(host, rec, target_request(&rec.options, rec.created_at_ms)).await
+        }
         Stage::PenLeave => stage_pen_leave(host, rec).await,
         Stage::FleetForget => stage_fleet_forget(host, rec).await,
         Stage::PoweroffHook => stage_poweroff(host, rec).await,
@@ -961,7 +967,7 @@ async fn stage_wait_runs(host: &Host, rec: &MachineDecommissionRecord) -> Outcom
         host,
         rec,
         MachineDecommissionStep::Plan,
-        target_request(&rec.options),
+        target_request(&rec.options, rec.created_at_ms),
     )
     .await;
     let waiting = |detail: String, reason: &str, runs: Option<u32>| Outcome {
@@ -1088,7 +1094,7 @@ async fn stage_finalize(
 
 /// The machine's hand-off receipt: what it removed itself (confirmed) and what its detached finalizer does after it
 /// left the mesh (stop and uninstall the host, the data folder), whose receipt stays on the machine.
-fn handed_off(request: MachineDecommissionTargetRequest, receipt: Value) -> Outcome {
+fn handed_off(request: MachineDecommissionTargetRequest, mut receipt: Value) -> Outcome {
     let wiped = receipt
         .get("wiped")
         .and_then(Value::as_array)
@@ -1103,22 +1109,31 @@ fn handed_off(request: MachineDecommissionTargetRequest, receipt: Value) -> Outc
             )
         })
         .count();
-    let finalizer = request.uninstall || request.wipe.goat_data;
-    let mut detail = format!(
-        "The machine removed {} path(s) itself",
-        wiped.len() - not_removed
-    );
     if not_removed > 0 {
-        detail.push_str(&format!(" and could not remove {not_removed}"));
+        let mut o = Outcome::failed(
+            "wipe_incomplete",
+            format!("The machine could not remove {not_removed} path(s)."),
+        );
+        o.update.data = Some(receipt);
+        return o;
     }
+    let finalizer = request.uninstall || request.wipe.goat_data;
+    let mut detail = format!("The machine removed {} path(s) itself", wiped.len());
     if finalizer {
-        detail.push_str("; its finalizer stops and uninstalls its host and removes its data folder once it left the mesh (receipt on the machine)");
+        // After it left the mesh nothing reaches this hub from it: what the finalizer does is handed off, not seen.
+        let mut unverified = Vec::new();
+        if request.uninstall {
+            unverified.push("uninstall");
+        }
+        if request.wipe.goat_data {
+            unverified.push("goatData");
+        }
+        receipt["unverified"] = json!(unverified);
+        detail.push_str("; its finalizer then stops and uninstalls its host and removes its data folder once it left the mesh. This hub cannot see that part finish (its receipt stays on the machine)");
     }
     detail.push('.');
     let mut update = StageUpdate::detail(detail).with_data(receipt);
-    if not_removed > 0 {
-        update = update.with_reason("wipe_partial");
-    } else if finalizer {
+    if finalizer {
         update = update.with_reason("handed_off");
     }
     Outcome::done(update)
@@ -1133,6 +1148,7 @@ async fn stage_pen_leave(host: &Host, rec: &MachineDecommissionRecord) -> Outcom
         let request = MachineDecommissionTargetRequest {
             leave_mesh: true,
             interrupt_runs: rec.options.mode == MachineDecommissionMode::InterruptAndStop,
+            operation: rec.created_at_ms,
             ..Default::default()
         };
         let ask = stage_finalize(host, rec, request).await;
@@ -1437,7 +1453,10 @@ async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord) -> Outcome
             format!("The power-off hook could not start: {e}"),
         ),
         Ok(Ok(out)) if out.status.success() => Outcome::done(
-            StageUpdate::detail(format!("The {} power-off hook finished.", hook.provider))
+            StageUpdate::detail(format!(
+                "The {} power-off hook finished, {} s after the machine left the mesh (its finalizer's own end is not visible from this hub).",
+                hook.provider, hook.grace_secs
+            ))
                 .with_data(data(out.status.code(), &out.stdout, &out.stderr)),
         ),
         Ok(Ok(out)) => {
@@ -1538,9 +1557,19 @@ pub async fn handle_peer_decommission(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .contains(&marker);
+    let request_value = serde_json::to_value(request).unwrap_or(Value::Null);
     if let Some(mut earlier) = earlier {
         let phase = earlier.get("phase").and_then(Value::as_str).unwrap_or("");
         if phase == "handed_off" || (phase == "wiping" && in_flight) {
+            // Only the same operation with the same request gets this receipt; another one never passes for it.
+            if earlier.get("request") != Some(&request_value) {
+                return SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "teardown_mismatch",
+                    "This machine already runs a different teardown; nothing was changed.",
+                    false,
+                );
+            }
             earlier["alreadyFinalizing"] = json!(true);
             return SurfaceResult::ok(earlier);
         }
@@ -1587,6 +1616,7 @@ pub async fn handle_peer_decommission(
         "wipe": wipe_json,
         "phase": "wiping",
         "acknowledged": false,
+        "request": request_value,
     });
     if let Err(e) = write_marker(&marker, &receipt) {
         return SurfaceResult::err(
@@ -1669,6 +1699,30 @@ async fn run_teardown(
             })
             .collect(),
     );
+    let not_removed = wiped
+        .iter()
+        .filter(|(_, o)| {
+            !matches!(
+                o,
+                plan::WipeOutcome::Removed
+                    | plan::WipeOutcome::Absent
+                    | plan::WipeOutcome::LinkRemoved
+            )
+        })
+        .count();
+    if not_removed > 0 {
+        // Nothing more is stopped or removed and the machine stays in the mesh: the hub sees the failure and a retry
+        // starts over.
+        receipt["phase"] = json!("failed");
+        receipt["reason"] = json!("wipe_incomplete");
+        receipt["message"] = json!(format!(
+            "The machine could not remove {not_removed} path(s) (see wiped); it stopped its teardown and stays in the mesh."
+        ));
+        if let Err(e) = write_marker(marker, receipt) {
+            tracing::warn!(%e, "decommission: could not record the failed wipe");
+        }
+        return;
+    }
     let mut go_file = None;
     if request.uninstall || !data.is_empty() {
         let receipt_path = goat2_host_service::decommission::receipt_path(device_id);

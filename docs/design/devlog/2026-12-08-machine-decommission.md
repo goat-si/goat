@@ -65,6 +65,16 @@ Fleet table's host menu.
   signed approval. A full peer already holds `RemoteUpdate` (installs binaries this machine runs) and `ManageSettings`
   (binary paths) on the target (`crates/goat2-host-peer/src/access.rs` `peer_may`), so it can already run any code
   there; the person approval is the hub's gate. Signed per-plan approvals belong with the signed membership of R-H.
+- Review round 2 fixes: a teardown on record answers only the same operation (the hub record's creation time) with
+  the same request (`teardown_mismatch` otherwise); a path the machine cannot remove itself fails its teardown before
+  the finalizer starts or it leaves (`wipe_incomplete`, a retry starts over); the finalizer holds the data folder's
+  store lock while it empties it (only the lock file stays until the lock is released), so no host starts on it.
+- Disputed in round 2: (a) proof that the detached finalizer finished. Once the machine has left the mesh nothing
+  reaches the hub from it by construction (the Pen node files are in the data folder and the host is stopped), so the
+  stage says which parts are confirmed (its own wipes, the finalizer started, the leave) and lists the rest as
+  `unverified`; power-off waits `graceSecs` and its detail says the finalizer's end is not observable. (b) a rename or
+  link swap between the check and the removal needs a process of the same user rewriting the home folder during the
+  wipe, which could delete those paths itself; `std::fs::remove_dir_all` does not follow links inside the tree.
 - Mobile: no change (`apps/mobile` is owned by other lanes); the contract fields are new roots and optional, so older
   clients are unaffected. Mobile decommission UI is a follow-up.
 

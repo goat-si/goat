@@ -532,6 +532,22 @@ async fn the_machine_refuses_a_teardown_it_was_not_drained_for_or_that_names_ano
         second["alreadyFinalizing"], true,
         "a repeated finalize answers the first receipt"
     );
+    // Another teardown (other options or another operation) never passes for this one.
+    let mut other = req;
+    other.wipe.caches = true;
+    other.operation = 7;
+    assert_eq!(
+        err_reason(
+            handle_peer_decommission(
+                &fx._remote,
+                MachineDecommissionStep::Finalize,
+                REMOTE_DEVICE_ID,
+                other
+            )
+            .await
+        ),
+        "teardown_mismatch"
+    );
     wait_for_finalizer(&hooks).await;
     assert_eq!(
         hooks.finalizers.lock().unwrap().len(),
@@ -664,4 +680,40 @@ async fn a_finalizer_that_cannot_start_fails_the_stage_before_the_machine_leaves
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(stage(&done, "uninstall_wipe")["attempts"], 2);
     assert_eq!(hooks.finalizers.lock().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = FakeHooks::new(false);
+    let fx = fixture(&hooks, false).await;
+    let stuck = fx._remote.inner.opts.data_dir.join("worktrees/locked");
+    std::fs::create_dir_all(stuck.join("inner")).unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
+        ["record"]
+        .clone();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(
+        stage(&failed, "uninstall_wipe")["reason"],
+        "wipe_incomplete",
+        "{failed}"
+    );
+    assert!(
+        hooks.finalizers.lock().unwrap().is_empty(),
+        "nothing else is stopped"
+    );
+    assert_eq!(
+        hooks.leaves.load(Ordering::SeqCst),
+        0,
+        "B stays in the mesh"
+    );
+    // Fixed: the same call starts the teardown over and finishes.
+    let done =
+        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
+            .clone();
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(!fx._remote.inner.opts.data_dir.join("worktrees").exists());
 }

@@ -596,6 +596,10 @@ pub struct MachineDecommissionTargetRequest {
     /// Interrupt this machine's active runs first (`interrupt_and_stop`).
     #[serde(default)]
     pub interrupt_runs: bool,
+    /// The hub's decommission this teardown belongs to (its record's creation time): a teardown on record answers
+    /// only the same operation with the same request, never another one.
+    #[serde(default)]
+    pub operation: u64,
 }
 
 /// The drain transition a [PeerRpcBody::MachineDrain] asks the receiving machine to apply to itself.

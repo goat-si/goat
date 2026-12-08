@@ -48,7 +48,13 @@ pub trait FinalizeEffects {
     fn wait_until(&self, unix_ms: u64);
     /// Waits until `go_file` exists or `deadline_ms` passed; true when it exists.
     fn wait_for_go(&self, go_file: &Path, deadline_ms: u64) -> bool;
+    /// Takes the data folder's store lock (a host holds it while it runs) and keeps it while the guard lives, so no
+    /// host starts on the data folder while it is removed.
+    fn lock_store(&self, data_dir: &Path) -> Result<Box<dyn std::any::Any>, String>;
 }
+
+/// The store lock file a host holds on its data folder.
+pub const STORE_LOCK: &str = "store.lock";
 
 /// The real effects: the service manager's uninstall, or a plain stop when no service runs the host.
 pub struct SystemEffects;
@@ -85,6 +91,31 @@ impl FinalizeEffects for SystemEffects {
                     Some(Err(e)) => e.as_str(),
                 }
             )),
+        }
+    }
+
+    fn lock_store(&self, data_dir: &Path) -> Result<Box<dyn std::any::Any>, String> {
+        let path = data_dir.join(STORE_LOCK);
+        if std::fs::symlink_metadata(&path)
+            .is_ok_and(|m| !m.is_file() || m.file_type().is_symlink())
+        {
+            return Err("the store lock is not a regular file".into());
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open the store lock: {e}"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Box::new(file)),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(_) => return Err("a host holds the data folder's store lock".into()),
+            }
         }
     }
 
@@ -140,12 +171,17 @@ pub fn run_finalizer(plan: &FinalizePlan, effects: &dyn FinalizeEffects) -> Valu
         data_dir: plan.data_dir.clone(),
     };
     let mut targets = Vec::new();
+    let mut data_item = None;
     let mut wiped = Vec::new();
     for item in &plan.wipe {
         let Some(category) = WipeCategory::parse(&item.category) else {
             wiped.push(json!({"category": item.category, "path": item.path, "outcome": "refused", "message": "unknown category"}));
             continue;
         };
+        if category == WipeCategory::GoatData && host_stopped {
+            data_item = Some(item);
+            continue;
+        }
         if category == WipeCategory::GoatData && !host_stopped {
             wiped.push(json!({"category": item.category, "path": item.path, "outcome": "kept", "message": "the host was not stopped"}));
             continue;
@@ -163,9 +199,55 @@ pub fn run_finalizer(plan: &FinalizePlan, effects: &dyn FinalizeEffects) -> Valu
         };
         wiped.push(json!({"category": t.category.as_str(), "path": t.path, "outcome": outcome.as_str(), "message": message}));
     }
+    // The data folder goes last, under its store lock.
+    if let Some(item) = data_item {
+        wiped.push(wipe_data_folder(plan, &roots, item, effects));
+    }
     receipt["wipe"] = Value::Array(wiped);
     receipt["finishedAtMs"] = json!(now_ms());
     receipt
+}
+
+/// Removes the data folder while holding its store lock (no host can start on it meanwhile), then the lock and the
+/// folder itself.
+fn wipe_data_folder(
+    plan: &FinalizePlan,
+    roots: &WipeRoots,
+    item: &FinalizeWipeItem,
+    effects: &dyn FinalizeEffects,
+) -> Value {
+    let target = WipeTarget {
+        category: WipeCategory::GoatData,
+        path: item.path.clone(),
+    };
+    let held = match effects.lock_store(&plan.data_dir) {
+        Ok(guard) => guard,
+        Err(e) => {
+            return json!({"category": item.category, "path": item.path, "outcome": "kept", "message": e});
+        }
+    };
+    let contents = goat2_fleet::decommission::execute_wipe_contents(&target, roots, &[STORE_LOCK]);
+    drop(held);
+    if let Err(outcome) = contents {
+        let message = match &outcome {
+            goat2_fleet::decommission::WipeOutcome::Refused(m)
+            | goat2_fleet::decommission::WipeOutcome::Failed(m) => Some(m.clone()),
+            _ => None,
+        };
+        return json!({"category": item.category, "path": item.path, "outcome": outcome.as_str(), "message": message});
+    }
+    let (_, outcome) = execute_wipe(std::slice::from_ref(&target), roots)
+        .pop()
+        .unwrap_or((
+            target,
+            goat2_fleet::decommission::WipeOutcome::Failed("no outcome".into()),
+        ));
+    let message = match &outcome {
+        goat2_fleet::decommission::WipeOutcome::Refused(m)
+        | goat2_fleet::decommission::WipeOutcome::Failed(m) => Some(m.clone()),
+        _ => None,
+    };
+    json!({"category": item.category, "path": item.path, "outcome": outcome.as_str(), "message": message})
 }
 
 /// The finalizer's argv.
@@ -281,6 +363,13 @@ mod tests {
             self.calls.borrow_mut().push(format!("go {deadline_ms}"));
             true
         }
+        fn lock_store(&self, data_dir: &Path) -> Result<Box<dyn std::any::Any>, String> {
+            // While the lock is held, everything but the lock file goes; the folder itself goes after.
+            self.calls
+                .borrow_mut()
+                .push(format!("lock {}", data_dir.join("host.json").exists()));
+            Ok(Box::new(()))
+        }
     }
 
     fn plan(base: &Path, uninstall: bool) -> FinalizePlan {
@@ -288,6 +377,8 @@ mod tests {
         let data = home.join(".goat2");
         std::fs::create_dir_all(data.join("worktrees/x")).unwrap();
         std::fs::create_dir_all(home.join(".cache/goat2")).unwrap();
+        std::fs::write(data.join("host.json"), b"{}").unwrap();
+        std::fs::write(data.join(STORE_LOCK), b"").unwrap();
         FinalizePlan {
             device_id: "cc-11".into(),
             data_dir: data.clone(),
@@ -334,6 +425,11 @@ mod tests {
             "nothing stops before the host left the mesh"
         );
         assert!(fake.calls.borrow()[2].starts_with("uninstall"));
+        assert_eq!(
+            fake.calls.borrow()[3],
+            "lock true",
+            "the data folder is locked before anything in it goes"
+        );
         assert_eq!(receipt["uninstall"]["status"], "done");
         let outcomes: Vec<_> = receipt["wipe"]
             .as_array()

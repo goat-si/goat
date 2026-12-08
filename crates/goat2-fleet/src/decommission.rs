@@ -563,6 +563,56 @@ pub fn execute_wipe(targets: &[WipeTarget], roots: &WipeRoots) -> Vec<(WipeTarge
         .collect()
 }
 
+/// Removes what is inside the data folder target, except the names in `keep` (its store lock, held by the caller so no
+/// host starts on it meanwhile), after the same checks as [execute_wipe]. A data folder that is itself a link is left
+/// to [execute_wipe] (it removes only the link). Answers the first failure, if any.
+pub fn execute_wipe_contents(
+    target: &WipeTarget,
+    roots: &WipeRoots,
+    keep: &[&str],
+) -> Result<(), WipeOutcome> {
+    if let Err(refusal) = check_wipe_path(target, roots) {
+        return Err(WipeOutcome::Refused(refusal.message));
+    }
+    match parents_are_plain(target, roots) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(WipeOutcome::Refused(format!(
+                "Refusing to remove {}: a folder above it is a symbolic link.",
+                target.path.display()
+            )));
+        }
+        Err(e) => return Err(WipeOutcome::Failed(e.to_string())),
+    }
+    match std::fs::symlink_metadata(&target.path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        _ => return Ok(()),
+    }
+    let entries =
+        std::fs::read_dir(&target.path).map_err(|e| WipeOutcome::Failed(e.to_string()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| WipeOutcome::Failed(e.to_string()))?;
+        if keep
+            .iter()
+            .any(|k| entry.file_name() == std::ffi::OsStr::new(k))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                std::fs::remove_dir_all(&path)
+            }
+            Ok(meta) if meta.file_type().is_symlink() => remove_link(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        removed.map_err(|e| WipeOutcome::Failed(format!("{}: {e}", path.display())))?;
+    }
+    Ok(())
+}
+
 fn remove_link(path: &Path) -> std::io::Result<()> {
     // A directory symlink on Windows is removed with remove_dir; everywhere else remove_file removes the link.
     std::fs::remove_file(path).or_else(|e| {
