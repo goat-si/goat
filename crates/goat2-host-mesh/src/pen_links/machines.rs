@@ -221,6 +221,17 @@ impl PenLinks {
                 unique.len()
             };
             self.links.gate().resize(slots_for_mesh_size(peer_count));
+            // `sync` is called only with a Pen member snapshot. Before the first snapshot, an
+            // empty in-memory members map is not evidence that a cached machine has left.
+            // Compare only known persisted bindings so test remotes and unknown devices survive.
+            for cached in self.links.hub().counters() {
+                if let Some(node) = self.bindings.node_of(&cached.node_id)
+                    && (self.machine_enabled(&cached.node_id) == Some(false)
+                        || !members.iter().any(|member| member.node_id == node))
+                {
+                    self.links.remove(&cached.node_id);
+                }
+            }
             let (gone, rotated, current_nodes) = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let now: HashMap<&str, &SnapshotMember> = members

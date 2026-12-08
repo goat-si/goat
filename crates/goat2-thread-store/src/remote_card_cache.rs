@@ -106,6 +106,18 @@ impl RemoteCardCache {
         load_cursor(&self.conn, node_id)
     }
 
+    /// Record the authenticated machine name, including for an empty snapshot.
+    pub fn set_machine_name(&mut self, node_id: &str, name: &str) -> Result<()> {
+        if self.conn.execute(
+            "UPDATE remote_machines SET name = ?2 WHERE node_id = ?1",
+            params![node_id, name],
+        )? == 0
+        {
+            return Err(CacheError::UnknownMachine);
+        }
+        Ok(())
+    }
+
     /// Inventory includes machines with an empty snapshot, ordered by node ID.
     pub fn list_machines(&self) -> Result<Vec<CachedMachine>> {
         let mut stmt = self.conn.prepare(
