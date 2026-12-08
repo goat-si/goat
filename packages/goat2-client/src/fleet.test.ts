@@ -164,6 +164,34 @@ describe("fleet helpers", () => {
     expect(fleetMachineBusy(unknown)).toBe(false);
   });
 
+  // FLEET-P1-CLIENT-MONOTONIC-COUNTERS: the Plane ① counter fields of a summary reach work, and a frame that changes
+  // only the counter order still compares changed so subscribers republish it.
+  it("carries the summary's Plane ① counter fields into work and compares counter-only changes", () => {
+    const counted = (counterSeq: number) =>
+      fleetMachineOfSummary({
+        ...summary("m1", "online", { running: 0, waiting: 0 }),
+        completed: 3,
+        completedUnread: 1,
+        failed: 0,
+        total: 4,
+        storeEpoch: "e1",
+        counterSeq,
+      } as FleetMachineSummary);
+    expect(counted(5).work).toEqual({
+      running: 0,
+      attention: 0,
+      agents: [],
+      completed: 3,
+      completedUnread: 1,
+      failed: 0,
+      total: 4,
+      storeEpoch: "e1",
+      counterSeq: 5,
+    });
+    expect(sameFleetMembers([counted(5)], [counted(5)])).toBe(true);
+    expect(sameFleetMembers([counted(5)], [counted(10)])).toBe(false);
+  });
+
   it("promotes busy machines past the eighth idle slot from fleet_summary and fleet_delta frames", () => {
     const state = createFleetSummaryState();
     const node = (n: number) => `m${String(n).padStart(2, "0")}`;

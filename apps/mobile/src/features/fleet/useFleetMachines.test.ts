@@ -346,6 +346,55 @@ describe("Plane ① authoritative host counts", () => {
     expect(previous).toBe("2/1");
     expect(changes).toBe(0);
   });
+
+  it("uses the paired host's own work counts for its row, whatever its loaded cards say", () => {
+    const environmentId = EnvironmentId.make("p1-local");
+    const paired = (work: { running: number; attention: number }, threads: ReadonlyArray<ReturnType<typeof runningThread>>) =>
+      buildFleetMachineSummaries(
+        fleetSnapshotEnvironments(
+          [{ environmentId, label: "Paired", connectionState: "connected" }],
+          [{
+            environmentId: String(environmentId),
+            localNodeId: "paired",
+            machines: [{ status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" }, work: { ...work, agents: [] } }],
+          } as never],
+        ),
+        { threads },
+      ).find((s) => s.label === "Paired");
+    expect(paired({ running: 0, attention: 0 }, [runningThread(environmentId, "stale")])).toMatchObject({ runningCount: 0, waitingCount: 0, hostCounted: true });
+    expect(paired({ running: 2, attention: 1 }, [])).toMatchObject({ runningCount: 2, waitingCount: 1 });
+  });
+
+  it("orders host counts from the compact summary feed by counterSeq, sequence-only frames included", () => {
+    const environmentId = EnvironmentId.make("p1-feed");
+    const state = createFleetSummaryState();
+    const fleet = new FleetInterestSession("p1-feed", "paired", { openMachine: () => {}, setMachineInterest: () => {} });
+    const worker = (running: number, counterSeq: number) =>
+      ({ machine: { nodeId: "w1", name: "Worker" }, state: "online" as const, running, waiting: 0, storeEpoch: "e1", counterSeq }) as never;
+    const row = () => {
+      const snapshot = getMobileFleetSnapshots().find((s) => s.environmentId === "p1-feed");
+      return buildFleetMachineSummaries(
+        fleetSnapshotEnvironments([{ environmentId, label: "Paired", connectionState: "connected" }], snapshot ? [snapshot] : []),
+      ).find((s) => s.label === "Worker");
+    };
+    try {
+      fleet.update(
+        applyFleetSummaryFrame(state, {
+          type: "fleet_summary",
+          machines: [{ machine: { nodeId: "paired", name: "Paired" }, state: "online" }, worker(0, 5)],
+        })!.machines,
+      );
+      expect(row()).toMatchObject({ runningCount: 0 });
+      fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [worker(0, 10)] })!.machines);
+      expect(row()).toMatchObject({ runningCount: 0 });
+      fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [worker(1, 7)] })!.machines);
+      expect(row()).toMatchObject({ runningCount: 0 });
+      fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [worker(3, 11)] })!.machines);
+      expect(row()).toMatchObject({ runningCount: 3 });
+    } finally {
+      fleet.close();
+    }
+  });
 });
 
 function makeWireThreadShell(input: {

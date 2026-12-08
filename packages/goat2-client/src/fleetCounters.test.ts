@@ -218,4 +218,23 @@ describe("createMachineCounterStore", () => {
     }
     expect(changes).toBe(0);
   });
+
+  it("never returns to a retired storeEpoch", () => {
+    const store = createMachineCounterStore();
+    store.apply("a", entry({ running: 4, attention: 0, storeEpoch: "e1", counterSeq: 10 }));
+    const rebuilt = store.apply("a", entry({ running: 0, attention: 0, storeEpoch: "e2", counterSeq: 1 }));
+    expect(store.apply("a", entry({ running: 9, attention: 9, storeEpoch: "e1", counterSeq: 11 }))).toBe(rebuilt);
+    const next = store.apply("a", entry({ running: 1, attention: 0, storeEpoch: "e2", counterSeq: 2 }));
+    expect(next.counts.running).toBe(1);
+    expect(store.apply("a", entry({ running: 9, attention: 9, storeEpoch: "e1", counterSeq: 12 }))).toBe(next);
+  });
+
+  it("forgets a deleted key's retired epochs", () => {
+    const store = createMachineCounterStore();
+    store.apply("a", entry({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 1 }));
+    store.apply("a", entry({ running: 0, attention: 0, storeEpoch: "e2", counterSeq: 1 }));
+    store.delete("a");
+    const fresh = entry({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 1 });
+    expect(store.apply("a", fresh)).toBe(fresh);
+  });
 });
