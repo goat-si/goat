@@ -280,6 +280,7 @@ const devCompiledSources = [
   "/features/goat-bot/MobileBotRowMenu.tsx",
   "/features/goat-bot/MobileBotRosterPanel.tsx",
   "/features/threads/useThreadHistoryControls.ts",
+  "/features/threads/useThreadHistoryMenu.tsx",
   "/features/terminal/TerminalHeader.tsx",
 ];
 const require = NodeModule.createRequire(import.meta.url);

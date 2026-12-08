@@ -45,6 +45,11 @@ export type AndroidAnchoredMenuProps = {
   /** Names the anchor button; without it the anchor takes the label of the button it wraps. */
   readonly accessibilityLabel?: string;
   readonly accessibilityState?: AccessibilityState;
+  /**
+   * React Native content becomes one anchor button. A Compose button (IconButton,
+   * FloatingActionButton) publishes its own node that the anchor cannot hide, so pass it through
+   * the function form, `(open) => <IconButton onPress={open} … />`, to make it the one button.
+   */
   readonly children: ReactNode | ((open: () => void) => ReactNode);
 };
 
