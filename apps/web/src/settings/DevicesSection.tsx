@@ -104,11 +104,6 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const [offer, setOffer] = useState<"lan" | "windows" | null>(null);
   // The wait for Pen's listener after "Turn on and pair": Cancel and leaving the page abort it, so no invite follows.
   const offerWait = useRef<AbortController | null>(null);
-  const abortOfferWait = useCallback(() => {
-    offerWait.current?.abort();
-    offerWait.current = null;
-  }, []);
-  useEffect(() => abortOfferWait, [abortOfferWait]);
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
@@ -127,6 +122,9 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const openInvite = useRef<string | null>(null);
   openInvite.current = invite !== null && !scanned && left !== null ? invite.inviteId : null;
   const cancelInvite = useCallback(() => {
+    // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
+    offerWait.current?.abort();
+    offerWait.current = null;
     const inviteId = openInvite.current;
     openInvite.current = null;
     if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
@@ -175,7 +173,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
   // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
   const turnOnAndPair = () => void run("lan", async () => {
-    abortOfferWait();
+    offerWait.current?.abort();
     const wait = new AbortController();
     offerWait.current = wait;
     const saved = await client.updateSettings({ lanConnections: true });
@@ -231,7 +229,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               <button type="button" data-phone-lan-offer-accept="" disabled={busy.has("lan")} onClick={turnOnAndPair}
                 style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("lan") ? 0.5 : 1 }}>{webT("settings.devices.lanOfferAction")}</button>
-              <button type="button" data-phone-lan-offer-cancel="" onClick={() => { abortOfferWait(); setOffer(null); setNote(null); }}
+              <button type="button" data-phone-lan-offer-cancel="" onClick={() => { offerWait.current?.abort(); setOffer(null); setNote(null); }}
                 style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
             </div>
           </div>
