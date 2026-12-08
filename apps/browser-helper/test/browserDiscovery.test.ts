@@ -131,6 +131,50 @@ describe("discoverBrowserExecutable", () => {
     });
   });
 
+  it("orders Windows Chrome, Chromium, Edge, then Brave across all roots", () => {
+    const roots = ["C:\\PF", "C:\\PF86", "C:\\Local"];
+    const paths = [
+      "Google\\Chrome\\Application\\chrome.exe",
+      "Chromium\\Application\\chrome.exe",
+      "Microsoft\\Edge\\Application\\msedge.exe",
+      "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+    ].map((suffix) => roots.map((root) => NodePath.win32.join(root, suffix)));
+    const discover = (available: string[]) => discoverBrowserExecutable({
+      env: { ProgramFiles: roots[0], "ProgramFiles(x86)": roots[1], LocalAppData: roots[2] },
+      platform: "win32",
+      playwrightExecutablePath: () => undefined,
+      existsSync: (p) => available.includes(p),
+    });
+    for (let i = 0; i < paths.length; i++) {
+      const remaining = paths.slice(i).flat();
+      expect(discover(remaining)).toEqual({ available: true, executablePath: paths[i]?.[0], source: "system" });
+    }
+    expect(discover([paths[0]![2]!, paths[1]![0]!])).toEqual({
+      available: true, executablePath: paths[0]![2], source: "system",
+    });
+  });
+
+  it("finds browsers in absolute PATH entries after fixed candidates", () => {
+    const discover = (platform: NodeJS.Platform, env: Record<string, string>, available: string[]) =>
+      discoverBrowserExecutable({
+        platform, env, playwrightExecutablePath: () => undefined,
+        existsSync: (p) => available.includes(p),
+      });
+    expect(discover("linux", { PATH: "relative:/opt/bin" }, ["relative/google-chrome", "/opt/bin/chromium"])).toEqual({
+      available: true, executablePath: "/opt/bin/chromium", source: "system",
+    });
+    expect(discover("win32", { Path: "relative;C:\\Tools" }, ["relative\\chrome.exe", "C:\\Tools\\chromium.exe"])).toEqual({
+      available: true, executablePath: "C:\\Tools\\chromium.exe", source: "system",
+    });
+    expect(discover("linux", { PATH: "relative" }, ["relative/google-chrome"]).available).toBe(false);
+    expect(discover("linux", { PATH: "/opt/bin" }, ["/usr/bin/chromium", "/opt/bin/google-chrome"])).toEqual({
+      available: true, executablePath: "/usr/bin/chromium", source: "system",
+    });
+    expect(discover("linux", { PATH: "/opt/bin" }, ["/opt/bin/chromium", "/opt/bin/google-chrome"])).toEqual({
+      available: true, executablePath: "/opt/bin/google-chrome", source: "system",
+    });
+  });
+
   it("discovers verified chrome-headless-shell cache from GOAT2_DATA_DIR and GOAT2_CHROME_HEADLESS_SHELL_DIR as fallback", () => {
     const tmp = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-browser-cache-"));
     try {
@@ -149,7 +193,7 @@ describe("discoverBrowserExecutable", () => {
 
       // Discovers newest verified cache binary via GOAT2_DATA_DIR when Playwright & system browsers are absent.
       const viaDataDir = discoverBrowserExecutable({
-        env: { GOAT2_DATA_DIR: tmp },
+        env: { GOAT2_DATA_DIR: tmp, PATH: "/missing/bin" },
         platform: "linux",
         arch: "x64",
         playwrightExecutablePath: () => undefined,

@@ -595,7 +595,7 @@ async fn real_browser_capture_when_configured() {
     let _guard = POOL_TEST_LOCK.lock().await;
     let chrome = std::env::var_os("GOAT2_TEST_CHROME")
         .map(std::path::PathBuf::from)
-        .or_else(super::super::browser_install::system_browser);
+        .or_else(goat2_host_kit::chromium::system_browser);
     let Some(chrome) = chrome else {
         eprintln!("skipping real preview: no Chrome found and GOAT2_TEST_CHROME is unset");
         return;

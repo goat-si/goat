@@ -75,7 +75,13 @@ function windowsCandidates(env: Readonly<Record<string, string | undefined>>): R
     candidates.push(NodePath.win32.join(root, "Google", "Chrome", "Application", "chrome.exe"));
   }
   for (const root of roots) {
+    candidates.push(NodePath.win32.join(root, "Chromium", "Application", "chrome.exe"));
+  }
+  for (const root of roots) {
     candidates.push(NodePath.win32.join(root, "Microsoft", "Edge", "Application", "msedge.exe"));
+  }
+  for (const root of roots) {
+    candidates.push(NodePath.win32.join(root, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"));
   }
   return candidates;
 }
@@ -312,6 +318,22 @@ export function discoverBrowserExecutable(options?: BrowserDiscoveryOptions): Br
   for (const candidate of platformCandidates(platform, env)) {
     if (safeExists(exists, candidate)) {
       return { available: true, executablePath: candidate, source: "system" };
+    }
+  }
+
+  const pathOps = platform === "win32" ? NodePath.win32 : NodePath.posix;
+  const pathNames = platform === "win32"
+    ? ["chrome.exe", "chromium.exe"]
+    : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
+  const rawPath = env["PATH"] ?? env["Path"] ?? "";
+  for (const dir of rawPath.split(platform === "win32" ? ";" : ":")) {
+    const trimmed = dir.trim();
+    if (!trimmed || !pathOps.isAbsolute(trimmed)) continue;
+    for (const name of pathNames) {
+      const candidate = pathOps.join(trimmed, name);
+      if (safeExists(exists, candidate)) {
+        return { available: true, executablePath: candidate, source: "system" };
+      }
     }
   }
 
