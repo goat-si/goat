@@ -32,6 +32,8 @@
   "rightPanel.pathCopied": "Путь скопирован",
   "rightPanel.pathCopyFailed": "Не удалось скопировать путь",
   "rightPanel.pullRequest": "Pull request",
+  "rightPanel.remoteActionsReadOnly": "Меняйте действия проекта {machine} в GOAT 2 на этой машине.",
+  "rightPanel.remoteScriptsHostOutdated": "Обновите GOAT 2 на подключённом хосте, чтобы видеть скрипты проекта {machine}.",
   "rightPanel.rename": "Переименовать",
   "rightPanel.scrollLeft": "Прокрутить вкладки влево",
   "rightPanel.scrollRight": "Прокрутить вкладки вправо",

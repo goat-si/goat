@@ -354,6 +354,9 @@ pub(super) async fn host_status(
                         push,
                         remote_assets: true,
                         remote_skills: true,
+                        // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);
+                        // local UI only, a phone reads each machine's projects there (phone.rs LocalUiOnly).
+                        remote_projects: local,
                         // backlog P1.md:318: goat2-host-checkpoint keeps the revert markers
                         // (threads/<id>/checkpoints/reverts.json) and vcs_diff sends them.
                         checkpoint_revert_markers: true,

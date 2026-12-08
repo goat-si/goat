@@ -32,6 +32,8 @@
   "rightPanel.pathCopied": "Chemin copié",
   "rightPanel.pathCopyFailed": "Impossible de copier le chemin",
   "rightPanel.pullRequest": "Pull request",
+  "rightPanel.remoteActionsReadOnly": "Modifiez les actions du projet de {machine} dans GOAT 2 sur cette machine.",
+  "rightPanel.remoteScriptsHostOutdated": "Mettez à jour GOAT 2 sur l'hôte connecté pour afficher les scripts du projet de {machine}.",
   "rightPanel.rename": "Renommer",
   "rightPanel.scrollLeft": "Faire défiler les onglets à gauche",
   "rightPanel.scrollRight": "Faire défiler les onglets à droite",

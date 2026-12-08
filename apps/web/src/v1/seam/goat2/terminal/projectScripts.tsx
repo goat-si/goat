@@ -3,9 +3,10 @@ import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
 import type { EnvironmentId, ProjectScript } from "@goat/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
-import type { ProjectsFeed } from "../../../../host/client.ts";
+import type { MachineProjectsFeed, ProjectsFeed } from "../../../../host/client.ts";
 import { useClient, useHostSelector, useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import {
@@ -14,6 +15,8 @@ import {
   isWorktreeCardNotReady,
 } from "../../../../host/threadCwd.ts";
 import { useHostProjects } from "../../../../host/useHostProjects.ts";
+import { localizeHostError } from "../../../../i18n/hostErrors";
+import { useWebT } from "../../../../i18n/index.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../../../components/ChatView.logic";
 import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
@@ -21,17 +24,37 @@ import { isTerminalFocused } from "../../../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { projectScriptActions } from "../projectScriptActions";
+import { projectScriptActions, remoteProjectScriptActions } from "../projectScriptActions";
 import {
   projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer,
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
-export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts {
+/** The owning machine's projects for a thread on another machine (watchProjects with machine; the host reads them there
+ * while host_status.remoteProjects says so); null for a thread on this machine. */
+export function useMachineProjects(machine: MachineRef | null): MachineProjectsFeed | null {
+  const client = useOptionalHostClient();
+  const nodeId = machine?.nodeId ?? null;
+  const name = machine?.name ?? "";
+  const [feed, setFeed] = useState<{ readonly nodeId: string; readonly feed: MachineProjectsFeed } | null>(null);
+  // ratchet-allow react-effect-hooks -- watches the owning machine's projects feed on the host (one subscription per machine in HostClient) while this thread's machine stays the same.
+  useEffect(() => (client === null || nodeId === null
+    ? undefined
+    : client.watchProjects((next) => setFeed({ nodeId, feed: next }), { nodeId, name })), [client, nodeId, name]);
+  if (nodeId === null) return null;
+  return feed?.nodeId === nodeId ? feed.feed : PENDING_MACHINE_PROJECTS;
+}
+
+const PENDING_MACHINE_PROJECTS: MachineProjectsFeed = { state: "pending", projects: [], unavailable: null };
+
+/** The thread's project and scripts: this host's projects, or for a thread on another machine that machine's own
+ * (its card's projectId and folder name the owner's project), with the relay's state. */
+export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts & { readonly remote: MachineProjectsFeed | null } {
   const machine = useRemoteThreadMachine(threadId);
-  const card = useHostSelector((snapshot) => (threadId === null ? undefined : snapshot.state.cards[threadId]));
+  const card = useHostSelector((snapshot) => (threadId === null ? undefined : findThreadCard(snapshot.state.cards, threadId)));
   const projects = useHostProjects();
-  return threadProjectScriptsOf(machine ? null : card?.projectId, projects, machine ? null : (card?.engine.cwd ?? cwd));
+  const remote = useMachineProjects(machine);
+  return { ...threadProjectScriptsOf(card?.projectId, remote ?? projects, card?.engine.cwd ?? cwd), remote };
 }
 
 export function useProjectScriptRunError(threadId: string | null) {
@@ -67,7 +90,6 @@ const noSubscribe = () => () => {};
  * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
-  const machine = useRemoteThreadMachine(threadId);
   const writeDisabledReason = useHostSelector((snapshot) =>
     threadId === null ? null : effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).disabledReason);
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
@@ -75,7 +97,9 @@ export function useProjectScriptRunner(threadId: string | null, cwd: string | nu
     {},
     LastInvokedScriptByProjectSchema,
   );
-  const run = threadId === null || machine !== null ? null : (script: ProjectScript, project: EnvironmentProject) => {
+  // A thread on another machine runs the script there: the drawer's terminal frames go to the thread's machine
+  // (REMOTE_THREAD_OPS terminal_open owner), in the owner's folder for the thread.
+  const run = threadId === null ? null : (script: ProjectScript, project: EnvironmentProject) => {
     if (writeDisabledReason !== null) {
       setProjectScriptRunError(threadId, writeDisabledReason);
       return;
@@ -119,6 +143,9 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
  * the last run script and the run / add / update / delete actions). Nothing for a thread outside a project, or one whose
  * project the host does not list (v1 passes no scripts without an active project). While the host refuses the projects
  * feed the control shows v1's no-scripts state ("Add project script") and a save shows the host's reason.
+ * A thread on another machine shows that machine's scripts and runs them there; changing them is refused here
+ * (update_project names no machine). While the connected host or that machine is too old to read its projects, or the
+ * read failed, one status line says why and nothing runs; nothing shows until the first answer.
  * displayMode "panel" is v1's ≡ details row; "toolbar" is v1's header actions.
  */
 export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "panel" }: {
@@ -129,12 +156,22 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   const machine = useRemoteThreadMachine(threadId);
   const writeDisabledReason = useHostSelector((snapshot) =>
     threadId === null ? null : effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).disabledReason);
-  const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId, cwd);
+  const { project, inProject, scripts, unavailable, remote } = useThreadProjectScripts(threadId, cwd);
   const client = useClient();
   const feed = useHostProjects();
-  const actions = projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
+  const t = useWebT();
+  const actions = machine
+    ? remoteProjectScriptActions(machine)
+    : projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
   const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
-  if (machine || !inProject || (project === null && unavailable === null)) return null;
+  if (machine && remote && remote.state !== "live") {
+    if (remote.state === "pending") return null;
+    const reason = remote.state === "host_outdated"
+      ? t("rightPanel.remoteScriptsHostOutdated", { machine: machine.name.trim() || machine.nodeId })
+      : localizeHostError(remote.unavailable ?? "") ?? remote.unavailable;
+    return <div className="mx-2 my-1 text-xs text-muted-foreground" role="status" data-remote-project-scripts={remote.state}>{reason}</div>;
+  }
+  if (!inProject || (project === null && (machine !== null || unavailable === null))) return null;
   if (writeDisabledReason !== null) {
     return <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writeDisabledReason}</div>;
   }

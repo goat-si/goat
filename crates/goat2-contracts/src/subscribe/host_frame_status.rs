@@ -366,6 +366,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_skills: bool,
+                /// This host reads another machine's project list, scripts included
+                /// (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
+                /// project scripts of a thread on that machine. Clients send `machine` on it only when this is
+                /// true: an older host drops the unknown field and answers with its own projects. Omitted when
+                /// false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_projects: bool,
                 /// This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in
                 /// `vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted
                 /// when false, as a host before this field sends.

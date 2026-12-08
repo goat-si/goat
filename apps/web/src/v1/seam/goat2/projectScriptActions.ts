@@ -62,3 +62,20 @@ export function projectScriptActions(client: HostClient | null, project: Project
     },
   };
 }
+
+/** A project on another machine: update_project carries no machine, so its scripts are changed on that machine
+ * itself. Each save answers why (the editor shows it) and nothing is sent. */
+export function remoteProjectScriptActions(machine: { readonly nodeId: string; readonly name: string }) {
+  const refuse = (): Promise<ProjectScriptActionResult> => Promise.resolve(AsyncResult.failure(Cause.fail(new Error(
+    webT("rightPanel.remoteActionsReadOnly", { machine: machine.name.trim() || machine.nodeId })))));
+  return {
+    add: (_input: NewProjectScriptInput) => refuse(),
+    update: (_id: string, _input: NewProjectScriptInput) => refuse(),
+    delete: async (_id: string) => {
+      const result = await refuse();
+      toastManager.add({ type: "error", title: webT("rightPanel.actionDeleteFailed"),
+        description: webT("rightPanel.remoteActionsReadOnly", { machine: machine.name.trim() || machine.nodeId }) });
+      return result;
+    },
+  };
+}

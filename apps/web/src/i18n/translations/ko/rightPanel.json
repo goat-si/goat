@@ -32,6 +32,8 @@
   "rightPanel.pathCopied": "경로를 복사했어요",
   "rightPanel.pathCopyFailed": "경로를 복사하지 못했어요",
   "rightPanel.pullRequest": "풀 리퀘스트",
+  "rightPanel.remoteActionsReadOnly": "{machine}의 프로젝트 작업은 그 머신의 GOAT 2에서 변경하세요.",
+  "rightPanel.remoteScriptsHostOutdated": "{machine}의 프로젝트 스크립트를 보려면 연결된 호스트의 GOAT 2를 업데이트하세요.",
   "rightPanel.rename": "이름 변경",
   "rightPanel.scrollLeft": "탭을 왼쪽으로 스크롤",
   "rightPanel.scrollRight": "탭을 오른쪽으로 스크롤",

@@ -15,8 +15,9 @@ Baseline `origin/goat2` @ 542abc26aa (includes the #4631 squash b069f3d1a9). Inf
   forward_projects_feed): one `projects` frame per change; an `error` frame with the subId ends the feed
   (remote_outdated, another refusal, or three unreachable reads in a row).
 - No `host_status` flag says the host routes it: `crates/goat2-contracts/src/subscribe/host_frame_status.rs` has
-  `remote_skills`, `remote_preview` and others but nothing for projects. An older host drops the unknown `machine`
-  and answers with its own project list (the wrong machine), so the client must not send `machine` without a flag.
+  `remote_skills`, `remote_preview` and others but nothing for projects. A host before #4631 refuses the unknown
+  `machine` (`subscribe_projects` was closed, `deny_unknown_fields`) with `bad_frame`; the flag lets the client
+  say "update the connected host" instead of showing that.
 - Web: `HostClient.watchProjects` (`apps/web/src/host/client/feeds.ts:341`) is one local subscription;
   `useThreadProjectScripts` (`apps/web/src/v1/seam/goat2/terminal/projectScripts.tsx`) passes a null projectId for a
   remote card, `useProjectScriptRunner` returns no run for one, `ThreadProjectScriptsControl` returns null for one,
@@ -24,7 +25,8 @@ Baseline `origin/goat2` @ 542abc26aa (includes the #4631 squash b069f3d1a9). Inf
 
 ## Plan
 1. Contracts: `remote_projects: bool` on `HostFrame::HostStatus` (serde default, skipped when false, optional in TS);
-   the host sets it true (`crates/goat2-host-ws/src/ws/feeds_status.rs`, next to `remote_skills`). Regenerate TS and
+   the host sets it on local UI connections (`local`, `crates/goat2-host-ws/src/ws/feeds_status.rs`, next to
+   `remote_skills`; a phone socket refuses the frame, `phone.rs` LocalUiOnly). Regenerate TS and
    schema (`GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`); struct literals in tests get the
    field. `packages/goat2-client/src/remoteCaps.ts` lists `remoteProjects` (its mapped type fails the typecheck
    otherwise).
@@ -54,4 +56,24 @@ scripts, follows an owner update, runs in a forwarded terminal; an outdated owne
 with no Run button). Then `pnpm --filter ./apps/web typecheck`, `pnpm --filter @goat2/client typecheck`, the touched
 vitest files, `cargo test -p goat2-contracts`, `cargo check -p goat2-host-ws -p goat2-host --tests`,
 `pnpm check:ratchets`, `node scripts/check-discipline.ts`.
+
+## Audit A1 (Grok xai/grok-4.7): FAIL, adopted where it applies
+The reviewer read this worktree while the build was in progress, so its P1 "steps 1 and 2 already landed" describes
+this branch's own uncommitted work, not the baseline (`origin/goat2` @ 542abc26aa has no `remote_projects`). Adopted:
+- P1 flag value: `remote_projects: local`, never on a phone socket (done before the review returned).
+- P1 remote edits: add, edit and delete of a remote project fail in the client before `update_project` is sent
+  (`remoteProjectScriptActions`), so a local project with the same id is never changed; covered by a browser test.
+- P1 worktree state: the remote control keeps `effectiveWritableThreadCwd(card).disabledReason` (a preparing,
+  failed or legacy worktree card shows its reason and offers no Run); a ready card runs through the existing drawer
+  runner with the owner's folder (`writable.cwd` from the popover), whose terminal frames carry `machine`.
+- P2 older-host story corrected above (`bad_frame`, not the wrong list).
+- P3 phone: no change; the flag is shared through `remoteCaps.ts` and omitted on phone sockets.
+
+## Decisions
+- The feed state carries `host_outdated` apart from `outdated` so the UI localizes its own sentence
+  (`rightPanel.remoteScriptsHostOutdated`); an owner's refusal shows the host's message.
+- Editing a remote project's scripts stays on that machine until `update_project` takes `machine` (GOAT 1 edits the
+  thread environment's actions; out of scope here).
+- `mcp_app_request` stays `no("Using app views of")` in `remoteThreadOps.ts` (P3-R: no host MCP app backend).
+- Scenes `remote-project-scripts` and `remote-project-scripts-outdated` (`?fake=`) serve the e2e and screenshots.
 
