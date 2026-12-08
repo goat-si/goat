@@ -269,12 +269,11 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         onInput(mapOf("data" to "\r"))
       },
     )
-    inputView.setOnKeyListener { _, keyCode, event ->
-      if (readOnly) return@setOnKeyListener true
-      val sequence = TerminalHardwareKeyEncoder.sequence(keyCode, event) ?: return@setOnKeyListener false
-      onInput(mapOf("data" to sequence))
-      true
-    }
+    inputView.setOnKeyListener(
+      createTerminalHardwareKeyListener({ readOnly }) { sequence ->
+        onInput(mapOf("data" to sequence))
+      },
+    )
     inputView.addTextChangedListener(
       object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit

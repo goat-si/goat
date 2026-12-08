@@ -30,8 +30,10 @@ vi.mock("react-native", () => ({
     }
     return null;
   },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: {
     children?: ReactNode;
@@ -40,6 +42,7 @@ vi.mock("react-native", () => ({
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
@@ -47,6 +50,7 @@ vi.mock("react-native", () => ({
     <button
       type="button"
       data-testid={props.testID}
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
@@ -302,7 +306,14 @@ describe("ThreadListFilters project picker scaling", () => {
       const backdrop = host.querySelector(
         '[data-testid="project-picker-backdrop"]',
       ) as HTMLButtonElement | null;
+      const sheet = host.querySelector('[data-testid="project-picker-sheet"]') as HTMLDivElement | null;
       expect(backdrop).not.toBeNull();
+      expect(backdrop?.className).toContain("absolute");
+      expect(backdrop?.className).toContain("inset-0");
+      expect(backdrop?.className).not.toContain("flex-1");
+      expect(sheet?.className).toContain("h-[85%]");
+      expect(sheet?.className).toContain("max-h-[85%]");
+      expect(sheet?.className).not.toContain("flex-1");
       act(() => backdrop?.click());
       expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
     } finally {

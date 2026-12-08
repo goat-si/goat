@@ -1,6 +1,17 @@
 package expo.modules.goatterminal
 
 import android.view.KeyEvent
+import android.view.View
+
+internal fun createTerminalHardwareKeyListener(
+  isReadOnly: () -> Boolean,
+  onSequence: (String) -> Unit,
+): View.OnKeyListener = View.OnKeyListener { _, keyCode, event ->
+  if (isReadOnly()) return@OnKeyListener true
+  val sequence = TerminalHardwareKeyEncoder.sequence(keyCode, event) ?: return@OnKeyListener false
+  onSequence(sequence)
+  true
+}
 
 /**
  * Maps Android hardware key events to VT/xterm escape sequences matching iOS

@@ -50,8 +50,10 @@ vi.mock("react-native", () => ({
     }
     return null;
   },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
@@ -59,6 +61,7 @@ vi.mock("react-native", () => ({
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
@@ -66,6 +69,7 @@ vi.mock("react-native", () => ({
     <button
       type="button"
       data-testid={props.testID}
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
@@ -461,7 +465,14 @@ describe("MachinePill & FleetSwitcherSheet", () => {
       const backdrop = host.querySelector(
         '[data-testid="fleet-switcher-backdrop"]',
       ) as HTMLButtonElement | null;
+      const sheet = host.querySelector('[data-testid="fleet-switcher-sheet"]') as HTMLDivElement | null;
       expect(backdrop).not.toBeNull();
+      expect(backdrop?.className).toContain("absolute");
+      expect(backdrop?.className).toContain("inset-0");
+      expect(backdrop?.className).not.toContain("flex-1");
+      expect(sheet?.className).toContain("h-[88%]");
+      expect(sheet?.className).toContain("max-h-[88%]");
+      expect(sheet?.className).not.toContain("flex-1");
       act(() => {
         backdrop?.click();
       });

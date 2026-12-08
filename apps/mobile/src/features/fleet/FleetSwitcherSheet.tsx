@@ -261,10 +261,10 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     <View
       testID="fleet-switcher-sheet"
       className={cn(
-        "flex-1 bg-sheet-solid",
+        "bg-sheet-solid",
         Platform.OS !== "ios"
-          ? "max-h-[88%] overflow-hidden rounded-t-[28px] border-t border-border"
-          : undefined,
+          ? "h-[88%] max-h-[88%] overflow-hidden rounded-t-[28px] border-t border-border"
+          : "flex-1",
       )}
       style={{ paddingBottom: Math.max(insets.bottom, 16) }}
     >
@@ -440,13 +440,13 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
       {Platform.OS === "ios" ? (
         <View className="flex-1 bg-sheet-solid">{sheetContent}</View>
       ) : (
-        <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end bg-backdrop">
+        <KeyboardAvoidingView behavior="padding" className="relative flex-1 justify-end bg-backdrop">
           <Pressable
             testID="fleet-switcher-backdrop"
             accessibilityRole="button"
             accessibilityLabel={gt("Close")}
             onPress={handleClose}
-            className="flex-1"
+            className="absolute inset-0"
           />
           {sheetContent}
         </KeyboardAvoidingView>
