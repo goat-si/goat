@@ -483,6 +483,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         }
         // Re-verify ALL gates after awaiting `engine.driver(...)` (TOCTOU fence).
         check_gates(&mut inner)?;
+        // UIPI pre-refusal (Windows): the person's live input to a higher-integrity window would be
+        // dropped by Windows without an error.
+        if let Some(refusal) = crate::cua::uipi::preflight(target.window_id, u64::from(target.pid))
+        {
+            return Err(LiveViewControlError::new("not_allowed", refusal.message()));
+        }
         engine.ensure_input_monitor_locked(&mut inner, true);
         let now = now_ms();
         let lease_until = now.saturating_add(APP_LEASE_IDLE_MS);

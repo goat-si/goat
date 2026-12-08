@@ -346,6 +346,19 @@ impl CuaAppEngine {
         )
     }
 
+    /// UIPI pre-refusal: the target runs above computer use's integrity level (Windows).
+    pub(super) fn uipi_refused_error(refusal: &crate::cua::uipi::UipiRefusal) -> AppError {
+        not_sent(
+            "elevated_window_restricted",
+            "The target window runs with higher privileges than computer use (UIPI); Windows would drop the input without an error, so nothing was sent.",
+            "Ask the person to run the app unelevated or to do this step directly.",
+        )
+        .with_refused("appNotAllowed")
+        .with_raw_code(SafeRefusalCode::parse_or_unknown("target_elevated"))
+        .with_detail(SafeRefusalCode::parse_or_unknown(refusal.reason))
+        .with_recovery_action("ask_user")
+    }
+
     pub(super) fn screen_locked_error() -> AppError {
         not_sent(
             "screen_locked",

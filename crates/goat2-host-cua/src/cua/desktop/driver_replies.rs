@@ -391,6 +391,22 @@ const BACKGROUND_CONTAINMENT_CODES: &[&str] = &[
     "mouse_containment_unverifiable",
     "keyboard_containment_unverifiable",
     "off_space_containment_unverifiable",
+    // Windows: another window covers the point a synthesized pointer event would hit
+    // (foreground) or the background route found the target covered.
+    "window_occluded",
+    "background_occluded",
+];
+/// Windows UIPI: the target runs at a higher integrity level or elevated, so Windows would drop
+/// the input without an error. The pinned driver refuses with `target_elevated` (its integrity
+/// preflight), `input_preflight_failed` (a token it could not read, fail-closed) or
+/// `background_uipi_blocked` (the background route); older drivers used the `uipi_*` names.
+pub(crate) const UIPI_REFUSAL_CODES: &[&str] = &[
+    "uipi_blocked",
+    "uipi_elevation_mismatch",
+    "elevated_window",
+    "target_elevated",
+    "input_preflight_failed",
+    "background_uipi_blocked",
 ];
 const IDENTITY_REFUSAL_CODES: &[&str] = &[
     "identity_not_unique",
@@ -537,10 +553,7 @@ fn classify_pre_dispatch_refusal_code(
         error.recovery_action = Some(RecoveryAction::AskUser);
         return Some(error);
     }
-    if matches!(
-        code,
-        "uipi_blocked" | "uipi_elevation_mismatch" | "elevated_window"
-    ) {
+    if UIPI_REFUSAL_CODES.contains(&code) {
         let mut error = refused(
             fail(
                 "elevated_window_restricted",
@@ -553,6 +566,41 @@ fn classify_pre_dispatch_refusal_code(
         );
         error.detail = Some(code.to_owned());
         error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if code == "sendinput_swallowed" {
+        // Windows swallows synthesized input only across a boundary GOAT may not cross (a secure
+        // desktop, a lock, an elevated foreground window), and the driver refuses before injecting
+        // anything. Retrying cannot help, and it must never read as a delivered action.
+        let mut error = refused(
+            fail(
+                "input_swallowed",
+                said_or(
+                    said,
+                    "Windows is swallowing synthesized input right now (a secure desktop, a lock screen or an elevated window in front); nothing was delivered. Ask the person to clear it, then observe again.",
+                ),
+            ),
+            "appNotAllowed",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if code == "capture_excluded" {
+        // The window keeps itself out of captures (display affinity) or is minimized: a screenshot
+        // would be black, so the driver refuses instead of returning empty pixels.
+        let mut error = refused(
+            fail(
+                "capture_excluded",
+                said_or(
+                    said,
+                    "This window keeps its contents out of screen captures, so a screenshot would be black; nothing was sent. Use the accessibility tree (observe) instead, or bring a minimized window to the front.",
+                ),
+            ),
+            "targetRefused",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
         return Some(error);
     }
     if matches!(
@@ -619,6 +667,7 @@ fn classify_pre_dispatch_refusal_code(
             | "invalid_action_target"
             | "window_id_required"
             | "point_outside_window"
+            | "point_outside_desktop"
             | "capture_coordinate_invalid"
             | "capture_id_invalid"
     ) {
@@ -660,6 +709,7 @@ fn classify_pre_dispatch_refusal_code(
             | "control_unsupported"
             | "atspi_unavailable"
             | "atspi_disabled"
+            | "input_delivery_unavailable"
     ) {
         let mut error = refused(
             fail_said("unsupported", said),
@@ -948,6 +998,7 @@ fn classify_driver_error(
             Some(
                 "invalid_arguments"
                     | "point_outside_window"
+                    | "point_outside_desktop"
                     | "capture_coordinate_invalid"
                     | "capture_id_invalid"
             )
@@ -1847,5 +1898,138 @@ mod structured_refusal_tests {
                 write_err.evidence
             );
         }
+    }
+
+    /// The pinned Windows driver's refusals (platform-windows input_refusal.rs, input/uipi.rs,
+    /// input/swallow_probe.rs, input/delivery.rs, terminal.rs), in the shapes it sends.
+    #[test]
+    fn pinned_windows_driver_refusals_route_honestly() {
+        use crate::cua::refusal_routing::{RefusalTier, classify_refusal_tier};
+        let envelope = |structured: Value| {
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": "Driver words."}],
+                    "structuredContent": structured
+                }
+            })
+        };
+        // InputRefused::tool_result.
+        let input_refused = |code: &str, reason: &str| {
+            envelope(json!({
+                "status": "refused",
+                "code": code,
+                "effect": "refused",
+                "effect_started": false,
+                "nothing_sent": true,
+                "refusal": {"code": code, "reason": reason, "message": "Driver words."}
+            }))
+        };
+        // UIPI: the integrity preflight, a token it could not read, and the background route.
+        for (raw, reply) in [
+            (
+                "target_elevated",
+                input_refused("target_elevated", "integrity_higher"),
+            ),
+            (
+                "target_elevated",
+                input_refused("target_elevated", "target_token_access_denied"),
+            ),
+            (
+                "input_preflight_failed",
+                input_refused("input_preflight_failed", "target_token_unreadable"),
+            ),
+            (
+                "background_uipi_blocked",
+                envelope(json!({
+                    "code": "background_uipi_blocked",
+                    "effect": "refused",
+                    "escalation": {"recommended": "foreground", "reason": "r"}
+                })),
+            ),
+        ] {
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, "elevated_window_restricted", "{raw}");
+            assert_eq!(err.refused, Some("appNotAllowed"), "{raw}");
+            assert_eq!(err.detail.as_deref(), Some(raw));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser), "{raw}");
+            assert!(!err.effect_started, "{raw}");
+            assert_eq!(
+                classify_refusal_tier(Some(raw), err.code),
+                RefusalTier::HardBlock,
+                "{raw}"
+            );
+        }
+        // A background stroke interrupted part way may have landed: never "nothing sent".
+        let interrupted =
+            envelope(json!({"code": "background_uipi_blocked", "effect": "unverifiable"}));
+        let err = driver_error(&interrupted, Some("click"), None).unwrap();
+        assert_eq!(err.code, "unknown_outcome");
+        assert!(err.effect_started);
+
+        // Swallowed input: refused before injecting, Tier 1, ask the person.
+        let swallowed = envelope(json!({"code": "sendinput_swallowed", "effect": "refused"}));
+        let err = driver_error(&swallowed, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "input_swallowed");
+        assert_eq!(err.refused, Some("appNotAllowed"));
+        assert_eq!(err.detail.as_deref(), Some("sendinput_swallowed"));
+        assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+        assert!(!err.effect_started);
+        assert_eq!(
+            classify_refusal_tier(Some("sendinput_swallowed"), err.code),
+            RefusalTier::HardBlock
+        );
+
+        // Short SendInput after some keys went in: the write chain's unverifiable effect.
+        let short =
+            envelope(json!({"path": "key_events", "verified": false, "effect": "unverifiable"}));
+        let err = driver_error(&short, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "unknown_outcome");
+        assert!(err.effect_started);
+        // A foreground fallback whose outcome the driver could not tell.
+        let uncertain = envelope(json!({"effect": "uncertain"}));
+        let err = driver_error(&uncertain, Some("click"), None).unwrap();
+        assert_ne!(err.recovery_action, Some(RecoveryAction::Retry), "{err:?}");
+
+        // Capture affinity (WDA_EXCLUDEFROMCAPTURE or WDA_MONITOR) and a minimized window.
+        for reason in ["exclude_from_capture", "window_minimized"] {
+            let err = driver_error(
+                &input_refused("capture_excluded", reason),
+                Some("get_window_state"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(err.code, "capture_excluded", "{reason}");
+            assert_eq!(err.refused, Some("targetRefused"));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::UseDifferentTool));
+            assert_eq!(
+                classify_refusal_tier(Some("capture_excluded"), err.code),
+                RefusalTier::PassThrough
+            );
+        }
+
+        // Operational Windows refusals stay Tier 2 with a typed answer.
+        for (raw, expected) in [
+            ("window_occluded", "unsupported"),
+            ("point_outside_desktop", "invalid_argument"),
+        ] {
+            let err = driver_error(&input_refused(raw, "covered"), Some("click"), None).unwrap();
+            assert_eq!(err.code, expected, "{raw}");
+            assert_eq!(
+                classify_refusal_tier(Some(raw), err.code),
+                RefusalTier::PassThrough,
+                "{raw}"
+            );
+        }
+        let console = envelope(json!({
+            "code": "input_delivery_unavailable",
+            "effect": "refused",
+            "retryable": false,
+            "alternative_route": "process_or_pty"
+        }));
+        let err = driver_error(&console, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "unsupported");
+        assert_eq!(err.recovery_action, Some(RecoveryAction::UseDifferentTool));
     }
 }
