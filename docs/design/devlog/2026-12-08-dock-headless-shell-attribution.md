@@ -68,6 +68,20 @@ Baseline `origin/goat2` 59e994b741 (2026-12-08).
   before (direct) 4 registrations, all "GOAT 2 (Nightly)" with a Foreground stage; after (through the launcher)
   3 registrations, all the Host helper, BackgroundOnly>UIElement, 0 GOAT-named, 0 Foreground; the runner's responsible
   process is the GOAT app in both.
+- `scripts/build-dev-app.sh --channel dev --no-install --ad-hoc` on ba48b3cad7 (macOS 26.6.2): exit 0, including the new
+  `codesign --verify --strict` of Host.app and the signed-app helper checks. The bundle has bundle id
+  `si.goat.goat2.dev.host`, LSBackgroundOnly true, empty entitlements, and the app passes `codesign --verify --deep --strict`.
+- That Dev app, run with a scratch data dir and port: desktop.log says the host starts through Host.app; goat2-host is
+  the app's direct child running from `Contents/Resources/bin`; LaunchServices lists its pid as "GOAT 2 (Dev) Host"
+  (BackgroundOnly) while the app stays "GOAT 2 (Dev)" (Foreground); the host's responsible process is the app (the input
+  `HostTcc` reads); `/health` 200. Computer use answers `computer_use_permission_pending` (fresh, never-granted Dev app).
+- Gates on ba48b3cad7: `pnpm -r typecheck` 0, `pnpm check:ratchets` 0, `node scripts/check-discipline.ts` 0 findings,
+  strict `tsc` over the touched release scripts 0.
+- Review: Codex gpt-6.1-terra xhigh, round 1 on ba48b3cad7: APPROVE, no P0/P1. P2 (kept): a bundle without its launcher
+  starts the host directly and only logs it; release verification refuses such a bundle.
+- NOT RUN: a Developer ID signed and notarized build with this change (release CI covers it); computer use with real TCC
+  grants on a build with this change (grants need a person in System Settings); the packaged app on macOS 27.2 (the 27.2
+  proof used the same launcher source in a probe bundle); `cargo fmt`/`clippy` (no Rust change).
 
 ## Open Gaps
-None yet; filled in after the packaged build and the PR.
+1. Confirm on the next Nightly on macOS 27.2 with the Dock watcher that agent Playwright runs register as the Host helper.
