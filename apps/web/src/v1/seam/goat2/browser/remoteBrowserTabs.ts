@@ -60,20 +60,38 @@ function panelRefOf(threadKey: string) {
   return scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadKey));
 }
 
-/** Adds the tab's Browser surface to its thread's panel in the background (selection and visibility unchanged). */
-function registerRemoteBrowserTab(tab: RemoteBrowserTab): void {
+/** Keeps the tab's site label current (a tab that navigates gets a new label in a later cell). */
+function noteRemoteBrowserTabLabel(tab: RemoteBrowserTab): void {
   const panelRef = panelRefOf(tab.threadKey);
   const panelKey = scopedThreadKey(panelRef);
   const labelKey = remoteBrowserTabLabelKey(panelKey, tab.tabId);
   if (useRemoteBrowserTabLabels.getState().byTab[labelKey] !== tab.label) {
     useRemoteBrowserTabLabels.setState((state) => ({ byTab: { ...state.byTab, [labelKey]: tab.label } }));
   }
+}
+
+/**
+ * Adds the tab's Browser surface to its thread's panel in the background: visibility is unchanged and an existing
+ * selection is kept; a panel with nothing selected selects it, so opening the panel shows the tab.
+ */
+function registerRemoteBrowserTab(tab: RemoteBrowserTab): void {
+  const panelRef = panelRefOf(tab.threadKey);
+  const panelKey = scopedThreadKey(panelRef);
   const surfaceId = `browser:${tab.tabId}` as const;
   useRightPanelStore.setState((state) => {
     const current = selectThreadRightPanelState(state.byThreadKey, panelRef);
     if (current.surfaces.some((surface) => surface.id === surfaceId)) return state;
     const surface = { id: surfaceId, kind: "preview", resourceId: tab.tabId } as RightPanelSurface;
-    return { byThreadKey: { ...state.byThreadKey, [panelKey]: { ...current, surfaces: [...current.surfaces, surface] } } };
+    return {
+      byThreadKey: {
+        ...state.byThreadKey,
+        [panelKey]: {
+          ...current,
+          surfaces: [...current.surfaces, surface],
+          activeSurfaceId: current.activeSurfaceId ?? surfaceId,
+        },
+      },
+    };
   });
 }
 
@@ -119,6 +137,7 @@ export function watchRemoteBrowserTabs(client: Pick<HostClient, "getSnapshot" | 
         (before.length === 0 || lines[before.length - 1] === before.lines[before.length - 1]);
       scanned.set(threadKey, { runId: card.activeRunId, lines, length: lines.length });
       for (const tab of tabsInLines(threadKey, card.activeRunId, lines, appended ? before.length : 0)) {
+        noteRemoteBrowserTabLabel(tab);
         if (remember(threadKey + "\0" + tab.tabId)) registerRemoteBrowserTab(tab);
       }
     }

@@ -192,8 +192,11 @@ describe("remote thread Browser tabs", () => {
       fake.publish(remoteState([screenRun("t-r", "r1", "call-1", [{ kind: "tab", label: "example.com", tabId: "tab-9" }])]));
     });
     expect(panelSurfaces()).toEqual([{ id: "browser:tab-9", kind: "preview", resourceId: "tab-9" }]);
-    // Registered in the background, like a local agent tab: the panel's selection is left alone.
-    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, PANEL_REF).activeSurfaceId).toBeNull();
+    // Registered in the background: the panel stays closed, and with nothing selected it selects the new tab.
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, PANEL_REF)).toMatchObject({
+      isOpen: false,
+      activeSurfaceId: "browser:tab-9",
+    });
     // No local guest for a tab that lives on another machine.
     expect(desktopCalls).not.toContain("createTab");
 

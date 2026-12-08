@@ -54,3 +54,11 @@ tab and no live picture.
 NOT RUN: a live two-machine run against real linked peers.
 NOT RUN: `pnpm --filter @goat2/web test:browser` (vitest browser project).
 
+
+## Review (2026-12-09)
+
+Codex `gpt-6.1-terra` xhigh on head `540d823fe5`: PASS, no P0/P1. Fixed before the PR: a panel with nothing selected
+now selects the first background tab, and a tab's site label follows later cells. Left open (P2): a remote run that
+finished before the thread was viewed opens no tab (the watcher reads only the active run); a host without
+`subscribe_host_status` stays on "Connecting" instead of the relay-off notice; tabs with no http(s) URL carry no tab
+target, so they open no surface.
