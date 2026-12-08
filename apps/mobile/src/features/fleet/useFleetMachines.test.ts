@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
-import { FleetInterestSession } from "@goat/client-runtime/goat2/fleet-interest";
+import { FleetInterestSession, getMobileFleetSnapshots } from "@goat/client-runtime/goat2/fleet-interest";
+import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import {
   EnvironmentId,
   ProjectId,
@@ -171,6 +172,46 @@ it("shows each of 100 fleet machines' host-maintained running and waiting counts
   expect(byLabel.get("Worker 92")).toMatchObject({ runningCount: 2, waitingCount: 0 });
   expect(byLabel.get("Worker 97")).toMatchObject({ runningCount: 2, waitingCount: 1 });
   expect(byLabel.get("Worker 10")).toMatchObject({ runningCount: 0, waitingCount: 0 });
+});
+
+// P0-A (subscribe_fleet_summary work drop): the compact summary feed's counts reach the phone's machine rows, and a
+// fleet_delta that flips a machine to running updates its row on that delta.
+it("shows host counts from the compact fleet summary feed and its deltas", () => {
+  const environmentId = EnvironmentId.make("paired");
+  const state = createFleetSummaryState();
+  const sent: string[] = [];
+  const fleet = new FleetInterestSession("paired", "paired", {
+    openMachine: () => {},
+    setMachineInterest: (machine, level) => void sent.push(`${machine.nodeId}:${level}`),
+  });
+  const peer = (n: number, running: number, waiting?: number) => ({
+    machine: { nodeId: "m" + String(n).padStart(2, "0"), name: "Worker " + n },
+    state: "online" as const,
+    running,
+    ...(waiting === undefined ? {} : { waiting }),
+  });
+  const rows = () => {
+    const snapshot = getMobileFleetSnapshots().find((s) => s.environmentId === "paired");
+    const environments = fleetSnapshotEnvironments(
+      [{ environmentId, label: "Paired", connectionState: "connected" }],
+      snapshot ? [snapshot] : [],
+    );
+    return new Map(environments.map((env) => [env.label, env.hostCounts]));
+  };
+  try {
+    fleet.update(
+      applyFleetSummaryFrame(state, {
+        type: "fleet_summary",
+        machines: [{ machine: { nodeId: "paired", name: "Paired" }, state: "online" }, ...Array.from({ length: 12 }, (_, n) => peer(n, 0, 0))],
+      })!.machines,
+    );
+    expect(rows().get("Worker 10")).toEqual({ running: 0, waiting: 0 });
+    fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [peer(10, 1, 2)] })!.machines);
+    expect(rows().get("Worker 10")).toEqual({ running: 1, waiting: 2 });
+    expect(sent).toContain("m10:visible");
+  } finally {
+    fleet.close();
+  }
 });
 
 function makeWireThreadShell(input: {

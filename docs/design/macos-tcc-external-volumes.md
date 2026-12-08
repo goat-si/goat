@@ -68,6 +68,12 @@ On the lane Mac the live core was still the one a nightly.20261205.6 host starte
    crash, or `hc server stop` by the person). GOAT never prunes `versions/`, so a core on `versions/<v>/hc` keeps a
    path that is already granted. A core started from `current/<label>/hc` (hosts between the stable-copy release and
    this change) meets R2 at the next update; stopping it once while no terminal runs moves it.
+   Amended 2026-12-08 (devlog `2026-12-08-hc-stale-daemon-replace`): a core whose `hello` version is an **older**
+   release than the host's pinned `hc` is moved to the host's `hc` with `hc server restart` (never `server.stop`)
+   when `server.status`, its holders and `terminal.list` count no running terminal, at most once per host start
+   (`TerminalService::adopt_core`). `server restart` keeps running programs in their holder (measured, hc 0.1.21 ->
+   0.1.22), so the race above can no longer end a program; the count keeps the restart to a core nobody uses. A
+   matching, newer or unversioned core is still adopted as it is.
 3. **The hint names the right setting.** "Full Disk Access" alone sent people to a setting the prompt does not ask
    for; the hint names Files & Folders > Removable Volumes (or Network Volumes) and Full Disk Access as the alternative.
 4. Two identities per machine (host and hc) cannot be one: the core must outlive the host to keep terminals across

@@ -428,6 +428,7 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
     };
 
     let frame = ClientFrame::CreateBot {
+        machine: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         name: args.name.trim().to_owned(),
@@ -613,6 +614,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     };
 
     let frame = ClientFrame::UpdateBot {
+        machine: None,
         tools: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),

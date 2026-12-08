@@ -245,6 +245,16 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 request: crate::slack::SlackChannelOp,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             UpdateBot {
                 #[serde(deserialize_with = "client_frame_id")]
@@ -296,6 +306,16 @@ macro_rules! client_frame_providers_bots {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
             /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
@@ -309,6 +329,16 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 bot_id: BotId,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Restore an archived member bot and resume scheduled tasks paused when it was archived.
             #[serde(deserialize_with = "closed_restore_bot")]
@@ -321,6 +351,16 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 bot_id: BotId,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Permanently delete an archived member bot, its notes, its bound scheduled tasks, and its
             /// session thread. Requires the bot to be archived first; the main bot cannot be deleted.
@@ -334,6 +374,39 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 bot_id: BotId,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Settings > Bots & Channels on another Pen-linked machine (only sent with `machine`, when
+            /// `host_status.remoteBots`): that machine's bots, archived ones included. Answer:
+            /// `command_result` with `bots`. A read. Closed; never echoes input.
+            #[serde(deserialize_with = "closed_list_bots")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListBots {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             ListBotProposals {
                 #[serde(deserialize_with = "client_frame_id")]

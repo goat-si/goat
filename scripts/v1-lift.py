@@ -6,6 +6,8 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
+v1 provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg> (mobile and the
+providers build and test them there): the lift checks them in place and never copies or writes them.
 GOAT_V1_LIFT_SOURCE=<git dir> reads V1_REF from another checkout instead (CI: the workspace itself, after fetching V1_REF).
 Every import of a lifted file is classified LIFT (target lifted), BRIDGE (seam module apps/web/src/v1/seam/<v1 path>,
 reached through a one-line re-export at the mirrored path or an alias) or EXTERNAL (npm package, v1 lock version).
@@ -67,13 +69,28 @@ def read_lists():
 
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED = read_lists()
 
+# v1 packages whose lifted files the web uses in place from packages/v1/<pkg> instead of a copy under
+# apps/web/src/v1/packages/ (devlog 2026-12-08-v1-packages-mirror-cleanup-phase1). They are checked like any lifted file
+# (v1 bytes or an adapted: record) but never written, so packages/v1 stays owned by its own lanes and tests.
+WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+)/")
+
+def workspace_pkg(p):
+    m = WORKSPACE_PKG_RE.match(p)
+    return m is not None and os.path.isdir(os.path.join(ROOT, "packages/v1", m.group(1)))
+
 def mirror(p):
     """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui).
     v1 apps/web/<X> outside src/ (gt.config.json) -> ../<X>, i.e. GOAT 2 apps/web/src/<X>: the folder a lifted
-    file's relative import (v1 src/i18n/locales.ts: "../../gt.config.json") reaches from apps/web/src/v1/."""
+    file's relative import (v1 src/i18n/locales.ts: "../../gt.config.json") reaches from apps/web/src/v1/.
+    A workspace package file (workspace_pkg) -> ../../../../packages/v1/<pkg>/..., its GOAT 2 workspace copy."""
+    if workspace_pkg(p): return "../../../../packages/v1/" + p[len("packages/"):]
     if p.startswith("apps/web/src/"): return p[len("apps/web/src/"):]
     if p.startswith("apps/web/"): return "../" + p[len("apps/web/"):]
     return p
+
+def repo_path(p):
+    """Repository-relative GOAT 2 path of lifted v1 file p (the alias map's target)."""
+    return "packages/v1/" + p[len("packages/"):] if workspace_pkg(p) else "apps/web/src/v1/" + mirror(p)
 
 def git(*a):
     return subprocess.run(["git", "-C", V1, *a], capture_output=True, text=True, check=True).stdout
@@ -256,7 +273,11 @@ def main(check):
         src = lift_source(f)
         dest = os.path.join(OUT, mirror(f))
         if f not in ADAPTED:  # Adaptations have already been checked and must never be overwritten.
-            if check:
+            if workspace_pkg(f):  # checked in place in both modes; the lift never writes packages/v1
+                if not os.path.exists(dest) or open(dest, "rb").read() != src:
+                    problems.append(f"lifted file differs from v1: {f} (used in place at {repo_path(f)}: restore v1's bytes "
+                                    "or record the change with an adapted: line in scripts/v1-lift.d)")
+            elif check:
                 if not os.path.exists(dest) or open(dest, "rb").read() != src:
                     problems.append(f"lifted file differs from v1: {f}")
             else:
@@ -283,7 +304,7 @@ def main(check):
                 tgt = resolve_pkg(spec)
                 if tgt is None: problems.append(f"unresolved package export {spec} in {f}"); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
-                aliases[spec] = ("apps/web/src/v1/" + mirror(tgt)) if kind == "LIFT" else ("apps/web/src/v1/seam/" + mirror(tgt))
+                aliases[spec] = repo_path(tgt) if kind == "LIFT" else ("apps/web/src/v1/seam/" + mirror(tgt))
                 if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)
                 rows.append((f, spec, kind, tgt))
             elif spec in ("tailwindcss",) or spec.startswith("tailwindcss/"):
@@ -307,6 +328,9 @@ def main(check):
     # mirrored re-export files for relative/~ bridges; --check compares them with what write mode would write
     mirrors = {}
     for tgt in sorted(bridges):
+        if workspace_pkg(tgt):  # its GOAT 2 file exists in packages/v1, and a re-export there would edit that package
+            problems.append(f"bridge into a workspace package: {tgt} (used by {', '.join(sorted(bridges[tgt]))}): lift it, "
+                            "or answer the import in seam/npm-aliases.json"); continue
         seam_file = os.path.join(SEAM, mirror(tgt))
         if not os.path.exists(seam_file) and not tgt.startswith("packages/"):
             problems.append(f"bridge not implemented: seam/{mirror(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")

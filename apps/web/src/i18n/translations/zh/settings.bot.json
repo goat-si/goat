@@ -91,6 +91,8 @@
   "settings.bot.picker.mainBot": "主机器人",
   "settings.bot.picker.memberBot": "成员机器人",
   "settings.bot.picker.unsaved": "未保存",
+  "settings.bot.remoteOn": "{machine} 上的机器人和渠道，在那台机器上读取和更改。",
+  "settings.bot.remoteUnavailable": "现在无法从这里打开 {machine} 上的机器人和渠道：{machine} 处于离线状态，或本机的 GOAT 2 需要更新。",
   "settings.bot.save": "保存",
   "settings.bot.saving": "正在保存…",
   "settings.bot.subtitle": "选择一个机器人，更改它的外观、模型、指令和记忆。",

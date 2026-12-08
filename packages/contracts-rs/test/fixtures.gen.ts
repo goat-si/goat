@@ -1573,6 +1573,16 @@ export const client_frame__list_bot_work = {
   "type": "list_bot_work"
 } satisfies ClientFrame;
 
+export const client_frame__list_bots = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "dev-b"
+  },
+  "reqId": "r",
+  "type": "list_bots"
+} satisfies ClientFrame;
+
 export const client_frame__list_computer_use_apps = {
   "clientRequestId": "c",
   "reqId": "r",

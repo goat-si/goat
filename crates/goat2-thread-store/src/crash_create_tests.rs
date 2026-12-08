@@ -5,8 +5,7 @@
 //! `tests/` would need a self dev-dependency with that feature, which the crate layer ratchet
 //! (scripts/check-layers.py) refuses. Moved verbatim from the `tests/` files named per module.
 
-#[path = "../tests/common/mod.rs"]
-mod common;
+use crate::test_common as common;
 
 /// From tests/write_gate.rs.
 mod write_gate {

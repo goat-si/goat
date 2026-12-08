@@ -43,5 +43,5 @@ See the PR description for commands and results on the pushed head. New tests fa
 NOT RUN: browser or desktop app pass, full CI.
 
 ## Open Gaps
-- RemoteThreadPending (ThreadMode) still waits on the source machine when its own `locate_thread` answer names
-  another machine; it could open that machine instead. Not reachable from Markdown links after this change.
+- Closed by `2026-12-08-remote-sidebar-menu-pending-redirect.md`: RemoteThreadPending now opens the machine its own
+  `locate_thread` answer names.

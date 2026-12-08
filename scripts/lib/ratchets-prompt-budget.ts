@@ -8,7 +8,7 @@
 //     form (goat2-host-mcp-catalog listed_contract_schema), measured here from the checked-in
 //     packages/contracts-rs/schema files through listedContractSchema (instructions_budget_tests.rs asserts the
 //     Rust side equals the catalog, ratchets.test.ts asserts this side hashes to prompt_budget.json), and
-//   - the CORE_SIGNATURE_PATHS list that builds goat_call's "Common paths" (crates/goat2-host-mcp/src/mcp/mod.rs;
+//   - the CORE_SIGNATURE_PATHS list that builds goat_call's "Common paths" (crates/goat2-host-mcp/src/mcp/listing.rs;
 //     the rendered text is capped there at 1,500 UTF-16 units before it falls back to compact signatures).
 // The Rust test crates/goat2-host-core/src/core/instructions_budget_tests.rs also pins the exact composed prompt
 // bytes per profile (prompt_budget.json).
@@ -20,7 +20,7 @@ import type { RatchetFinding } from "./ratchets.ts";
 export const PROMPT_INSTRUCTIONS_FILE = "crates/goat2-host-core/src/core/instructions.rs";
 export const PROMPT_REGISTRY_FILE = "crates/goat2-host-mcp-catalog/src/registry.json";
 export const PROMPT_SKILLS_FILE = "crates/goat2-host-skills/src/skills/builtin.rs";
-export const PROMPT_MCP_FILE = "crates/goat2-host-mcp/src/mcp/mod.rs";
+export const PROMPT_MCP_FILE = "crates/goat2-host-mcp/src/mcp/listing.rs";
 /** Resident skill cores compose_session_instructions adds (code mode, browser, computer use, screen code). */
 export const PROMPT_SKILL_ITEMS = [
   "SCREEN_CODE_SKILL_CORE",
@@ -93,7 +93,7 @@ export function canonicalJson(value: unknown): string {
 
 /** One top-level `(pub )?const NAME` (to its closing `";` or `];`) or `pub fn NAME` (to its closing `}` line). */
 export function rustItem(text: string, name: string, file = PROMPT_SKILLS_FILE): string {
-  const start = new RegExp(`^(?:pub )?(const|fn) ${name}\\b`, "mu").exec(text);
+  const start = new RegExp(`^(?:pub(?:\\([a-z]+\\))? )?(const|fn) ${name}\\b`, "mu").exec(text);
   if (start === null) throw new Error(`prompt-budget: ${name} not found in ${file}`);
   const rest = text.slice(start.index);
   const end = start[1] === "const" ? /(?:";|^\];)\n/mu.exec(rest) : /^\}\n/mu.exec(rest);

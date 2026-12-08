@@ -140,7 +140,11 @@ export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: 
 /**
  * `device_settings`: the device service's JSON for that step.
  */
-deviceSettings?: unknown, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
+deviceSettings?: unknown,
+/**
+ * `list_bots`: that machine's bots, archived ones included.
+ */
+bots?: Array<BotProfile>, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
 /**
  * `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
  * or joined (lane WC). Absent when the request started nothing.
