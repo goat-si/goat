@@ -5,6 +5,7 @@
 //! ([HELD]), the update stays pending here (a newer state of the same PR replaces it), and the
 //! thread gets all its pending updates as one input when it is idle again ([batch]).
 mod batch;
+mod reads;
 use super::{
     Host,
     actor::{Msg, NewInput},
@@ -19,6 +20,9 @@ use goat2_contracts::{
     PullRequestChecksState, PullRequestDetail, PullRequestMergeability, PullRequestRef,
     PullRequestState, ThreadId,
 };
+#[cfg(test)]
+pub(crate) use reads::sweep_at;
+pub(crate) use reads::{ReadState, sweep};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -537,11 +541,9 @@ fn approval_check_states(detail: &PullRequestDetail) -> Option<Vec<String>> {
     Some(states)
 }
 
-async fn poll_approvals<F, Fut>(watch: &Watch, detail: &PullRequestDetail, read: F) -> Option<u32>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Option<u32>>,
-{
+/// Whether the watch needs a fresh workflow approvals read for this detail: none succeeded yet, or
+/// the head or the checks changed since the last one.
+fn approval_read_due(watch: &Watch, detail: &PullRequestDetail) -> bool {
     // A pending update may have read approvals after the last delivered cursor.
     let cursor = watch
         .pending
@@ -552,10 +554,23 @@ where
         .as_ref()
         .is_some_and(|states| Some(states) != cursor.approval_checks.as_ref());
     let head_changed = detail.head_sha.is_some() && detail.head_sha != cursor.approval_head;
-    if cursor.workflow_approvals_required.is_none() || head_changed || checks_changed {
+    cursor.workflow_approvals_required.is_none() || head_changed || checks_changed
+}
+
+#[cfg(test)]
+async fn poll_approvals<F, Fut>(watch: &Watch, detail: &PullRequestDetail, read: F) -> Option<u32>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<u32>>,
+{
+    if approval_read_due(watch, detail) {
         read().await
     } else {
-        cursor.workflow_approvals_required
+        watch
+            .pending
+            .as_ref()
+            .map_or(&watch.cursor, |pending| &pending.cursor)
+            .workflow_approvals_required
     }
 }
 
@@ -1652,177 +1667,6 @@ async fn apply(
     drop(_lock);
     host.refresh_pr_card(&original.thread_id);
     Ok(())
-}
-#[derive(Debug)]
-enum PollError {
-    Read(String),
-    RateLimited(Option<u64>),
-    Delivery(String),
-}
-
-impl From<crate::forge::host::ForgeHostError> for PollError {
-    fn from(error: crate::forge::host::ForgeHostError) -> Self {
-        match error {
-            crate::forge::host::ForgeHostError::RateLimited { retry_at } => {
-                Self::RateLimited(retry_at)
-            }
-            other => Self::Read(other.to_string()),
-        }
-    }
-}
-
-async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
-    // A final update, or one on its way to the thread, is only sent ([batch::flush]); a waiting
-    // progress update is read again so the newest state replaces it.
-    if w.pending
-        .as_ref()
-        .is_some_and(|p| p.ended || p.batch.is_some() || p.base.is_none())
-    {
-        return Ok(());
-    }
-    let (_, detail) = host
-        .forge()
-        .pull_request_get(w.cwd.clone(), w.pr.clone(), true, true)
-        .await
-        .map_err(PollError::from)?;
-    let detail =
-        detail.ok_or_else(|| PollError::Read("forge returned no pull request detail".into()))?;
-    if host
-        .forge()
-        .update_linked_pr_summary(&w.thread_id, w.cwd.clone(), detail.summary.clone())
-    {
-        host.refresh_pr_card(&w.thread_id);
-    }
-    if matches!(
-        detail.summary.state,
-        PullRequestState::Merged | PullRequestState::Closed
-    ) {
-        return apply(host, &w, Some(detail), None, None)
-            .await
-            .map_err(PollError::Delivery);
-    }
-    let approvals = poll_approvals(&w, &detail, || workflow_approvals(host, &w.cwd, &w.pr)).await;
-    let activity = host
-        .forge()
-        .pull_request_activity(w.cwd.clone(), w.pr.clone())
-        .await
-        .map_err(PollError::from)
-        .and_then(|activity| {
-            complete(&activity).map_err(PollError::Read)?;
-            Ok(activity)
-        });
-    match activity {
-        Ok(activity) => apply(host, &w, Some(detail), Some(activity), approvals)
-            .await
-            .map_err(PollError::Delivery),
-        Err(error) => {
-            apply(host, &w, Some(detail), None, approvals)
-                .await
-                .map_err(PollError::Delivery)?;
-            Err(error)
-        }
-    }
-}
-pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
-    let watches = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
-        read(&path(host)).map_err(|e| e.to_string())?
-    };
-    let mut failed = false;
-    for watch in watches {
-        if !eligible(host.inner.store.card(&watch.thread_id).as_ref()) {
-            remove_generation(host, &watch.generation)
-                .await
-                .map_err(|e| e.to_string())?;
-            continue;
-        }
-        if watch.retry_at_ms > chrono::Utc::now().timestamp_millis() {
-            continue;
-        }
-        if let Err(error) = poll_one(host, watch.clone()).await {
-            failed = true;
-            tracing::warn!(thread = %watch.thread_id, error = ?error, "pull request watch poll failed");
-            let _lock = host.inner.pr_watch_lock.lock().await;
-            let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
-            if let Some(w) = watches
-                .iter_mut()
-                .find(|w| w.generation == watch.generation)
-            {
-                let now = chrono::Utc::now().timestamp_millis();
-                match error {
-                    PollError::RateLimited(retry_at) => {
-                        w.retry_at_ms = retry_at
-                            .and_then(|at| i64::try_from(at).ok())
-                            .unwrap_or(now + 120_000)
-                            .max(now + 120_000);
-                    }
-                    PollError::Read(ref message) => {
-                        tracing::debug!(%message, "pull request watch read failed");
-                        w.failures = w.failures.saturating_add(1);
-                        let delay = (120_000_i64 * 2_i64.pow(w.failures.saturating_sub(1).min(4)))
-                            .min(1_800_000);
-                        w.retry_at_ms = now + delay;
-                        // A waiting progress update is kept inside the final one.
-                        let waiting = match w.pending.as_ref() {
-                            None => Some(None),
-                            Some(p) if !p.ended && p.batch.is_none() => Some(Some(
-                                p.text.trim_end_matches(PROGRESS_NOTE).trim_end().to_owned(),
-                            )),
-                            Some(_) => None,
-                        };
-                        if w.failures >= READ_FAILURE_LIMIT
-                            && let Some(waiting) = waiting
-                        {
-                            let stop = format!(
-                                "GOAT stopped watching pull request #{} ({}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.",
-                                w.pr.number, w.url
-                            );
-                            let since_ms = w.pending.as_ref().map_or(now, |p| p.since_ms);
-                            w.pending = Some(Pending {
-                                id: format!("pr-watch:terminal:{}", crate::util::new_id("wake")),
-                                text: waiting
-                                    .map_or(stop.clone(), |text| format!("{text}\n\n{stop}")),
-                                cursor: w.cursor.clone(),
-                                ended: true,
-                                batch: None,
-                                batch_of: None,
-                                base: None,
-                                since_ms,
-                                context_ids: Vec::new(),
-                            });
-                            w.retry_at_ms = 0;
-                        }
-                    }
-                    PollError::Delivery(ref message) => {
-                        tracing::debug!(%message, "pull request watch delivery failed");
-                    }
-                }
-                save_and_sync(host, &watches).map_err(|e| e.to_string())?;
-            }
-            drop(_lock);
-        }
-    }
-    // Each thread gets its pending updates together, now if it is idle, else when its turn ends.
-    let threads: BTreeSet<ThreadId> = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
-        read(&path(host))
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|w| w.pending.is_some())
-            .map(|w| w.thread_id)
-            .collect()
-    };
-    for thread in threads {
-        if let Err(error) = batch::flush(host, &thread).await {
-            failed = true;
-            tracing::warn!(thread = %thread, %error, "pull request watch delivery failed");
-        }
-    }
-    if failed {
-        Err("one or more pull request watch reads failed".to_owned())
-    } else {
-        Ok(())
-    }
 }
 pub(crate) fn start(host: &Host) {
     let weak = std::sync::Arc::downgrade(&host.inner);

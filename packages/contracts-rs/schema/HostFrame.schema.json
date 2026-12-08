@@ -2556,6 +2556,9 @@
             }
           ]
         },
+        "issue": {
+          "$ref": "#/$defs/IssueDetail"
+        },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
           "items": {
@@ -8696,6 +8699,150 @@
     },
     "IsoDateTime": {
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "IssueActor": {
+      "additionalProperties": false,
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "IssueDetail": {
+      "additionalProperties": false,
+      "description": "Bounded issue detail returned by the forge issue read.",
+      "properties": {
+        "assignees": {
+          "items": {
+            "$ref": "#/$defs/IssueActor"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/IssueLabel"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "maxLength": 512,
+          "minLength": 3,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/IssueState"
+        },
+        "stateReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "title",
+        "state",
+        "stateReason",
+        "body",
+        "commentCount",
+        "author",
+        "labels",
+        "assignees"
+      ],
+      "type": "object"
+    },
+    "IssueLabel": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
+    },
+    "IssueState": {
+      "enum": [
+        "open",
+        "closed"
+      ],
       "type": "string"
     },
     "ItemCompleted": {

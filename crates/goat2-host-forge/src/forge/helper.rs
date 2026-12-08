@@ -702,6 +702,7 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.set_assignees"
                 | "pr.milestone_candidates"
                 | "pr.set_milestone"
+                | "pr.watch_fingerprints"
         ) {
             return Err(Box::new(ForgeError::BadRequest));
         }
@@ -826,6 +827,7 @@ impl ScopedForgeBackend for HelperBackend {
             ),
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestSearch
+            | ForgeOperation::IssueGet
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestWorkflowRuns
@@ -879,6 +881,7 @@ impl ScopedForgeBackend for HelperBackend {
                     }
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestSearch
+                    | ForgeOperation::IssueGet
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestWorkflowRuns

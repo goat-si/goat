@@ -120,6 +120,26 @@ pub struct PullRequestCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<bool>,
 }
+/// A cheap watch fingerprint of one pull request (GitHub only, `pr.watch_fingerprints`): `status`
+/// changes with state, mergeability, head and check counts, `remarks` with comments, reviews and
+/// review threads. Both are opaque digests scoped to the credential that read them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestWatchFingerprint {
+    pub status: String,
+    pub remarks: String,
+}
+/// What [`pull_request_watch_fingerprints`] learned about one pull request.
+///
+/// [`pull_request_watch_fingerprints`]: super::host::ForgeHost::pull_request_watch_fingerprints
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchFingerprintRead {
+    /// The forge offers no fingerprint (not GitHub, or no usable credential): read as before.
+    NotOffered,
+    /// GitHub gave no usable answer this time (null alias, failed batch, rotated credential).
+    Missing,
+    Found(PullRequestWatchFingerprint),
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestActivity {

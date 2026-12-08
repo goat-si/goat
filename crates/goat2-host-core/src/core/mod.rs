@@ -1129,6 +1129,8 @@ pub struct Inner {
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
+    /// What the pull request watch sweeps last read, kept in memory (pr_watch/reads.rs).
+    pub(crate) pr_watch_reads: Mutex<pr_watch::ReadState>,
     /// Threads whose pending pull request watch updates are being sent (one send at a time), and
     /// whether another send was asked for meanwhile (the running one then goes again).
     pub(crate) pr_watch_flushing: Mutex<HashMap<ThreadId, bool>>,
@@ -1747,6 +1749,8 @@ impl Host {
                     "pid": std::process::id(),
                 })),
             );
+            // PERF-P1-07: check once now whether agent sessions can get memory-limited scopes.
+            diag.check_agent_memory_limit();
             // Windows: the thread store trusts file ids only on a local NTFS or ReFS drive and
             // refuses thread writes elsewhere; say so once at start (host.diagnostics
             // dataDirVolume, one host log error) instead of only failing each write.
@@ -2033,6 +2037,7 @@ impl Host {
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
                 pr_watch_cache: Mutex::new(pr_watch_cache),
+                pr_watch_reads: Mutex::new(pr_watch::ReadState::default()),
                 pr_watch_flushing: Mutex::new(HashMap::new()),
                 assets,
                 uploads,

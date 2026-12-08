@@ -1,5 +1,6 @@
 import { diagnoseToken } from "./github-token-diagnostics.ts";
 import { capabilityMetadata } from "./provider-writes.ts";
+import { makeWatchBatchClient, readWatchFingerprintBatch, type WatchKey } from "./github-watch-batch.ts";
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -22,6 +23,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
+import { parseGitHubIssue } from "./github-issue.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
 import { ConditionalRestCache } from "./github-conditional-cache.ts";
 import type { ProviderAdapter } from "./types.ts";
@@ -211,6 +213,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
     assigneeGraphql: makeAssigneeGraphql,
+    watchBatch: makeWatchBatchClient,
     commentClient: makeCommentWriteClient,
     mergeQueue: makeMergeQueueClient,
     requiredContexts: makeRequiredContextsClient,
@@ -352,6 +355,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         return {};
       };
       switch (method) {
+        case "pr.watch_fingerprints": {
+          const items = input.items as Array<{ repository: string; number: number }>;
+          const keys: WatchKey[] = items.map((item) => ({ host: key.host, repository: item.repository, number: item.number }));
+          // A quota refusal or GitHub rate limit answers rate_limited with its retry time, so the host
+          // stops the whole watch sweep instead of falling back to full reads.
+          return { fingerprints: await read(readWatchFingerprintBatch((request) => instance.watchBatch(key.host, request), keys), key, credential, signal, workflowRestFailure) };
+        }
         case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
         case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));
         case "pr.milestone_candidates": return read(listMilestoneCandidates(instance.rest.rest, { ...key, ...(typeof input.query === "string" ? { query: input.query } : {}) }), key, credential, signal);
@@ -625,6 +635,21 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         auth: { status: auth, account, host, detail: null },
         ...(tokenDiagnostics ? { tokenDiagnostics } : {}),
       };
+    },
+    async getIssue(key, credential, signal) {
+      const parts = key.repository.split("/");
+      if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..")) throw new ForgeError("bad_request");
+      const mapFailure = (error: { readonly reason?: string; readonly retryAt?: number }) => {
+        const tag = (error as { readonly _tag?: string })._tag;
+        if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+        if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+        if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unauthenticated");
+        return fixedFailure(error);
+      };
+      const result = await read(instance.rest.rest({ host: key.host, operation: "getIssue", path: `repos/${parts.map(encodeURIComponent).join("/")}/issues/${key.number}`, maxResponseBytes: 262144 }), key, credential, signal, mapFailure, true);
+      if (result.status !== 200 || result.truncated || result.invalidUtf8) throw new ForgeError("transport");
+      let value: unknown; try { value = JSON.parse(result.body); } catch { throw new ForgeError("transport"); }
+      return parseGitHubIssue(value, key);
     },
     async getPullRequest(key, credential, signal) {
       const result = await read(summary(key), key, credential, signal);

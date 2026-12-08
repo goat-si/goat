@@ -821,3 +821,6 @@ async fn a_held_queue_takes_watch_updates_one_by_one_and_unwatch_cancels_just_on
     assert_eq!(cancelled, 1);
     host.shutdown().await;
 }
+
+#[path = "watch_batch_tests.rs"]
+mod watch_batch_tests;

@@ -1770,6 +1770,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestMilestoneCandidates { .. }
         | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
+        | Command::IssueGet { .. }
         | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestViewedFiles { .. }

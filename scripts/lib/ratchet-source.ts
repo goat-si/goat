@@ -1,4 +1,6 @@
 import ts from "typescript";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 
@@ -123,7 +125,51 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   const hooks: RatchetFinding[] = [];
   addMatches(hooks, file, rustProductionMask(text), /\bpre_exec\s*\(/gu, "production-pre-exec");
   findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
+  findings.push(...forkOnlyCommandOptions(file, rustProductionMask(text)));
   findings.push(...unlockedSpawnSites(file, rustProductionMask(text)).slice(SPAWN_GUARD_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
+  return findings;
+}
+
+// Other Command options that make std 1.95 fork and exec instead of posix_spawn (sys/process/unix/unix.rs):
+// uid, gid, groups and chroot everywhere, setsid off Linux glibc. Method calls and CommandExt::<option>(..) calls
+// count when they pass an argument, so MetadataExt::uid() and the like stay out. Strings and comments are masked.
+const FORK_ONLY_COMMAND_OPTION = /(?:\.\s*|\bCommandExt\s*::\s*)(?:uid|gid|groups|chroot|setsid)\s*\(/gu;
+function forkOnlyCommandOptions(file: string, code: string): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const m of code.matchAll(FORK_ONLY_COMMAND_OPTION)) {
+    const end = (m.index ?? 0) + m[0].length;
+    // A getter is called as `()`; a masked string argument is blank but not empty, so it still counts.
+    if (code[end] === ")") continue;
+    findings.push({ ratchet: "production-pre-exec", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
+  }
+  return findings;
+}
+
+/**
+ * One finding per PRE_EXEC_ALLOWLIST entry whose file is gone or holds fewer production pre_exec hooks than its
+ * `maxMatches`: the allowlist must match the code exactly, so a removed hook also leaves the list.
+ */
+export function staleAllowlistFindings(
+  repoRoot: string,
+  read: (file: string) => string | undefined = (file) => {
+    try {
+      return NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  },
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const [file, { maxMatches }] of Object.entries(PRE_EXEC_ALLOWLIST)) {
+    const text = read(file);
+    const found = text === undefined || !isProductionRust(file) ? 0 : [...rustProductionMask(text).matchAll(/\bpre_exec\s*\(/gu)].length;
+    if (found < maxMatches) {
+      const now = text === undefined ? "the file is gone" : `the file has ${found}`;
+      const detail = `PRE_EXEC_ALLOWLIST allows ${maxMatches} pre_exec hook(s), ${now}: lower or remove the entry`;
+      findings.push({ ratchet: "production-pre-exec", file, line: 1, detail });
+    }
+  }
   return findings;
 }
 
@@ -193,7 +239,9 @@ export function unlockedSpawnSites(file: string, code: string): RatchetFinding[]
  * Production Rust files that may keep a `Command::pre_exec` hook, each capped and with its reason. Any hook makes
  * std fork and exec instead of posix_spawn, and on macOS a fork while another host thread is inside a libSystem
  * once-initializer aborts the child before exec (goat2-engine-acp `process.rs`). Tests may keep theirs. A lane that
- * moves one of these files renames its key in the same commit.
+ * moves one of these files renames its key in the same commit. The list is exact: a file with fewer hooks than its
+ * `maxMatches`, or one that is gone, is a finding too (`staleAllowlistFindings` in ratchets.ts), so a removed hook
+ * cannot leave room for a new one.
  */
 export const PRE_EXEC_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
   "crates/goat2-host/src/shell_environment.rs": {

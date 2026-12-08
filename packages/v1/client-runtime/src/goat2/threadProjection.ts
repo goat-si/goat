@@ -11,7 +11,6 @@ import {
   type ProviderRequestKind,
 } from "@goat/contracts";
 import {
-  COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,
   itemSeenKey,
   orderAroundSteers,
@@ -59,9 +58,20 @@ import {
   type Goat2QueueInputFactory,
 } from "./threadProjectionQueue.ts";
 import {
+  appendStream,
   applyChildReportedDraft,
   applyChildStartedDraft,
+  applyTextAppendUpdate,
   classifyChildCompletionWake,
+  finishToolOutputMap,
+  keepTail,
+  mergeLines,
+  newestRunId,
+  outputPersisted,
+  reopenedNative,
+  type StreamBuffer,
+  type ToolOutput,
+  type ToolOutputKind,
 } from "@goat2/client";
 import {
   buildChildSubagentTurnItem,
@@ -81,22 +91,15 @@ import {
   type Goat2UserNotifiedDraft,
 } from "./threadProjectionUserNotified.ts";
 
-export { projectTurnItem, type ProjectGoat2ThreadOptions };
+export { appendStream, keepTail, newestRunId, projectTurnItem, type ProjectGoat2ThreadOptions, type StreamBuffer };
 
 export const MAX_IN_MEMORY_THREAD_LINES = 600;
 export const MAX_EXPANDED_THREAD_LINES = 6_000;
 export const DEFAULT_THREAD_PAGE_LIMIT = 100;
 export const GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD = "goat2.loadEarlierThreadHistory";
 
-export interface StreamBuffer { readonly base: number; readonly text: string }
-export type Goat2ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
-export interface Goat2ToolOutput {
-  readonly kind: Goat2ToolOutputKind;
-  readonly text: string;
-  readonly base?: number;
-  readonly rev?: number;
-  readonly finishedRunId?: string;
-}
+export type Goat2ToolOutputKind = ToolOutputKind;
+export type Goat2ToolOutput = ToolOutput;
 export interface Goat2RetainedMeta {
   title: string; projectId: string | null; cwd: string; providerInstanceId: string; runtimeMode: string;
   interactionMode?: "default" | "plan";
@@ -144,7 +147,6 @@ export interface Goat2ThreadState {
 const FALLBACK_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 const FOLDER_PREFIX = "goat2-folder:";
 const SCOPED_ITEM_PREFIX = "goat2-run:";
-const FINISHED_OUTPUTS_KEPT = 64;
 const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 /** Sentinel question id marking an in-thread GOAT 2 decision ask so `runtime-request.respond` sends `outcome: "decided"`. */
@@ -352,95 +354,11 @@ const sanitizeModel = (raw: { readonly instanceId?: string; readonly model?: str
   return Option.isSome(decodeModel(full)) ? full : { instanceId, model };
 };
 
-/** Exact UTF-16 stream append semantics matching apps/web/src/host/store.ts:129-156. */
-export function appendStream(
-  held: StreamBuffer | null,
-  frame: { readonly offset: number; readonly text: string; readonly replace?: boolean | undefined },
-): StreamBuffer | "same" | "resync" {
-  if (frame.replace === true) return { base: frame.offset, text: frame.text };
-  if (frame.offset === 0) {
-    if (held !== null) {
-      if (held.base === 0) {
-        if (frame.text.length <= held.text.length && held.text.startsWith(frame.text)) return "same";
-      } else if (
-        frame.text.length <= held.base ||
-        (frame.text.length <= held.base + held.text.length && held.text.startsWith(frame.text.slice(held.base)))
-      ) return "same";
-    }
-    return { base: 0, text: frame.text };
-  }
-  const base = held?.base ?? 0;
-  const text = held?.text ?? "";
-  const end = base + text.length;
-  if (frame.offset > end) return "resync";
-  if (frame.offset + frame.text.length <= base) return "same";
-  const from = Math.max(frame.offset, base);
-  const shared = Math.min(end, frame.offset + frame.text.length);
-  if (frame.text.slice(from - frame.offset, shared - frame.offset) !== text.slice(from - base, shared - base)) return "resync";
-  if (frame.offset + frame.text.length <= end) return "same";
-  return { base, text: text + frame.text.slice(end - frame.offset) };
-}
-
-/** Trims a stream to its last `max` UTF-16 units without splitting a surrogate pair. */
-export function keepTail(stream: StreamBuffer, max: number): StreamBuffer {
-  if (stream.text.length <= max) return stream;
-  let cut = stream.text.length - max;
-  const unit = stream.text.charCodeAt(cut);
-  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1;
-  return { base: stream.base + cut, text: stream.text.slice(cut) };
-}
-
-const isToolOutputKind = (k: ContentStreamKind | null | undefined): k is Goat2ToolOutputKind =>
-  k === "command_output" || k === "file_change_output";
-
-const mergeLines = (a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>): Array<LogLine> => {
-  const bySeq = new Map<number, LogLine>();
-  for (const l of a) bySeq.set(l.seq, l);
-  for (const l of b) bySeq.set(l.seq, l);
-  return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
-};
-
-export const newestRunId = (lines: ReadonlyArray<LogLine>): string | null => {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l !== undefined && l.type === "run.started") return l.runId;
-  }
-  return null;
-};
-
-const completedInNewestRun = (lines: ReadonlyArray<LogLine>, itemId: string): boolean => {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l === undefined) continue;
-    if (l.type === "item.completed" && l.item.id === itemId) return true;
-    if (l.type === "run.started") return false;
-  }
-  return false;
-};
-
-const reopenedNative = (item: TurnItem, lines: ReadonlyArray<LogLine>): boolean => {
-  if (!isKnownTurnItem(item) || item.type !== "subagent" || item.origin !== "provider_native" || item.status !== "running") return false;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l === undefined || l.type !== "item.completed" || l.item.id !== item.id) continue;
-    if (!isKnownTurnItem(l.item) || l.item.type !== "subagent" || l.item.origin !== "provider_native" || l.item.runId !== item.runId || l.item.driver !== item.driver || l.item.subagentId !== item.subagentId) return false;
-    return Date.parse(item.updatedAt) > Date.parse(l.item.updatedAt);
-  }
-  return false;
-};
-
-const outputPersisted = (line: { readonly item: TurnItem; readonly blob?: unknown }): boolean =>
-  typeof (line.item as { readonly output?: unknown }).output === "string" || line.blob != null;
-
-const finishOutputs = (outputs: Readonly<Record<string, Goat2ToolOutput>>, runId: string, itemId?: string): Readonly<Record<string, Goat2ToolOutput>> => {
-  const ids = (itemId === undefined ? Object.keys(outputs) : [itemId]).filter((id) => outputs[id] !== undefined && outputs[id].finishedRunId === undefined);
-  if (ids.length === 0) return outputs;
-  const next: Record<string, Goat2ToolOutput> = { ...outputs };
-  for (const id of ids) { const entry = next[id]; if (entry !== undefined) next[id] = { ...entry, finishedRunId: runId }; }
-  const finished = Object.keys(next).filter((id) => next[id]?.finishedRunId !== undefined);
-  for (const id of finished.slice(0, Math.max(0, finished.length - FINISHED_OUTPUTS_KEPT))) delete next[id];
-  return next;
-};
+const finishOutputs = (
+  outputs: Readonly<Record<string, Goat2ToolOutput>>,
+  runId: string,
+  itemId?: string,
+): Readonly<Record<string, Goat2ToolOutput>> => finishToolOutputMap(outputs, runId, itemId);
 
 const defaultMeta = (): Goat2RetainedMeta => ({
   title: "Untitled", projectId: null, cwd: "", providerInstanceId: "codex", runtimeMode: "full-access",
@@ -840,33 +758,26 @@ export function applyTextAppend(
   frame: FrameOf<HostFrame, "text_append">,
 ): { readonly state: Goat2ThreadState; readonly needsResync: boolean; readonly changed: boolean } {
   if (frame.threadId !== state.threadId) return { state, needsResync: false, changed: false };
-  let output = state.toolOutput[frame.itemId];
-  if (output?.finishedRunId !== undefined) {
-    if (newestRunId(state.lines) === output.finishedRunId || completedInNewestRun(state.lines, frame.itemId)) return { state, needsResync: false, changed: false };
-    output = undefined;
+  const update = applyTextAppendUpdate(state, frame);
+  if (update.kind === "noop") return { state, needsResync: false, changed: false };
+  if (update.kind === "resync") return { state, needsResync: true, changed: false };
+  if (update.kind === "tool_output") {
+    return {
+      state: { ...state, toolOutput: { ...state.toolOutput, [update.itemId]: update.value } },
+      needsResync: false,
+      changed: true,
+    };
   }
-  if (output !== undefined || isToolOutputKind(frame.streamKind)) {
-    if (output === undefined && completedInNewestRun(state.lines, frame.itemId)) return { state, needsResync: false, changed: false };
-    const next = appendStream(output !== undefined ? { base: output.base ?? 0, text: output.text } : null, frame);
-    if (next === "resync") return { state, needsResync: true, changed: false };
-    if (next === "same") return { state, needsResync: false, changed: false };
-    const kind: Goat2ToolOutputKind = output?.kind ?? (isToolOutputKind(frame.streamKind) ? frame.streamKind : "command_output");
-    const kept = kind === "command_output" ? keepTail(next, COMMAND_OUTPUT_TAIL_UTF16) : next;
-    const rev = (output?.rev ?? 0) + (output !== undefined && (frame.replace === true || frame.offset === 0) ? 1 : 0);
-    const val: Goat2ToolOutput = { kind, text: kept.text, ...(kept.base > 0 ? { base: kept.base } : {}), ...(rev > 0 ? { rev } : {}) };
-    return { state: { ...state, toolOutput: { ...state.toolOutput, [frame.itemId]: val } }, needsResync: false, changed: true };
-  }
-  const have = state.streaming[frame.itemId];
-  if (have === undefined && completedInNewestRun(state.lines, frame.itemId)) return { state, needsResync: false, changed: false };
-  const next = appendStream(have === undefined ? null : { base: 0, text: have }, { text: frame.text, replace: frame.replace, offset: frame.replace === true ? 0 : frame.offset });
-  if (next === "resync") return { state, needsResync: true, changed: false };
-  if (next === "same") return { state, needsResync: false, changed: false };
-  const kind = state.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text";
-  const streamed: Goat2ThreadState = { ...state, streaming: { ...state.streaming, [frame.itemId]: next.text }, streamKinds: { ...state.streamKinds, [frame.itemId]: kind } };
+  const streamed: Goat2ThreadState = {
+    ...state,
+    streaming: { ...state.streaming, [update.itemId]: update.text },
+    streamKinds: { ...state.streamKinds, [update.itemId]: update.streamKind },
+  };
   return {
     // A stream's first text is when its row shows (a live stream belongs to the newest run).
-    state: have === undefined ? withFirstSeen(streamed, itemSeenKey(newestRunId(state.lines), frame.itemId)) : streamed,
-    needsResync: false, changed: true,
+    state: update.isFirstDelta ? withFirstSeen(streamed, itemSeenKey(newestRunId(state.lines), update.itemId)) : streamed,
+    needsResync: false,
+    changed: true,
   };
 }
 

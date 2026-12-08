@@ -60,6 +60,9 @@ pub struct Launch {
     pub nice: i32,
     /// How long `shutdown` and `terminate_group` wait between steps.
     pub kill_grace: Duration,
+    /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
+    /// a session for its scope; everything else stays where the host is (the default).
+    pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
 }
 
 impl Launch {
@@ -73,6 +76,7 @@ impl Launch {
             env_set: Vec::new(),
             nice: 10,
             kill_grace: Duration::from_secs(2),
+            memory_limit: Default::default(),
         }
     }
 
@@ -485,6 +489,8 @@ impl GroupKiller {
 /// A running child that owns its process group.
 pub struct ChildProcess {
     pid: u32,
+    /// Where the child is placed for memory limits; dropping it stops the scope it made.
+    memory_placement: goat2_engine_api::agent_memory_limit::Placement,
     child: Child,
     tree: ProcessTree,
     stdin: Option<ChildStdin>,
@@ -617,6 +623,11 @@ impl ChildProcess {
                 libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target);
             }
         }
+        // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
+        // happens elsewhere or for a child that does not opt in). Placing runs in the background
+        // and never delays or fails the start.
+        let memory_placement =
+            goat2_engine_api::agent_memory_limit::place(pid, &launch.memory_limit);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let caller_stderr = if caller_reads_stderr {
@@ -654,6 +665,7 @@ impl ChildProcess {
         }
         Ok(Self {
             pid,
+            memory_placement,
             child,
             tree,
             stdin,
@@ -671,6 +683,11 @@ impl ChildProcess {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Where this child is placed for memory limits ([Launch::memory_limit]).
+    pub fn memory_placement(&self) -> &goat2_engine_api::agent_memory_limit::Placement {
+        &self.memory_placement
     }
 
     /// A handle that kills the group without this value (see [GroupKiller]).

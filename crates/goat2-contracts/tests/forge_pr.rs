@@ -174,3 +174,15 @@ fn workflow_dispatch_fields_are_optional_and_roundtrip() {
     frame["runId"] = json!(1);
     assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
 }
+
+#[test]
+fn issue_detail_and_read_frame_roundtrip() {
+    let value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/issue_detail/full.json")).unwrap();
+    let parsed: goat2_contracts::IssueDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let request: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/client_frame/issue_get.json")).unwrap();
+    let frame: goat2_contracts::ClientFrame = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), request);
+}

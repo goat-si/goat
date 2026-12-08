@@ -40,6 +40,7 @@ export interface DemoForgePullRequestsScene {
   readonly host: string;
   readonly repository: string;
   readonly items: PullRequestSummary[];
+  readonly issues: import("@goat2/contracts-rs").IssueDetail[];
   readonly details: Record<number, PullRequestDetail>;
   readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
@@ -350,6 +351,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     host,
     repository,
     items: [pr7712, pr7709, pr7704, pr7698],
+    issues: [{ host, repository, number: 7688, url: `https://${host}/${repository}/issues/7688`, title: "Keep provider caches isolated", state: "open", stateReason: null, body: "Keep model catalogs isolated by account.", commentCount: 2, author: { login: "jun", name: "Jun Park", avatarUrl: null }, labels: [{ name: "bug", color: "cc0000" }, { name: "providers", color: "6688aa" }], assignees: [] }],
     details: Object.fromEntries(Object.entries(details).map(([number, detail]) => [number, { ...detail, assignees: number === "7712" ? [AUTHOR_MIRA] : [AUTHOR_JUN], milestone: { current: number === "7712" ? { number: 1, title: "Winter release", description: "Finish the release", dueOn: null } : null } }])),
     baseBranches: { 7712: ["main", "release", "goat2"] },
     labels,

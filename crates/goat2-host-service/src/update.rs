@@ -21,8 +21,11 @@ pub struct Options {
     /// (default: `SHA256SUMS.mldsa65.sig` beside it). See [pq].
     pub mldsa65_signature: Option<PathBuf>,
     /// `--mldsa65-public-key` (or [pq::PUBLIC_KEY_PATH_ENV]): local builds only; release builds trust
-    /// their built-in key ([pq::required_key]).
+    /// their built-in key ([pq::resolve_trust]).
     pub mldsa65_public_key: Option<PathBuf>,
+    /// `--mldsa65-policy prefer|require` (or [pq::POLICY_ENV]); None = the build's default
+    /// ([pq::policy_for]: stable requires, nightly and local builds prefer).
+    pub mldsa65_policy: Option<pq::Policy>,
     pub base_url: Option<String>,
     pub version: String,
     pub prefix: PathBuf,
@@ -68,6 +71,9 @@ impl Options {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from),
+            // The command line wins over the variable (parsed below); stable refuses prefer from
+            // either ([pq::policy_for]).
+            mldsa65_policy: pq::policy_from_env()?,
             // GOAT2_RELEASE_BASE_URL, else this build's channel default (release_source).
             base_url: release_source::release_base_here(None),
             version: "latest".into(),
@@ -112,6 +118,11 @@ impl Options {
                             .ok_or("--mldsa65-public-key needs a value")?
                             .into(),
                     )
+                }
+                "--mldsa65-policy" => {
+                    o.mldsa65_policy = Some(pq::Policy::parse(
+                        &args.next().ok_or("--mldsa65-policy needs a value")?,
+                    )?)
                 }
                 "--public-key" => {
                     o.public_key = Some(args.next().ok_or("--public-key needs a value")?.into())
@@ -1159,14 +1170,17 @@ const MAX_DOWNLOAD_BYTES: &str = "2147483648";
 /// that would still be followed.
 #[cfg(test)]
 pub(crate) fn curl_args_for_url(url: &url::Url, output_path: &str) -> Result<Vec<String>, String> {
-    curl_args_for_url_capped(url, output_path, MAX_DOWNLOAD_BYTES)
+    curl_args_for_url_capped(url, output_path, MAX_DOWNLOAD_BYTES, true)
 }
 
-/// [curl_args_for_url] with a smaller `--max-filesize` for one small release file.
+/// [curl_args_for_url] with a smaller `--max-filesize` for one small release file. `fail_http`
+/// false drops `-f` so curl exits 0 on an HTTP error and `-w` reports the status (used only by
+/// [fetch_optional_small], which still refuses every status but 2xx, an allowed redirect and 404).
 fn curl_args_for_url_capped(
     url: &url::Url,
     output_path: &str,
     max_bytes: &str,
+    fail_http: bool,
 ) -> Result<Vec<String>, String> {
     if !release_source::target_allowed(url, url) {
         return Err("release URL must use https:// (http:// only on this machine)".into());
@@ -1178,7 +1192,7 @@ fn curl_args_for_url_capped(
     };
     let args = [
         "-q",
-        "-fsS",
+        if fail_http { "-fsS" } else { "-sS" },
         "--proto",
         proto,
         "--max-redirs",
@@ -1219,10 +1233,52 @@ fn fetch(url: &url::Url, output: &Path) -> Result<(), String> {
     fetch_capped(url, output, MAX_DOWNLOAD_BYTES.parse().unwrap_or(u64::MAX))
 }
 
-/// [fetch] that also refuses a body over `max_bytes`: curl stops past it (`--max-filesize`), and the
-/// written file is checked again, so a refusal never leaves a partial file trusted.
-fn fetch_small(url: &url::Url, output: &Path, max_bytes: u64, label: &str) -> Result<(), String> {
-    fetch_capped(url, output, max_bytes)?;
+/// Downloads `SHA256SUMS.mldsa65.sig` into `stage`: Some(path) when published, None only when the
+/// release answered HTTP 404 for it ([fetch_optional_small]). Whether None is acceptable is
+/// [pq::check]'s decision under the host's policy. curl stops past the 8 KiB bound
+/// (`--max-filesize`) and the written file is checked again, so a refusal never leaves a partial
+/// file trusted.
+fn fetch_mldsa_signature(url: &url::Url, stage: &Stage) -> Result<Option<PathBuf>, String> {
+    let path = stage.root.join(pq::SIGNATURE_FILE);
+    let present = fetch_optional_small(
+        url,
+        &path,
+        pq::MAX_SIGNATURE_FILE_BYTES,
+        "release ML-DSA-65 signature",
+    )?;
+    Ok(present.then_some(path))
+}
+
+fn fetch_capped(url: &url::Url, output: &Path, max_bytes: u64) -> Result<(), String> {
+    match fetch_hops(url, output, max_bytes, true)? {
+        Fetched::Body => Ok(()),
+        // Unreachable with -f (curl fails on a 404), kept an error all the same.
+        Fetched::NotFound => Err("release download answered HTTP 404".into()),
+    }
+}
+
+/// [fetch_small] for a release file that may legitimately not exist: Ok(false) only when a request
+/// (the first or an allowed redirect) answered exactly HTTP 404, and then no file is left behind.
+/// Every other failure (curl, any other status, a disallowed redirect, an empty or oversized body)
+/// stays an error, so a broken download never reads as "not published".
+fn fetch_optional_small(
+    url: &url::Url,
+    output: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<bool, String> {
+    let fetched = fetch_hops(url, output, max_bytes, false);
+    match fetched {
+        Ok(Fetched::Body) => {}
+        Ok(Fetched::NotFound) => {
+            let _ = fs::remove_file(output);
+            return Ok(false);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(output);
+            return Err(e);
+        }
+    }
     let len = fs::symlink_metadata(output)
         .map_err(|_| format!("{label} is missing"))?
         .len();
@@ -1230,10 +1286,22 @@ fn fetch_small(url: &url::Url, output: &Path, max_bytes: u64, label: &str) -> Re
         let _ = fs::remove_file(output);
         return Err(format!("{label} is empty or too large"));
     }
-    Ok(())
+    Ok(true)
 }
 
-fn fetch_capped(url: &url::Url, output: &Path, max_bytes: u64) -> Result<(), String> {
+/// What a release download ended with ([fetch_hops]).
+enum Fetched {
+    Body,
+    /// HTTP 404, reported only when curl ran without `-f`.
+    NotFound,
+}
+
+fn fetch_hops(
+    url: &url::Url,
+    output: &Path,
+    max_bytes: u64,
+    fail_http: bool,
+) -> Result<Fetched, String> {
     let max_arg = max_bytes.to_string();
     use crate::service::systemd::{ManagerRunner, ProcessRunner};
     let path = output.to_str().ok_or("non-UTF-8 download path")?;
@@ -1241,15 +1309,18 @@ fn fetch_capped(url: &url::Url, output: &Path, max_bytes: u64) -> Result<(), Str
     let mut current = origin.clone();
     // The first request and at most 3 redirects.
     for _ in 0..4 {
-        let owned_args = curl_args_for_url_capped(&current, path, &max_arg)?;
+        let owned_args = curl_args_for_url_capped(&current, path, &max_arg, fail_http)?;
         let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
         let timeout = std::time::Duration::from_secs(120);
         let written = ProcessRunner
             .run("curl", &arg_refs, timeout)
             .map(|out| out.stdout)
             .map_err(|_| "release download failed (curl unavailable or failed)".to_owned())?;
+        if !fail_http && written.trim().split(' ').next() == Some("404") {
+            return Ok(Fetched::NotFound);
+        }
         match next_hop(&origin, &written)? {
-            None => return Ok(()),
+            None => return Ok(Fetched::Body),
             Some(next) => current = next,
         }
     }
@@ -1341,14 +1412,7 @@ fn download_from_host_feed(
         return Err("release signature is empty or too large".into());
     }
     let mldsa_sig_path = if want_mldsa {
-        let path = stage.root.join(pq::SIGNATURE_FILE);
-        fetch_small(
-            &mldsa_signature_url_beside(&release.sums_url)?,
-            &path,
-            pq::MAX_SIGNATURE_FILE_BYTES,
-            "release ML-DSA-65 signature",
-        )?;
-        Some(path)
+        fetch_mldsa_signature(&mldsa_signature_url_beside(&release.sums_url)?, &stage)?
     } else {
         None
     };
@@ -1483,16 +1547,12 @@ fn download(
         return Err("release signature is empty or too large".into());
     }
     let mldsa_sig_path = if want_mldsa {
-        let path = stage.root.join(pq::SIGNATURE_FILE);
-        fetch_small(
+        fetch_mldsa_signature(
             &download_base
                 .join(&format!("{version}/{}", pq::SIGNATURE_FILE))
                 .map_err(|_| "invalid release URL")?,
-            &path,
-            pq::MAX_SIGNATURE_FILE_BYTES,
-            "release ML-DSA-65 signature",
-        )?;
-        Some(path)
+            &stage,
+        )?
     } else {
         None
     };
@@ -1520,22 +1580,24 @@ fn verify_signed_sums_once(
     archive: &Path,
     explicit_sha256: Option<&str>,
     public_key_bytes: &[u8],
-    mldsa: Option<(&Path, &pq::ReleaseKey)>,
+    trust: &pq::Trust,
+    mldsa_sig_path: Option<&Path>,
 ) -> Result<String, String> {
-    // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature (and, when this host requires
-    // it, its ML-DSA-65 signature) over those exact bytes, and parse the expected archive SHA-256
-    // directly from those verified bytes (zero TOCTOU). Both must pass; neither is optional once required.
+    // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature, then the ML-DSA-65 decision
+    // ([pq::check]: a signature that is there must verify under either policy) over those exact
+    // bytes, and parse the expected archive SHA-256 directly from those verified bytes (zero TOCTOU).
     let sums_bytes = read_regular_bounded(sums_path, MAX_SUMS_BYTES, "SHA256SUMS")?;
     let sig_bytes = read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
     verify_release_signature_bytes(&sums_bytes, &sig_bytes, public_key_bytes)?;
-    if let Some((mldsa_sig_path, mldsa_key)) = mldsa {
-        let mldsa_sig = read_regular_bounded(
-            mldsa_sig_path,
+    let mldsa_sig = match (trust.wants_signature(), mldsa_sig_path) {
+        (true, Some(path)) => Some(read_regular_bounded(
+            path,
             pq::MAX_SIGNATURE_FILE_BYTES,
             "release ML-DSA-65 signature file",
-        )?;
-        pq::verify_sums(&sums_bytes, &mldsa_sig, mldsa_key)?;
-    }
+        )?),
+        _ => None,
+    };
+    pq::check(trust, &sums_bytes, mldsa_sig.as_deref())?;
     let sums_text =
         std::str::from_utf8(&sums_bytes).map_err(|_| "signed SHA256SUMS is not valid UTF-8")?;
     let from_sums = expected_checksum_from_sums(archive, sums_text)?;
@@ -1562,15 +1624,27 @@ pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     )
 }
 
+/// The ML-DSA-65 signature beside an archive: Some(path) when anything is at `path` (a symlink, a
+/// directory or an unreadable file is then refused when it is read), None only when nothing is
+/// there (`NotFound`). Any other error refuses: it never reads as "not published".
+fn sibling_signature_if_present(path: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(Some(path.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot check {}: {e}", path.display())),
+    }
+}
+
 /// [stage_and_publish] for a build of `channel` with built-in ML-DSA-65 key `embedded`
-/// ([pq::required_key]).
+/// ([pq::resolve_trust]).
 fn stage_and_publish_trusting(
     options: &Options,
     channel: Option<release_source::Channel>,
     embedded: Option<&str>,
 ) -> Result<StagedRelease, String> {
     // Trust is settled before anything is fetched: a key given by hand is read (and refused on release
-    // builds), the built-in key parsed, and a stable build without one stops here.
+    // builds), the built-in key parsed, the policy settled (stable refuses prefer), and require
+    // without any key stops here.
     let mldsa_override = options
         .mldsa65_public_key
         .as_ref()
@@ -1582,13 +1656,26 @@ fn stage_and_publish_trusting(
             )
         })
         .transpose()?;
-    let mldsa_key = pq::required_key(channel, embedded, mldsa_override.as_deref())?;
-    if mldsa_key.is_none() && options.mldsa65_signature.is_some() {
-        return Err("--mldsa65-signature needs a trusted ML-DSA-65 release key".into());
+    let trust = pq::resolve_trust(
+        channel,
+        embedded,
+        mldsa_override.as_deref(),
+        options.mldsa65_policy,
+    )?;
+    if options.mldsa65_signature.is_some() {
+        if !trust.wants_signature() {
+            return Err("--mldsa65-signature needs a trusted ML-DSA-65 release key".into());
+        }
+        if options.archive.is_none() {
+            return Err(
+                "--mldsa65-signature goes with --archive; downloads fetch SHA256SUMS.mldsa65.sig themselves"
+                    .into(),
+            );
+        }
     }
     let versions = options.prefix.join("versions");
     let downloaded = if options.archive.is_none() {
-        Some(download(options, &versions, mldsa_key.is_some())?)
+        Some(download(options, &versions, trust.wants_signature())?)
     } else {
         None
     };
@@ -1609,22 +1696,14 @@ fn stage_and_publish_trusting(
 
     // 1. Verify Ed25519 signature + resolve signed SHA-256 BEFORE unpacking or exec.
     let (verified_sha256, direct_sig_bytes) = if let Some(ref dl) = downloaded {
-        let mldsa = match &mldsa_key {
-            Some(key) => Some((
-                dl.mldsa_sig_path
-                    .as_deref()
-                    .ok_or("release ML-DSA-65 signature was not downloaded")?,
-                key,
-            )),
-            None => None,
-        };
         let sha = verify_signed_sums_once(
             &dl.sums_path,
             &dl.sig_path,
             &dl.archive,
             options.sha256.as_deref(),
             &public_key_bytes,
-            mldsa,
+            &trust,
+            dl.mldsa_sig_path.as_deref(),
         )?;
         (sha, None)
     } else {
@@ -1633,23 +1712,30 @@ fn stage_and_publish_trusting(
         let sibling_archive_sig = PathBuf::from(format!("{}.sig", archive.display()));
         if sibling_sums.is_file() && (options.signature.is_some() || sibling_sums_sig.is_file()) {
             let sig_path = options.signature.as_ref().unwrap_or(&sibling_sums_sig);
-            let sibling_mldsa_sig = archive.with_file_name(pq::SIGNATURE_FILE);
-            let mldsa_sig_path = options
-                .mldsa65_signature
-                .as_ref()
-                .unwrap_or(&sibling_mldsa_sig);
+            // A path given by hand must be there; the sibling may be absent (NotFound only).
+            let mldsa_sig_path = match &options.mldsa65_signature {
+                Some(path) => Some(path.clone()),
+                None if trust.wants_signature() => {
+                    sibling_signature_if_present(&archive.with_file_name(pq::SIGNATURE_FILE))?
+                }
+                None => None,
+            };
             let sha = verify_signed_sums_once(
                 &sibling_sums,
                 sig_path,
                 archive,
                 options.sha256.as_deref(),
                 &public_key_bytes,
-                mldsa_key
-                    .as_ref()
-                    .map(|key| (mldsa_sig_path.as_path(), key)),
+                &trust,
+                mldsa_sig_path.as_deref(),
             )?;
             (sha, None)
-        } else if mldsa_key.is_some() {
+        } else if options.mldsa65_signature.is_some() {
+            return Err(
+                "--mldsa65-signature signs SHA256SUMS: put SHA256SUMS and SHA256SUMS.sig beside the archive"
+                    .into(),
+            );
+        } else if trust.policy == pq::Policy::Require {
             return Err(
                 "this host requires ML-DSA-65: install from a signed SHA256SUMS (SHA256SUMS, SHA256SUMS.sig and SHA256SUMS.mldsa65.sig beside the archive)"
                     .into(),
@@ -2864,6 +2950,7 @@ mod tests {
             public_key: Some(pub_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -2895,6 +2982,7 @@ mod tests {
             public_key: Some(pub_key),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: bad_prefix.clone(),
@@ -2974,6 +3062,7 @@ mod tests {
             public_key: None,
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p1"),
@@ -2994,6 +3083,7 @@ mod tests {
             public_key: Some(wrong_pub_key),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             prefix: dir.path().join("p2"),
             ..missing_key.clone()
         };
@@ -3013,6 +3103,7 @@ mod tests {
             public_key: Some(pub_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             prefix: dir.path().join("p3"),
             ..missing_key.clone()
         };
@@ -3034,6 +3125,7 @@ mod tests {
             public_key: Some(pub_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p4"),
@@ -3066,6 +3158,7 @@ mod tests {
             public_key: Some(pub_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p5"),
@@ -3099,6 +3192,7 @@ mod tests {
             public_key: Some(pub_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p6"),
@@ -3122,6 +3216,7 @@ mod tests {
             public_key: Some(pub_key),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p7"),
@@ -3311,6 +3406,10 @@ mod tests {
             &archive_path,
             None,
             &pub_key_pem,
+            &pq::Trust {
+                key: None,
+                policy: pq::Policy::Prefer,
+            },
             None,
         )
         .unwrap();
@@ -3326,6 +3425,7 @@ mod tests {
             public_key: Some(pub_key_path.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -3355,6 +3455,10 @@ mod tests {
             &archive_path,
             None,
             &pub_key_pem,
+            &pq::Trust {
+                key: None,
+                policy: pq::Policy::Prefer,
+            },
             None,
         )
         .unwrap_err();
@@ -3369,6 +3473,7 @@ mod tests {
                 public_key: Some(pub_key_path),
                 mldsa65_signature: None,
                 mldsa65_public_key: None,
+                mldsa65_policy: None,
                 base_url: None,
                 version: "latest".into(),
                 prefix: bad_prefix.clone(),
@@ -3556,6 +3661,7 @@ mod tests {
             public_key: Some(pub_key_path.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: Some(base_url.clone()),
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -3611,6 +3717,7 @@ mod tests {
             public_key: Some(pub_key_path.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -3631,6 +3738,7 @@ mod tests {
             public_key: Some(pub_key_path),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: Some(base_url),
             version: drift_tag.into(),
             prefix: dir.path().join("drift-prefix"),

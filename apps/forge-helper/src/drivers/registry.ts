@@ -174,6 +174,12 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       try { return await adapter.resolveGitLabCliCredential(input, signal); }
       catch (error) { if (signal.aborted) throw new ForgeError("cancelled"); throw error; }
     },
+    async getIssue(key, signal, context) {
+      if (!context.credential || context.credential.provider !== "github") throw new ForgeError("unavailable");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.getIssue) throw new ForgeError("unavailable");
+      return adapter.getIssue(key, context.credential, signal);
+    },
     async getPullRequest(key, signal, context) {
       const adapter = await select(context.credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");

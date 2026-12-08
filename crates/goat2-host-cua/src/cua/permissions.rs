@@ -1757,6 +1757,11 @@ pub struct PlatformPreflightDiagnostics {
     /// True when a Windows secure desktop / lock screen / UAC prompt (`inputDesktop != "Default"`)
     /// is currently active (`WL-105` / `WL-108`).
     pub secure_desktop: bool,
+    /// Typed refusal code of the first blocking issue when it has one (Linux: `no_display`,
+    /// `display_unavailable`, `dbus_session_unavailable`, `xdg_runtime_dir_invalid`,
+    /// `wayland_session_unsupported`, `wayland_backend_disabled`), so readiness answers with it
+    /// and its own next step instead of a generic `computer_use_unavailable`.
+    pub blocking_code: Option<&'static str>,
 }
 
 impl PlatformPreflightDiagnostics {
@@ -2438,6 +2443,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         out.blocking_issues.push(format!(
             "No graphical Linux display session detected (XDG_SESSION_TYPE={session_desc}, WAYLAND_DISPLAY and DISPLAY are both unset)."
         ));
+        out.blocking_code.get_or_insert("no_display");
         out.next_step = Some(
             "Start GOAT 2 inside an active Wayland or X11 desktop session with WAYLAND_DISPLAY or DISPLAY set, then check again."
                 .to_owned(),
@@ -2447,6 +2453,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             "XDG_SESSION_TYPE=wayland but WAYLAND_DISPLAY is unset; Wayland desktop access cannot connect."
                 .to_owned(),
         );
+        out.blocking_code.get_or_insert("display_unavailable");
         out.next_step = Some(
             "Export WAYLAND_DISPLAY from your Wayland session (or launch GOAT 2 from your desktop session), then check again."
                 .to_owned(),
@@ -2456,6 +2463,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             "XDG_SESSION_TYPE=x11 but DISPLAY is unset; X11 desktop access cannot connect."
                 .to_owned(),
         );
+        out.blocking_code.get_or_insert("display_unavailable");
         out.next_step = Some(
             "Export DISPLAY from your X11 session (for example DISPLAY=:0), then check again."
                 .to_owned(),
@@ -2467,6 +2475,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             "No D-Bus session bus is set (DBUS_SESSION_BUS_ADDRESS); AT-SPI2 and desktop portals require a session bus."
                 .to_owned(),
         );
+        out.blocking_code.get_or_insert("dbus_session_unavailable");
         if out.next_step.is_none() {
             out.next_step = Some(
                 "Start GOAT 2 inside a session with DBUS_SESSION_BUS_ADDRESS set (for example via dbus-run-session or your desktop login), then check again."
@@ -2477,6 +2486,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
 
     if let Some(issue) = &snapshot.xdg_runtime_dir_issue {
         out.blocking_issues.push(issue.clone());
+        out.blocking_code.get_or_insert("xdg_runtime_dir_invalid");
         if out.next_step.is_none() {
             out.next_step = Some(
                 "Ensure XDG_RUNTIME_DIR points to a private 0700 directory owned by your user, then check again."
@@ -2503,6 +2513,8 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         out.blocking_issues.push(format!(
             "GNOME Shell {major} on Wayland is unsupported for session safety (winrects@cua only supports GNOME Shell 45-49)."
         ));
+        out.blocking_code
+            .get_or_insert("wayland_session_unsupported");
         if out.next_step.is_none() {
             out.next_step = Some(
                 "Switch to an X11 session (or GNOME Shell 45-49 on Wayland) to use desktop computer use, then check again."
@@ -2525,6 +2537,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             "Native Wayland backend is disabled in cua-driver (CUA_DRIVER_RS_ENABLE_WAYLAND=1 is required for pure Wayland sessions)."
                 .to_owned(),
         );
+        out.blocking_code.get_or_insert("wayland_backend_disabled");
         if out.next_step.is_none() {
             out.next_step = Some(
                 "Ensure CUA_DRIVER_RS_ENABLE_WAYLAND=1 is enabled for this Wayland session, then check again."
@@ -2566,6 +2579,81 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         }
     }
     out
+}
+
+/// The session-level part of the Linux preflight, read from an environment list alone: no display
+/// (SSH, a headless service), a session type without its display variable, no D-Bus session bus or
+/// an unusable `XDG_RUNTIME_DIR`. It starts nothing and reads only `XDG_RUNTIME_DIR`'s metadata, so
+/// readiness can refuse such a session before it starts a driver that would wait on a display or a
+/// portal prompt nobody can answer. It runs the same [evaluate_linux_preflight] decision (compositor
+/// sockets, session type precedence, XWayland), leaving out the driver-dependent checks.
+pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
+    let env_nonempty = |k: &str| {
+        env.iter()
+            .find(|(name, _)| name == k)
+            .map(|(_, v)| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let xdg_runtime_dir = env_nonempty("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    let xdg_runtime_dir_issue = validate_xdg_runtime_dir(xdg_runtime_dir.as_deref());
+    evaluate_linux_preflight(&LinuxPreflightSnapshot {
+        xdg_session_type: env_nonempty("XDG_SESSION_TYPE"),
+        wayland_display: env_nonempty("WAYLAND_DISPLAY"),
+        display: env_nonempty("DISPLAY"),
+        swaysock: env_nonempty("SWAYSOCK"),
+        hyprland_instance_signature: env_nonempty("HYPRLAND_INSTANCE_SIGNATURE"),
+        niri_socket: env_nonempty("NIRI_SOCKET"),
+        xdg_runtime_dir,
+        xdg_runtime_dir_issue,
+        dbus_session_bus_present: Some(env_nonempty("DBUS_SESSION_BUS_ADDRESS").is_some()),
+        ..LinuxPreflightSnapshot::default()
+    })
+    .blocking_code
+}
+
+/// [linux_session_gate] on this process's environment, hydrated from `systemctl --user
+/// show-environment` (bounded 500 ms) exactly as a driver launch would be.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_linux_session_gate() -> Option<&'static str> {
+    // vars_os: a non-UTF-8 variable must not panic the gate.
+    let mut env: Vec<(String, String)> = std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    super::driver::hydrate_linux_display_env_sync(&mut env);
+    linux_session_gate(&env)
+}
+
+/// The next step readiness gives for a typed Linux preflight code (see
+/// [PlatformPreflightDiagnostics::blocking_code]).
+pub fn linux_preflight_next_step(code: &str) -> &'static str {
+    match code {
+        "no_display" => {
+            "No graphical desktop session is available (WAYLAND_DISPLAY and DISPLAY are unset, as in SSH or a headless service), so computer use cannot see or control apps; nothing was sent. Start GOAT 2 inside a logged-in Wayland or X11 desktop session, then make a new request."
+        }
+        "display_unavailable" => {
+            "XDG_SESSION_TYPE names a Wayland or X11 session but its display variable (WAYLAND_DISPLAY or DISPLAY) is unset; nothing was sent. Launch GOAT 2 from the desktop session, then make a new request."
+        }
+        "dbus_session_unavailable" => {
+            "No D-Bus session bus (DBUS_SESSION_BUS_ADDRESS) is set, so accessibility and desktop portals cannot answer; nothing was sent. Start GOAT 2 from the desktop login session, then make a new request."
+        }
+        "xdg_runtime_dir_invalid" => {
+            "XDG_RUNTIME_DIR is missing or is not a private 0700 directory owned by this user; nothing was sent. Start GOAT 2 from the desktop login session, then make a new request."
+        }
+        "wayland_session_unsupported" => {
+            "GNOME Shell 50 or newer on Wayland is not supported for computer use; nothing was sent. Log in to an X11 session (or GNOME Shell 45-49 on Wayland), then make a new request."
+        }
+        "wayland_backend_disabled" => {
+            "The computer use driver's Wayland backend is off for this Wayland session; nothing was sent. Repair computer use in Settings > Computer use, then make a new request."
+        }
+        _ => {
+            "Start GOAT 2 inside an interactive desktop session with display access configured, then make a new request."
+        }
+    }
 }
 
 /// Evaluates Linux preflight diagnostics from an explicit (optionally `systemctl --user`-hydrated)
@@ -4467,5 +4555,168 @@ TeamIdentifier=not set\n";
             )
             .unwrap();
         assert!(after_revoke.show_permission_guide);
+    }
+    /// The session part of the Linux preflight that readiness runs before it starts any driver
+    /// (pure: an env list and XDG_RUNTIME_DIR's metadata; no X11 or Wayland server needed).
+    #[test]
+    fn linux_session_gate_refuses_headless_sessions_and_keeps_real_desktops() {
+        let runtime = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let runtime_dir = runtime.path().to_string_lossy().into_owned();
+        let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let bus = ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+        let rt = ("XDG_RUNTIME_DIR", runtime_dir.as_str());
+        for (pairs, expected) in [
+            // SSH or a headless service: no display at all, whatever else is set.
+            (vec![], Some("no_display")),
+            (
+                vec![bus, rt, ("XDG_SESSION_TYPE", "tty")],
+                Some("no_display"),
+            ),
+            (vec![bus, rt, ("DISPLAY", "  ")], Some("no_display")),
+            // A session type without its display variable.
+            (
+                vec![bus, rt, ("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")],
+                Some("display_unavailable"),
+            ),
+            (
+                vec![
+                    bus,
+                    rt,
+                    ("XDG_SESSION_TYPE", "x11"),
+                    ("WAYLAND_DISPLAY", "wayland-0"),
+                ],
+                Some("display_unavailable"),
+            ),
+            // A display but no session bus, or no usable runtime dir.
+            (
+                vec![rt, ("DISPLAY", ":0")],
+                Some("dbus_session_unavailable"),
+            ),
+            (
+                vec![bus, ("DISPLAY", ":0")],
+                Some("xdg_runtime_dir_invalid"),
+            ),
+            (
+                vec![
+                    bus,
+                    ("DISPLAY", ":0"),
+                    ("XDG_RUNTIME_DIR", "/nonexistent/goat2-r4"),
+                ],
+                Some("xdg_runtime_dir_invalid"),
+            ),
+            // Real desktops pass: X11, Wayland, XWayland, and compositors launched from a TTY.
+            (
+                vec![bus, rt, ("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")],
+                None,
+            ),
+            (
+                vec![
+                    bus,
+                    rt,
+                    ("XDG_SESSION_TYPE", "wayland"),
+                    ("WAYLAND_DISPLAY", "wayland-0"),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    bus,
+                    rt,
+                    ("XDG_SESSION_TYPE", "wayland"),
+                    ("WAYLAND_DISPLAY", "wayland-0"),
+                    ("DISPLAY", ":0"),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    bus,
+                    rt,
+                    ("XDG_SESSION_TYPE", "tty"),
+                    ("SWAYSOCK", "/run/sway.sock"),
+                ],
+                None,
+            ),
+            (vec![bus, rt, ("HYPRLAND_INSTANCE_SIGNATURE", "abc")], None),
+            (vec![bus, rt, ("NIRI_SOCKET", "/run/niri.sock")], None),
+        ] {
+            assert_eq!(linux_session_gate(&env(&pairs)), expected, "{pairs:?}");
+        }
+
+        // An SSH shell hydrated from `systemctl --user show-environment` passes like the desktop.
+        let mut ssh = env(&[("XDG_SESSION_TYPE", "tty")]);
+        assert_eq!(linux_session_gate(&ssh), Some("no_display"));
+        let systemd = format!(
+            "DISPLAY=:0\nXDG_SESSION_TYPE=x11\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\nXDG_RUNTIME_DIR={runtime_dir}\n"
+        );
+        ssh.retain(|(k, _)| k != "XDG_SESSION_TYPE");
+        super::super::driver::merge_linux_systemd_display_env(&mut ssh, &systemd);
+        assert_eq!(linux_session_gate(&ssh), None, "{ssh:?}");
+
+        // Every gate code has its own next step.
+        for code in [
+            "no_display",
+            "display_unavailable",
+            "dbus_session_unavailable",
+            "xdg_runtime_dir_invalid",
+            "wayland_session_unsupported",
+            "wayland_backend_disabled",
+        ] {
+            let step = linux_preflight_next_step(code);
+            assert!(step.contains("nothing was sent"), "{code}: {step}");
+            assert_ne!(step, linux_preflight_next_step("other"), "{code}");
+            assert_eq!(
+                crate::cua::refusal_routing::classify_refusal_tier(Some(code), code),
+                crate::cua::refusal_routing::RefusalTier::HardBlock,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn linux_preflight_names_the_driver_dependent_blocks() {
+        let wayland = LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("GNOME".into()),
+            dbus_session_bus_present: Some(true),
+            ..LinuxPreflightSnapshot::default()
+        };
+        let gnome50 = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            gnome_shell_major: Some(50),
+            ..wayland.clone()
+        });
+        assert_eq!(gnome50.blocking_code, Some("wayland_session_unsupported"));
+        let disabled = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            gnome_shell_major: Some(47),
+            wayland_enabled: Some(false),
+            ..wayland.clone()
+        });
+        assert_eq!(disabled.blocking_code, Some("wayland_backend_disabled"));
+        let ready = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            gnome_shell_major: Some(47),
+            wayland_enabled: Some(true),
+            ..wayland
+        });
+        assert!(!ready.has_blocking());
+        assert_eq!(ready.blocking_code, None);
+        // The first blocking issue names the code.
+        let headless = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            dbus_session_bus_present: Some(false),
+            xdg_runtime_dir_issue: Some("XDG_RUNTIME_DIR is unset".into()),
+            ..LinuxPreflightSnapshot::default()
+        });
+        assert_eq!(headless.blocking_code, Some("no_display"));
     }
 }

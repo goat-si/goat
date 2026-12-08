@@ -92,6 +92,24 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("gates issue reads and routes the issue identity to the host", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client); const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status");
+    const issue = { host: "github.com", repository: "acme/web", number: 7 };
+    await expect(port.getIssue!({ cwd: "/repo", issue })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "issue_get")).toHaveLength(0);
+    h.emit({ type: "host_status", subId: status.subId, forge: true, pullRequestMethods: ["issue_get"] } as HostFrame);
+    expect(port.supportsIssueGet?.()).toBe(true);
+    const pending = port.getIssue!({ cwd: "/repo", issue });
+    const frame = h.sent.find((entry) => entry.type === "issue_get");
+    if (frame?.type !== "issue_get") throw new Error("missing issue frame");
+    expect(frame.issue).toEqual(issue);
+    const detail = { ...issue, url: "https://github.com/acme/web/issues/7", title: "Example", state: "open" as const, stateReason: null, body: "", commentCount: 0, author: null, labels: [], assignees: [] };
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { issue: detail } });
+    await expect(pending).resolves.toEqual(detail); stop();
+  });
   it("never sends new involvement values to an unknown peer or older host", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

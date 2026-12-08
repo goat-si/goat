@@ -11,9 +11,12 @@
 //! run: on Windows it keeps only absolute folders (a drive root or a UNC share), so a `.` or relative
 //! entry cannot let the host's working folder, a cloned checkout, supply `node.exe` or `git.exe`
 //! (the rule of the device and Codex lookups). Elsewhere both are std's split.
+//!
+//! [resolve_program] turns a bare program name into the absolute path the child would run, so std
+//! keeps using `posix_spawn` when a spawn changes the child's PATH.
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Every folder of a PATH-style value: on Windows through [split_windows] (std's split for a value
 /// that is not Unicode), elsewhere std's split.
@@ -85,6 +88,156 @@ pub fn windows_absolute(entry: &str) -> bool {
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/');
     drive || entry.starts_with("\\\\")
+}
+
+/// The program to give std for a child whose environment changes PATH (`env_clear`, a PATH
+/// override): on Unix an absolute path, found the way `execvp` would find it in the child. std
+/// 1.95 falls back to fork and exec when the child's PATH changed and the program name has no `/`
+/// (`sys/process/unix/unix.rs`, `posix_spawn`). On macOS such a fork aborts the child in
+/// `_notify_fork_child` when another host thread is inside a libSystem once-initializer (backlog
+/// P1 "pre_exec forces fork+exec on macOS at host spawn sites").
+///
+/// A name with a `/` is joined to the child's working folder. A bare name is searched in
+/// `child_path` (None: `/usr/bin:/bin`), with empty and relative entries taken from the child's
+/// working folder; a relative `cwd` is taken from the host's. An entry that exists but cannot be
+/// run is skipped, and the search then ends in EACCES instead of ENOENT, as execvp reports it.
+/// Nothing is spawned for a name found nowhere. Off Unix the program is returned unchanged: std
+/// on Windows searches the child's PATH itself and never forks.
+///
+/// Same rules as `goat2-engine-acp` `process::resolve_program`, for crates below the engines.
+pub fn resolve_program(
+    program: &Path,
+    child_path: Option<&OsStr>,
+    cwd: Option<&Path>,
+) -> std::io::Result<PathBuf> {
+    let text = program.as_os_str();
+    if !cfg!(unix) || program.is_absolute() || text.is_empty() {
+        return Ok(program.to_path_buf());
+    }
+    let child_cwd = || -> std::io::Result<PathBuf> {
+        match cwd {
+            Some(dir) if dir.is_absolute() => Ok(dir.to_path_buf()),
+            Some(dir) => Ok(std::env::current_dir()?.join(dir)),
+            None => std::env::current_dir(),
+        }
+    };
+    if text.as_encoded_bytes().contains(&b'/') {
+        return Ok(child_cwd()?.join(program));
+    }
+    let default = std::ffi::OsString::from("/usr/bin:/bin");
+    let mut denied = false;
+    for entry in split_paths(child_path.unwrap_or(&default)) {
+        let dir = if entry.as_os_str().is_empty() || entry.is_relative() {
+            child_cwd()?.join(entry)
+        } else {
+            entry
+        };
+        let candidate = dir.join(program);
+        match runnable(&candidate) {
+            Some(true) => return Ok(candidate),
+            Some(false) => denied = true,
+            None => {}
+        }
+    }
+    // The errors std's own spawn returns, so messages read the same as before.
+    #[cfg(unix)]
+    let (eacces, enoent) = (libc::EACCES, libc::ENOENT);
+    #[cfg(not(unix))]
+    let (eacces, enoent) = (13, 2);
+    Err(std::io::Error::from_raw_os_error(if denied {
+        eacces
+    } else {
+        enoent
+    }))
+}
+
+/// Some(true) when this process may execute `path` (a regular file passing `access(X_OK)`),
+/// Some(false) when it exists or a folder on the way cannot be searched, None when it is missing.
+#[cfg(unix)]
+fn runnable(path: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Some(false),
+        Err(_) => return None,
+    };
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a plain syscall on a NUL-terminated path that outlives the call.
+    let may_run = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+    Some(meta.is_file() && may_run)
+}
+
+#[cfg(not(unix))]
+fn runnable(_: &Path) -> Option<bool> {
+    None
+}
+
+#[cfg(all(test, unix))]
+mod resolve_tests {
+    use super::resolve_program;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn script(path: &Path, mode: u32) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The first runnable hit wins; a non-runnable earlier hit turns a miss into EACCES; a name
+    /// found nowhere is ENOENT.
+    #[test]
+    fn bare_names_follow_execvp_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a"), dir.path().join("b"));
+        script(&first.join("tool"), 0o644);
+        script(&second.join("tool"), 0o755);
+        let both = std::env::join_paths([&first, &second]).unwrap();
+        let only_first = std::env::join_paths([&first]).unwrap();
+        assert_eq!(
+            resolve_program(Path::new("tool"), Some(&both), None).unwrap(),
+            second.join("tool")
+        );
+        assert_eq!(
+            resolve_program(Path::new("tool"), Some(&only_first), None)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            resolve_program(Path::new("missing"), Some(&both), None)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    /// Empty and relative PATH entries and a program with a `/` are taken from the child's folder;
+    /// an absolute program is kept.
+    #[test]
+    fn relative_entries_use_the_child_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("bin").join("tool");
+        script(&tool, 0o755);
+        let cwd = Some(dir.path());
+        let bin = Some(dir.path().join("bin"));
+        assert_eq!(
+            resolve_program(Path::new("tool"), Some("bin".as_ref()), cwd).unwrap(),
+            tool
+        );
+        assert_eq!(
+            resolve_program(Path::new("tool"), Some(":".as_ref()), bin.as_deref()).unwrap(),
+            tool
+        );
+        assert_eq!(
+            resolve_program(Path::new("./bin/tool"), None, cwd).unwrap(),
+            dir.path().join("./bin/tool")
+        );
+        assert_eq!(
+            resolve_program(&tool, Some("".as_ref()), None).unwrap(),
+            tool
+        );
+    }
 }
 
 #[cfg(test)]

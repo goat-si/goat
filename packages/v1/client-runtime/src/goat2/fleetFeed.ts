@@ -3,31 +3,22 @@
 // states (fleetInterest.ts, useFleetMachines fleetSnapshotEnvironments). "subscribe_fleet_summary" sends one compact
 // list, then deltas only when a machine's membership, state or counts change (goat2-host-ws fleet_summary). A host
 // without it (older than 2026-12-02) refuses it or answers nothing; the phone then reads the whole-fleet feed.
-import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
+import {
+  FLEET_SUMMARY_FIRST_FRAME_MS,
+  applyFleetSummaryFrame,
+  createFleetSummaryState,
+  fleetMachineOfSummary,
+} from "@goat2/client";
+import type { FleetMachine } from "@goat2/contracts-rs";
 import { Duration, Effect, Stream } from "effect";
 import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
 
-type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+export { FLEET_SUMMARY_FIRST_FRAME_MS, fleetMachineOfSummary };
 
-/** A host with the summary feed answers at once; past this the phone falls back to the whole-fleet feed. */
-export const FLEET_SUMMARY_FIRST_FRAME_MS = 5_000;
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 
 class FleetSummaryUnanswered {
   readonly _tag = "FleetSummaryUnanswered";
-}
-
-/** The fields of a machine the phone reads, as a FleetMachine (no reading; counts are not read on the phone). */
-export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
-  return {
-    status: {
-      machine: summary.machine,
-      state: summary.state,
-      ...(summary.path !== undefined ? { path: summary.path } : {}),
-      ...(summary.lastSeenAt !== undefined ? { lastSeenAt: summary.lastSeenAt } : {}),
-      ...(summary.version !== undefined ? { version: summary.version } : {}),
-    },
-    ...(summary.cached === true ? { cached: true } : {}),
-  };
 }
 
 /** Calls onMachines with the fleet, sorted by node id like the host's own list, on subscribe and on each change. */
@@ -44,26 +35,14 @@ export function followGoat2Fleet(
     ),
   );
   let answered = false;
-  const byNode = new Map<string, FleetMachineSummary>();
-  const publish = () =>
-    onMachines(
-      [...byNode.values()]
-        .sort((a, b) => (a.machine.nodeId < b.machine.nodeId ? -1 : a.machine.nodeId > b.machine.nodeId ? 1 : 0))
-        .map(fleetMachineOfSummary),
-    );
+  const state = createFleetSummaryState();
   const summary = wire.subscribe({ type: "subscribe_fleet_summary" }).pipe(
     Stream.runForEach((frame) =>
       Effect.sync(() => {
-        if (frame.type === "fleet_summary") {
-          answered = true;
-          byNode.clear();
-          for (const machine of frame.machines) byNode.set(machine.machine.nodeId, machine);
-          publish();
-        } else if (frame.type === "fleet_delta") {
-          for (const machine of frame.updated ?? []) byNode.set(machine.machine.nodeId, machine);
-          for (const nodeId of frame.removed ?? []) byNode.delete(nodeId);
-          publish();
-        }
+        const next = applyFleetSummaryFrame(state, frame);
+        if (next === null) return;
+        if (next.answered) answered = true;
+        onMachines(next.machines);
       }),
     ),
   );

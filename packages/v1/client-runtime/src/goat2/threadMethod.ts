@@ -11,6 +11,7 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@goat/contracts";
+import { threadCursorEquals } from "@goat2/client";
 import {
   isKnownTurnItem,
   type LogLine,
@@ -264,9 +265,6 @@ const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
   (typeof value === "object" || typeof value === "function") &&
   "then" in value &&
   typeof (value as { then?: unknown }).then === "function";
-
-const threadCursorEquals = (a: ThreadCursor | null, b: ThreadCursor | null): boolean =>
-  a === b || (a !== null && b !== null && a.epoch === b.epoch && a.seq === b.seq);
 
 interface ActiveThreadController {
   readonly getState: () => Goat2ThreadState;

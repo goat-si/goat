@@ -225,12 +225,27 @@ impl AcpEngineFactory {
         {
             return Err(StartFailure::new(refused(), None, events_rx));
         }
+        // PERF-P1-07: a session's agent gets its own memory-limited scope; probes, text
+        // generation and sign-in stay where the host is.
+        if !self.probe && !self.text_generation && self.sign_in.is_none() {
+            launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        }
         let mut child =
             ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
                 .map_err(|e| {
                     let homes = crate::stderr::home_directories();
                     EngineError::Unavailable(launch.spawn_error_message(&e, &homes))
                 })?;
+        // Commands the agent runs through terminal/create share its scope and budget, once the
+        // agent is placed (in the background; the start does not wait for it).
+        if let Some(terminals) = shared.terminals.clone() {
+            let placement = child.memory_placement().watcher();
+            tokio::spawn(async move {
+                if let Some(scope) = placement.wait().await {
+                    terminals.set_agent_scope(scope);
+                }
+            });
+        }
         if let Ok(pgid) = i32::try_from(child.pid()) {
             let _ = shared.pgid.set(pgid);
         }

@@ -9,7 +9,13 @@ import {
   type PreviewStreamFileChooser,
   type PreviewStreamInput,
 } from "@goat/client-runtime/preview/server-browser-stream";
-import type { EnvironmentId, PreviewStreamHostSetup, ThreadId } from "@goat/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type EnvironmentId,
+  type PreviewStreamHostSetup,
+  type ThreadId,
+} from "@goat/contracts";
 import {
   useEffect,
   useEffectEvent,
@@ -28,9 +34,20 @@ import { AppText } from "../../components/ui/AppText";
 import { PdfPreview } from "../../components/PdfPreview";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
+import {
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+  hasGoat2PhoneCapability,
+  useGoat2PhoneCapabilities,
+} from "../../state/goat2PhoneCapabilities";
 import { usePreviewStreamAccess } from "../../state/preview";
-import { useEnvironmentIsGoat2Pen } from "../../state/session";
+import {
+  useEnvironmentIsGoat2Pen,
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+} from "../../state/session";
 import { previewPromptText } from "./previewPromptText";
+import { describeLiveViewUnavailable, normalizeLiveViewController } from "./liveViewStatus";
 import { useGoat2LiveView } from "./useGoat2LiveView";
 
 import {
@@ -152,13 +169,34 @@ function Goat2PreviewStreamView({
     readonly paused?: boolean;
   }) {
   const gt = useSafeGT();
+  const enabled = props.paused !== true;
+  const canRead = useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope);
+  const readDenied = useEnvironmentScopeDenied(props.environmentId, AuthOrchestrationReadScope);
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const phoneCaps = useGoat2PhoneCapabilities(props.environmentId, enabled);
+  const hostSupportsFrames = phoneCaps.loaded
+    ? hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES)
+    : true;
+  const hostSupportsControl =
+    phoneCaps.loaded &&
+    hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL);
+  const canStream = canRead && (!phoneCaps.loaded || hostSupportsFrames);
+  const canControl = canOperate && hostSupportsControl;
+
   const liveView = useGoat2LiveView({
     environmentId: props.environmentId,
     threadId: props.threadId as ThreadId,
     surface: "browser",
     tabId: props.tabId,
-    enabled: props.paused !== true,
+    enabled,
+    canStream,
+    canControl,
   });
+  const effectiveUnavailableReason = readDenied
+    ? "permission_denied"
+    : phoneCaps.loaded && !hostSupportsFrames
+      ? "host_unsupported"
+      : liveView.unavailableReason;
   const onStreamingChange = useEffectEvent((streaming: boolean) => {
     props.onStreamingChange?.(streaming);
   });
@@ -168,9 +206,10 @@ function Goat2PreviewStreamView({
   const onControl = useEffectEvent((control: PreviewStreamControl | null) => {
     props.onControl?.(control);
   });
-  const frameWidth = liveView.frame?.viewportWidth ?? liveView.frame?.width ?? 0;
-  const frameHeight = liveView.frame?.viewportHeight ?? liveView.frame?.height ?? 0;
-  const hasFrame = liveView.frame !== null;
+  const shownFrame = effectiveUnavailableReason === null ? liveView.frame : null;
+  const frameWidth = shownFrame?.viewportWidth ?? shownFrame?.width ?? 0;
+  const frameHeight = shownFrame?.viewportHeight ?? shownFrame?.height ?? 0;
+  const hasFrame = shownFrame !== null;
 
   useEffect(() => {
     onStreamingChange(hasFrame);
@@ -187,28 +226,32 @@ function Goat2PreviewStreamView({
       onControl(null);
       return;
     }
+    const normalized = normalizeLiveViewController(liveView.control.controller);
     const controller =
-      liveView.control.controller === "you"
+      normalized === "you"
         ? "you"
-        : liveView.control.controller === "agent"
+        : normalized === "agent"
           ? "agent"
-          : "none";
+          : normalized === "anotherViewer"
+            ? "another-viewer"
+            : "none";
     onControl({
       controller,
-      canOperate: liveView.control.canOperate,
+      canOperate: canControl && liveView.control.canOperate,
       dialog: null,
       download: null,
       fileChooser: null,
     } as unknown as PreviewStreamControl);
-  }, [liveView.control]);
+  }, [liveView.control, canControl]);
 
   const dispatchCommand = (input: PreviewStreamInput) => {
-    if (input.type === "takeControl") {
-      void liveView.takeControl();
-      return;
-    }
     if (input.type === "releaseControl") {
       void liveView.releaseControl();
+      return;
+    }
+    if (!canControl) return;
+    if (input.type === "takeControl") {
+      void liveView.takeControl();
       return;
     }
     if (input.type === "reload") {
@@ -229,13 +272,15 @@ function Goat2PreviewStreamView({
 
   useImperativeHandle(ref, () => ({
     command: dispatchCommand,
-    paste: () =>
+    paste: () => {
+      if (!canControl) return;
       void Clipboard.getStringAsync().then(
         (text) => {
           if (text) void liveView.sendInput({ type: "text", text });
         },
         () => Dialog.alert(gt("Could not read the clipboard")),
-      ),
+      );
+    },
     togglePictureInPicture: () => {},
   }));
 
@@ -245,18 +290,16 @@ function Goat2PreviewStreamView({
       className="flex-1 items-center justify-center"
       style={{ backgroundColor: props.background }}
     >
-      {liveView.frame !== null ? (
+      {shownFrame !== null ? (
         <Image
           testID="goat2-preview-stream-image"
-          source={{ uri: `data:${liveView.frame.mime};base64,${liveView.frame.data}` }}
+          source={{ uri: `data:${shownFrame.mime};base64,${shownFrame.data}` }}
           resizeMode="contain"
           style={{ width: "100%", height: "100%" }}
         />
-      ) : liveView.unavailableReason !== null ? (
+      ) : effectiveUnavailableReason !== null ? (
         <AppText testID="goat2-preview-stream-unavailable" className="px-4 text-center text-xs text-foreground-muted">
-          {liveView.unavailableReason === "person_in_control"
-            ? gt("A person is in control")
-            : gt("Browser viewer could not load. Reconnect to try again.")}
+          {describeLiveViewUnavailable(effectiveUnavailableReason, "browser", gt).message}
         </AppText>
       ) : (
         <AppActivityIndicator colorClassName="accent-icon" />

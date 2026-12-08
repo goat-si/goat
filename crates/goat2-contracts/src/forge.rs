@@ -1337,3 +1337,76 @@ pub(crate) mod card_pull_requests_serde {
         Ok(Some(list))
     }
 }
+
+/// Repository-scoped issue identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueRef {
+    pub host: String,
+    pub repository: String,
+    pub number: NonZeroU32,
+}
+impl From<IssueRef> for PullRequestRef {
+    fn from(issue: IssueRef) -> Self {
+        Self {
+            host: issue.host,
+            repository: issue.repository,
+            number: issue.number,
+        }
+    }
+}
+
+/// Bounded issue detail returned by the forge issue read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueDetail {
+    #[schemars(length(min = 1, max = 255))]
+    pub host: String,
+    #[schemars(length(min = 3, max = 512))]
+    pub repository: String,
+    pub number: NonZeroU32,
+    #[schemars(length(min = 1, max = 2048))]
+    pub url: String,
+    #[schemars(length(min = 1, max = 1024))]
+    pub title: String,
+    pub state: IssueState,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub state_reason: Option<String>,
+    #[schemars(length(max = 65536))]
+    pub body: String,
+    pub comment_count: u32,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<IssueActor>")]
+    pub author: Option<IssueActor>,
+    #[schemars(length(max = 100))]
+    pub labels: Vec<IssueLabel>,
+    #[schemars(length(max = 100))]
+    pub assignees: Vec<IssueActor>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueActor {
+    #[schemars(length(min = 1, max = 100))]
+    pub login: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub avatar_url: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueLabel {
+    #[schemars(length(min = 1, max = 256))]
+    pub name: String,
+    #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
+    pub color: String,
+}

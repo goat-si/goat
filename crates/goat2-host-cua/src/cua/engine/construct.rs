@@ -633,7 +633,8 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg(test)]
+    /// Its only caller is a Unix test.
+    #[cfg(all(test, unix))]
     pub(crate) fn set_input_rpc_timeout_for_test(&self, timeout: Duration) {
         *self
             .input_rpc_timeout

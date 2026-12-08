@@ -490,11 +490,42 @@ pub(crate) async fn run_direct_command(
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new(program);
+    run_direct_command_with(
+        program,
+        args,
+        stdin_bytes,
+        timeout,
+        device_host_env_overrides_os(),
+    )
+    .await
+}
+
+async fn run_direct_command_with(
+    program: &str,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    overrides: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<std::process::Output, String> {
+    // The overrides set PATH whenever an Android SDK is found. With a changed PATH std forks for a
+    // bare name such as `xcrun` or `adb`, so the name is resolved against the child's PATH first
+    // (goat2_engine_api::path_env::resolve_program).
+    let child_path = overrides
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH"));
+    let resolved = goat2_engine_api::path_env::resolve_program(
+        std::path::Path::new(program),
+        child_path.as_deref(),
+        None,
+    )
+    .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    let mut cmd = Command::new(resolved);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     cmd.args(args)
-        .envs(device_host_env_overrides_os())
+        .envs(overrides)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if stdin_bytes.is_some() {
@@ -515,4 +546,72 @@ pub(crate) async fn run_direct_command(
         .await
         .map_err(|_| format!("{program} timed out after {} seconds", timeout.as_secs()))?
         .map_err(|err| format!("Failed awaiting {program}: {err}"))
+}
+
+#[cfg(all(test, unix))]
+mod no_fork_tests {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static FORKS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    unsafe extern "C" fn count_fork() {
+        FORKS.with(|forks| forks.set(forks.get() + 1));
+    }
+
+    /// Forks made by the calling thread so far: `fork` runs `pthread_atfork` prepare handlers
+    /// in the forking thread, `posix_spawn` never does.
+    fn forks_on_this_thread() -> usize {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        REGISTER.call_once(|| {
+            // SAFETY: the handler only bumps a const-initialized thread-local counter.
+            assert_eq!(
+                unsafe { libc::pthread_atfork(Some(count_fork), None, None) },
+                0
+            );
+        });
+        FORKS.with(Cell::get)
+    }
+
+    /// With an Android SDK the overrides set PATH, and `xcrun` / `adb` are bare names: std
+    /// would fork for them (macOS `_notify_fork_child`, backlog P1 "pre_exec forces fork+exec").
+    /// Before the name was resolved this spawn forked once.
+    #[tokio::test]
+    async fn a_bare_tool_with_a_path_override_starts_without_fork() {
+        let overrides = vec![("PATH".into(), "/goat2-no-fork-test:/bin:/usr/bin".into())];
+        let before = forks_on_this_thread();
+        let output = super::run_direct_command_with(
+            "sh",
+            &["-c", "printf ok"],
+            None,
+            Duration::from_secs(10),
+            overrides,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            forks_on_this_thread(),
+            before,
+            "the device tool spawn forked"
+        );
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok");
+
+        let missing = super::run_direct_command_with(
+            "goat2-no-such-device-tool",
+            &[],
+            None,
+            Duration::from_secs(10),
+            vec![("PATH".into(), "/goat2-no-fork-test:/bin".into())],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forks_on_this_thread(), before, "a missing tool forked");
+        assert!(
+            missing.contains("No such file or directory"),
+            "unexpected error: {missing}"
+        );
+    }
 }

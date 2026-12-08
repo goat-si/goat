@@ -419,6 +419,16 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "display_unavailable",
     "no_display",
     "xdg_runtime_dir_invalid",
+    // Linux session preflight codes and the pinned Linux driver's refusals before any input
+    // (platform-linux: popup keyboard grab, a background chord the WM would not see, a modified
+    // Wayland drag, a /dev/uinput device it could not open).
+    "dbus_session_unavailable",
+    "wayland_session_unsupported",
+    "wayland_backend_disabled",
+    "popup_keyboard_grab",
+    "wm_chord_unavailable",
+    "modified_pointer_unavailable",
+    "uinput_unavailable",
     // Windows refusals the pinned driver raises before any event leaves (its integrity preflight,
     // the swallowed-input probe, capture affinity, a point off every monitor). window_occluded,
     // background_occluded and background_uipi_blocked are not here: activation assist input or an
@@ -560,6 +570,15 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("display_unavailable", "helperUnavailable"),
     ("no_display", "helperUnavailable"),
     ("xdg_runtime_dir_invalid", "helperUnavailable"),
+    ("dbus_session_unavailable", "helperUnavailable"),
+    ("wayland_session_unsupported", "helperUnavailable"),
+    ("wayland_backend_disabled", "helperUnavailable"),
+    // The pinned Linux driver's codes.
+    ("popup_keyboard_grab", "targetRefused"),
+    ("wm_chord_unavailable", "backgroundUnavailable"),
+    ("modified_pointer_unavailable", "unsupported"),
+    ("uinput_unavailable", "backgroundUnavailable"),
+    ("stale_observation", "staleElement"),
 ];
 
 /// v1 DriverToolResult.

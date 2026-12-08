@@ -40,6 +40,7 @@ const fields = {
   "pr.set_assignees": ["assignees", "assigned"],
   "pr.milestone_candidates": ["query"],
   "pr.set_milestone": ["milestone"],
+  "pr.watch_fingerprints": ["items"],
 } as const;
 export type WriteMethod = keyof typeof fields;
 /** Refusal proved before a provider mutation is invoked. */
@@ -55,7 +56,7 @@ export class PartialRerunUnknown extends Error {
 }
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
-  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates", "pr.milestone_candidates"].includes(method);
+  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates", "pr.milestone_candidates", "pr.watch_fingerprints"].includes(method);
 }
 // Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
 export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
@@ -73,6 +74,7 @@ export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions", "accountId", "autoMergeEnabled", "autoMergeMethod", "workflowApprovalsRequired"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions) && optional(result, "accountId", (v) => nonempty(v, 512)) && optional(result, "autoMergeEnabled", bool) && optional(result, "autoMergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) && optional(result, "workflowApprovalsRequired", (v) => Number.isInteger(v) && typeof v === "number" && v >= 0 && v <= 4294967295);
   if (method === "pr.base_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.length <= 100 && result.candidates.every((v) => nonempty(v, 255) && !/[\x00-\x20\x7f]/u.test(v)) && bool(result.truncated);
   if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";
+  if (method === "pr.watch_fingerprints") return hasOnlyKeys(result, ["fingerprints"]) && Array.isArray(result.fingerprints) && result.fingerprints.length >= 1 && result.fingerprints.length <= 10 && result.fingerprints.every((value) => value === null || (isObject(value) && hasOnlyKeys(value, ["status", "remarks"]) && [value.status, value.remarks].every((part) => typeof part === "string" && /^[a-f0-9]{64}$/u.test(part))));
   if (method === "pr.assignee_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(assignee) && bool(result.truncated);
   if (method === "pr.milestone_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every((v) => isObject(v) && hasOnlyKeys(v, ["number", "title", "description", "dueOn", "isCurrent"]) && bool(v.isCurrent) && isMilestone({ number: v.number, title: v.title, description: v.description, dueOn: v.dueOn })) && bool(result.truncated);
   if (method === "pr.run_action") return hasOnlyKeys(result, ["summary"]) && (!Object.hasOwn(result, "summary") || isSummary(result.summary));
@@ -152,6 +154,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.reviewer_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.request_reviewers": valid = Array.isArray(input.reviewers) && input.reviewers.length >= 1 && input.reviewers.length <= 25 && input.reviewers.every((v) => isObject(v) && hasOnlyKeys(v, ["id", "kind"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"])) && bool(input.requested); break;
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
+    case "pr.watch_fingerprints": valid = Array.isArray(input.items) && input.items.length >= 1 && input.items.length <= 10 && input.items.every((item) => isObject(item) && hasOnlyKeys(item, ["repository", "number"]) && typeof item.repository === "string" && item.repository.split("/").length === 2 && item.repository.split("/").every((part) => /^[A-Za-z0-9_.-]{1,100}$/u.test(part) && part !== "." && part !== "..") && positive(item.number) && (item.number as number) <= 2147483647); break;
     case "pr.assignee_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.set_assignees": valid = Array.isArray(input.assignees) && input.assignees.length >= 1 && input.assignees.length <= 25 && input.assignees.every((v) => nonempty(v, 512)) && bool(input.assigned); break;
     case "pr.milestone_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;

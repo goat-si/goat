@@ -1327,6 +1327,7 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .open(&lock_path)
                 .map_err(|e| ProvisionError::LockFailed(e.to_string()))?;
             let deadline = std::time::Instant::now() + Duration::from_secs(60);

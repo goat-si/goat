@@ -159,6 +159,7 @@ impl ForgeBackend for MockForgeBackend {
             self.checkout_calls.fetch_add(1, Ordering::SeqCst);
         }
         Ok(match params {
+            PrReadParams::Issue => ForgeRead::Issue(Box::new(serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0})).unwrap())),
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { include_workflows, .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false, workflows: include_workflows.then(|| vec![serde_json::from_value(json!({"id":9,"name":"Deploy","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]})).unwrap()]) }),
@@ -2768,6 +2769,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
+        ("issue_get", "issue"),
         ("pull_request_check_log", "pullRequestCheckLog"),
         ("pull_request_workflow_runs", "pullRequestWorkflowRuns"),
         ("pull_request_timeline", "pullRequestTimeline"),
@@ -2780,6 +2782,13 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         ("pull_request_linked_threads", "pullRequestLinkedThreads"),
     ] {
         let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        if kind == "issue_get" {
+            frame["issue"] = frame
+                .as_object_mut()
+                .unwrap()
+                .remove("pullRequest")
+                .unwrap();
+        }
         if kind == "pull_request_check_log" {
             frame["checkUrl"] = "https://github.com/owner/repo/actions/runs/1/job/2".into();
         }
@@ -2795,6 +2804,14 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
+        if kind == "issue_get" {
+            assert_eq!(response["value"][field]["number"], 42);
+            assert_eq!(response["value"][field]["title"], "Fixture issue");
+            assert_eq!(
+                response["value"][field]["url"],
+                "https://github.com/owner/repo/issues/42"
+            );
+        }
         if kind == "pull_request_workflow_runs" {
             assert_eq!(
                 response["value"][field]["workflows"][0]["inputs"][0]["type"],
@@ -3942,6 +3959,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
                 ForgeOperation::PullRequestActivity
+                | ForgeOperation::IssueGet
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
                 | ForgeOperation::PullRequestViewedFiles
@@ -4200,6 +4218,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_set_assignees",
         "pull_request_milestone_candidates",
         "pull_request_set_milestone",
+        "issue_get",
         "pull_request_timeline",
         "pull_request_viewed_files",
         "pull_request_diff",

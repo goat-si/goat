@@ -35,6 +35,7 @@ import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
+import type { IssueDetail } from "./IssueDetail.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -234,7 +235,7 @@ forgeProviders?: Array<ForgeProviderStatus>,
 /**
  * Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
  */
-forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult, pullRequestSearch?: PullRequestSearchResult,
+forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult, pullRequestSearch?: PullRequestSearchResult, issue?: IssueDetail,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */

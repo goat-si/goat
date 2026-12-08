@@ -1,3 +1,4 @@
+import { isIssueResult } from "./drivers/github-issue.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
@@ -256,7 +257,7 @@ export function createServer(options: ServerOptions) {
           boundReviewHunks(result, 0);
           if (Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) complete({ id, error: errorFrame("payload_too_large"), ...extra });
           else complete({ id, result, ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["issue.get", "pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
@@ -282,7 +283,7 @@ export function createServer(options: ServerOptions) {
     if (isWriteMethod(method)) {
       if (!driver) throw new ForgeError("bad_request");
       const { key, context, input } = parseWriteRequest(method, params);
-      if ((method === "pr.assignee_candidates" || method === "pr.set_assignees" || method === "pr.milestone_candidates" || method === "pr.set_milestone") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
+      if ((method === "pr.assignee_candidates" || method === "pr.set_assignees" || method === "pr.milestone_candidates" || method === "pr.set_milestone" || method === "pr.watch_fingerprints") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
       hold(context.credential);
       const selected = driver;
       const run = () => {
@@ -378,6 +379,17 @@ export function createServer(options: ServerOptions) {
         return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
           const result: unknown = structuredClone(value);
           if (!isCheckoutInfo(result) || result.number !== key.number || containsCredential(result, context.credential)) throw new ForgeError("transport");
+          return result;
+        });
+      }
+      case "issue.get": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parsePullRequestRequest(params);
+        hold(context.credential);
+        const run = () => { const op = driver?.getIssue?.(key, signal, context); if (!op) throw new ForgeError("unavailable"); return op; };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (containsCredential(result, context.credential) || !isIssueResult(result, key)) throw new ForgeError("transport");
           return result;
         });
       }
@@ -535,7 +547,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["issue.get", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

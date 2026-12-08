@@ -64,4 +64,31 @@ describe("followGoat2Fleet", () => {
     });
     expect(await follow(host, 100)).toEqual([["x:online"]]);
   });
+
+  it("applies delta updates before removals, publishes empty deltas, and still falls back when only a delta arrives before summary", async () => {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_fleet_summary: [{ type: "fleet_summary", seq: 1, machines: [summary("a")], alertCount: 0 }] as never },
+    });
+    const seen = await follow(host, undefined, () => {
+      const sub = host.sent.find((frame) => frame.type === "subscribe_fleet_summary") as { subId: string };
+      // Same node updated AND removed in one delta -> removal wins.
+      host.push({ type: "fleet_delta", subId: sub.subId, seq: 2, updated: [summary("b", "offline")], removed: ["b"] });
+      // Empty delta still publishes.
+      host.push({ type: "fleet_delta", subId: sub.subId, seq: 3 });
+    });
+    expect(seen).toEqual([["a:online"], ["a:online"], ["a:online"]]);
+
+    // Delta arriving before any fleet_summary does NOT mark answered -> falls back after timeout.
+    const deltaOnlyHost = makeHostDouble({
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_fleet") {
+          push({ type: "fleet", subId: frame.subId, snapshot: { machines: [{ status: { machine: { nodeId: "fallback", name: "FB" }, state: "online" } }] } });
+        }
+      },
+      subscriptions: {
+        subscribe_fleet_summary: [{ type: "fleet_delta", seq: 1, updated: [summary("early")] }] as never,
+      },
+    });
+    expect(await follow(deltaOnlyHost, 100)).toEqual([["early:online"], ["fallback:online"]]);
+  });
 });
