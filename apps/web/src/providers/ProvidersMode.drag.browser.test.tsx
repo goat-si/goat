@@ -36,9 +36,18 @@ const center = (el: Element) => {
 };
 const pointer = (target: EventTarget, type: string, x: number, y: number) =>
   target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, pointerType: "mouse" }));
+// page.viewport() answers once the frame has its new size, but Chromium fires the frame's `resize` event at its next
+// rendering step. dnd-kit's PointerSensor cancels a press on any window `resize`, so a press made before that event
+// arrives is dropped without a drag (no move, no save). Wait for the event itself before pressing.
+async function setViewport(width: number, height: number) {
+  if (window.innerWidth === width && window.innerHeight === height) return;
+  const resized = new Promise<void>((resolve) => window.addEventListener("resize", () => resolve(), { once: true }));
+  await page.viewport(width, height);
+  await resized;
+}
 
 it("drags a provider to a new place in the list and saves the order", async () => {
-  await page.viewport(1000, 800);
+  await setViewport(1000, 800);
   act(() => setWebLocaleForTest("en"));
   const entries: ServerProviderEntry[] = demoProviderEntries(AT);
   const port = {
