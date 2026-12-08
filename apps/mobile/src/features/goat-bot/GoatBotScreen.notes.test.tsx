@@ -261,7 +261,11 @@ vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({ moveTarget: null, error: null }),
 }));
 // GOAT Bot's steps are read from the thread state, which loads the environment runtime.
-vi.mock("../../state/threads", () => ({ environmentThreadDetails: {} }));
+vi.mock("../../state/threads", () => ({
+  environmentThreadDetails: {},
+  threadEnvironment: { setRuntimeMode: { label: "setRuntimeMode" } },
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("./useMobileGoatBotSession", () => ({
   // Like the real session, a deleted member's chat cannot send.
   useMobileGoatBotSession: (

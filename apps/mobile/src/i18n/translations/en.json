@@ -2542,5 +2542,10 @@
   "5af45aa8d6764ae9": "last state just now",
   "17e06e7e918d80b9": "last state {count} min ago",
   "8e56b5ab2be513ad": "last state {count} h ago",
-  "308ba8369bf20722": "last state {count} d ago"
+  "308ba8369bf20722": "last state {count} d ago",
+  "15ca2d6e518cfe96": "Runtime mode",
+  "a38c25e7b8565f15": "Supervised",
+  "cceea5cef0684b31": "Auto-accept edits",
+  "fd064d8807f0aaa2": "Auto",
+  "1eed3d794eed6b65": "Full access"
 }

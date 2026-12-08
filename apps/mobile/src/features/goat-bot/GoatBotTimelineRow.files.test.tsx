@@ -142,7 +142,10 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 // Opening a thread link reads the shell list; this test only reads what the reply shows.
-vi.mock("../../state/threads", () => ({ environmentThreadShells: () => null }));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: () => null,
+  threadEnvironment: { setRuntimeMode: { label: "setRuntimeMode" } },
+}));
 vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
