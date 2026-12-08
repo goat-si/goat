@@ -10,7 +10,7 @@ import {
   SendIcon,
   ServerIcon,
   ShieldCheckIcon,
-} from "../v1/components/solar/index.tsx";
+} from "@v1/solar";
 import { HostedConnectionPill, HostedHostSwitcher } from "./HostedConnectionPill.tsx";
 import {
   buildNativeAppDeepLink,

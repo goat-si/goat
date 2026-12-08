@@ -8,7 +8,7 @@ import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
 import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
-import { useNavigate } from '../v1/seam/npm/tanstack-react-router'
+import { useV1Navigate } from '@v1/surfaces'
 import { ModelChip, useThreadModelChange, type Selection } from '../providers/ModelChip.tsx'
 import { useProviderEntries } from '../providers/context.tsx'
 import { useProviderLock } from '../providers/lock.ts'
@@ -141,7 +141,7 @@ function AgentDetailDockedComposer({
 }: AgentDetailDockedComposerProps) {
   const tr = useWebT();
   const locale = useWebLocale();
-  const navigate = useNavigate();
+  const navigate = useV1Navigate();
   const hostClient = useClient();
   const childThread = useThread(childThreadTarget);
   const childCard = useHostSelector((s) => s.state.cards[childThreadTarget], Object.is);

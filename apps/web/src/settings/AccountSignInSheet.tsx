@@ -3,7 +3,7 @@ import { useState, type CSSProperties } from "react";
 import { openExternalUrl } from "@v1/surfaces";
 import { useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../v1/components/solar/index.tsx";
+import { CheckIcon, CopyIcon, ExternalLinkIcon } from "@v1/solar";
 import {
   MONO_TEXT,
   PRIMARY_BUTTON,

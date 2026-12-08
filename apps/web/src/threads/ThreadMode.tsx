@@ -50,7 +50,7 @@ import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { agentName } from "../agents/AgentDetail.tsx";
 import type { AgentEntry } from "../agents/model.ts";
 import { shortcutActionToast } from "@v1/surfaces";
-import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
+import { pushSidebarUndo } from "@v1/surfaces";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "@v1/surfaces";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
 import { AgentsPanel, NativeAgentView } from "./thread-mode/agentsPanel.tsx";

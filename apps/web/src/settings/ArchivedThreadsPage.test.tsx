@@ -417,7 +417,7 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
     expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).not.toBeNull();
 
     // Trigger an overlapping refresh (call #2) that hangs while user restores the row.
-    const { notifyDeleteReceiptsChanged } = await import("../v1/seam/goat2/sidebar/threadDeleteUndoToast.ts");
+    const { notifyDeleteReceiptsChanged } = await import("@v1/surfaces");
     act(() => {
       notifyDeleteReceiptsChanged();
     });

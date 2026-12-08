@@ -4,7 +4,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import {
   deriveThreadComputerUseStatus,
   hasActiveComputerUseStrip,
-} from "../v1/seam/goat2/cua/ThreadComputerUseStrip.tsx";
+} from "@v1/surfaces";
 import {
   executeReturnToBotAction,
   resolveThreadEmergencyStopState,

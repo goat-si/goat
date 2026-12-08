@@ -6,7 +6,7 @@
 // collision padding, ui/popover.tsx collisionPadding 8).
 import { useLayoutEffect, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { observeResize } from "../v1/lib/observeResize";
+import { observeResize } from "@v1/ui-helpers";
 import { GOAT2_POPUP_TEXT, popupRoot } from "./popupRoot.ts";
 import "./popupPolish.css";
 

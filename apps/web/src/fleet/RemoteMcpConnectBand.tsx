@@ -12,7 +12,7 @@ import {
   CopyIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
-} from "../v1/components/solar/index.tsx";
+} from "@v1/solar";
 import {
   buildMcpClientJsonSnippet,
   createRemoteMcpClientToken,

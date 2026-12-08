@@ -333,48 +333,10 @@ export declare const RailMorePopover: ComponentType<{
   readonly onClose: () => void;
 }>;
 
-/** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
- * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */
-export type ProviderPortMethod =
-  | "server.refreshProviders"
-  | "server.updateProvider"
-  | "server.searchAcpRegistry"
-  | "server.prepareAcpRegistryAgent"
-  | "server.uninstallAcpRegistryManagedBinary"
-  | "server.acceptAcpRegistryUrlAuth"
-  | "server.listAcpRegistrySessions"
-  | "goat2.setProviderInstance"
-  | "providerInstall.start"
-  | "providerInstall.cancel"
-  | "providerInstall.remove"
-  | "providerAuth.start"
-  | "providerAuth.respond"
-  | "providerAuth.complete"
-  | "providerAuth.cancel"
-  | "providerAuth.logout";
-export type ProviderPortStream = "providerAuth.subscribe" | "providerInstall.subscribe";
-
-/** One providers-frame entry as the port hands it to the v1 screens (wire ServerProviderEntry). */
-export interface ProviderPortEntry {
-  readonly instanceId: string;
-  readonly driver: string;
-  readonly displayName?: string;
-  readonly enabled: boolean;
-  readonly acpAgentId?: string;
-  readonly setup?: { readonly canAuthenticate: boolean; readonly canInstall: boolean; readonly documentationUrl?: string };
-  readonly probe: unknown;
-  readonly authFlow?: unknown;
-  readonly install?: unknown;
-}
-
-export interface ProviderPortShape {
-  /** Full provider list now (if known) and on every change. */
-  readonly subscribe: (listener: (entries: ReadonlyArray<ProviderPortEntry>) => void) => () => void;
-  /** Answers a v1 method; rejects with an Error whose message is shown to the person. */
-  readonly call: (method: ProviderPortMethod, payload: unknown) => Promise<unknown>;
-  /** A v1 subscription's values (sign-in flow, install progress). */
-  readonly watch: (method: ProviderPortStream, payload: unknown, listener: (value: unknown) => void) => () => void;
-}
+// The provider port types live on the GOAT 2 side (providers/providerPortTypes.ts, PART_HOT W4 §6 W3): GOAT 2's
+// providers code, which seam files import, types against them without reaching into src/v1.
+import type { ProviderPortShape } from "../../../providers/providerPortTypes.ts";
+export type { ProviderPortEntry, ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../../../providers/providerPortTypes.ts";
 
 /** Installs (or with null removes) the port the lifted provider screens read through. */
 export declare const installProviderPort: (port: ProviderPortShape | null) => void;
@@ -1900,3 +1862,85 @@ export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string)
 export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
 export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;
 export declare function requestThreadRename(initialTitle: string): Promise<string | null>;
+
+// PART_HOT W4 §6 W3-W6: what single GOAT 2 callers and their tests took from seam files by path.
+/** The forge port the Pull Requests screens install (installForgePort). */
+export type ForgePort = import("./forge/forgePort.ts").ForgePort;
+/** Opens a folder as a project for the command palette, creating it when asked (palette/openPaletteProject.ts). */
+export declare function openPaletteProject(
+  client: Pick<import("../../../host/client.ts").HostClient, "command">,
+  workspaceRoot: string,
+  options?: { readonly createIfMissing: boolean; readonly title: string },
+  machine?: import("@goat2/contracts-rs").MachineRef,
+): Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
+/** The fleet feed (subscribe_fleet) the load surfaces read; enabled=false holds no watch (hostLoad.ts). */
+export declare function useFleetLoad(enabled?: boolean): { readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null; readonly connected: boolean };
+/** One machine's live load sample (the local machine for nodeId null), or null while disconnected or unknown. */
+export declare function machineSample(snapshot: import("@goat2/contracts-rs").FleetSnapshot | null, connected: boolean, nodeId: string | null): import("@goat2/contracts-rs").HostSample | null;
+export type SidebarUndoActionKind = "archive" | "delete" | "hide" | "unpin" | "snooze" | "settle";
+export interface PushSidebarUndoInput {
+  readonly id?: string;
+  readonly kind: SidebarUndoActionKind;
+  readonly summary: string;
+  readonly onUndo: () => void | Promise<void>;
+  /** Auto-dismiss timeout in milliseconds. Pass 0 to disable auto-dismiss. Defaults to 8000ms. */
+  readonly ttlMs?: number;
+}
+/** Shows the sidebar's undo bar for an archive, delete, hide, unpin, snooze or settle; returns the entry id. */
+export declare function pushSidebarUndo(input: PushSidebarUndoInput): string;
+/** The inline padding of a thread's chat column outside the scrolling list (timeline/chatLanePadding.ts). */
+export declare const CHAT_LANE_PADDING: { readonly boxSizing: "border-box"; readonly paddingInlineStart: string; readonly paddingInlineEnd: string };
+/** "/plan" or "/default" typed alone in the composer, else null. */
+export declare function parseStandaloneComposerSlashCommand(text: string): "plan" | "default" | null;
+/** The project clone failure line: the reason's label, plus the detail when it says more. */
+export declare function formatCloneFailureMessage(reason?: string | null, detail?: string | null): string;
+export interface AgentCursorSettings {
+  readonly showAgentCursor: boolean;
+  readonly nameLabel: "minimal" | "always";
+  readonly windowBorder: boolean;
+  readonly reduceMotion: "system" | "on" | "off";
+}
+/** Feeds the host's settings into the agent cursor overlay preferences of that client and returns them. */
+export declare function syncHostAgentCursorSettings(client: import("../../../host/client.ts").HostClient | null | undefined, settings: Partial<import("@goat2/contracts-rs").HostSettings> | null): AgentCursorSettings;
+export declare function getHostAgentCursorSettings(client: import("../../../host/client.ts").HostClient): AgentCursorSettings;
+/** The local (no host) agent cursor preferences. */
+export declare function getAgentCursorSettings(): AgentCursorSettings;
+/** Test reset of the local agent cursor preferences. */
+export declare function resetAgentCursorSettingsForTests(): void;
+export type CuaCopyCatalog = import("./cua/cuaCopy.ts").CuaCopyCatalog;
+/** The Computer Use copy for the locale (the app's locale when omitted), re-rendering on locale change. */
+export declare function useCuaCopy(locale?: CuaLocale | string | null): CuaCopyCatalog;
+export interface UseEscEmergencyStopOptions {
+  /** Only active while agent screen automation is controlling a surface. */
+  readonly active: boolean;
+  /** Called once when active-session Escape or the panic chord triggers stop. */
+  readonly onEmergencyStop: (source: EmergencyStopSource) => void;
+  /** Optional custom event target for tests; defaults to window. */
+  readonly target?: EventTarget | null;
+  /** Listen during capture phase so host-wide emergency stop runs before bubble shortcuts (e.g. stop_turn). */
+  readonly capture?: boolean;
+}
+/** Active-session Escape and the Cmd/Ctrl+. panic chord stop Computer Use; inert while inactive. */
+export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
+export interface ThreadComputerUseStatusInput {
+  readonly emergencyStopped: boolean;
+  readonly cursor?: import("@goat2/contracts-rs").AgentCursorSnapshot | null;
+  readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
+  readonly cursorNeedsYou?: boolean;
+  readonly dockState?: ThreadComputerUseDockState;
+}
+export declare function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): { readonly status: ComputerUseSessionStatus | null; readonly pausedByHumanInput: boolean };
+/** Browser tabs a person holds: ordered owners, local typing holds and explicit takeovers (browser/personHold.ts). */
+export declare const usePersonHeldBrowserTabs: typeof import("./browser/personHold.ts").usePersonHeldBrowserTabs;
+export declare function noteBrowserOwner(event: import("../../../host/client.ts").BrowserOwnerEvent): void;
+export declare function notePersonInput(threadId: string, runtimeTabId: string, controller: string): void;
+/** Test reset of the person holds. */
+export declare function reloadPersonHoldsForTests(): void;
+/** Machines with an update still to apply, or null before the first confirmed answer (updates/updateEverything.logic.ts). */
+export declare function countFleetUpdateMachines(
+  check: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult | null,
+  rowProgress: import("./updates/updateEverything.logic.ts").RowProgressMap,
+): number | null;
+/** v1's useNavigate for GOAT 2 components that open a v1 route; the GOAT 2 frame receives it through setV1Navigator. */
+export declare function useV1Navigate(): (options: { readonly to: string }) => Promise<void>;

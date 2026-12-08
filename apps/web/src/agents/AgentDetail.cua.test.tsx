@@ -7,7 +7,7 @@ import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { CommandResult, ThreadCard } from "../host/wire.ts";
-import { setGoat2Navigator } from "../v1/seam/npm/tanstack-react-router";
+import { setV1Navigator } from "@v1/surfaces";
 import { AgentDetail, type AgentDetailData } from "./AgentDetail.tsx";
 import type { AgentEntry } from "./model.ts";
 
@@ -21,7 +21,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
-  setGoat2Navigator(() => {});
+  setV1Navigator(() => {});
   if (root) {
     act(() => root?.unmount());
     root = null;
@@ -262,8 +262,8 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
   });
 
   it("navigates to /settings/computer-use via default handler when permission_needed is open in AgentDetail", async () => {
-    const navCalls: Array<{ readonly to?: string }> = [];
-    setGoat2Navigator((opts) => navCalls.push(opts));
+    const navCalls: Array<{ readonly pathname: string; readonly hash: string; readonly search: Readonly<Record<string, unknown>> }> = [];
+    setV1Navigator((to) => navCalls.push(to));
 
     const card = {
       id: "child-perm",
@@ -325,7 +325,7 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
     await act(async () => {
       openSettingsBtn?.click();
     });
-    expect(navCalls).toEqual([{ to: "/settings/computer-use" }]);
+    expect(navCalls).toEqual([{ pathname: "/settings/computer-use", hash: "", search: {} }]);
   });
 
   it("never bleeds local gateway emergencyStopped onto a remote child thread while keeping local stopped strip active (R4B-P1-2)", async () => {

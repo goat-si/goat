@@ -2,7 +2,7 @@
 // Exercises the real thread composer. Most cases override the plan-mode gate (gate.enabled true/false); with
 // gate.enabled === null the production switch in planMode.ts decides (owner 2026-12-05: Plan mode is off).
 import { act, forwardRef } from "react";
-import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
+import type { V1ComposerEditorHandle } from "@v1/surfaces";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
 
 vi.mock("@legendapp/list/react", () => ({

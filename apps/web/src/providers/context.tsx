@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { HostProviderPort, PortProviderState } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
-import type { ProviderPortMethod } from "../v1/seam/goat2/surfaces.types.ts";
+import type { ProviderPortMethod } from "./providerPortTypes.ts";
 import { webT } from "../i18n/index.ts";
 
 interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null }

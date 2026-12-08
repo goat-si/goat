@@ -3,7 +3,7 @@ import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import { startWorkspaceFocus } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { openPaletteProject } from "../v1/seam/goat2/palette/openPaletteProject.ts";
+import { openPaletteProject } from "@v1/surfaces";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
