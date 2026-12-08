@@ -751,7 +751,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "web thread cwd resolver fallback for non-worktree cards",
   },
-  "apps/web/src/host/client.ts": {
+  "apps/web/src/host/client/workspace.ts": {
     maxMatches: 1,
     reason: "legacy-worktree fail-closed save guard matching card.engine.cwd",
   },
