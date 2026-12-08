@@ -20,10 +20,12 @@ mod commit_diff;
 pub mod diff;
 pub mod git;
 mod local_commits;
+mod pr_scope;
 pub mod restore;
 mod reverts;
 pub mod turn_start;
 
+pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
 
 #[cfg(test)]
@@ -277,6 +279,8 @@ pub struct CheckpointService {
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
     /// Taken by a file restore for its whole rewrite (see [FolderClaim]); unset in unit tests.
     folder_claim: std::sync::OnceLock<FolderClaim>,
+    /// The forge's pull requests linked to a thread, for the `pr` scope (unset: none linked).
+    linked_pull_requests: std::sync::OnceLock<LinkedPullRequests>,
     /// Every write into a thread's folder (`checkpoints/`) runs under it (see [ThreadWriteGate]).
     thread_gate: std::sync::OnceLock<ThreadWriteGate>,
     /// See [HostAlive]; unset in unit tests (always alive).
@@ -497,6 +501,7 @@ impl CheckpointService {
             next_start: std::sync::atomic::AtomicU64::new(1),
             reverts_warned: Mutex::new(std::collections::HashSet::new()),
             folder_claim: std::sync::OnceLock::new(),
+            linked_pull_requests: std::sync::OnceLock::new(),
             thread_gate: std::sync::OnceLock::new(),
             host_alive: std::sync::OnceLock::new(),
             seal_tasks: Mutex::new(SealTasks::default()),
@@ -523,6 +528,11 @@ impl CheckpointService {
     /// Sets the claim file restores take (once, at host start).
     pub fn set_folder_claim(&self, claim: FolderClaim) {
         let _ = self.folder_claim.set(claim);
+    }
+
+    /// Sets where the `pr` scope reads a thread's linked pull requests (once, at host start).
+    pub fn set_linked_pull_requests(&self, linked: LinkedPullRequests) {
+        let _ = self.linked_pull_requests.set(linked);
     }
 
     /// Sets the thread store's write gate (once, at host start).
@@ -2089,6 +2099,14 @@ impl CheckpointService {
                 .await
             }
             DiffScope::Branch => branch_list(&cwd, base_ref, ignore_whitespace, &mut list).await,
+            DiffScope::Pr => {
+                let linked = self
+                    .linked_pull_requests
+                    .get()
+                    .map(|linked| linked(thread))
+                    .unwrap_or_default();
+                pr_scope::pr_list(&cwd, &linked, ignore_whitespace, &mut list).await
+            }
             _ => {
                 list.state = DiffListState::Unavailable;
                 list.message = Some(format!(

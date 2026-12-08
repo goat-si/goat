@@ -856,9 +856,25 @@ async fn folders_outside_git_and_threads_without_turns() {
         fx.list(DiffScope::Thread).await.state,
         DiffListState::NoCheckpoint
     );
+    // A folder outside git answers not_repository for every scope, pr included.
+    let pr = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            plain.path().to_str().unwrap(),
+            &DiffScope::Pr,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(pr.state, DiffListState::NotRepository);
+    // In git with no linked pull request: unavailable, saying so.
+    let pr = fx.list(DiffScope::Pr).await;
+    assert_eq!(pr.state, DiffListState::Unavailable);
     assert_eq!(
-        fx.list(DiffScope::Pr).await.state,
-        DiffListState::Unavailable
+        pr.message.as_deref(),
+        Some("This thread has no linked pull request.")
     );
 }
 
