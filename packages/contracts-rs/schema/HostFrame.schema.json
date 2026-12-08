@@ -1477,26 +1477,6 @@
       ],
       "type": "object"
     },
-    "CardKey": {
-      "additionalProperties": false,
-      "description": "One card on a cards subscription: a thread and the machine it lives on.",
-      "properties": {
-        "nodeId": {
-          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
-          "maxLength": 256,
-          "minLength": 1,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-          "type": "string"
-        },
-        "threadId": {
-          "$ref": "#/$defs/ThreadId"
-        }
-      },
-      "required": [
-        "threadId"
-      ],
-      "type": "object"
-    },
     "ChannelAttentionEvent": {
       "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
       "properties": {
@@ -9776,89 +9756,6 @@
           "type": "string"
         }
       ]
-    },
-    "LaunchDot": {
-      "description": "One folded launched thread in a launch group's dot row.",
-      "properties": {
-        "card": {
-          "$ref": "#/$defs/CardKey"
-        },
-        "state": {
-          "$ref": "#/$defs/LaunchDotState"
-        }
-      },
-      "required": [
-        "card",
-        "state"
-      ],
-      "type": "object"
-    },
-    "LaunchDotState": {
-      "anyOf": [
-        {
-          "enum": [
-            "attention",
-            "working",
-            "finished"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
-    "LaunchFoldSummary": {
-      "description": "How the threads folded under one launcher stand (`launch_fold`). Counts cover every folded\nthread; `dots` the first [LAUNCH_FOLD_DOTS_MAX] in GOAT 1's order (attention, working,\nfinished; then newest `createdAt` first).",
-      "properties": {
-        "attention": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "dots": {
-          "items": {
-            "$ref": "#/$defs/LaunchDot"
-          },
-          "maxItems": 8,
-          "type": "array"
-        },
-        "finished": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "total": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "unread": {
-          "description": "Folded threads with `unread` set.",
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "working": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "total",
-        "attention",
-        "working",
-        "finished",
-        "unread",
-        "dots"
-      ],
-      "type": "object"
     },
     "LaunchLineage": {
       "properties": {
@@ -29101,7 +28998,7 @@
           "type": "array"
         },
         "push": {
-          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`set_cards_open`, `subscribe_cards.options`). Omitted when false.",
+          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`subscribe_cards.options`). Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {
@@ -29607,37 +29504,6 @@
         "type",
         "subId",
         "cards"
-      ],
-      "type": "object"
-    },
-    {
-      "description": "How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent\nafter the launcher's own card for every launcher with folded threads (again after each answer\nfor the client's cursor), then whenever the summary changes; `summary` absent when none is\nfolded under it any more.",
-      "properties": {
-        "launcher": {
-          "$ref": "#/$defs/CardKey"
-        },
-        "subId": {
-          "type": "string"
-        },
-        "summary": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LaunchFoldSummary"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "type": {
-          "const": "launch_fold",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "subId",
-        "launcher"
       ],
       "type": "object"
     },
@@ -30478,27 +30344,6 @@
         "type",
         "subId",
         "bot"
-      ],
-      "type": "object"
-    },
-    {
-      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
-      "properties": {
-        "proposal": {
-          "$ref": "#/$defs/BotProposal"
-        },
-        "subId": {
-          "type": "string"
-        },
-        "type": {
-          "const": "bot_proposal_changed",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "subId",
-        "proposal"
       ],
       "type": "object"
     },

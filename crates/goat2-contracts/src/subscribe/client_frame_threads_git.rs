@@ -46,19 +46,6 @@ macro_rules! client_frame_threads_git {
             SetPush {
                 coalesce_ms: u32,
             },
-            /// The launch groups and launched threads the client shows open on a `foldLaunched` cards
-            /// subscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most
-            /// [crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on
-            /// opening, the host sends the newest card of each such thread whose newest version this
-            /// subscription has not sent, or whose version the client holds it does not know (a card an answer
-            /// for the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.
-            SetCardsOpen {
-                #[serde(deserialize_with = "client_frame_id")]
-                #[schemars(length(min = 1, max = 256))]
-                sub_id: String,
-                #[schemars(length(max = 256))]
-                open: Vec<crate::CardKey>,
-            },
             /// Start `subscribeThread`. No cursor means "from the latest checkpoint".
             SubscribeThread {
                 #[serde(deserialize_with = "client_frame_id")]

@@ -280,86 +280,7 @@ async fn known_cards_skip_what_the_client_holds() {
     assert_eq!((refused[0].0["type"].as_str(), refused[0].0["code"].as_str()), (Some("error"), Some("bad_frame")));
 }
 
-fn launched(card: &ThreadCard, launcher: &str) -> ThreadCard {
-    let mut c = card.clone();
-    c.launched_by = Some(serde_json::from_value(json!({"kind":"launch","threadId": launcher,"environmentId": null, "environmentLabel": null, "threadTitle": null,"via":"thread_launch"})).unwrap());
-    c
-}
-
-/// (b) A folded launched thread's routine changes send nothing; a state change sends the card and the launcher's
-/// launch_fold; opening the group sends what was withheld.
-#[tokio::test]
-async fn folded_launches_cost_no_frames_for_routine_changes() {
-    let (_dir, host, url) = push_host().await;
-    let cards = local_cards(&host, 4).await;
-    let mut seq = cards.iter().map(|c| c.card_seq).max().unwrap();
-    let kids: Vec<ThreadCard> = cards[1..].iter().map(|c| launched(c, "t0")).collect();
-    let mut ws = connect(&url).await;
-    let mut plain = connect(&url).await;
-    subscribe(&mut ws, None, json!({"type":"subscribe_cards","subId":"c","options":{"foldLaunched":true}})).await;
-    subscribe(&mut plain, None, json!({"type":"subscribe_cards","subId":"c"})).await;
-    // the children's launch records arrive (one frame each, then the launcher's summary)
-    let mut last = Vec::new();
-    for kid in &kids {
-        seq += 1;
-        let mut k = kid.clone();
-        k.card_seq = seq;
-        host.cards.send(CardUpdate::Changed(Arc::new(k.clone()))).unwrap();
-        last.push(k);
-    }
-    let intro = until_type(&mut ws, "launch_fold").await;
-    let mut intro_all = intro;
-    while intro_all.iter().filter(|(f, _)| f["type"] == "card_changed").count() < 3
-        || intro_all.last().unwrap().0["summary"]["total"] != json!(3)
-    {
-        intro_all.extend(until_type(&mut ws, "launch_fold").await);
-    }
-    assert_eq!(intro_all.last().unwrap().0["launcher"], json!({"threadId":"t0"}));
-    take(&mut plain, 3).await;
-    // 3 children x 20 log lines
-    for _ in 0..20 {
-        for k in last.iter_mut() {
-            seq += 1;
-            *k = line(k, seq);
-            host.cards.send(CardUpdate::Changed(Arc::new(k.clone()))).unwrap();
-        }
-    }
-    let before = take(&mut plain, 60).await;
-    silent(&mut ws, Duration::from_millis(500)).await;
-    eprintln!(
-        "push/1 launch fold, 3 folded children x 20 lines: before {} frames {} bytes; after 0 frames 0 bytes",
-        before.len(),
-        bytes(&before)
-    );
-    // a state change: the card and the new summary
-    seq += 1;
-    let mut running = line(&last[0], seq);
-    running.status = goat2_contracts::ThreadStatus::Running;
-    host.cards.send(CardUpdate::Changed(Arc::new(running.clone()))).unwrap();
-    let change = until_type(&mut ws, "launch_fold").await;
-    assert_eq!(types(&change), ["card_changed", "launch_fold"]);
-    assert_eq!(change[1].0["summary"]["working"], 1);
-    // open the group: the withheld newest versions of the other two, and no summary while open
-    write(&mut ws, json!({"type":"set_cards_open","subId":"c","open":[{"threadId":"t0"}]})).await;
-    let opened = until_type(&mut ws, "launch_fold").await;
-    assert_eq!(types(&opened), ["card_changed", "card_changed", "launch_fold"]);
-    let mut ids: Vec<&str> = opened[..2].iter().map(|(f, _)| f["card"]["id"].as_str().unwrap()).collect();
-    ids.sort();
-    assert_eq!(ids, ["t2", "t3"]);
-    let mut got: Vec<(String, u64)> = opened[..2]
-        .iter()
-        .map(|(f, _)| (f["card"]["id"].as_str().unwrap().to_owned(), f["card"]["cardSeq"].as_u64().unwrap()))
-        .collect();
-    got.sort();
-    assert_eq!(got, [("t2".to_owned(), last[1].card_seq), ("t3".to_owned(), last[2].card_seq)], "the newest withheld versions");
-    assert_eq!(opened[2].0.get("summary"), None);
-    // open: routine changes go out again
-    seq += 1;
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&last[1], seq)))).unwrap();
-    assert_eq!(types(&take(&mut ws, 1).await), ["card_changed"]);
-}
-
-/// Without push/1 on the host: set_push and set_cards_open are refused, options ignored, host_status says nothing.
+/// Without push/1 on the host: set_push is refused, options ignored, host_status says nothing.
 #[tokio::test]
 async fn a_host_without_push_keeps_todays_frames() {
     let (_dir, host, url) = setup_with_options(WsOptions {
@@ -373,10 +294,8 @@ async fn a_host_without_push_keeps_todays_frames() {
     let refused = take(&mut ws, 1).await;
     assert_eq!(refused[0].0["code"], "not_available");
     let known = json!({"epoch": cards[0].epoch, "cards":[{"threadId":"t0","cardSeq":cards[0].card_seq}]});
-    let frames = subscribe(&mut ws, None, json!({"type":"subscribe_cards","subId":"c","options":{"known": known, "foldLaunched": true}})).await;
+    let frames = subscribe(&mut ws, None, json!({"type":"subscribe_cards","subId":"c","options":{"known": known}})).await;
     assert_eq!(frames.len(), cards.len() + 2, "every card (and t), options ignored");
-    write(&mut ws, json!({"type":"set_cards_open","subId":"c","open":[]})).await;
-    assert_eq!(take(&mut ws, 1).await[0].0["code"], "not_available");
     host.cards.send(CardUpdate::Changed(Arc::new(line(&cards[0], 100)))).unwrap();
     assert_eq!(types(&take(&mut ws, 1).await), ["card_changed"]);
 }
@@ -385,7 +304,7 @@ fn machine(node: &str) -> MachineRef {
     serde_json::from_value(json!({"nodeId": node, "name": node})).unwrap()
 }
 
-fn remote_card(id: &str, seq: u64, launcher: Option<&str>) -> ThreadCard {
+fn remote_card(id: &str, seq: u64) -> ThreadCard {
     let mut c: ThreadCard =
         serde_json::from_str(include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json")).unwrap();
     c.id = ThreadId::from(id);
@@ -395,9 +314,7 @@ fn remote_card(id: &str, seq: u64, launcher: Option<&str>) -> ThreadCard {
     c.snoozed_until = None;
     c.settled_at = None;
     c.needs_you = None;
-    c.launched_by = launcher.map(|l| {
-        serde_json::from_value(json!({"kind":"launch","threadId": l,"environmentId": null, "environmentLabel": null, "threadTitle": null,"via":"thread_launch"})).unwrap()
-    });
+    c.launched_by = None;
     c
 }
 
@@ -412,70 +329,6 @@ fn sync(feed: &mut Feed, cards: &[ThreadCard]) {
     });
 }
 
-/// The fleet scenario of the owner report: a home host relaying 25 machines, each with one launcher and 7 launched
-/// threads, 3 of them running; every running thread writes 3 log lines (~10 s of a run at the median 0.25-0.47
-/// lines/s). Today: one card_changed per line. push/1 (set_push + foldLaunched): nothing for those lines.
-#[tokio::test]
-async fn a_home_host_relaying_25_machines() {
-    let (_dir, host, url) = push_host().await;
-    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
-    *host.remote.lock().unwrap() = Some(hub.clone());
-    let mut feeds = Vec::new();
-    let mut running = Vec::new();
-    for m in 0..25 {
-        let mut feed = hub.attach(machine(&format!("m{m:02}"))).unwrap();
-        let mut cards = vec![remote_card("launcher", 1, None)];
-        for k in 0..7 {
-            let mut c = remote_card(&format!("kid{k}"), 2 + k, Some("launcher"));
-            if k < 3 {
-                c.status = goat2_contracts::ThreadStatus::Running;
-                c.active_run_id = Some("run".into());
-                running.push((feeds.len(), c.clone()));
-            }
-            cards.push(c);
-        }
-        sync(&mut feed, &cards);
-        feeds.push(feed);
-    }
-    let subscribe_frame = |options: Value| {
-        let mut f = json!({"type":"subscribe_cards","subId":"c","includeRemote":true});
-        if !options.is_null() {
-            f["options"] = options;
-        }
-        f
-    };
-    let mut before_ws = connect(&url).await;
-    let before_sub = subscribe(&mut before_ws, None, subscribe_frame(Value::Null)).await;
-    let mut ws = connect(&url).await;
-    let after_sub = subscribe(&mut ws, Some(WINDOW_MS), subscribe_frame(json!({"foldLaunched": true}))).await;
-    // launch_fold summaries follow the answer
-    let folds = take(&mut ws, 25).await;
-    assert!(types(&folds).iter().all(|t| t == "launch_fold"), "{:?}", types(&folds));
-    assert!(folds.iter().all(|(f, _)| f["summary"]["total"] == 7 && f["summary"]["working"] == 3));
-    for _ in 0..3 {
-        for (feed, card) in running.iter_mut() {
-            card.card_seq += 100;
-            card.updated_at = format!("2026-12-04T18:00:{:02}Z", card.card_seq % 60);
-            card.latest_answer_excerpt = format!("step {}", card.card_seq);
-            let next = card.clone();
-            feeds[*feed].apply(|p| (p.changed(next), ()));
-        }
-    }
-    let before = take(&mut before_ws, 25 * 3 * 3).await;
-    assert!(types(&before).iter().all(|t| t == "card_changed"));
-    silent(&mut ws, Duration::from_millis(WINDOW_MS as u64 + 1000)).await;
-    eprintln!(
-        "push/1 home host relaying 25 machines (200 cards, 75 running): subscribe before {} frames {} bytes, after {} frames {} bytes; \
-         225 routine lines: before {} frames {} bytes, after 0 frames 0 bytes",
-        before_sub.len(),
-        bytes(&before_sub),
-        after_sub.len() + folds.len(),
-        bytes(&after_sub) + bytes(&folds),
-        before.len(),
-        bytes(&before)
-    );
-}
-
 /// (a) Remote cards through a coalescing connection: one cards_changed for the window, then one cards_caught_up whose
 /// cursor lists only the machines that moved (delta); the client's merged cursor equals a whole one.
 #[tokio::test]
@@ -486,7 +339,7 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     let mut feeds = Vec::new();
     for m in 0..10 {
         let mut feed = hub.attach(machine(&format!("m{m:02}"))).unwrap();
-        sync(&mut feed, &[remote_card("a", 1, None), remote_card("b", 2, None)]);
+        sync(&mut feed, &[remote_card("a", 1), remote_card("b", 2)]);
         feeds.push(feed);
     }
     let mut ws = connect(&url).await;
@@ -500,7 +353,7 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     assert_eq!(whole["remotes"].as_array().unwrap().len(), 10);
     for feed in feeds.iter_mut().take(3) {
         for seq in 0..5 {
-            let mut c = remote_card("a", 10 + seq, None);
+            let mut c = remote_card("a", 10 + seq);
             c.latest_answer_excerpt = format!("step {seq}");
             feed.apply(|p| (p.changed(c), ()));
         }
@@ -534,7 +387,7 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     // a machine joins: its reset and cards, then a WHOLE caught_up (a reset makes the next one whole, so a client
     // that dropped entries on a reset never merges a delta into a cursor missing them)
     let mut joined = hub.attach(machine("m10")).unwrap();
-    sync(&mut joined, &[remote_card("a", 1, None)]);
+    sync(&mut joined, &[remote_card("a", 1)]);
     let join = until_type(&mut ws, "cards_caught_up").await;
     assert_eq!(types(&join), ["cards_reset", "card_changed", "cards_caught_up"], "{join:?}");
     let whole_after_reset = &join[2].0;
@@ -544,7 +397,7 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     let merged2 = whole_after_reset["cursor"].clone();
     // the next flush is a delta again
     for seq in 0..2 {
-        let mut c = remote_card("b", 20 + seq, None);
+        let mut c = remote_card("b", 20 + seq);
         c.latest_answer_excerpt = format!("again {seq}");
         feeds[5].apply(|p| (p.changed(c), ()));
     }
@@ -587,84 +440,6 @@ async fn a_removal_sends_the_held_cards_first_and_drops_its_own() {
     assert_eq!(ids, ["t0", "t1"]);
     assert_eq!(frames[1].0["threadId"], "t2");
     silent(&mut ws, Duration::from_millis(WINDOW_MS as u64 + 500)).await;
-}
-
-/// (b) Review P1s: a folded thread's removal updates the launcher's summary at once, and after a resume from a cursor
-/// (the answer sends nothing of a folded thread) opening its group sends its current card.
-#[tokio::test]
-async fn fold_summary_follows_a_removal_and_opening_after_a_resume_sends_the_card() {
-    let (_dir, host, url) = push_host().await;
-    host.store.create(&ThreadId::from("l"), created()).unwrap();
-    let mut kid = created();
-    kid.launched_by = Some(
-        serde_json::from_value(json!({"kind":"launch","threadId":"l","environmentId":null,"environmentLabel":null,"threadTitle":null,"via":"thread_launch"}))
-            .unwrap(),
-    );
-    host.store.create(&ThreadId::from("k"), kid).unwrap();
-    let k = host.store.card(&ThreadId::from("k")).unwrap();
-    let fold = json!({"type":"subscribe_cards","subId":"c","options":{"foldLaunched":true}});
-    let mut ws = connect(&url).await;
-    let first = subscribe(&mut ws, None, fold.clone()).await;
-    let cursor = first.last().unwrap().0["cursor"].clone();
-    let summary = until_type(&mut ws, "launch_fold").await;
-    assert_eq!(summary.last().unwrap().0["summary"]["total"], 1);
-    for seq in 1..=3 {
-        host.cards.send(CardUpdate::Changed(Arc::new(line(&k, k.card_seq + 100 + seq)))).unwrap();
-    }
-    silent(&mut ws, Duration::from_millis(300)).await;
-    host.cards
-        .send(CardUpdate::Removed {
-            thread_id: k.id.clone(),
-            card_seq: k.card_seq + 200,
-        })
-        .unwrap();
-    let gone = take(&mut ws, 2).await;
-    assert_eq!(types(&gone), ["card_removed", "launch_fold"]);
-    assert_eq!(gone[1].0.get("summary"), None, "no ghost child");
-    // a resumed subscription: its answer sends nothing of k, so opening the group sends k's current card
-    let mut resumed = connect(&url).await;
-    let mut frame = fold.clone();
-    frame["after"] = cursor;
-    let answer = subscribe(&mut resumed, None, frame).await;
-    assert!(!answer.iter().any(|(f, _)| f["card"]["id"] == "k"), "{answer:?}");
-    until_type(&mut resumed, "launch_fold").await;
-    write(&mut resumed, json!({"type":"set_cards_open","subId":"c","open":[{"threadId":"l"}]})).await;
-    let opened = until_type(&mut resumed, "launch_fold").await;
-    assert_eq!(types(&opened), ["card_changed", "launch_fold"]);
-    assert_eq!(opened[0].0["card"]["id"], "k");
-}
-
-/// (b) Review R2 P1: a launcher that stops folding (snoozed here) sends its children's withheld versions at once, so
-/// the rows that now show are current.
-#[tokio::test]
-async fn a_snoozed_launcher_releases_its_childrens_withheld_cards() {
-    let (_dir, host, url) = push_host().await;
-    host.store.create(&ThreadId::from("l"), created()).unwrap();
-    let mut kid = created();
-    kid.launched_by = Some(
-        serde_json::from_value(json!({"kind":"launch","threadId":"l","environmentId":null,"environmentLabel":null,"threadTitle":null,"via":"thread_launch"}))
-            .unwrap(),
-    );
-    host.store.create(&ThreadId::from("k"), kid).unwrap();
-    let l = host.store.card(&ThreadId::from("l")).unwrap();
-    let k = host.store.card(&ThreadId::from("k")).unwrap();
-    let mut ws = connect(&url).await;
-    subscribe(&mut ws, None, json!({"type":"subscribe_cards","subId":"c","options":{"foldLaunched":true}})).await;
-    until_type(&mut ws, "launch_fold").await;
-    let newest = line(&k, k.card_seq + 101);
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&k, k.card_seq + 100)))).unwrap();
-    host.cards.send(CardUpdate::Changed(Arc::new(newest.clone()))).unwrap();
-    silent(&mut ws, Duration::from_millis(300)).await;
-    let mut snoozed = l.clone();
-    snoozed.card_seq = k.card_seq + 102;
-    snoozed.snoozed_until = Some("2030-01-01T00:00:00Z".into());
-    host.cards.send(CardUpdate::Changed(Arc::new(snoozed))).unwrap();
-    let frames = until_type(&mut ws, "launch_fold").await;
-    assert_eq!(types(&frames), ["card_changed", "card_changed", "launch_fold"]);
-    assert_eq!(frames[0].0["card"]["id"], "l");
-    let released: ThreadCard = serde_json::from_value(frames[1].0["card"].clone()).unwrap();
-    assert_eq!(released, newest, "the withheld newest version");
-    assert_eq!(frames[2].0.get("summary"), None);
 }
 
 /// GOAT2_PUSH: on unless the opt-out says 0, false or off.

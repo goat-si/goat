@@ -2965,20 +2965,6 @@ export const client_frame__set_auto_settle = {
   "type": "set_auto_settle"
 } satisfies ClientFrame;
 
-export const client_frame__set_cards_open = {
-  "open": [
-    {
-      "threadId": "launcher"
-    },
-    {
-      "nodeId": "machine-a",
-      "threadId": "child"
-    }
-  ],
-  "subId": "cards",
-  "type": "set_cards_open"
-} satisfies ClientFrame;
-
 export const client_frame__set_machine_enabled = {
   "clientRequestId": "enable-1",
   "enabled": false,
@@ -3229,7 +3215,6 @@ export const client_frame__subscribe_cards_options = {
   "after": null,
   "includeRemote": true,
   "options": {
-    "foldLaunched": true,
     "known": {
       "cards": [
         {
@@ -3249,12 +3234,7 @@ export const client_frame__subscribe_cards_options = {
           "nodeId": "machine-a"
         }
       ]
-    },
-    "open": [
-      {
-        "threadId": "launcher"
-      }
-    ]
+    }
   },
   "subId": "cards",
   "type": "subscribe_cards"
@@ -5060,24 +5040,6 @@ export const host_frame__bot_changed = {
   },
   "subId": "example",
   "type": "bot_changed"
-} satisfies HostFrame;
-
-export const host_frame__bot_proposal_changed = {
-  "proposal": {
-    "expiresAt": "2026-12-12T00:00:00Z",
-    "face": {
-      "color": "zinc",
-      "goat": false,
-      "shape": "squircle"
-    },
-    "name": "Helper",
-    "proposalId": "proposal-1",
-    "purpose": "Help",
-    "reason": "The team needs help",
-    "status": "pending"
-  },
-  "subId": "s",
-  "type": "bot_proposal_changed"
 } satisfies HostFrame;
 
 export const host_frame__bot_removed = {
@@ -7086,51 +7048,6 @@ export const host_frame__keybindings_updated = {
     }
   ],
   "type": "keybindings_updated"
-} satisfies HostFrame;
-
-export const host_frame__launch_fold = {
-  "launcher": {
-    "threadId": "launcher"
-  },
-  "subId": "cards",
-  "summary": {
-    "attention": 1,
-    "dots": [
-      {
-        "card": {
-          "threadId": "a"
-        },
-        "state": "attention"
-      },
-      {
-        "card": {
-          "nodeId": "machine-a",
-          "threadId": "b"
-        },
-        "state": "working"
-      },
-      {
-        "card": {
-          "threadId": "c"
-        },
-        "state": "finished"
-      }
-    ],
-    "finished": 1,
-    "total": 3,
-    "unread": 1,
-    "working": 1
-  },
-  "type": "launch_fold"
-} satisfies HostFrame;
-
-export const host_frame__launch_fold_cleared = {
-  "launcher": {
-    "nodeId": "machine-a",
-    "threadId": "launcher"
-  },
-  "subId": "cards",
-  "type": "launch_fold"
 } satisfies HostFrame;
 
 export const host_frame__live_view_control_changed = {

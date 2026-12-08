@@ -13,7 +13,6 @@ import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
-import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
@@ -666,7 +665,7 @@ includeRemote?: boolean,
  * Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
  * (null is invalid); a host without the capability ignores it.
  */
-options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "set_cards_open", subId: string, open: Array<CardKey>, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */

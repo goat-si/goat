@@ -25,7 +25,9 @@ describe("wire constants and HOST_TYPES", () => {
     expect(HOST_TYPES.has("host_status")).toBe(true);
     expect(HOST_TYPES.has("thread_event")).toBe(true);
     expect(HOST_TYPES.has("appearance_updated")).toBe(true);
-    expect(HOST_TYPES.has("bot_proposal_changed")).toBe(true);
+    // Retired frames (devlog 2026-12-09-unwired-frames-ratchet-lock): no longer dispatched.
+    expect(HOST_TYPES.has("bot_proposal_changed")).toBe(false);
+    expect(HOST_TYPES.has("launch_fold")).toBe(false);
     expect(HOST_TYPES.has("live_view_control_changed")).toBe(true);
     expect(HOST_TYPES.has("phone_hello")).toBe(false);
     expect(HOST_TYPES.has("unknown_future_frame")).toBe(false);
