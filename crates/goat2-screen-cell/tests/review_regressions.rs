@@ -2335,21 +2335,23 @@ fn cua_n1_prelude_guards_mutations_forwards_candidates_and_updates_window_id() {
     let menu = p.next_work();
     assert_eq!(menu["method"], "invoke_menu");
     assert_eq!(menu["args"][0]["targetRef"]["generation"], json!(2));
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":menu["callId"],"result":{
-        "v": null,
-        "c": "refused",
-        "r": {
-            "recoverable": true,
-            "effectStarted": false,
-            "nothingSent": true,
-            "code": "window_not_key",
-            "refusalCode": "window_not_key",
-            "recoveryAction": "use_different_tool",
-            "reason": "Window is not key.",
-            "nextStep": "Observe the window.",
-            "candidateWindows": [{"windowId": 101, "title": "Notes"}]
-        }
-    }}));
+    p.send(
+        json!({"t":"reply","cellId":"cua-n1-prelude","callId":menu["callId"],"result":{
+            "v": null,
+            "c": "refused",
+            "r": {
+                "recoverable": true,
+                "effectStarted": false,
+                "nothingSent": true,
+                "code": "window_not_key",
+                "refusalCode": "window_not_key",
+                "recoveryAction": "use_different_tool",
+                "reason": "Window is not key.",
+                "nextStep": "Observe the window.",
+                "candidateWindows": [{"windowId": 101, "title": "Notes"}]
+            }
+        }}),
+    );
 
     let res = p.next_work();
     assert_eq!(res["status"], "completed", "{res}");

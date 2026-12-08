@@ -823,8 +823,7 @@ pub async fn run_observe(
     // CUA-N1: detect hidden/closed ghost windows (`ax_window_unresolved` or empty unfiltered tree
     // on an off-screen/absent window). Implicit read-only handles safely rebind to a single live
     // replacement window; explicit windowId binds or ambiguous replacements fail closed.
-    let allow_window_replace =
-        args.get("noWindowReplace").and_then(Value::as_bool) != Some(true);
+    let allow_window_replace = args.get("noWindowReplace").and_then(Value::as_bool) != Some(true);
     let mut window_replaced: Option<WindowReplacedNotice> = None;
     if !capture
         && !followed_sheet

@@ -148,10 +148,7 @@ pub fn resolve_ghost_window(
 
 /// Builds a fail-closed `window_gone` [ScreenRunError] carrying structured `candidate_windows`
 /// and human/agent-readable `gone_hint` guidance.
-pub fn ghost_window_gone_error(
-    bound: &BoundWindow,
-    candidates: &[WindowEntry],
-) -> ScreenRunError {
+pub fn ghost_window_gone_error(bound: &BoundWindow, candidates: &[WindowEntry]) -> ScreenRunError {
     let mut err = fail(
         "target_missing",
         "That window is closed; pick one from screen.discover().",

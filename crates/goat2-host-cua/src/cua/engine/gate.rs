@@ -570,10 +570,9 @@ impl CuaAppEngine {
             // `window_not_key` / `window_id_not_found` hits a hidden or closed ghost window, attach
             // structured `candidateWindows` for the same PID so the caller can recover in 1 step.
             let raw_code = driver_refusal_code(&envelope);
-            let ghost_mutation_candidate = matches!(
-                raw_code,
-                Some("window_not_key" | "window_id_not_found")
-            ) || error.detail.as_deref() == Some("window_gone");
+            let ghost_mutation_candidate =
+                matches!(raw_code, Some("window_not_key" | "window_id_not_found"))
+                    || error.detail.as_deref() == Some("window_gone");
             if ghost_mutation_candidate
                 && let Some((bound_pid, bound_wid)) =
                     inner.bound.get(key).map(|b| (b.pid, b.window_id))
