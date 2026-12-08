@@ -12,13 +12,18 @@
 //! Windows, because SSH is how this host applies updates there; when SSH does not reach it, the
 //! member's own rows show, and its updates say to update on that machine. A member that cannot be
 //! asked says why: an older GOAT 2, a slow relay, or no Pen route.
+//!
+//! A member that also applies its own updates over Pen (`fleet_update_apply`) is updated through its
+//! host, Windows included: its rows stay as it marks them (selectable when it can update them), SSH is
+//! never tried once it is known to, and [crate::service::fleet_updater::FleetUpdater::apply] sends it
+//! its rows (`local:...`) in one request per machine, in the fleet's Hub and OpenCodex Home order.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::fleet_update::{
     FleetHostError, FleetHostErrorReasonKnown, FleetRuntimeUpdateEntry, FleetServerUpdateEntry,
-    FleetUpdateCheckResult,
+    FleetUpdateApplyResult, FleetUpdateCheckResult,
 };
 
 use super::fleet_updater::{
@@ -36,6 +41,9 @@ pub enum MemberReport {
     NotMember,
     /// The member's report of itself (its rows keyed `local`).
     Answered(FleetUpdateCheckResult),
+    /// The member's report of itself; it also applies its own updates over Pen
+    /// ([MemberReader::apply]), so its rows keep the member's own `selectable` and `reason`.
+    AppliesItself(FleetUpdateCheckResult),
     /// The member's GOAT 2 does not offer the report (older than #4264).
     TooOld,
     /// No answer within the wait; `relayed` when the link goes through the Pen relay.
@@ -44,11 +52,28 @@ pub enum MemberReport {
     Unreachable(String),
 }
 
+/// What a Pen member's own host answered when asked to apply some of its updates.
+#[derive(Debug, Clone)]
+pub enum MemberApply {
+    /// Its apply result, keyed as it reports its rows (`local:server`, `local:<runtime>`).
+    Applied(FleetUpdateApplyResult),
+    /// Nothing ran there (it could not be asked, is too old, or refused before starting): why.
+    NotRun(String),
+    /// The request went out and no answer came back: the updates may have run there.
+    Unknown(String),
+}
+
 /// Reaches Pen members' own hosts (implemented by the host; tests fake it).
 #[async_trait]
 pub trait MemberReader: Send + Sync + 'static {
     /// The member's OS as its host last published it over Pen, when known.
     fn platform(&self, target: &FleetTarget) -> Option<String>;
+    /// Whether the member's host said, when last asked, that it applies its own updates over Pen:
+    /// then its check waits for its report before trying SSH.
+    fn applies_itself(&self, target: &FleetTarget) -> bool {
+        let _ = target;
+        false
+    }
     /// Asks the member's host for its update report, waiting at most `wait`.
     async fn report(
         &self,
@@ -56,6 +81,18 @@ pub trait MemberReader: Send + Sync + 'static {
         include_runtimes: bool,
         wait: Duration,
     ) -> MemberReport;
+    /// Asks the member's host to apply its rows `server_ids` and `runtime_ids` (keyed `local:...`),
+    /// waiting at most `wait` for its answer.
+    async fn apply(
+        &self,
+        target: &FleetTarget,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        wait: Duration,
+    ) -> MemberApply {
+        let _ = (target, server_ids, runtime_ids, wait);
+        MemberApply::NotRun("this machine cannot ask other machines to update".to_owned())
+    }
 }
 
 /// The bounds a member's check runs under ([FleetUpdaterConfig]).
@@ -95,29 +132,47 @@ pub(super) async fn probe_member(
     include_runtimes: bool,
     timing: MemberTiming,
 ) -> TargetProbeOutcome {
+    let windows = reader.platform(target).is_some_and(|p| is_windows(&p));
     let ask = reader.report(target, include_runtimes, timing.wait);
-    if reader.platform(target).is_some_and(|p| is_windows(&p)) {
-        // SSH cannot check or update a Windows machine (no sh there): its report is all there is.
-        return match ask.await {
-            MemberReport::NotMember => probe_single_target(backend, target, include_runtimes).await,
-            report => from_report(target, report, &NotFromHere::Windows, timing),
-        };
+    tokio::pin!(ask);
+    // SSH cannot check or update a Windows machine (no sh there), and a member that applies its own
+    // updates needs no SSH: either is asked first, and SSH starts only when the answer needs it.
+    let first = if windows || reader.applies_itself(target) {
+        Some((&mut ask).await)
+    } else {
+        None
+    };
+    match first {
+        Some(MemberReport::AppliesItself(result)) => return answered(target, result, None, None),
+        Some(MemberReport::NotMember) => {
+            return probe_single_target(backend, target, include_runtimes).await;
+        }
+        Some(report) if windows => {
+            return from_report(target, report, &NotFromHere::Windows, timing);
+        }
+        _ => {}
     }
     let ssh_deadline = tokio::time::Instant::now() + timing.ssh_budget;
     let ssh = probe_single_target(backend, target, include_runtimes);
-    tokio::pin!(ask);
     tokio::pin!(ssh);
     let mut ssh_done = None;
-    let report = loop {
-        tokio::select! {
-            report = &mut ask => break report,
-            done = &mut ssh, if ssh_done.is_none() => ssh_done = Some(done),
-        }
+    let report = match first {
+        Some(report) => report,
+        None => loop {
+            tokio::select! {
+                report = &mut ask => break report,
+                done = &mut ssh, if ssh_done.is_none() => ssh_done = Some(done),
+            }
+        },
     };
+    // It applies its own updates: its rows are all this machine needs (a running SSH probe is dropped).
+    if let MemberReport::AppliesItself(result) = report {
+        return answered(target, result, None, None);
+    }
     if let MemberReport::Answered(result) = &report
         && reports_windows(result)
     {
-        return answered(target, result.clone(), &NotFromHere::Windows, None);
+        return answered(target, result.clone(), Some(&NotFromHere::Windows), None);
     }
     if matches!(report, MemberReport::NotMember) {
         // An SSH host: checked as before, under the check's own per-machine bound.
@@ -151,7 +206,12 @@ pub(super) async fn probe_member(
             MemberReport::Answered(result),
         ) if include_runtimes && !errors.is_empty() => {
             let detail = errors[0].error.clone();
-            return answered(target, result, &NotFromHere::NoSsh(detail), Some(servers));
+            return answered(
+                target,
+                result,
+                Some(&NotFromHere::NoSsh(detail)),
+                Some(servers),
+            );
         }
         (Some(outcome @ TargetProbeOutcome::Completed { .. }), _) => return outcome,
         (Some(TargetProbeOutcome::Error { error }), report) => (error.error, report),
@@ -179,7 +239,8 @@ fn from_report(
         NotFromHere::NoSsh(detail) => format!(" SSH did not reach it either: {detail}."),
     };
     match report {
-        MemberReport::Answered(result) => answered(target, result, why, None),
+        MemberReport::Answered(result) => answered(target, result, Some(why), None),
+        MemberReport::AppliesItself(result) => answered(target, result, None, None),
         MemberReport::NotMember => TargetProbeOutcome::Error {
             error: host_error(target, ssh.trim().to_owned(), None),
         },
@@ -224,17 +285,19 @@ fn from_report(
     }
 }
 
-/// The member's own rows, keyed to this fleet target; updates there are applied on that machine.
+/// The member's own rows, keyed to this fleet target. `why`: why its updates are applied on that
+/// machine by hand; None when it applies them itself over Pen (its rows stay as it marks them).
 /// `ssh_servers`: the server rows SSH read (updatable from here), shown instead of the member's own.
 fn answered(
     target: &FleetTarget,
     result: FleetUpdateCheckResult,
-    why: &NotFromHere,
+    why: Option<&NotFromHere>,
     ssh_servers: Option<Vec<FleetServerUpdateEntry>>,
 ) -> TargetProbeOutcome {
+    let applies_itself = why.is_none();
     let mut blocked = false;
     let mut block = |selectable: &mut bool, update_available: bool, reason: &mut Option<String>| {
-        if *selectable && update_available {
+        if !applies_itself && *selectable && update_available {
             *selectable = false;
             *reason = Some(UPDATE_ON_MACHINE.to_owned());
             blocked = true;
@@ -295,7 +358,7 @@ fn answered(
             Some(FleetHostErrorReasonKnown::StillChecking),
         ));
     }
-    if blocked {
+    if let (true, Some(why)) = (blocked, why) {
         let error = match why {
             NotFromHere::Windows => format!(
                 "{name} runs Windows, so GOAT updates it on that machine: open GOAT 2 on {name} and choose Update there, or keep automatic updates on."
@@ -316,6 +379,7 @@ fn answered(
         runtimes,
         errors,
         partial: result.checking_more,
+        applies_itself,
     }
 }
 
@@ -350,3 +414,7 @@ fn secs(duration: Duration) -> String {
 #[cfg(test)]
 #[path = "fleet_member_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fleet_member_apply_tests.rs"]
+mod apply_tests;

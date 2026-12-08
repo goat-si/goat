@@ -220,6 +220,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetServerUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
+        self.refuse_while_restarting()?;
         let Some(version_arg) = entry
             .available_version
             .as_deref()
@@ -250,26 +251,9 @@ impl FleetBackend for LiveFleetBackend {
 
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
-            let (ok, _stdout, stderr) = self
-                .run_local_command(
-                    "goat2-host",
-                    &[
-                        "update",
-                        "--yes",
-                        "--base-url",
-                        base_url,
-                        "--version",
-                        version_arg,
-                    ],
-                    apply_timeout,
-                )
+            // Staged now; the restart onto it starts once the whole apply is done, right before it answers.
+            self.stage_own_server(base_url, version_arg, apply_timeout)
                 .await?;
-            if !ok {
-                return Err(format!(
-                    "local server update failed: {}",
-                    failure_detail(&stderr)
-                ));
-            }
         } else {
             let remote_base_url = crate::update::resolve_installer_base_url(base_url)?;
             let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
@@ -317,6 +301,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
+        self.refuse_while_restarting()?;
         let Some(version) = entry
             .available_version
             .as_deref()
@@ -597,6 +582,10 @@ impl FleetBackend for LiveFleetBackend {
 
     async fn latest_server_release(&self) -> Option<String> {
         self.fetch_latest_server_version().await
+    }
+
+    async fn start_staged_server_update(&self) -> Result<(), String> {
+        self.start_own_server_update().await
     }
 
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
