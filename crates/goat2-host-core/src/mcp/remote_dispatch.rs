@@ -4063,6 +4063,10 @@ mod launch_recovery_tests;
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
 
+#[cfg(test)]
+#[path = "remote_dispatch_unwatch_tests.rs"]
+mod unwatch_tests;
+
 /// Why this machine cannot run `selection`'s model, when its provider lists models and that one
 /// is not among them (slug or alias). A remote launch may carry the sender's own selection
 /// (its caller's model, inherited): PC1 (2026-12-07) accepted the Mac's

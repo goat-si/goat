@@ -4078,31 +4078,6 @@ async fn thread_search_returns_matching_threads_and_rejects_blank_query() {
 }
 
 #[tokio::test]
-async fn thread_unwatch_returns_honest_not_supported() {
-    let (dir, host, parent_id, caller) = make_host();
-    let child_id = make_child(&host, &dir, &parent_id, "Watched Child", None);
-
-    for target in [&parent_id, &child_id] {
-        let SurfaceResult::Error { error } = host
-            .thread_unwatch(
-                &caller,
-                ThreadUnwatchArgs {
-                    thread_id: target.clone(),
-                    host: None,
-                },
-            )
-            .await
-        else {
-            panic!("thread_unwatch must honestly return Unavailable/not_supported");
-        };
-        assert_eq!(error.code, ErrorCode::Unavailable);
-        assert_eq!(error.reason, "not_supported");
-    }
-
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn mcp_host_diagnostics_rejects_out_of_range_args_without_silent_clamp() {
     let (_dir, host, _parent_id, caller) = make_host();
 
