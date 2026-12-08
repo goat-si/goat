@@ -34,11 +34,15 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
     setLoading(true); setError(false);
     const first = input.page === 1 && input.offset === undefined;
     const refresh = first && refreshIntent.current?.projectId === project.id ? refreshIntent.current : null;
+    // A checkout's origin may have changed since its project identity was displayed.
+    const verified = refresh?.attempt && port.issueWrite ? port.issueWrite({ cwd: project.workspaceRoot, issue: { host: refresh.repository.host, repository: refresh.repository.repository, number: 1 }, input: { kind: "capabilities" } }).then((result) => result.kind === "capabilities", () => false) : Promise.resolve(false);
     if (first) { setItems([]); setNext(null); }
-    void port.searchIssues({ cwd: project.workspaceRoot, input }).then((page) => {
+    void port.searchIssues({ cwd: project.workspaceRoot, input }).then(async (page) => {
       if (cancelled) return;
       if (page.hasMore && page.nextPage === undefined) throw new Error("missing issue search continuation");
-      if (refresh && !page.incomplete) clearRefreshedIssueCreate(refresh.repository, refresh.attempt);
+      const matchesRepository = await verified;
+      if (cancelled) return;
+      if (refresh && matchesRepository && !page.incomplete) clearRefreshedIssueCreate(refresh.repository, refresh.attempt);
       if (refreshIntent.current === refresh) refreshIntent.current = null;
       setItems((current) => first ? page.items : [...current, ...page.items.filter((item) => !current.some((old) => old.host === item.host && old.repository === item.repository && old.number === item.number))]);
       setNext(page.nextPage === undefined ? null : { page: page.nextPage, ...(page.nextOffset === undefined ? {} : { offset: page.nextOffset }) }); setIncomplete(page.incomplete);

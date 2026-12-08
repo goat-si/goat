@@ -34,10 +34,10 @@ it("creates an issue from the issue list and refreshes the list", async () => {
 });
 
 it("keeps an uncertain create locked across navigation until a successful explicit refresh", async () => {
-  let calls = 0, searches = 0, failRefresh = false;
+  let calls = 0, searches = 0, failRefresh = false, failIdentity = false;
   const repo = { title: "goat", cwd: "/repo", host: "github.com", repository: "uncertain/navigation" };
   const port = { ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async () => { searches++; if (failRefresh) throw new Error("offline"); return { items: [], hasMore: false, incomplete: false }; }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
-    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: false, update: false, close: false, reopen: false, metadata: false };
+    if (input.input.kind === "capabilities") { if (failIdentity) throw new Error("origin changed"); return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: false, update: false, close: false, reopen: false, metadata: false }; }
     calls++; throw Object.assign(new Error("lost"), { code: "unknown_outcome" });
   } };
   const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
@@ -63,8 +63,16 @@ it("keeps an uncertain create locked across navigation until a successful explic
   await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
   await page.getByRole("button", { name: "Cancel" }).click();
   failRefresh = false;
+  failIdentity = true;
   await page.getByRole("button", { name: "Refresh issues" }).click();
   await expect.poll(() => searches).toBe(4);
+  await expect.element(page.getByRole("button", { name: "Refresh issues" })).toBeEnabled();
+  failIdentity = false;
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.poll(() => searches).toBe(5);
   await page.getByRole("button", { name: "New issue" }).click();
   await expect.element(page.getByRole("button", { name: "Create issue" })).toBeEnabled();
   expect(calls).toBe(1);
