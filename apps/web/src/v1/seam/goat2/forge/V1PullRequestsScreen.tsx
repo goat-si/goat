@@ -24,7 +24,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
-import { summaryToRef, useForgePort } from "./forgePort.ts";
+import { summaryToRef, useForgePort, usePortSupport } from "./forgePort.ts";
 import { usePullRequestPushRows } from "./pullRequestPushRows.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
@@ -159,7 +159,10 @@ export function V1PullRequestsScreen({
   const externalSearchRefHolder = useLatestRef(externalSearchInputRef);
   const requestSeqRef = useRef(0);
   const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
-  const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, port.supportsPullRequestListInvolvement?.() === true, search.scope === "github");
+  // Read through the port's store: a plain call in render would be cached by the port's identity once compiled.
+  const supportsListInvolvement = usePortSupport(port, (current) => current.supportsPullRequestListInvolvement?.());
+  const supportsIssueWrite = usePortSupport(port, (current) => current.supportsIssueWrite?.());
+  const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, supportsListInvolvement, search.scope === "github");
   if (availableInvolvement !== effectiveFilters.involvement) setFilters({ ...effectiveFilters, involvement: availableInvolvement });
   const userDismissedDetailRef = useRef(false);
   const selectedEntryRef = useLatestRef(selectedEntry);
@@ -714,7 +717,7 @@ export function V1PullRequestsScreen({
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
             <div><Button size="xs" variant="outline" onClick={() => setShowIssues(true)}>{webT("pullRequestPanel.issues")}</Button></div>
             <V1PullRequestsToolbar
-              filters={scopedFilters} supportsListInvolvement={port.supportsPullRequestListInvolvement?.() === true}
+              filters={scopedFilters} supportsListInvolvement={supportsListInvolvement}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
               availableAuthors={availableAuthors}
@@ -728,7 +731,7 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
             />
-            {enabled && port.supportsIssueWrite?.() && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
+            {enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">

@@ -3,6 +3,7 @@ import { useWebT } from "../../../../i18n/index";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { GitPreparePullRequestThreadResult, MachineRef, PullRequestSummary, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { newId, type HostClient } from "../../../../host/client.ts";
+import { useOptionalHostSelector } from "../../../../host/HostProvider.tsx";
 import { findThreadCard, threadKey } from "../../../../host/threadIdentity.ts";
 import { checkoutStore, type CheckoutSnapshot } from "./prCheckoutStore.ts";
 import { toastManager } from "../../../components/ui/toast";
@@ -21,7 +22,9 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
   const committedScope = useLatestRef(scope);
   // ratchet-allow react-effect-hooks -- v1 opens the prepared thread only while its originating panel is still mounted.
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, [key]);
-  const card = client && threadId ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined;
+  // Through the host store: a plain `client.getSnapshot()` read here would be cached for the client's lifetime once
+  // compiled, so a card (or model) that arrives later would leave checkout unavailable.
+  const card = useOptionalHostSelector(client, (snapshot) => (threadId ? findThreadCard(snapshot.state.cards, threadId) : undefined), undefined);
   const canStart = !!card?.engine.modelSelection?.instanceId && !!card.engine.modelSelection.model && knownMode(card.engine.runtimeMode);
   const update = (change: (current: CheckoutSnapshot) => CheckoutSnapshot) => store?.update(key, change);
   const invalidateWorkspace = () => { notifyWorkspaceMutation(cwd, machine?.nodeId); if (threadId) port.invalidateThreadPullRequest?.({ threadId, ...(machine ? { machine } : {}) }); };

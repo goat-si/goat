@@ -69,9 +69,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const client = remote ?? hostCtx.client;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
   const dreamReview = useMemoryDreamReview(remote);
-  const nowDate = hostCtx.now();
-  const nowMs = nowDate.getTime();
-  const nowIso = nowDate.toISOString();
   const botsRecord = useHostSelector((s) => s.state.bots);
 
   const [activeTab, setActiveTab] = useState<MemorySettingsTab>(initialTab);
@@ -85,6 +82,12 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesReloadNonce, setFilesReloadNonce] = useState(0);
+  // The page's clock for relative times: read again whenever the memory status or the file list changes, as the
+  // renders those caused did before; a plain `hostCtx.now()` here would be cached for the page's lifetime once compiled.
+  const [clock, setClock] = useState(() => ({ feed, files, at: hostCtx.now() }));
+  if (clock.feed !== feed || clock.files !== files) setClock({ feed, files, at: hostCtx.now() });
+  const nowMs = clock.at.getTime();
+  const nowIso = clock.at.toISOString();
   const [creatingPage, setCreatingPage] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
     () => new Set<string>(["projects/", "conflicts/"]),

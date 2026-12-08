@@ -99,10 +99,21 @@ test("check:ratchets passes once the hook compiles", () => {
 });
 
 test("an allowlisted bailout is counted but not new; an entry that compiles now is stale", () => {
-  const listed = guard(RENDER_REF_WRITE, { [FILE + "#useDirectoryLoader"]: "test" }).evaluations;
+  const listed = guard(RENDER_REF_WRITE, { [FILE + "#useDirectoryLoader"]: "P2 (ref read/write in render): test" }).evaluations;
   assert.equal(listed.find((item) => item.id === "react-compiler-unlisted-bailouts")!.current, 0);
   assert.equal(listed.find((item) => item.id === "react-compiler-bailouts")!.current, 1);
   const stale = guard(COMMITTED_REF, { [FILE + "#useDirectoryLoader"]: "test" });
   assert.match(stale.report, /"apps\/web\/src\/files\/useDirectoryLoader\.tsx#useDirectoryLoader" compiles now: remove it/u);
   assert.deepEqual(unlistedBailouts([], { bailouts: { "a#B": "x" } }).stale, ["a#B"]);
+});
+
+test("a function allowlisted for another reason fails when it starts writing a ref during render", () => {
+  const { evaluations } = guard(RENDER_REF_WRITE, { [FILE + "#useDirectoryLoader"]: "P2 (try/finally): async save" });
+  assert.equal(evaluations.find((item) => item.id === "react-compiler-unlisted-bailouts")!.status, "fail");
+});
+
+test("diagnostics after non-ASCII text land on the right function (Oxc reports byte offsets)", () => {
+  const source = "// 한국어 주석 🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂\n" + RENDER_REF_WRITE;
+  const bailouts = analyzeReactCompilerBailouts(FILE, source, transform);
+  assert.deepEqual(bailouts.map((bailout) => [bailout.fn, bailout.line]), [["useDirectoryLoader", 6]]);
 });

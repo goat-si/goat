@@ -92,8 +92,10 @@ export function analyzeReactCompilerBailouts(
   if (result.errors.length === 0 && !result.fatal) return [];
   const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const byFn = new Map<string, { line: number; reasons: string[] }>();
+  // Oxc reports UTF-8 byte offsets; the TypeScript tree counts UTF-16 code units.
+  const bytes = Buffer.from(text, "utf8");
   for (const diagnostic of result.errors) {
-    const start = diagnostic.labels[0]?.start ?? 0;
+    const start = bytes.subarray(0, diagnostic.labels[0]?.start ?? 0).toString("utf8").length;
     const fn = enclosingFunctionName(sourceFile, start);
     const line = sourceFile.getLineAndCharacterOfPosition(start).line + 1;
     const entry = byFn.get(fn) ?? { line, reasons: [] };
@@ -149,14 +151,33 @@ export function measureAppBailouts(
   return bailouts.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
 }
 
-/** Bailouts the allowlist does not name, then allowlist entries that no longer bail (stale: remove them). */
+/** Short tag for a compiler reason; an allowlist note names the tags it accepts, so a new kind of bailout in an
+ * allowlisted function (a render-time ref write in a function listed for try/finally) is reported as unlisted. */
+export function reasonTag(reason: string): string {
+  if (reason === REF_DURING_RENDER) return "ref read/write in render";
+  if (/try.?\/.?finally|finalizer|without a catch/u.test(reason)) return "try/finally";
+  if (/ThrowStatement/u.test(reason)) return "throw in try/catch";
+  if (/Existing memoization/u.test(reason)) return "manual memo not preservable";
+  if (/suppression/u.test(reason)) return "react-hooks lint suppression";
+  if (/cannot be modified/u.test(reason)) return "mutates a frozen value";
+  if (/Logical assignment/u.test(reason)) return "logical assignment";
+  if (/being initialized/u.test(reason)) return "use before init";
+  if (/Hooks may not be referenced/u.test(reason)) return "hook used as a value";
+  return reason.replace(/\(BuildHIR::\w+\) /u, "").slice(0, 60);
+}
+
+/** Bailouts the allowlist does not name (or names without one of their reason tags), then stale entries. */
 export function unlistedBailouts(
   bailouts: readonly ReactCompilerBailout[],
   allowlist: ReactCompilerAllowlist,
 ): { readonly unlisted: ReactCompilerBailout[]; readonly stale: string[] } {
   const found = new Set(bailouts.map(bailoutKey));
   return {
-    unlisted: bailouts.filter((bailout) => !Object.hasOwn(allowlist.bailouts, bailoutKey(bailout))),
+    unlisted: bailouts.filter((bailout) => {
+      const key = bailoutKey(bailout);
+      const note = Object.hasOwn(allowlist.bailouts, key) ? allowlist.bailouts[key] : undefined;
+      return note === undefined || bailout.reasons.some((reason) => !note.includes(reasonTag(reason)));
+    }),
     stale: Object.keys(allowlist.bailouts).filter((key) => !found.has(key)).sort(),
   };
 }
