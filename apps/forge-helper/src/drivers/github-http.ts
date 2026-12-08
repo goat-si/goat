@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
-import { GH_PROCESS_CONCURRENCY } from "../../v1/packages/source-control-github/src/server/GitHubCredentials.ts";
+import { GH_PROCESS_CONCURRENCY } from "../../../../packages/v1/source-control-github/src/server/GitHubCredentials.ts";
 import { HostRequestContext } from "../host/settings.ts";
 
 // Adapted from v1 source-control-github/src/server/GitHubHttpClient.ts @ 25cd07b7ba5;

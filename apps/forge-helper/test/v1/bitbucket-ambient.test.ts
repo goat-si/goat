@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
-import { driver } from "../../v1/packages/source-control-bitbucket/src/server/driver.ts";
+import { driver } from "../../../../packages/v1/source-control-bitbucket/src/server/driver.ts";
 
 test("Bitbucket real driver refuses ambient environment tokens without an admitted snapshot", async () => {
   const auth: string[] = [];

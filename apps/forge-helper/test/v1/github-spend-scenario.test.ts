@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
-import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
+import { coreResponse } from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
 import { gitHubQueryCost } from "./github-cost.ts";
 import { credential, harness, key, node, signal } from "./github-harness.ts";
 

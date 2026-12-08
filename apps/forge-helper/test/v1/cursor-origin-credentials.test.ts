@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Schema from "effect/Schema";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import { makeHost, HostRequestContext } from "../../src/host/index.ts";
-import * as OriginCli from "../../v1/packages/source-control-cursor-origin/src/server/OriginCli.ts";
+import * as OriginCli from "../../../../packages/v1/source-control-cursor-origin/src/server/OriginCli.ts";
 
 test("Origin API sends its admitted credential without reading the ambient CLI token", async () => {
   const commands: string[] = []; const sent: string[] = [];

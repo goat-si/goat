@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
-import { matchesUnsortedListing, searchQuery } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestSearch.ts";
+import { matchesUnsortedListing, searchQuery } from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestSearch.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
 
 test("assigned and mentions never widen to cross-repository search", () => {

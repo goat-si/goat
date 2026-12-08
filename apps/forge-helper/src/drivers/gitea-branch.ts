@@ -13,7 +13,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { decodeJsonResult } from "@goat/shared/schemaJson";
 
-import { ForgejoPullRequest } from "../../v1/packages/source-control-forgejo/src/server/forgejoPullRequestJson.ts";
+import { ForgejoPullRequest } from "../../../../packages/v1/source-control-forgejo/src/server/forgejoPullRequestJson.ts";
 import { ForgeError } from "../protocol.ts";
 
 export type GiteaPull = typeof ForgejoPullRequest.Type;

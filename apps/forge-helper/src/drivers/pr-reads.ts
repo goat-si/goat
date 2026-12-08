@@ -2,8 +2,8 @@
 // and withListedCommit.ts:8-58. All provider calls use the adapter's credential-bound executor.
 import type { PullRequestThreadCommentsResult } from "../../../../packages/v1/contracts/src/pullRequest.ts";
 import type * as Effect from "effect/Effect";
-import type { PullRequestProviderApi, PullRequestProviderError } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
-import { parseDiffFilePaths } from "../../v1/packages/source-control-core/src/server/diffFileRevisions.ts";
+import type { PullRequestProviderApi, PullRequestProviderError } from "../../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
+import { parseDiffFilePaths } from "../../../../packages/v1/source-control-core/src/server/diffFileRevisions.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import type { DiffKey, ContentsKey } from "../pr-reads.ts";
 import { checkoutInfo } from "../checkout-info.ts";

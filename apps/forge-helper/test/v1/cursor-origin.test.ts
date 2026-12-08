@@ -5,7 +5,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { makeProviderRuntime, requestCredential } from "../../src/drivers/runtime.ts";
 import { createCursorOriginAdapter } from "../../src/drivers/cursor-origin.ts";
-import { driver } from "../../v1/packages/source-control-cursor-origin/src/server/driver.ts";
+import { driver } from "../../../../packages/v1/source-control-cursor-origin/src/server/driver.ts";
 
 const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as any).port}`)));
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections(); });

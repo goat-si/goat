@@ -6,11 +6,11 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import * as GitHubCredentials from "../../v1/packages/source-control-github/src/server/GitHubCredentials.ts";
-import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
-import * as GitHubRequestPolicy from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
-import { takeRateLimitCost, withRateLimitCost } from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import * as GitHubCredentials from "../../../../packages/v1/source-control-github/src/server/GitHubCredentials.ts";
+import * as GitHubQuota from "../../../../packages/v1/source-control-github/src/server/GitHubQuota.ts";
+import * as GitHubRequestPolicy from "../../../../packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts";
+import { takeRateLimitCost, withRateLimitCost } from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
+import * as SourceControlRateLimit from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
 import { credential, harness, key, response, signal } from "./github-harness.ts";
 
@@ -206,7 +206,7 @@ test("rateLimit{cost} skips comments, strings and other definitions to find the 
 });
 
 test("every GraphQL document the helper sends is instrumented when it is a query and left alone otherwise", async () => {
-  const roots = [new URL("../../v1/packages/source-control-github/src/server/", import.meta.url), new URL("../../src/drivers/", import.meta.url)];
+  const roots = [new URL("../../../../packages/v1/source-control-github/src/server/", import.meta.url), new URL("../../src/drivers/", import.meta.url)];
   const seen = new Map<string, { kind: string; name: string; document: string }>();
   for (const root of roots) {
     for (const file of readdirSync(root)) {

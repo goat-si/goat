@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import { GitCommandError, type GitCommandFailureReason } from "../../../../packages/v1/contracts/src/git.ts";
 import { VcsProcessExitError } from "../../../../packages/v1/contracts/src/vcs.ts";
-import type { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import type { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import type { makeProcess } from "./process.ts";
 
 // Adapted from v1 GitVcsDriver.ts:727-768, GitVcsDriverCore.ts:405-480,

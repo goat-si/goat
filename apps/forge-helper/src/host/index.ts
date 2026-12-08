@@ -1,5 +1,5 @@
 import * as Layer from "effect/Layer";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import { makeGit } from "./git.ts";
 import { sharedProcess } from "./process.ts";
 import { makeSettings, type SettingsProvider } from "./settings.ts";

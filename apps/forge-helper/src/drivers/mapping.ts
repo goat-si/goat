@@ -3,7 +3,7 @@ import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
 import type { PullRequestActor as V1Actor, PullRequestCheck as V1Check, PullRequestMergeCapabilities } from "../../../../packages/v1/contracts/src/pullRequest.ts";
 import type {
   ProviderChangeRequestDetail, ProviderChangeRequestSummary,
-} from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+} from "../../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
 import { ForgeError, type PullRequestCheck, type PullRequestDetail, type PullRequestKey } from "../protocol.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 

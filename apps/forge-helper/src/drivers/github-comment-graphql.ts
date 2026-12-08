@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { GraphQL, GraphQLClient, GraphQLGroup } from "effect/graphql";
-import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
-import { PullRequestSubject } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import * as GitHubGraphQlClient from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { PullRequestSubject } from "../../../../packages/v1/source-control-github/src/server/pullRequestReads.graphql.ts";
 
 const Scope = GraphQL.query("CommentDeleteScope", {
   document: {
