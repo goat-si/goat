@@ -163,3 +163,6 @@ On `8b7c015b73`, the host-core/host test-target check and all-target clippy pass
 full forge suite passed 436 tests and host wiring passed 72; contract generation passed six
 and round trips 44. Workspace typecheck, ratchets, v1-lift, formatting, 56 fake-host/port
 unit tests and 14 picker browser tests also passed.
+On `8b7c015b73`, all-target clippy passed for contracts, host-forge, host-peer, host-ports,
+host-ws, host-core and host; the full forge suite passed 436 tests and host wiring passed 72.
+The template peer-frame guard and remote-options handshake tests also passed.
