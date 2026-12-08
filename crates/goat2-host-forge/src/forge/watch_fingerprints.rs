@@ -91,7 +91,6 @@ pub(crate) fn scoped_pr(scope: &str, request: &PullRequestRef) -> ScopedPr {
 struct Prepared {
     key: ScopedPr,
     request: PullRequestRef,
-    source: Arc<dyn CredentialSource>,
     snapshot: CredentialSnapshot,
     /// Target indexes this answer goes to.
     targets: Vec<usize>,
@@ -105,6 +104,36 @@ pub(crate) struct ResolvedCredential {
     pub(crate) scope: String,
     pub(crate) source: Arc<dyn CredentialSource>,
     pub(crate) identity: CredentialIdentity,
+}
+
+/// Which credential the host selects now for a forge host and repository, resolved again as a
+/// fresh request would ([ForgeHost::selected_identity]), once per forge host and repository for
+/// one step of a call. The host picks one of several stored credentials for an origin
+/// (`CredentialStore::find_for_origin`), so the selection can move to another credential while
+/// the one an answer was resolved under stays valid; comparing that credential's own source would
+/// miss it.
+#[derive(Default)]
+pub(crate) struct Selection {
+    seen: HashMap<(String, String), Option<CredentialIdentity>>,
+}
+
+impl Selection {
+    /// Whether a fresh request for `host` and `repository` would run under `identity` (the
+    /// full identity: provider, origin, account, token fingerprint, credential id and generation).
+    pub(crate) async fn selects(
+        &mut self,
+        forge: &ForgeHost,
+        host: &str,
+        repository: &str,
+        identity: &CredentialIdentity,
+    ) -> bool {
+        let key = (host.to_ascii_lowercase(), repository.to_ascii_lowercase());
+        if !self.seen.contains_key(&key) {
+            let selected = forge.selected_identity(host, repository).await;
+            self.seen.insert(key.clone(), selected);
+        }
+        self.seen.get(&key).and_then(Option::as_ref) == Some(identity)
+    }
 }
 
 /// One target's answer from [ForgeHost::scoped_watch_fingerprints].
@@ -128,6 +157,25 @@ fn plain(answers: Vec<ScopedFingerprint>) -> Result<Vec<WatchFingerprintRead>, F
 }
 
 impl ForgeHost {
+    /// The identity a fresh request for `host` and `repository` runs under now: the credential
+    /// selection resolved again and its snapshot (`pr_write_context` does the same). None when no
+    /// credential applies or it cannot be read.
+    pub(crate) async fn selected_identity(
+        &self,
+        host: &str,
+        repository: &str,
+    ) -> Option<CredentialIdentity> {
+        let (source, _) = self
+            .resolve_credential_source(Some(host), Some(repository))
+            .await
+            .ok()?;
+        source
+            .snapshot()
+            .await
+            .ok()
+            .map(|snapshot| snapshot.identity().clone())
+    }
+
     /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
     /// Other forges answer `NotOffered`; missing aliases, stale credentials and batch errors answer
     /// `Missing` per PR. A rate limit fails the call once every other credential was asked, so the
@@ -200,7 +248,6 @@ impl ForgeHost {
                     prepared.push(Prepared {
                         key,
                         request,
-                        source,
                         snapshot,
                         targets: vec![index],
                     });
@@ -246,13 +293,18 @@ impl ForgeHost {
                 limit(&mut output, *retry_at);
                 continue;
             }
+            // Only pull requests whose credential the host still selects are asked.
+            let mut selection = Selection::default();
             let mut current = Vec::new();
             for entry in &chunk {
-                if entry
-                    .source
-                    .snapshot()
+                if selection
+                    .selects(
+                        self,
+                        &entry.request.host,
+                        &entry.request.repository,
+                        entry.snapshot.identity(),
+                    )
                     .await
-                    .is_ok_and(|fresh| fresh.identity() == entry.snapshot.identity())
                 {
                     current.push(entry);
                 }
@@ -305,6 +357,9 @@ impl ForgeHost {
                     )
                 })
             };
+            // An answer is kept only while the host still selects the credential it was asked
+            // under (the selection may have moved while the request ran).
+            let mut selection = Selection::default();
             for (entry, fingerprint) in current.into_iter().zip(reply.fingerprints) {
                 let Some((status, remarks, updated)) = fingerprint.and_then(|value| {
                     Some((
@@ -315,11 +370,14 @@ impl ForgeHost {
                 }) else {
                     continue;
                 };
-                if !entry
-                    .source
-                    .snapshot()
+                if !selection
+                    .selects(
+                        self,
+                        &entry.request.host,
+                        &entry.request.repository,
+                        entry.snapshot.identity(),
+                    )
                     .await
-                    .is_ok_and(|fresh| fresh.identity() == entry.snapshot.identity())
                 {
                     continue;
                 }

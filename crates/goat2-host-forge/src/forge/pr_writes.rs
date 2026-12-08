@@ -1526,7 +1526,7 @@ fn authorize(
 #[path = "watch_fingerprints.rs"]
 mod watch_fingerprints;
 pub(crate) use watch_fingerprints::{
-    FingerprintCache, FingerprintUse, ResolvedCredential, ScopedPr,
+    FingerprintCache, FingerprintUse, ResolvedCredential, ScopedPr, Selection,
 };
 
 #[cfg(test)]

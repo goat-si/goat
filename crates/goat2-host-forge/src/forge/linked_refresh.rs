@@ -13,12 +13,17 @@
 //! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd).
 //!
 //! The shared read runs under the credential its fingerprint was resolved under, or not at all
-//! (a credential selected meanwhile is read on the next pass). It starts from the first thread`s
+//! (a credential selected meanwhile is read on the next pass). The host picks one of several
+//! stored credentials for an origin, so the selection can move while that credential stays
+//! valid: the credential selection is resolved again as a fresh request would before the read,
+//! after a failed read, and once more before anything is recorded or handed out (answers from
+//! memory included); a pull request whose credential is no longer selected fails with a changed
+//! credential and nothing is recorded for it. It starts from the first thread`s
 //! checkout and moves to the next distinct checkout only while a read fails on its checkout, so a
 //! removed or broken checkout does not fail the threads with a working one. GOAT 1 reads each
 //! watch from its own checkout (`apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:145-147`
 //! @ origin/dev).
-use super::pr_writes::{FingerprintUse, ResolvedCredential, ScopedPr};
+use super::pr_writes::{FingerprintUse, ResolvedCredential, ScopedPr, Selection};
 use super::{
     ExecutionContext, ForgeHost, ForgeHostError, ForgeOperation, ForgeRead,
     LOCAL_EXECUTION_CONTEXT, THREAD_PR_FETCH_CONCURRENCY,
@@ -88,8 +93,11 @@ fn pr_ref(summary: &PullRequestSummary) -> PullRequestRef {
 enum Plan {
     /// Read (shared by every thread linking it under the same credential).
     Read(usize),
-    /// Unchanged since a read this thread's copy does not have yet.
-    Known(Box<PullRequestSummary>),
+    /// Unchanged since a read this thread's copy does not have yet, recorded under this
+    /// credential.
+    Known(Box<PullRequestSummary>, CredentialIdentity),
+    /// Its credential is no longer the one the host selects: nothing is handed out.
+    Changed,
     /// Its credential hit a rate limit: nothing is read and its cached summary stays.
     Limited(Option<u64>),
 }
@@ -149,17 +157,13 @@ fn checkout_failure(error: &ForgeHostError) -> bool {
     )
 }
 
-/// Whether the credential source still selects the fingerprint's credential.
-async fn still_current(credential: &ResolvedCredential) -> bool {
-    credential
-        .source
-        .snapshot()
-        .await
-        .is_ok_and(|snapshot| *snapshot.identity() == credential.identity)
+fn credential_changed() -> ForgeHostError {
+    ForgeHostError::Precondition("Forge credential changed.".to_owned())
 }
 
 /// A credential source held to one identity: a snapshot under any other identity fails, so a read
-/// paired with a fingerprint never runs under a credential selected after it.
+/// paired with a fingerprint never runs under a rotated or revoked credential. A switch to another
+/// credential is caught by resolving the selection again ([Selection]).
 struct Pinned {
     inner: Arc<dyn CredentialSource>,
     identity: CredentialIdentity,
@@ -280,11 +284,15 @@ impl ForgeHost {
                 };
                 if let Some((key, now)) = &found
                     && !explicit
+                    && let Some(credential) = &answer.credential
                     && let Some((last, read)) = seen.get(key)
                     && last == now
                 {
                     if !same_summary(cached, read) {
-                        plans.insert((*r, *e), Plan::Known(Box::new(read.clone())));
+                        plans.insert(
+                            (*r, *e),
+                            Plan::Known(Box::new(read.clone()), credential.identity.clone()),
+                        );
                     }
                     continue;
                 }
@@ -317,7 +325,7 @@ impl ForgeHost {
                 plans.insert((*r, *e), Plan::Read(index));
             }
         }
-        let outcomes: Vec<Outcome> = stream::iter(
+        let mut outcomes: Vec<Outcome> = stream::iter(
             reads
                 .clone()
                 .into_iter()
@@ -326,6 +334,36 @@ impl ForgeHost {
         .buffered(THREAD_PR_FETCH_CONCURRENCY)
         .collect()
         .await;
+        // A read is recorded and handed out, and an answer from memory handed out, only while the
+        // host still selects the credential it was resolved under. The selection is resolved
+        // again here, after every read of the batch; recording and the hand-out follow without
+        // awaiting anything else.
+        let mut selection = Selection::default();
+        for (read, outcome) in reads.iter().zip(outcomes.iter_mut()) {
+            if outcome.summary.is_some()
+                && let Some(credential) = &read.credential
+                && !selection
+                    .selects(
+                        self,
+                        &read.pr.host,
+                        &read.pr.repository,
+                        &credential.identity,
+                    )
+                    .await
+            {
+                outcome.summary = None;
+                outcome.stopped = Some(credential_changed());
+            }
+        }
+        for plan in plans.values_mut() {
+            if let Plan::Known(summary, identity) = plan
+                && !selection
+                    .selects(self, &summary.host, &summary.repository, identity)
+                    .await
+            {
+                *plan = Plan::Changed;
+            }
+        }
         {
             let mut seen = self.linked_seen.lock().expect("linked seen");
             for (read, outcome) in reads.iter().zip(&outcomes) {
@@ -349,7 +387,8 @@ impl ForgeHost {
                         Some(Plan::Read(index)) => {
                             LinkedRefresh::Read(outcomes[index].for_checkout(&cwd))
                         }
-                        Some(Plan::Known(read)) => LinkedRefresh::Read(Ok(*read)),
+                        Some(Plan::Known(read, _)) => LinkedRefresh::Read(Ok(*read)),
+                        Some(Plan::Changed) => LinkedRefresh::Read(Err(credential_changed())),
                         Some(Plan::Limited(retry_at)) => {
                             LinkedRefresh::Read(Err(ForgeHostError::RateLimited { retry_at }))
                         }
@@ -412,9 +451,15 @@ impl ForgeHost {
                 "cwd must be an absolute path.".to_owned(),
             ));
         }
-        let changed = || ForgeHostError::Precondition("Forge credential changed.".to_owned());
-        if !still_current(credential).await {
-            return Err(changed());
+        // The host still selects the fingerprint's credential for this pull request.
+        let (host, repository) = (pr.host.clone(), pr.repository.clone());
+        let selected = || async {
+            Selection::default()
+                .selects(self, &host, &repository, &credential.identity)
+                .await
+        };
+        if !selected().await {
+            return Err(credential_changed());
         }
         let source: Arc<dyn CredentialSource> = Arc::new(Pinned {
             inner: credential.source.clone(),
@@ -449,8 +494,8 @@ impl ForgeHost {
         };
         match read {
             Ok(summary) => Ok(summary),
-            // The pinned source refused a credential selected during the read.
-            Err(_) if !still_current(credential).await => Err(changed()),
+            // The pinned source refused a changed credential, or another one is selected now.
+            Err(_) if !selected().await => Err(credential_changed()),
             Err(error) => Err(error.into()),
         }
     }

@@ -48,8 +48,10 @@ struct Reads {
     read_cwds: Vec<std::path::PathBuf>,
     /// Fingerprint requests under these accounts hit a rate limit.
     limited_accounts: Vec<String>,
-    /// Runs inside every fingerprint request, while it is in flight.
+    /// Runs inside every fingerprint request once it started (after its dispatch fence).
     on_fingerprints: Option<Box<dyn FnMut() + Send>>,
+    /// Runs inside every summary or detail read once it started (after its dispatch fence).
+    on_read: Option<Box<dyn FnMut() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -127,59 +129,56 @@ impl ScopedForgeBackend for CountingForge {
             ForgeOperation::PullRequestDetail => "detail",
             _ => return Err(Box::new(ForgeError::Unavailable)),
         };
-        let (hang, missing) = {
-            let mut reads = self.reads.lock().unwrap();
-            *reads.reads.entry((number, operation)).or_default() += 1;
-            reads
-                .read_accounts
-                .push(identity.account().map(str::to_owned));
-            reads.read_cwds.push(request.cwd.clone());
-            if reads.tag_account {
-                summary.title = format!(
-                    "{} @{}",
-                    summary.title,
-                    identity.account().unwrap_or_default()
-                );
-            }
-            (
-                reads.hang_summaries && operation == "summary",
-                !request.cwd.exists(),
-            )
-        };
-        if missing {
-            return Ok(
-                async { Err(Box::new(ForgeError::BackendFailed) as ForgeBackendError) }.boxed(),
-            );
-        }
-        if hang {
-            return Ok(futures_util::future::pending().boxed());
-        }
-        let read = if operation == "summary" {
-            ForgeRead::Summary(summary)
-        } else {
-            ForgeRead::Detail(PullRequestDetail {
-                merge_queue: None,
-                merge_queue_removal: None,
-                closing_issues: None,
-                maintainer_can_modify: None,
-                can_edit_maintainer_edits: None,
-                summary,
-                body: None,
-                head_sha: Some("abc".into()),
-                reviewers: None,
-                checks: None,
-                merge_state_status: None,
-                behind_by: None,
-                merge_capabilities: None,
-            })
-        };
+        let reads = self.reads.clone();
+        let cwd = request.cwd.clone();
+        let account = identity.account().map(str::to_owned);
+        // The service dispatches under the credential store lock; the helper runs the fence when
+        // its request starts, so the request (counted here) and the hooks run after it.
         Ok(async move {
-            // The service dispatches under the credential store lock: the fence runs later, as
-            // the helper runs it when its request starts.
             fence
                 .run(|| ())
                 .map_err(|e| Box::new(e) as ForgeBackendError)?;
-            Ok(read)
+            let (hang, missing) = {
+                let mut reads = reads.lock().unwrap();
+                *reads.reads.entry((number, operation)).or_default() += 1;
+                reads.read_accounts.push(account.clone());
+                reads.read_cwds.push(cwd.clone());
+                if reads.tag_account {
+                    summary.title = format!("{} @{}", summary.title, account.unwrap_or_default());
+                }
+                if let Some(hook) = reads.on_read.as_mut() {
+                    hook();
+                }
+                (
+                    reads.hang_summaries && operation == "summary",
+                    !cwd.exists(),
+                )
+            };
+            if missing {
+                return Err(Box::new(ForgeError::BackendFailed) as ForgeBackendError);
+            }
+            if hang {
+                futures_util::future::pending::<()>().await;
+            }
+            Ok(if operation == "summary" {
+                ForgeRead::Summary(summary)
+            } else {
+                ForgeRead::Detail(PullRequestDetail {
+                    merge_queue: None,
+                    merge_queue_removal: None,
+                    closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
+                    summary,
+                    body: None,
+                    head_sha: Some("abc".into()),
+                    reviewers: None,
+                    checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
+                    merge_capabilities: None,
+                })
+            })
         }
         .boxed())
     }
@@ -201,41 +200,36 @@ impl ScopedForgeBackend for CountingForge {
             .iter()
             .map(|item| u32::try_from(item["number"].as_u64().unwrap()).unwrap())
             .collect();
-        let mut reads = self.reads.lock().unwrap();
-        reads.fingerprints.push(numbers.clone());
-        if let Some(hook) = reads.on_fingerprints.as_mut() {
-            hook();
-        }
-        let limited = identity
-            .account()
-            .is_some_and(|account| reads.limited_accounts.iter().any(|a| a == account));
-        match reads.fail_fingerprints.or(limited.then_some("rate")) {
-            Some("rate") => {
-                return Ok(async {
-                    Err(Box::new(ForgeError::RateLimited {
-                        retry_at: Some(4_102_444_800_000),
-                    }) as ForgeBackendError)
-                }
-                .boxed());
-            }
-            Some(_) => {
-                return Ok(
-                    async { Err(Box::new(ForgeError::Forbidden) as ForgeBackendError) }.boxed(),
-                );
-            }
-            None => {}
-        }
-        let fingerprints: Vec<Value> = numbers
-            .iter()
-            .map(|number| {
-                let updated = reads.updated.get(number).copied().unwrap_or('c');
-                json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": updated.to_string().repeat(64)})
-            })
-            .collect();
+        let reads = self.reads.clone();
+        let account = identity.account().map(str::to_owned);
         Ok(async move {
             fence
                 .run(|| ())
                 .map_err(|e| Box::new(e) as ForgeBackendError)?;
+            let mut reads = reads.lock().unwrap();
+            reads.fingerprints.push(numbers.clone());
+            if let Some(hook) = reads.on_fingerprints.as_mut() {
+                hook();
+            }
+            let limited = account
+                .as_ref()
+                .is_some_and(|account| reads.limited_accounts.contains(account));
+            match reads.fail_fingerprints.or(limited.then_some("rate")) {
+                Some("rate") => {
+                    return Err(Box::new(ForgeError::RateLimited {
+                        retry_at: Some(4_102_444_800_000),
+                    }) as ForgeBackendError);
+                }
+                Some(_) => return Err(Box::new(ForgeError::Forbidden) as ForgeBackendError),
+                None => {}
+            }
+            let fingerprints: Vec<Value> = numbers
+                .iter()
+                .map(|number| {
+                    let updated = reads.updated.get(number).copied().unwrap_or('c');
+                    json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": updated.to_string().repeat(64)})
+                })
+                .collect();
             Ok(json!({"fingerprints": fingerprints}))
         }
         .boxed())
@@ -516,5 +510,7 @@ async fn a_closed_pr_is_asked_about_only_on_an_explicit_refresh_and_a_merged_one
 #[cfg(test)]
 #[path = "linked_batch_review_tests.rs"]
 mod linked_batch_review_tests;
+#[path = "linked_batch_selection_tests.rs"]
+mod linked_batch_selection_tests;
 #[path = "linked_batch_tests.rs"]
 mod linked_batch_tests;

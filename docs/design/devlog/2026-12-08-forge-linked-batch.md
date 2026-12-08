@@ -107,6 +107,43 @@ Gates on the final head (base `origin/goat2` `2e2edab9d3`, Mac Studio, 1-min loa
 
 NOT RUN: live GitHub requests (owner budget; no GraphQL via CLI); a test of the watch sweep with mixed credentials where one is rate-limited (its wrappers still return `RateLimited` and the sweep still pauses host-wide, unchanged); load/flake proof (no fake-child deadline test added; the new tests use in-process fakes and a 10 s bound); post-merge Windows/Linux run; round-2 review.
 
-## Done
+## Round 1 done
 
 Round 1 fixed and pushed, rebased on `origin/goat2` `2e2edab9d3`. For a round 2: the pinned read and its error mapping (`linked_summary`, `Pinned`), per-credential rate-limit marking in `scoped_watch_fingerprints`, and which failures count as the checkout's own (`checkout_failure`).
+
+## Round 2 review fix (2026-12-09)
+
+Rebased onto `origin/goat2` `655a8e7ade` first. One conflict: RL-C1 (#4591, `7f9258781a`) added `spend_host` beside the `linked_refresh` re-export in `crates/goat2-host-forge/src/forge/host.rs`; both kept.
+
+- **P1 (credential selection).** The host picks one of several stored credentials for an origin (`CredentialStore::find_for_origin` takes the first active record by file name), so adding or reconnecting a record can move the selection while the old credential stays valid. The round-1 checks compared the old credential's own source, which still snapshots fine, so a batch could read and hand out the old account's summary after the host already selected the new account. Each step now resolves the selection again as a fresh request would (`ForgeHost::selected_identity`: `resolve_credential_source` for the forge host and repository, then its snapshot) and compares the full identity (provider, origin, account, token fingerprint, credential id and generation) with the one the fingerprint was resolved under (`Selection`, once per forge host and repository per step, in `watch_fingerprints.rs`). The steps are: before a fingerprint request is sent, before its answer is cached or returned, before the summary read, after a failed read, and once in a hand-out step after every read of the batch, before anything is recorded in `linked_seen` or handed to threads, answers from memory (`Plan::Known`, which now carries its identity) included. A pull request whose credential is no longer selected gets `Precondition("Forge credential changed.")`; nothing is recorded for it, and the next pass reads under the credential now selected. `Pinned` stays: it still refuses a rotated or revoked credential at dispatch.
+- **Test fake.** `CountingForge` now counts a request, tags its account and runs its hooks (`on_fingerprints`, new `on_read`) inside the returned future after `DispatchFence::run`, where the helper starts its request. A switch from a hook therefore happens while a request that passed its fence is in flight.
+- **Cost.** A re-resolution costs what `pr_write_context` already costs per target: a credential store lookup, or for the gh login a `gh auth token` read. It runs once per forge host and repository per step, not per pull request.
+
+Red first (new `linked_batch_selection_tests.rs`: two active stored credentials for `https://github.com`; the record that sorts first starts signed out and is reconnected mid-batch, so the selection moves without rotating or removing the old record):
+
+```
+RUST_TEST_THREADS=4 cargo test -p goat2-host-forge --lib linked_ -> 18 passed; 3 failed
+  a_selection_switch_while_the_fingerprint_request_runs_reads_nothing_under_the_old_credential:
+    [[Read(Ok(.. title: "PR 6 @<old account>" ..))], [Read(Ok(.. "PR 6 @<old account>" ..))]]
+  a_selection_switch_while_the_summary_read_runs_records_and_hands_out_nothing:
+    [[Read(Ok(.. "PR 6 @<old account>" ..))], [Read(Ok(.. "PR 6 @<old account>" ..))]]
+  a_selection_switch_before_a_known_read_is_handed_out_fails_it:
+    [[Read(Ok(.. "PR 6 @<old account>" ..)), ..], ..]
+```
+
+(The account names are acct-x/acct-y in whichever order the random record ids sort.) Green: `--lib linked_` 21 passed. The 18 existing linked tests passed with the fake's fence moved, before and after the fix.
+
+Gates on the final head (base `origin/goat2` `655a8e7ade`, Mac Studio, 1-min load 4-11, disk-preflight 532 GB free):
+
+- `cargo fmt --all --check`: clean
+- `cargo clippy -p goat2-host-core -p goat2-host-forge -p goat2-host --all-targets -- -D warnings`: clean
+- `cargo check -p goat2-host-core -p goat2-host --tests`: ok
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_sync`: 10 passed; `--lib pr_watch`: 42 passed
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge`: 477 passed (includes the 3 new tests and RL-C1's tests from the new base)
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring`: 81 passed; `--test pr_card_state`: 7 passed
+- `pnpm -r typecheck`: ok; `pnpm check:ratchets`: ok
+- `target/debug/deps/*.dSYM`: 0
+
+NOT RUN: live GitHub requests (owner budget; no GraphQL via CLI); load/flake proof (no fake-child deadline test; the new tests use in-process fakes and a 10 s bound); post-merge Windows/Linux run; round-3 review. A switch that lands after the hand-out step's check but before the caller stores the answer is not caught; that is the same as a switch right after the hand-out.
+
+Follow-up (out of scope here): the watch sweep still pauses host-wide when one credential hits a rate limit (`core/pr_watch/reads.rs`); the per-credential rate-limit answers from `scoped_watch_fingerprints` would let it pause only that credential's group.
