@@ -38,8 +38,18 @@ const IOS_TAG_SCREEN_CONFIG: u8 = 0x82;
 const IOS_TAG_INPUT_ADMITTED: u8 = 0x83;
 const HID_LEFT_SHIFT: u16 = 225;
 
-/// Reads one Android device's `dumpsys window windows` (`None` when it cannot be read).
-pub type AndroidWindowProbe = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// One adb read the phone relay makes on an Android device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidRead {
+    /// `adb shell dumpsys window windows` (text).
+    Windows,
+    /// `adb exec-out screencap -p` (PNG).
+    Screencap,
+}
+
+/// Answers the phone relay's adb reads for one device serial (`None`: adb gave no answer).
+/// Tests set a fake; the host uses adb.
+pub type AndroidAdbProbe = Arc<dyn Fn(&str, AndroidRead) -> Option<Vec<u8>> + Send + Sync>;
 
 /// The owner who sends a person's relayed input to a physical iPhone (the operator, as the local
 /// Device tab does).
@@ -517,20 +527,32 @@ impl DeviceService {
         let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         if device.platform == DevicePlatform::Android {
-            // FLAG_SECURE before and after the capture: a picture is sent only when both reads saw
-            // the same windows and none of them secure. A window list that changed during the
-            // capture withholds it, since a secure window may have come and gone in between.
+            // The picture is taken with `screencap` as the adb shell user: Android itself blanks
+            // every FLAG_SECURE layer in such a capture, at the moment it is taken, so a secure
+            // window that appears mid-capture never shows. The window reads before and after only
+            // report the state: a secure or unreadable state, or windows that changed during the
+            // capture, withhold the picture.
+            let _ = ready;
             let before = match self.android_windows(&device.id).await {
                 Some(w) if !w.secure => w,
                 state => return Ok(secure_or_unknown(state.map(|w| w.secure))),
             };
-            let shot = operations::screenshot(self.host.http(), &ready.origin, &device).await?;
+            let png = self
+                .android_read(&device.id, AndroidRead::Screencap)
+                .await
+                .ok_or_else(|| {
+                    relay_error(
+                        "frame_unavailable",
+                        "The device's picture could not be taken.",
+                        true,
+                    )
+                })?;
             return match self.android_windows(&device.id).await {
                 Some(after) if !after.secure && after.windows == before.windows => {
                     Ok(PhoneRelayFrame {
                         secure_screen: false,
                         reason: None,
-                        frame: Some(reencode_frame(&shot.bytes)?),
+                        frame: Some(reencode_frame(&png)?),
                     })
                 }
                 Some(after) if after.secure => Ok(withheld("secure_screen_active")),
@@ -620,27 +642,35 @@ impl DeviceService {
         Ok(json!({ "accepted": true }))
     }
 
-    async fn android_windows(&self, serial: &str) -> Option<AndroidWindows> {
+    async fn android_read(&self, serial: &str, read: AndroidRead) -> Option<Vec<u8>> {
         let probe = self
-            .android_window_probe
+            .android_adb_probe
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let out = match probe {
-            Some(probe) => probe(serial)?,
-            None => {
+        if let Some(probe) = probe {
+            return probe(serial, read);
+        }
+        match read {
+            AndroidRead::Windows => {
                 super::actions_android::read_shell(serial, &["dumpsys", "window", "windows"])
-                    .await?
+                    .await
+                    .map(String::into_bytes)
             }
-        };
-        android_windows(&out)
+            AndroidRead::Screencap => super::actions_android::screencap_png(serial).await,
+        }
     }
 
-    /// Replace how the phone relay reads Android windows (tests: a fake `dumpsys`).
+    async fn android_windows(&self, serial: &str) -> Option<AndroidWindows> {
+        let out = self.android_read(serial, AndroidRead::Windows).await?;
+        android_windows(&String::from_utf8_lossy(&out))
+    }
+
+    /// Replace the phone relay's adb reads (tests: a fake `dumpsys` and `screencap`).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_android_window_probe_for_test(&self, probe: AndroidWindowProbe) {
+    pub fn set_android_adb_probe_for_test(&self, probe: AndroidAdbProbe) {
         *self
-            .android_window_probe
+            .android_adb_probe
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(probe);
     }
@@ -728,28 +758,21 @@ impl DeviceService {
                 tokio::time::sleep(gap).await;
             }
         }
-        // Close and wait for the hub's close answer, or for it to end the connection after our
-        // close: it reads in order, so either way every input above has reached it. A timeout or
-        // a broken connection leaves the outcome unknown.
+        // Close and wait for the hub's close answer: it reads in order, so once it answers every
+        // input above has reached it. No answer (a timeout, a reset, a connection that just ends)
+        // leaves the outcome unknown.
         if ws.close(None).await.is_err() {
             return Err(unknown());
         }
         let confirmed = tokio::time::timeout(RELAY_INPUT_CONNECT, async {
-            use tokio_tungstenite::tungstenite::Error as WsError;
-            use tokio_tungstenite::tungstenite::error::ProtocolError;
             while let Some(message) = ws.next().await {
                 match message {
                     Ok(Message::Close(_)) => return true,
                     Ok(_) => {}
-                    Err(
-                        WsError::ConnectionClosed
-                        | WsError::AlreadyClosed
-                        | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake),
-                    ) => return true,
                     Err(_) => return false,
                 }
             }
-            true
+            false
         })
         .await;
         match confirmed {

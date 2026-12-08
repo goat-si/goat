@@ -70,10 +70,18 @@ after the hub answers or ends the socket after our close (else `unknown_outcome`
 Simulator keys take letters, digits and named keys only (punctuation refused); the hub screenshot body is bounded
 after it is read (`RELAY_SOURCE_MAX_BYTES`).
 
+Round 2 P1s fixed without a third round (repo rule: at most two): Android pictures are taken with
+`adb exec-out screencap -p` as the shell user, which blanks every `FLAG_SECURE` layer at capture time, so a secure
+window that comes and goes mid-capture never shows (the `dumpsys` reads stay as the state report); input counts as
+delivered only on the hub's close answer (a reset or bare end is `unknown_outcome`, tested). Decision, not a fix:
+the iOS Simulator has no lock or secure-screen signal, so its pictures are sent (as the local Device tab shows them)
+and the contract says so instead of promising a guarantee it cannot give; withholding them would leave simulators
+with no remote picture at all.
+
 ## Verification
 
 - Red first: `eb5356b9d9` (5 new two-host tests failing on the stubbed owner).
-- `cargo test -p goat2-host --test remote_devices`: 11 passed.
+- `cargo test -p goat2-host --test remote_devices`: 12 passed (3 repeat runs of the 11 before the last test: all green).
 - `cargo test -p goat2-host-device --features test-support -- phone_relay`: 5 passed.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`, then without bless: 6 passed.
 

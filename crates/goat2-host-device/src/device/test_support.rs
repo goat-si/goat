@@ -171,6 +171,8 @@ pub struct FakeHubState {
     screenshot: StdMutex<Option<Vec<u8>>>,
     /// The screen config (tag `0x82`) a serve-sim helper socket reports before it admits input.
     sim_screen: StdMutex<Value>,
+    /// When set, input sockets drop the connection on a close without answering it.
+    reset_on_close: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -186,7 +188,13 @@ impl FakeHubState {
             sim_screen: StdMutex::new(
                 json!({ "width": 390, "height": 844, "orientation": "portrait" }),
             ),
+            reset_on_close: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Input sockets drop the connection on a close without answering it (a hub that died).
+    pub fn reset_input_sockets_on_close(&self, reset: bool) {
+        self.reset_on_close.store(reset, Ordering::SeqCst);
     }
 
     /// Every later serve-sim helper socket reports this screen config (orientation,
@@ -651,7 +659,13 @@ async fn hub_input_ws(
                     };
                     (seen, WsMsg::Binary(bytes))
                 }
-                WsMsg::Close(_) => break,
+                // Answer the close, as a WebSocket server does, after every message before it.
+                WsMsg::Close(_) => {
+                    if !state.reset_on_close.load(Ordering::SeqCst) {
+                        let _ = futures_util::SinkExt::close(&mut socket).await;
+                    }
+                    break;
+                }
                 _ => continue,
             };
             state.record(|log| log.ws_inputs.push((target.clone(), seen)));

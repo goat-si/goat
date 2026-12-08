@@ -36,6 +36,7 @@ pub mod test_support;
 mod types;
 
 pub use agent::physical_ios_recovery_hint;
+pub use phone_relay::{AndroidAdbProbe, AndroidRead};
 pub use types::*;
 
 pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
@@ -281,9 +282,9 @@ pub struct DeviceService {
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
     discovery_requested: std::sync::atomic::AtomicBool,
     phone_bridge: StdRwLock<Option<Arc<dyn PhoneEngineBridge>>>,
-    /// Reads an Android device's `dumpsys window windows` for the phone relay's secure-screen
-    /// check; `None` uses adb. Tests set a fake.
-    android_window_probe: StdMutex<Option<phone_relay::AndroidWindowProbe>>,
+    /// Answers the phone relay's Android reads (`dumpsys window windows`, `screencap`); `None`
+    /// uses adb. Tests set a fake.
+    android_adb_probe: StdMutex<Option<phone_relay::AndroidAdbProbe>>,
 }
 
 /// Which phones are attached right now, from usbmuxd (iOS, USB and paired Wi-Fi) and the adb
@@ -559,7 +560,7 @@ impl DeviceService {
             )),
             presence_watch: StdMutex::new(None),
             discovery_requested: std::sync::atomic::AtomicBool::new(false),
-            android_window_probe: StdMutex::new(None),
+            android_adb_probe: StdMutex::new(None),
             presence_probe: StdMutex::new({
                 // Unit tests never touch real usbmuxd/adb unless a test injects a probe.
                 #[cfg(test)]

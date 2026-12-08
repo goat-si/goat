@@ -62,8 +62,10 @@ pub enum DeviceSettingsRequest {
         allow_control: bool,
     },
     /// One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone
-    /// relay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: no
-    /// pixels while the device shows a lock or secure screen, or while that cannot be ruled out.
+    /// relay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: a
+    /// physical iPhone or an Android device sends no pixels while it shows a lock or secure screen,
+    /// or while that cannot be ruled out. The iOS Simulator has no lock or secure-screen signal; its
+    /// picture is sent as the local Device tab shows it.
     PhoneFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -178,8 +180,9 @@ pub enum PhoneRelayButton {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PhoneRelayFrame {
-    /// True while the device is locked, shows a secure screen (`FLAG_SECURE`, a secure text
-    /// field, the privacy curtain) or its state cannot be confirmed: `frame` is then absent.
+    /// True while a physical iPhone or an Android device is locked, shows a secure screen
+    /// (`FLAG_SECURE`, the privacy curtain) or its state cannot be confirmed: `frame` is then
+    /// absent. Always false for the iOS Simulator, which reports no such state.
     pub secure_screen: bool,
     /// Why no picture is sent: `device_locked`, `secure_screen_active` or `secure_state_unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

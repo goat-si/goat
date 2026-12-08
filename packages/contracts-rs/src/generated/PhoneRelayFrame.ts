@@ -6,8 +6,9 @@ import type { PhoneRelayImage } from "./PhoneRelayImage.ts";
  */
 export type PhoneRelayFrame = {
 /**
- * True while the device is locked, shows a secure screen (`FLAG_SECURE`, a secure text
- * field, the privacy curtain) or its state cannot be confirmed: `frame` is then absent.
+ * True while a physical iPhone or an Android device is locked, shows a secure screen
+ * (`FLAG_SECURE`, the privacy curtain) or its state cannot be confirmed: `frame` is then
+ * absent. Always false for the iOS Simulator, which reports no such state.
  */
 secureScreen: boolean,
 /**

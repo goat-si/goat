@@ -267,13 +267,22 @@ async fn phone_mesh() -> (
     enable_device_support(&service, false).await;
     let dumpsys: Dumpsys = Arc::new(std::sync::Mutex::new(vec![Some(PLAIN_WINDOWS.into())]));
     let reads = dumpsys.clone();
-    service.set_android_window_probe_for_test(Arc::new(move |serial| {
+    // Mac B's emulator: `dumpsys` as scripted, `screencap` a 40x80 picture.
+    service.set_android_adb_probe_for_test(Arc::new(move |serial, read| {
         assert_eq!(serial, EMU);
-        let mut reads = reads.lock().unwrap();
-        if reads.len() > 1 {
-            reads.remove(0)
-        } else {
-            reads.first().cloned().flatten()
+        match read {
+            goat2_host_device::AndroidRead::Screencap => {
+                Some(goat2_host_device::test_support::real_png(40, 80, ""))
+            }
+            goat2_host_device::AndroidRead::Windows => {
+                let mut reads = reads.lock().unwrap();
+                let next = if reads.len() > 1 {
+                    reads.remove(0)
+                } else {
+                    reads.first().cloned().flatten()
+                };
+                next.map(String::into_bytes)
+            }
         }
     }));
     let devices = service.clone();
@@ -518,6 +527,10 @@ async fn android_secure_window_withholds_pixels_and_refuses_input() {
         plain["value"]["deviceSettings"]["frame"]["width"], 40,
         "{plain}"
     );
+    assert!(
+        !fake.hub().log().screenshots.iter().any(|d| d == EMU),
+        "Android pictures come from screencap, never the hub"
+    );
 
     // A secure overlay (not focused) is up: no pixels, and input is refused before it is sent.
     set_dumpsys(&dumpsys, &[Some(SECURE_WINDOWS)]);
@@ -599,5 +612,28 @@ async fn rotated_simulator_input_is_remapped_and_unavailable_input_is_refused() 
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "input_unavailable", "{res}");
     assert_eq!(fake.hub().log().ws_inputs.len(), before, "nothing was sent");
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn input_without_the_hubs_close_answer_is_unknown_outcome() {
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
+    let mut ws = mesh.connect().await;
+    fake.hub().reset_input_sockets_on_close(true);
+    for (req, device) in [("ios", SIM), ("android", EMU)] {
+        let res = command(
+            &mut ws,
+            req,
+            phone_input(
+                &format!("{req}-k"),
+                device,
+                json!({"type": "tap", "x": 1, "y": 1}),
+            ),
+        )
+        .await;
+        assert_eq!(res["ok"], false, "{req}: {res}");
+        assert_eq!(res["error"]["reason"], "unknown_outcome", "{req}: {res}");
+        assert_eq!(res["error"]["retryable"], true, "{req}: {res}");
+    }
     mesh.close().await;
 }

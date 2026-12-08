@@ -1051,7 +1051,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone\nrelay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: no\npixels while the device shows a lock or secure screen, or while that cannot be ruled out.",
+          "description": "One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone\nrelay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: a\nphysical iPhone or an Android device sends no pixels while it shows a lock or secure screen,\nor while that cannot be ruled out. The iOS Simulator has no lock or secure-screen signal; its\npicture is sent as the local Device tab shows it.",
           "properties": {
             "deviceId": {
               "maxLength": 256,
