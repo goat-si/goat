@@ -7051,6 +7051,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7138,6 +7142,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "name": {
           "type": [
             "string",
@@ -7191,6 +7199,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7220,6 +7232,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
         },
         "reqId": {
           "maxLength": 256,
@@ -7251,6 +7267,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7266,6 +7286,36 @@
         "reqId",
         "clientRequestId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Settings > Bots & Channels on another Pen-linked machine (only sent with `machine`, when\n`host_status.remoteBots`): that machine's bots, archived ones included. Answer:\n`command_result` with `bots`. A read. Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },
@@ -13032,6 +13082,10 @@
         },
         "face": {
           "$ref": "#/$defs/BotFace"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
         },
         "modelSelection": {
           "$ref": "#/$defs/ModelSelection"

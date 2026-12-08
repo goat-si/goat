@@ -1051,6 +1051,27 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
         | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
         | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
+        // Another machine's bots and channels (Settings > Bots & Channels) are desktop-only: a phone
+        // reaches every machine itself (1-hop) and never pivots through a host to another.
+        ClientFrame::ListBots { .. }
+        | ClientFrame::CreateBot {
+            machine: Some(_), ..
+        }
+        | ClientFrame::UpdateBot {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArchiveBot {
+            machine: Some(_), ..
+        }
+        | ClientFrame::RestoreBot {
+            machine: Some(_), ..
+        }
+        | ClientFrame::DeleteBot {
+            machine: Some(_), ..
+        }
+        | ClientFrame::SlackChannel {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }

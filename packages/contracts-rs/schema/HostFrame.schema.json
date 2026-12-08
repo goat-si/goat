@@ -2570,6 +2570,13 @@
             "null"
           ]
         },
+        "bots": {
+          "description": "`list_bots`: that machine's bots, archived ones included.",
+          "items": {
+            "$ref": "#/$defs/BotProfile"
+          },
+          "type": "array"
+        },
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
@@ -28664,6 +28671,10 @@
         },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteBots": {
+          "description": "This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,\n`restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer\n(Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.",
           "type": "boolean"
         },
         "remoteComputerUse": {
