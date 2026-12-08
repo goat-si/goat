@@ -47,8 +47,11 @@ export function readDeployments(rest: RestCall, input: Context) {
     const deploymentsRaw = body(yield* rest({ host: input.host, operation: "readDeployments", method: "GET", path: `${prefix}/deployments?sha=${encodeURIComponent(input.headSha)}&per_page=${LIMIT + 1}`, maxResponseBytes: 2_000_000 }));
     if (!Array.isArray(deploymentsRaw)) throw new Error("invalid deployments");
     const deployments: Array<{ id: number; environment: string; state: string | null; environmentUrl: string | null }> = [];
+    const seenDeployments = new Set<number>();
     for (const entry of deploymentsRaw.slice(0, LIMIT)) {
       if (!object(entry) || !id(entry.id) || entry.sha !== input.headSha || !text(entry.environment)) throw new Error("invalid deployment");
+      if (seenDeployments.has(entry.id)) throw new Error("duplicate deployment");
+      seenDeployments.add(entry.id);
       const statuses = body(yield* rest({ host: input.host, operation: "readDeploymentStatus", method: "GET", path: `${prefix}/deployments/${entry.id}/statuses?per_page=1`, maxResponseBytes: 256_000 }));
       if (!Array.isArray(statuses) || statuses.length > 1 || (statuses.length && (!object(statuses[0]) || !text(statuses[0].state)))) throw new Error("invalid deployment status");
       const status = statuses[0];
@@ -58,8 +61,11 @@ export function readDeployments(rest: RestCall, input: Context) {
     if (!object(result) || !Array.isArray(result.workflow_runs) || !Number.isSafeInteger(result.total_count) || (result.total_count as number) < result.workflow_runs.length) throw new Error("invalid waiting runs");
     const pendingReviews: Array<{ runId: number; environments: Array<{ id: number; name: string }>; canApprove: boolean }> = [];
     let truncated = deploymentsRaw.length > LIMIT || result.workflow_runs.length > LIMIT || (result.total_count as number) > LIMIT || (input.target === null && (result.total_count as number) > 0);
+    const seenRuns = new Set<number>();
     for (const run of result.workflow_runs.slice(0, LIMIT)) {
       if (!belongs(run, input) || !object(run) || !id(run.id)) { truncated = true; continue; }
+      if (seenRuns.has(run.id)) { truncated = true; continue; }
+      seenRuns.add(run.id);
       const reviews = pending(body(yield* rest({ host: input.host, operation: "readPendingDeployments", method: "GET", path: `${prefix}/actions/runs/${run.id}/pending_deployments`, maxResponseBytes: 256_000 })), true);
       if (reviews.truncated) { truncated = true; continue; }
       for (const review of reviews.reviews) {

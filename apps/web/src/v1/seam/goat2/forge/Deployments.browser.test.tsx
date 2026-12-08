@@ -72,3 +72,26 @@ it("renders an unfamiliar provider status as text", async () => {
   await page.getByText("Deployments", { exact: true }).click();
   await expect.element(page.getByText("preview · constructor")).toBeVisible();
 });
+
+it("does not claim there are no deployments when the result is incomplete", async () => {
+  const load = async () => ({ deployments: [], pendingReviews: [], truncated: true });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByText("Some deployments or reviews may be missing.")).toBeVisible();
+  expect(document.body.textContent).not.toContain("No deployments or pending reviews.");
+});
+
+it("shows a review refusal inside the confirmation dialog", async () => {
+  const review = vi.fn(async () => false);
+  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} message="An earlier action failed" />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  expect(document.body.textContent).not.toContain("An earlier action failed");
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  root.render(<Deployments load={load} review={review} message="Review was refused" />);
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Review was refused");
+});

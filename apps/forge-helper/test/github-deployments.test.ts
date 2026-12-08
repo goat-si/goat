@@ -102,6 +102,8 @@ test("bounds deployment pages and strips insecure environment links", async () =
   assert.ok(result.deployments.every((entry) => entry.environmentUrl === null));
   assert.equal(isDeployments(result), true);
   assert.equal(isDeployments({ ...result, deployments: [{ ...result.deployments[0], environmentUrl: "https://user:secret@example.test/" }] }), false);
+  assert.equal(isDeployments({ ...result, deployments: [result.deployments[0], result.deployments[0]] }), false);
+  assert.equal(isDeployments({ ...result, pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }, { id: 4, name: "production" }], canApprove: true }] }), false);
 });
 
 test("reports truncation when a waiting run has more than 30 pending environments", async () => {
@@ -130,6 +132,16 @@ test("marks a skipped unassociated waiting run as incomplete", async () => {
 test("rejects inconsistent waiting-run counts instead of presenting complete data", async () => {
   const rest = (input: { path: string }) => Effect.succeed(response(input.path.includes("/deployments?") ? [] : { total_count: 0, workflow_runs: [run] }));
   await assert.rejects(Effect.runPromise(readDeployments(rest, base)));
+});
+
+test("rejects duplicate deployments and marks duplicate runs incomplete", async () => {
+  const deployment = { id: 1, sha: headSha, environment: "preview" };
+  const duplicateDeployments = (input: { path: string }) => Effect.succeed(response(input.path.includes("/deployments?") ? [deployment, deployment] : []));
+  await assert.rejects(Effect.runPromise(readDeployments(duplicateDeployments, base)));
+  const duplicateRuns = (input: { path: string }) => Effect.succeed(response(input.path.includes("/deployments?") ? [] : input.path.endsWith("pending_deployments") ? pending : { total_count: 2, workflow_runs: [run, run] }));
+  const result = await Effect.runPromise(readDeployments(duplicateRuns, base));
+  assert.equal(result.pendingReviews.length, 1);
+  assert.equal(result.truncated, true);
 });
 
 test("review action requires a head, unique environment ids, and bounded comment", () => {

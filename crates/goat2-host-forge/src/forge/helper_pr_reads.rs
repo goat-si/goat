@@ -84,6 +84,13 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
             || !value.head_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
             || value.deployments.len() > 30
             || value.pending_reviews.len() > 30
+            || value
+                .deployments
+                .iter()
+                .map(|item| item.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != value.deployments.len()
             || !value.deployments.iter().all(|item| {
                 valid_id(item.id)
                     && valid_text(&item.environment)
@@ -108,6 +115,14 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
             })
         {
             return Err(ForgeError::Transport);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for review in &value.pending_reviews {
+            for environment in &review.environments {
+                if !seen.insert((review.run_id, environment.id)) {
+                    return Err(ForgeError::Transport);
+                }
+            }
         }
     }
     if let ForgeRead::Timeline(activity) = &decoded {
@@ -322,6 +337,17 @@ mod tests {
         assert!(decode(&PrReadParams::Deployments, bad).is_err());
         let mut bad = good.clone();
         bad["pendingReviews"][0]["environments"][0]["id"] = json!(0);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        let duplicate = bad["deployments"][0].clone();
+        bad["deployments"].as_array_mut().unwrap().push(duplicate);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        let duplicate = bad["pendingReviews"][0].clone();
+        bad["pendingReviews"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
         assert!(decode(&PrReadParams::Deployments, bad).is_err());
         let mut bad = good;
         bad["extra"] = json!(true);
