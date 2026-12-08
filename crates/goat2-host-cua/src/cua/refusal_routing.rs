@@ -61,6 +61,11 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "display_unavailable",
     "no_display",
     "xdg_runtime_dir_invalid",
+    // Linux session preflight (no driver started) and the compositor's operator approval
+    "dbus_session_unavailable",
+    "wayland_session_unsupported",
+    "wayland_backend_disabled",
+    "pending_operator_approval",
     // 2) Human stop / intervention / lock / pause
     "stopped",
     "stopped_by_person",
@@ -252,6 +257,9 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         "stale_element_token"
         | "stale_geometry"
         | "stale_snapshot"
+        | "stale_observation"
+        | "stale_target"
+        | "desktop_changed"
         | "stale_basis"
         | "target_changed"
         | "window_geometry_changed"
@@ -303,6 +311,42 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         "no_compositor" | "x11_window_unredirected" => PassThroughGuidance {
             reason: "Window capture is unavailable without a compositor; nothing was sent.",
             next_step: "Continue via app.observe() accessibility elements, shortcuts, and menus.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        // The pinned Linux driver's operational refusals (platform-linux).
+        "uinput_unavailable" => PassThroughGuidance {
+            reason: "Background input needs a writable /dev/uinput, which this session does not offer; nothing was sent.",
+            next_step: "Use an element number (accessibility action), setValue or menu(), or request foreground control.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "client_not_bound" | "client_xwayland" | "client_unattested" => PassThroughGuidance {
+            reason: "This app does not take background pointer or key input on the compositor's agent seats; nothing was sent.",
+            next_step: "Use an element number (accessibility action), the browser tools for a web page, or request foreground control.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "compositor_dpms_off" => PassThroughGuidance {
+            reason: "The display is powered off (DPMS standby), so desktop input is refused until it is on; nothing was sent.",
+            next_step: "Use accessibility actions (element numbers, setValue, menu), or ask the person to wake the display.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "popup_keyboard_grab" => PassThroughGuidance {
+            reason: "An open popup holds the keyboard, so keys would be lost; nothing was sent.",
+            next_step: "Dismiss the popup, or click its item by element number, then continue.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "wm_chord_unavailable" | "modified_pointer_unavailable" => PassThroughGuidance {
+            reason: "This shortcut or modified drag cannot be delivered on this desktop route; nothing was sent.",
+            next_step: "Use a menu item, an element number, an unmodified gesture, or request foreground control.",
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -401,7 +445,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "session_unavailable"
             | "lock_timeout"
             | "ax_timeout"
-            | "uia_timeout",
+            | "uia_timeout"
+            | "lane_busy"
+            | "primary_target_busy",
         ) => RecoveryAction::Retry,
         Some(
             "save_panel_restricted"
@@ -427,6 +473,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "wayland_portal_denied"
             | "wayland_portal_cancelled"
             | "portal_consent_required"
+            | "pending_operator_approval"
             | "permission_denied"
             | "accessibility_denied"
             | "screen_recording_denied"
@@ -452,6 +499,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "display_unavailable"
             | "no_display"
             | "xdg_runtime_dir_invalid"
+            | "dbus_session_unavailable"
+            | "wayland_session_unsupported"
+            | "wayland_backend_disabled"
             | "computer_use_unavailable"
             | "session_revoked"
             | "unauthorized_peer"

@@ -376,7 +376,9 @@ impl CuaDriver {
         }
         let mut body = serde_json::Map::new();
         body.insert("content".into(), Value::Array(texts));
-        if let Some(structured) = structured_content {
+        if let Some(mut structured) = structured_content {
+            // Before mark_unverified: its possibleCommit mark is sticky.
+            crate::cua::driver_outcome::normalize_driver_effect(&mut structured);
             body.insert("structuredContent".into(), structured);
         }
         body.insert("isError".into(), Value::Bool(is_error));

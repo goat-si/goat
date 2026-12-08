@@ -129,7 +129,8 @@ use self::input_reply::{
 use self::readiness_wedge::{
     DriverWedgeKind, driver_envelope_wedge_kind, evaluate_non_macos_readiness,
     is_pre_dispatch_step_refusal_code, is_run_steps_rewritten_press_key,
-    is_valid_batch_scope_identity, is_valid_driver_executable, obj_has_possible_commit_signal,
+    is_valid_batch_scope_identity, is_valid_driver_executable, linux_session_not_ready,
+    obj_has_possible_commit_signal,
 };
 
 /// Maximum wall-clock RPC budget for a single input driver call before returning a bounded
@@ -2449,6 +2450,21 @@ impl AppEngine for CuaAppEngine {
         }
         // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
         // driver is running) so mid-session TCC revocation is caught promptly.
+        // Linux: a session that cannot run computer use (no display as in SSH or a headless
+        // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
+        // driver starts and waits on a display or a portal prompt nobody can answer.
+        #[cfg(target_os = "linux")]
+        {
+            let gate = tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate)
+                .await
+                .ok()
+                .flatten();
+            if let Some(ready) = linux_session_not_ready(gate) {
+                *self.ready.lock().expect("ready cache") =
+                    Some((std::time::Instant::now(), ready.clone()));
+                return ready;
+            }
+        }
         let (probe, diagnostic) = self.resolve_probe().await;
         if probe.is_none() && self.launch.is_none() {
             return AppReadiness::NotReady {
@@ -2471,6 +2487,7 @@ impl AppEngine for CuaAppEngine {
                 .unwrap_or_else(Self::host_escape_tap_available)
         };
         self.update_escape_tap_available(escape_avail);
+        let preflight_block = probed.preflight_block;
         let answer = probed.permissions;
         use goat2_contracts::ComputerUseReadiness as R;
         if answer.state == R::Ready {
@@ -2504,6 +2521,14 @@ impl AppEngine for CuaAppEngine {
                 code: "computer_use_identity_unverified",
                 next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
             },
+            // A blocking platform preflight (Linux GNOME 50+ Wayland, Wayland backend off, ...)
+            // answers with its own code and next step.
+            R::DriverUnavailable if preflight_block.is_some() => {
+                linux_session_not_ready(preflight_block).unwrap_or(AppReadiness::NotReady {
+                    code: "computer_use_unavailable",
+                    next_step: "Quit and reopen GOAT 2, then make a new request.",
+                })
+            }
             _ => AppReadiness::NotReady {
                 code: "computer_use_unavailable",
                 next_step: "Quit and reopen GOAT 2, then make a new request.",
