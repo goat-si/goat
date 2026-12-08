@@ -151,7 +151,99 @@ export type DragInterceptState = {
     requestId: string,
     fallbackText?: string,
   ) => Promise<{ readonly result: Record<string, never>; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+  readonly dispatchSyntheticHtml5Drag?: (
+    from: { readonly x: number; readonly y: number },
+    to: { readonly x: number; readonly y: number },
+    fallbackText: string,
+    requestId: string,
+  ) => Promise<{ readonly result: Record<string, never>; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
 };
+
+const MAX_SYNTHETIC_DRAG_TEXT_CHARS = 256;
+
+/**
+ * Builds a single self-contained page script that synthesizes HTML5 dragstart -> dragenter ->
+ * dragover -> drop -> dragend with a bounded text-only DataTransfer (no files, no text/uri-list,
+ * no .value/.innerHTML reads, and self-node + descendant sensitive-field blanking).
+ */
+export function buildSyntheticHtml5DragExpression(
+  from: { readonly x: number; readonly y: number },
+  to: { readonly x: number; readonly y: number },
+  fallbackText: string,
+): string {
+  const payload = JSON.stringify({
+    fx: Math.round(from.x),
+    fy: Math.round(from.y),
+    tx: Math.round(to.x),
+    ty: Math.round(to.y),
+    text: fallbackText.slice(0, MAX_SYNTHETIC_DRAG_TEXT_CHARS),
+  });
+  return `(function(cfg){
+    var elFrom = document.elementFromPoint(cfg.fx, cfg.fy);
+    var src = (elFrom && typeof elFrom.closest === "function" ? elFrom.closest('[draggable="true"]') : null) || elFrom;
+    var dst = document.elementFromPoint(cfg.tx, cfg.ty);
+    if (!src || !dst) return { ok: false };
+    var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
+    var isSensitive = function(n){ return !!(n && ((n.matches && n.matches(sel)) || (n.querySelector && n.querySelector(sel)))); };
+    var safeText = isSensitive(src) ? "" : String(cfg.text || "").slice(0, 256);
+    var store = Object.create(null);
+    var types = [];
+    var put = function(k, v){
+      var key = String(k || "").trim().toLowerCase();
+      if (!key || key === "files" || key === "text/uri-list") return;
+      if (key === "text") key = "text/plain";
+      if (!Object.prototype.hasOwnProperty.call(store, key)) {
+        if (types.length >= 16) return;
+        types.push(key);
+      }
+      store[key] = String(v == null ? "" : v).slice(0, 4096);
+    };
+    if (safeText) put("text/plain", safeText);
+    var emptyFiles = Object.freeze([]);
+    var dt = {
+      dropEffect: "move",
+      effectAllowed: "all",
+      files: emptyFiles,
+      items: emptyFiles,
+      get types(){ return types.slice(); },
+      setData: function(format, data){ put(format, data); },
+      getData: function(format){
+        var key = String(format || "").trim().toLowerCase();
+        if (key === "text") key = "text/plain";
+        if (key === "files" || key === "text/uri-list") return "";
+        return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : "";
+      },
+      clearData: function(format){
+        if (format === undefined) { store = Object.create(null); types = []; return; }
+        var key = String(format || "").trim().toLowerCase();
+        if (key === "text") key = "text/plain";
+        if (Object.prototype.hasOwnProperty.call(store, key)) {
+          delete store[key];
+          types = types.filter(function(t){ return t !== key; });
+        }
+      },
+      setDragImage: function(){}
+    };
+    var mk = function(type, x, y, cancelable){
+      var ev;
+      try {
+        ev = new DragEvent(type, { bubbles: true, cancelable: cancelable, composed: true, clientX: x, clientY: y });
+      } catch (_) {
+        ev = new Event(type, { bubbles: true, cancelable: cancelable, composed: true });
+      }
+      try { Object.defineProperty(ev, "dataTransfer", { value: dt, configurable: true }); } catch (_) {}
+      return ev;
+    };
+    var startEv = mk("dragstart", cfg.fx, cfg.fy, true);
+    var proceed = src.dispatchEvent(startEv);
+    if (!proceed) return { ok: true, canceled: true };
+    dst.dispatchEvent(mk("dragenter", cfg.tx, cfg.ty, true));
+    dst.dispatchEvent(mk("dragover", cfg.tx, cfg.ty, true));
+    dst.dispatchEvent(mk("drop", cfg.tx, cfg.ty, true));
+    src.dispatchEvent(mk("dragend", cfg.tx, cfg.ty, false));
+    return { ok: true };
+  })(${payload})`;
+}
 
 export async function runWithDragIntercept<T>(input: {
   readonly session: AutomationCdpSession;
@@ -211,6 +303,48 @@ export async function runWithDragIntercept<T>(input: {
           dragOperationsMask: captured?.dragOperationsMask ?? 1,
         };
         return dispatchDrag({ type, x, y, data }, requestId);
+      },
+      dispatchSyntheticHtml5Drag: async (from, to, fallbackText, requestId) => {
+        const admitParams = { type: "drop", x: to.x, y: to.y, data: { items: [], dragOperationsMask: 1 } };
+        const refused = input.admit(admitParams, requestId);
+        if (refused) return refused;
+        const reservation = input.reserve(
+          requestId,
+          `cdp|${input.ref.tabId}|html5SyntheticDrag|${Math.round(from.x)},${Math.round(from.y)}->${Math.round(to.x)},${Math.round(to.y)}`,
+        );
+        if (reservation.kind !== "new") {
+          return reservation.kind === "refused" ? reservation.receipt : { result: {}, receipt: reservation.receipt };
+        }
+        const blocked = input.checkMutationAllowed();
+        if (blocked) return input.settle(requestId, blocked) as AutomationRefusal;
+        const expression = buildSyntheticHtml5DragExpression(from, to, fallbackText);
+        try {
+          const send = () =>
+            input.session.send("Runtime.evaluate", {
+              expression,
+              awaitPromise: false,
+              returnByValue: true,
+              silent: true,
+              userGesture: true,
+            });
+          await (input.withPointerInjection ? input.withPointerInjection(send) : send());
+          return {
+            result: {},
+            receipt: input.settle(requestId, { kind: "dispatched", requestId, ref: input.ref, at: input.now() }),
+          };
+        } catch {
+          input.latchUnknown(requestId);
+          return {
+            result: {},
+            receipt: input.settle(requestId, {
+              kind: "unknown",
+              requestId,
+              ref: input.ref,
+              at: input.now(),
+              reason: "lost_channel",
+            }),
+          };
+        }
       },
     });
   } finally {

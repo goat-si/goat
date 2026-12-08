@@ -713,7 +713,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       const rx = Math.round(x);
       const ry = Math.round(y);
       const boundedTimeout = Math.max(50, Math.min(1000, Math.floor(timeoutMs)));
-      const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sensitive=!!(d.querySelector&&d.querySelector('input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]'));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,256)};})()`;
+      const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sel='input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';const sensitive=!!((d.matches&&d.matches(sel))||(d.querySelector&&d.querySelector(sel)));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,256)};})()`;
       try {
         const response = (await found.send("Runtime.evaluate", {
           expression,

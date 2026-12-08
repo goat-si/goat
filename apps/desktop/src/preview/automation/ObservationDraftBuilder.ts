@@ -68,7 +68,7 @@ export interface AxNode {
 }
 
 export interface FrameTreeNode {
-  readonly frame: { readonly id: string; readonly parentId?: string; readonly url: string };
+  readonly frame: { readonly id: string; readonly parentId?: string; readonly url: string; readonly mimeType?: string };
   readonly childFrames?: ReadonlyArray<FrameTreeNode>;
 }
 
@@ -124,7 +124,17 @@ const isInheritedOriginUrl = (url: string): boolean => {
 };
 
 const isPdfMimeType = (raw: string | undefined): boolean =>
-  typeof raw === "string" && /^application\/pdf(?:\s*;|$)/i.test(raw.trim());
+  typeof raw === "string" && /^application\/(?:pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
+
+const CHROMIUM_PDF_VIEWER_EXTENSION_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
+
+const hasChromiumPdfViewerChildFrame = (node: FrameTreeNode): boolean =>
+  (node.childFrames ?? []).some(
+    (child) =>
+      child.frame.url.toLowerCase().startsWith(CHROMIUM_PDF_VIEWER_EXTENSION_PREFIX) ||
+      isPdfMimeType(child.frame.mimeType) ||
+      hasChromiumPdfViewerChildFrame(child),
+  );
 
 const rare = (data: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> } | undefined) => {
   const map = new Map<number, number>();
@@ -163,7 +173,10 @@ export function buildObservationDraft(input: {
   const top = snapshot.documents[0];
   const topFrameId = top ? str(top.frameId) : "";
   const topOrigin = top ? originOf(str(top.documentURL)) : null;
-  let detectedPdf = input.contentType === "application/pdf";
+  let detectedPdf =
+    input.contentType === "application/pdf" ||
+    isPdfMimeType(input.frameTree.frame.mimeType) ||
+    hasChromiumPdfViewerChildFrame(input.frameTree);
   const frames: ObservedFrame[] = [];
   const elements: Array<ObservedElement & { sensitive?: boolean }> = [];
   const sensitiveValues: string[] = [];

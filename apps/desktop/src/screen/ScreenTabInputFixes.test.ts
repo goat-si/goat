@@ -474,7 +474,9 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   const release = cdpCalls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased");
   assert.deepEqual([release?.params["x"], release?.params["y"]], [140, 40]);
 
-  // 6. HTML5 draggable drag dispatches Input.dispatchDragEvent (dragEnter -> dragOver -> drop) alongside pointer moves.
+  // 6. HTML5 draggable drag (when Input.dragIntercepted does not fire) sends buttons: 1 on mousePressed
+  // and dispatches ONE single page-side synthetic HTML5 drag script (dragstart -> dragenter -> dragover
+  // -> drop -> dragend) with ZERO double-drop Input.dispatchDragEvent calls.
   cdpCalls.length = 0;
   const html5Drag = await serveExtendedTabOp({
     port,
@@ -494,10 +496,26 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
     maxReplyBytes: 65_536,
   });
   assert.equal(html5Drag.kind, "ok");
-  const dragTypes = cdpCalls
-    .filter((c) => c.method === "Input.dispatchDragEvent")
-    .map((c) => c.params["type"]);
-  assert.deepEqual(dragTypes, ["dragEnter", "dragOver", "drop"]);
+  const pressedCall = cdpCalls.find(
+    (c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mousePressed",
+  );
+  assert.equal(pressedCall?.params["buttons"], 1, "mousePressed must include buttons: 1 for Chromium drag interception");
+  assert.equal(
+    cdpCalls.filter((c) => c.method === "Input.dispatchDragEvent").length,
+    0,
+    "synthetic HTML5 drag fallback must replace Input.dispatchDragEvent with zero double-drop",
+  );
+  const evalDragCalls = cdpCalls.filter((c) => c.method === "Runtime.evaluate");
+  assert.equal(evalDragCalls.length, 1, "expected exactly one page-side synthetic HTML5 drag script");
+  const dragExpr = String(evalDragCalls[0]?.params["expression"] ?? "");
+  assert.match(dragExpr, /dragstart/);
+  assert.match(dragExpr, /dragenter/);
+  assert.match(dragExpr, /dragover/);
+  assert.match(dragExpr, /drop/);
+  assert.match(dragExpr, /dragend/);
+  assert.match(dragExpr, /text\/uri-list/);
+  assert.match(dragExpr, /n\.matches/);
+  assert.ok(!dragExpr.includes("innerHTML"), "synthetic drag script must never read innerHTML");
 
   ports.destroy();
 });
@@ -542,7 +560,7 @@ test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
-          if (method === "Input.dispatchDragEvent" && failDragEvent) {
+          if ((method === "Input.dispatchDragEvent" || method === "Runtime.evaluate") && failDragEvent) {
             throw new Error("drag dispatch lost channel");
           }
           return {};
@@ -947,4 +965,64 @@ test("BT-E03a & BT-E06b: HTML5 drag uses Input.setInterceptDrags + Input.dragInt
   assert.equal(cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased").length, 1);
 
   ports.destroy();
+});
+
+test("NEW-P2-DRAG-HTML5-NOOP: buildSyntheticHtml5DragExpression fires full drag sequence, blocks uri-list/files, and blanks self-node password", async () => {
+  const { buildSyntheticHtml5DragExpression } = await import("../preview/automation/AutomationLeaseHelpers.ts");
+  const events: Array<{ type: string; target: string; plain: string; uriList: string; filesLen: number }> = [];
+  const makeNode = (name: string, sensitiveSelf: boolean) => ({
+    closest: () => null,
+    matches: (sel: string) => sensitiveSelf && sel.includes("password"),
+    querySelector: () => null,
+    dispatchEvent(ev: { type: string; dataTransfer?: { setData: (k: string, v: string) => void; getData: (k: string) => string; files: unknown[] } }) {
+      if (ev.type === "dragstart" && ev.dataTransfer) {
+        ev.dataTransfer.setData("text/uri-list", "file:///etc/passwd");
+        ev.dataTransfer.setData("Files", "/etc/passwd");
+      }
+      events.push({
+        type: ev.type,
+        target: name,
+        plain: ev.dataTransfer?.getData("text/plain") ?? "",
+        uriList: ev.dataTransfer?.getData("text/uri-list") ?? "",
+        filesLen: ev.dataTransfer?.files.length ?? -1,
+      });
+      return true;
+    },
+  });
+
+  const runInMockDom = (expr: string, srcNode: unknown, dstNode: unknown) => {
+    const fn = new Function("document", "Event", "DragEvent", `return (${expr});`);
+    class FakeEvent {
+      type: string;
+      constructor(type: string) { this.type = type; }
+    }
+    return fn(
+      { elementFromPoint: (x: number) => (x < 100 ? srcNode : dstNode) },
+      FakeEvent,
+      FakeEvent,
+    );
+  };
+
+  // 1. Normal draggable node receives dragstart -> dragenter -> dragover -> drop -> dragend with text/plain only.
+  const srcNormal = makeNode("src", false);
+  const dst = makeNode("dst", false);
+  runInMockDom(buildSyntheticHtml5DragExpression({ x: 10, y: 20 }, { x: 200, y: 20 }, "Task 1"), srcNormal, dst);
+  assert.deepEqual(
+    events.map((e) => `${e.target}:${e.type}`),
+    ["src:dragstart", "dst:dragenter", "dst:dragover", "dst:drop", "src:dragend"],
+  );
+  for (const ev of events) {
+    assert.equal(ev.plain, "Task 1");
+    assert.equal(ev.uriList, "");
+    assert.equal(ev.filesLen, 0);
+  }
+
+  // 2. Draggable node that ITSELF is a password input blanks drag text cleanly.
+  events.length = 0;
+  const srcPasswordSelf = makeNode("pwd", true);
+  runInMockDom(buildSyntheticHtml5DragExpression({ x: 10, y: 20 }, { x: 200, y: 20 }, "TopSecret123"), srcPasswordSelf, dst);
+  assert.equal(events.length, 5);
+  for (const ev of events) {
+    assert.equal(ev.plain, "", "self-node password must blank drag text");
+  }
 });

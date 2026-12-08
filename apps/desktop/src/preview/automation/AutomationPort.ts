@@ -177,6 +177,12 @@ export interface CdpLease {
         requestId: string,
         fallbackText?: string,
       ) => Promise<{ readonly result: { readonly [key: string]: CdpProjected }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+      readonly dispatchSyntheticHtml5Drag?: (
+        from: { readonly x: number; readonly y: number },
+        to: { readonly x: number; readonly y: number },
+        fallbackText: string,
+        requestId: string,
+      ) => Promise<{ readonly result: { readonly [key: string]: CdpProjected }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
     }) => Promise<T>,
   ): Promise<T>;
   end(): void;
