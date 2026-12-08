@@ -40,8 +40,9 @@ The screen/run input schemas come from `packages/contracts-rs` and are pinned by
 | **prompt-budget ratchet max** | **19,592** | **15,677** (-3,915, -20.0%) |
 | `prompt_budget.json` profiles (rendered session prompt, B) | unchanged | unchanged |
 
-Per-turn context saving is the 93 B of tool listing; the instructions.rs part frees ratchet headroom without
-changing any rendered prompt.
+Per-turn context saving is the 93 B of tool listing; the instructions.rs part removes duplicated variant literals
+without changing any rendered prompt. The max is locked at the new measurement, so headroom stays 0 B: a follow-up
+that adds resident text raises the max by its own growth and stays below the old 19,592 B for the first 3,915 B.
 
 ## Verification
 
