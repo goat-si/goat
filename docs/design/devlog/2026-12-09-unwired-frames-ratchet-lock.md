@@ -49,6 +49,11 @@ rationale). After the change:
 
 NOT RUN: cargo check / cargo test (no Rust file changes); vitest (no app or package source changes).
 
+Reviews (Codex `xai/grok-4.7`, owner instruction relayed by the coordinator): A-gate on the plan PASS, no P0/P1; one
+P3 (a static exemption cannot notice a future UI path that starts emitting `mesh_hello`), accepted as a limit of the
+static audit. C-gate on b0240497af681cae695e360c5541fb569a1368b2 PASS, no findings; it reran the tests (10 / 10), the
+audit (exit 0, 4 / 4) and `pnpm check:ratchets` (exit 0) and confirmed the tests fail without the change.
+
 ## Open Gaps
 
 1. `bot_proposal_changed`: GOAT 2 proposal card for web and mobile (lift of GOAT 1 GoatBotProposalCard, list and
