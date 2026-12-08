@@ -80,7 +80,7 @@ if (initMode) {
   const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
   for (const id of RATCHET_IDS) {
     ratchets[id] = {
-      max: measured[id].length,
+      max: measured[id].reduce((sum, finding) => sum + (finding.weight ?? 1), 0),
       description: RATCHET_DESCRIPTIONS[id],
     };
   }

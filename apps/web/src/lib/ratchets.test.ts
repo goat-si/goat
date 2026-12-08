@@ -48,6 +48,14 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "prompt-budget": [],
     "react-compiler-bailouts": [],
     "react-compiler-unlisted-bailouts": [],
+    "host-core-inner-fields": [],
+    "host-core-inner-locks": [],
+    "host-core-inner-pub-fields": [],
+    "host-core-internal-deps": [],
+    "host-core-src-lines": [],
+    "forge-helper-v1-files": [],
+    "web-v1-inward-imports": [],
+    "web-v1-lift-outward-imports": [],
   };
 }
 

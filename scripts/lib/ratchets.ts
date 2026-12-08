@@ -17,6 +17,7 @@ import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
 import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
 import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
+import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
 
@@ -48,6 +49,7 @@ export const RATCHET_IDS = [
   "prompt-budget",
   "react-compiler-bailouts",
   "react-compiler-unlisted-bailouts",
+  ...PART_HOT_W4_RATCHET_IDS,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -116,6 +118,7 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "apps/web/src components and hooks React Compiler leaves uncompiled (fresh identities every render; scripts/react-compiler-bailouts.ts)",
   "react-compiler-unlisted-bailouts":
     "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now",
+  ...PART_HOT_W4_DESCRIPTIONS,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -644,6 +647,7 @@ export function measureRepoRatchets(
     "prompt-budget": [],
     "react-compiler-bailouts": [],
     "react-compiler-unlisted-bailouts": [],
+    ...measurePartHotW4(repoRoot),
   };
 
   for (const file of files) {
