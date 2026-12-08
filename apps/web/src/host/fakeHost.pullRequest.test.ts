@@ -26,6 +26,26 @@ it("a refused pull request subscription replaces the stream its subId named", as
   expect(frames.slice(before).filter((f) => "subId" in f && f.subId === "s")).toEqual([]);
 });
 
+// The host projects linked pull requests onto the thread card and sends card_changed (thread chips render from it).
+it("projects linked pull requests onto the thread card like the host", async () => {
+  const host = new FakeHost(demoWorld(), { runStepMs: 60_000 });
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  await tick();
+  host.send({ type: "subscribe_cards", subId: "cards", after: null });
+  await tick();
+  const pullRequest = { host: "github.com", repository: "a/b", number: 7 };
+  const cardPrs = () => frames.filter((f) => f.type === "card_changed" && f.card.id === "t-copy").at(-1);
+  host.send({ type: "link_thread_pull_request", reqId: "link", clientRequestId: "link", threadId: "t-copy", pullRequest } as ClientFrame);
+  await tick();
+  expect(cardPrs()).toMatchObject({ card: { pullRequests: [{ host: "github.com", repository: "a/b", number: 7, state: "open" }] } });
+  host.send({ type: "unlink_thread_pull_request", reqId: "unlink", clientRequestId: "unlink", threadId: "t-copy", pullRequest } as ClientFrame);
+  await tick();
+  const after = cardPrs();
+  expect(after?.type === "card_changed" ? after.card.pullRequests ?? [] : null).toEqual([]);
+  host.close();
+});
+
 it("advertises comment deletion alongside viewed-file support in the demo", async () => {
   const world = demoWorld();
   world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");

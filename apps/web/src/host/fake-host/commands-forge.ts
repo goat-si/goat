@@ -5,11 +5,24 @@ effectiveThreadCwd
 } from "../threadCwd.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { CheckpointRevertResult,CommandResult,CommandValue,LogLine,ThreadCard } from "../wire.ts";
-import { FAKE_KEYBINDINGS_PATH,type RunFrame } from "./types.ts";
+import { FAKE_KEYBINDINGS_PATH,type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,line,demoWorkspace } from "./helpers.ts";
 import { FakeHostThreadCommands } from "./commands-threads.ts";
 
 export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
+
+  /** Like the host's card projection: linked PRs ride on the thread card, and subscribers get card_changed. */
+  private projectLinkedPullRequests(
+    t: FakeThread,
+    list: ReadonlyArray<import("@goat2/contracts-rs").PullRequestSummary>,
+  ) {
+    const pullRequests = list.map(({ host, repository, number, url, state, title, headBranch, baseBranch, isDraft, updatedAt }) => ({
+      host, repository, number, url, state, title, headBranch, baseBranch, isDraft, ...(updatedAt ? { updatedAt } : {}),
+    }));
+    const { pullRequests: _previous, ...rest } = t.card;
+    t.card = rest;
+    this.touch(t, pullRequests.length > 0 ? { pullRequests } : {});
+  }
 
   protected runForgeCommands(frame: RunFrame, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -238,6 +251,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         };
         const next = already ? existing : [...existing, summary];
         this.linkedPullRequests.set(frame.threadId, next);
+        this.projectLinkedPullRequests(t, next);
         return this.ok({
           threadPullRequest: {
             pullRequest: next[0] ?? null,
@@ -258,6 +272,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
             ),
         );
         this.linkedPullRequests.set(frame.threadId, next);
+        this.projectLinkedPullRequests(t, next);
         return this.ok({
           threadPullRequest: {
             pullRequest: next[0] ?? null,

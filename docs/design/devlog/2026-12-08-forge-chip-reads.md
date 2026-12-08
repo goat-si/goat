@@ -23,3 +23,9 @@ Rebased on `19c4e67153`. The counting regression observes 0 watches and reads fo
 Verification: focused unit suite 84 passed; focused details, Code and PR browser suites 165 passed; `python3 scripts/v1-lift.py --check` passed; `pnpm check:ratchets` passed. See lane report for typecheck result.
 
 NOT RUN: real GitHub point measurements and mobile simulator (no mobile changes).
+
+## Fake host card projection (PR #4592)
+
+Rebased on `2e2edab9d3`. The demo host kept linked PRs only in its own map, so with chips rendering from cards the demo chip lost links that the real host projects onto the thread card. `link_thread_pull_request` and `unlink_thread_pull_request` in the fake host now set the card's `pullRequests` and send `card_changed`, like the host. The new fake-host test failed first (card changed without `pullRequests`) and passes now. `GitHeader.browser.test.tsx` seeds the linked PR on the `t-billing` card, as the other details tests already do.
+
+Verification on this head: `pnpm -r typecheck`, `pnpm check:ratchets`: pass; `vitest --project unit src/host/fakeHost src/v1/seam/goat2/forge`: 219 passed; `vitest --project browser src/v1/seam/goat2/forge src/v1/seam/goat2/details`: 335 passed after the GitHeader seeding. Full browser project: 10 failures in 7 files under full-suite load; rerun alone, 6 of the 7 files pass, and the remaining `ProvidersMode.drag.browser.test.tsx` failure also fails on unchanged `origin/goat2` `2e2edab9d3`.

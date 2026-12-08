@@ -10,7 +10,7 @@ import { FakeHost } from "../../../../host/fakeHost";
 import { ThreadMode } from "../../../../threads/ThreadMode";
 import { DEFAULT_UI } from "../../../../ui-state/uiState";
 import { installForgePort } from "../forge/forgePort";
-import { createTestForgePort } from "../forge/forgeUi.fixtures";
+import { createTestForgePort, PR_OPEN } from "../forge/forgeUi.fixtures";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 
@@ -22,7 +22,10 @@ it("keeps git text out of the thread header", async () => {
     return { ...status, refName: "feat/x", aheadCount: 2, behindCount: 1,
       workingTree: { ...status.workingTree, files: [...status.workingTree.files, { path: "third", insertions: 1, deletions: 0 }] } };
   } });
-  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  // The host carries the thread's linked PR on its card; the chip renders from the card.
+  const world = demoWorld();
+  world.threads["t-billing"]!.card = { ...world.threads["t-billing"]!.card, pullRequests: [PR_OPEN] };
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "integration" });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   try {
