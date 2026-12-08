@@ -16,6 +16,15 @@ pub enum SpeechAcceleration {
     Cpu,
 }
 
+impl From<SpeechAcceleration> for super::AccelerationPreference {
+    fn from(acceleration: SpeechAcceleration) -> Self {
+        match acceleration {
+            SpeechAcceleration::Auto => Self::Auto,
+            SpeechAcceleration::Cpu => Self::Cpu,
+        }
+    }
+}
+
 impl Default for SpeechSettings {
     fn default() -> Self {
         Self {
