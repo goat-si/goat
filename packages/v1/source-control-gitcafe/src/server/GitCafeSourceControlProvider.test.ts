@@ -16,6 +16,7 @@ import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceC
 
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
+import { admittedFromEnv } from "./gitCafeAdmitted.testkit.ts";
 import * as GitCafeSourceControlProvider from "./GitCafeSourceControlProvider.ts";
 import { userFacingSourceControlDetail } from "@goat/source-control-core/server/SourceControlProvider";
 
@@ -58,6 +59,7 @@ const layerFor = (
       }),
     ),
     Layer.provide(Layer.succeed(HostProcess.Environment, { CAFE_TOKEN: "env-token" })),
+    Layer.merge(admittedFromEnv({ CAFE_TOKEN: "env-token" })),
     Layer.provide(Layer.succeed(HostProcess.WorkingDirectory, "/server")),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
   );
@@ -226,6 +228,7 @@ describe("GitCafeSourceControlProvider", () => {
           Layer.provide(
             Layer.succeed(HostProcess.Environment, { CAFE_TOKEN: "env-token", CAFE_HOST: host }),
           ),
+          Layer.merge(admittedFromEnv({ CAFE_TOKEN: "env-token", CAFE_HOST: host })),
           Layer.provide(Layer.succeed(HostProcess.WorkingDirectory, "/server")),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
         ),
@@ -284,6 +287,7 @@ describe("GitCafeSourceControlProvider", () => {
               }),
             ),
             Layer.provide(Layer.succeed(HostProcess.Environment, { CAFE_TOKEN: "env-token" })),
+            Layer.merge(admittedFromEnv({ CAFE_TOKEN: "env-token" })),
             Layer.provide(Layer.succeed(HostProcess.WorkingDirectory, "/server")),
             Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
           ),
@@ -365,6 +369,7 @@ describe("GitCafeSourceControlProvider", () => {
             }),
           ),
           Layer.provide(Layer.succeed(HostProcess.Environment, { CAFE_TOKEN: "env-token" })),
+          Layer.merge(admittedFromEnv({ CAFE_TOKEN: "env-token" })),
           Layer.provide(Layer.succeed(HostProcess.WorkingDirectory, "/server")),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
         ),
