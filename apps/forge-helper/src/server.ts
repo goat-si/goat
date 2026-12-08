@@ -5,7 +5,7 @@ import {
   type CredentialSnapshot, type PullRequestKey,
   type QuotaReport,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseRefusalReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
@@ -214,7 +214,12 @@ export function createServer(options: ServerOptions) {
       // Present whenever the driver reports pauses: an empty list tells the host they are lifted.
       let reported = false;
       let quota: ReadonlyArray<QuotaReport> | undefined;
+      let refusals: ReturnType<typeof parseRefusalReport> | undefined;
       try {
+        if (heldCredential !== undefined && driver?.refusalReport && !entry.abort.signal.aborted) {
+          refusals = parseRefusalReport(await driver.refusalReport(heldCredential, entry.abort.signal));
+          if (credentialFence.contains(refusals)) throw new ForgeError("transport");
+        }
         if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
           quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
           if (credentialFence.contains(quota)) throw new ForgeError("transport");
@@ -235,7 +240,7 @@ export function createServer(options: ServerOptions) {
         const acceptedRuns = cause instanceof ForgeError ? cause.acceptedRuns : undefined;
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
-        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }) };
+        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }), ...(refusals === undefined ? {} : { refusals }) };
         if (cause === undefined && method === "pr.list" && result !== undefined && !credentialFence.contains(result)) {
           const key = parsePullRequestListRequest(params).key;
           let page = result as PullRequestListResult;

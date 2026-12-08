@@ -7,7 +7,7 @@
 //! thread's last read of them. Forges without fingerprints read as before.
 use super::{ForgeHost, ForgeHostError, THREAD_PR_FETCH_CONCURRENCY};
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::helper::{QuotaBucket, QuotaReport};
+use crate::forge::helper::{QuotaBucket, QuotaReport, Refusal};
 use crate::forge::protocol::WatchFingerprintRead;
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{PullRequestRef, PullRequestState, PullRequestSummary, ThreadId};
@@ -70,6 +70,7 @@ pub struct ForgeQuotaEntry {
     pub observed_at_ms: Option<u64>,
     /// (mechanism, until in ms since the epoch): `primary-quota-reserve` or `rate-limit-backoff`.
     pub pauses: Vec<(&'static str, u64)>,
+    pub refusals: Vec<Refusal>,
 }
 
 impl ForgeHost {
@@ -203,6 +204,7 @@ impl ForgeHost {
                     .unwrap_or_default(),
                 observed_at_ms: report.quota.as_ref().map(|quota| quota.observed_at_ms),
                 pauses: report.pauses,
+                refusals: report.refusals,
             })
             .collect()
     }

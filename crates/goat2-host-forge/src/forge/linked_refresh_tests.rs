@@ -295,6 +295,7 @@ impl ScopedForgeBackend for QuotaForge {
                 }],
                 observed_at_ms: 1_799_999_000_000,
             }),
+            refusals: Vec::new(),
             pauses: vec![("primary-quota-reserve", 1_800_000_000_000)],
         }]
     }

@@ -536,9 +536,9 @@
       "path": "packages/source-control-core/src/server/SourceControlRateLimit.ts",
       "upstream": "packages/source-control-core/src/server/SourceControlRateLimit.ts",
       "upstreamSha256": "e4e0b658e94efbfd2417cb27569723ce0953c11d3367a2062f6f2b81033f558d",
-      "sha256": "fae1999d68387be9f4404b2af85880294097ed9278a4fb15d7ccd26d38fb61f9",
+      "sha256": "6a6ea94dcbda105fbc507789ca9d49d0fe7df478b52149f54ef478a7eca63b5d",
       "kind": "adapted",
-      "adaptation": " WP2-08: restore host-owned credential-scoped pause without shortening an existing pause."
+      "adaptation": "WP2-08: restore host-owned credential-scoped pause without shortening an existing pause. RL-A: scope rate-limit state by resource and decay attempts; expose resulting deadline."
     },
     {
       "path": "packages/source-control-core/src/server/diffFileRevisions.test.ts",
@@ -1126,9 +1126,9 @@
       "path": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstream": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstreamSha256": "5144d5ceda548cc689e7c0f8259091be879e926ed8ed42266fcde3a132f86070",
-      "sha256": "0d02dc7ad9d40c714f1261e4c1db599da592da32a4af4459f33e540afcfab206",
+      "sha256": "9986779e9683306557b41d405db0b88215c7b28ddf7bafc6eb430d4a65a6a771",
       "kind": "adapted",
-      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch. Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available. Bound and scope conditional REST bodies by credential and PR, refuse redirects, and expose write invalidation; preserve quota policy. Retry invalidated 304s once without a validator and release active flight tracking on cancellation."
+      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch. Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available. Bound and scope conditional REST bodies by credential and PR, refuse redirects, and expose write invalidation; preserve quota policy. Retry invalidated 304s once without a validator and release active flight tracking on cancellation. Record the existing GH-22 assigned/mentions support (8b1f65be72)."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubPullRequestCursor.test.ts",
@@ -1181,9 +1181,9 @@
       "path": "packages/source-control-github/src/server/GitHubQuota.ts",
       "upstream": "packages/source-control-github/src/server/GitHubQuota.ts",
       "upstreamSha256": "21a534d078d3cbd9de474994a00763a6f3e182e908667f670fdfda19ac6fe5d7",
-      "sha256": "0603c47ba6a29aa2e11e6881c7e804750b22171e7d5381bc60cfdb3fef13f019",
+      "sha256": "f075804d2ec2843ffdd9f630b207a4ee1a50162e84ad617364b912b0bd508a0b",
       "kind": "adapted",
-      "adaptation": "Expose value-free quota snapshots scoped to the admitted credential for host-owned recovery. WP2-08: restore host-owned credential-scoped pause without shortening an existing pause. PRW-QUOTA: a restored reserve is marked restored, any real observation replaces it, and refresh() applies GitHub's free rate_limit balance."
+      "adaptation": "Expose value-free quota snapshots scoped to the admitted credential for host-owned recovery. WP2-08: restore host-owned credential-scoped pause without shortening an existing pause. PRW-QUOTA: a restored reserve is marked restored, any real observation replaces it, and refresh() applies GitHub's free rate_limit balance. RL-A: export and restore each known quota bucket separately."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubRepositoryLookup.test.ts",
@@ -1197,9 +1197,9 @@
       "path": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstreamSha256": "e78b16fe23b1ac9024a970005da9158906e3f6580c0fdbbd461d55e4c95f932f",
-      "sha256": "b9ec45d9050b3d9366905d27c2e4ad8c042142b9b8c2cded9d803b44a773d7cf",
+      "sha256": "95b40dedebde6aa94f8f5db942fbc298608ce1aa06b297f9db57c306f71b8aa3",
       "kind": "adapted",
-      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused."
+      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubRest.test.ts",
@@ -1214,8 +1214,9 @@
       "path": "packages/source-control-github/src/server/GitHubRest.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRest.ts",
       "upstreamSha256": "b27da8d27d4cdbd071e22381ad69e5712d20239b7bce20f0997b4f05801f8a1d",
-      "sha256": "b27da8d27d4cdbd071e22381ad69e5712d20239b7bce20f0997b4f05801f8a1d",
-      "kind": "verbatim"
+      "sha256": "217357021e0ed189ef3b5bfd708f800252c03f96d7347cd929b989d277e0b6d1",
+      "kind": "adapted",
+      "adaptation": "RL-A: identify REST search buckets and classify primary versus secondary refusals."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubReviewThreadScope.test.ts",
@@ -1394,8 +1395,9 @@
       "path": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstream": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstreamSha256": "7c8f6ae1cb92a2319f873a9f0f83dd4285a00dd4ce33afa08a6985d046317096",
-      "sha256": "7c8f6ae1cb92a2319f873a9f0f83dd4285a00dd4ce33afa08a6985d046317096",
-      "kind": "verbatim"
+      "sha256": "7bf9e491391561a73c9c4c02f5143d3f08927d46e715d49d4dbae0b6ad005a88",
+      "kind": "adapted",
+      "adaptation": "RL-A: classify primary versus secondary GraphQL refusals."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubGraphQlClientError.ts",
@@ -1593,8 +1595,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestSearch.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestSearch.ts",
       "upstreamSha256": "c77128949dc3e2f021f0669ff8d69e057839328896fdc3d810ad6ad98e87966d",
-      "sha256": "c77128949dc3e2f021f0669ff8d69e057839328896fdc3d810ad6ad98e87966d",
-      "kind": "verbatim"
+      "sha256": "267b9a2afd5b992afbb0f61a4e4647736c8fd0ca87318c52a1efabfa9ce006c0",
+      "kind": "adapted",
+      "adaptation": "Existing GH-21 and GH-22 adaptations add pending checks and repository-scoped assigned/mentions filters (b10049bd56, 8b1f65be72)."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestStates.ts",

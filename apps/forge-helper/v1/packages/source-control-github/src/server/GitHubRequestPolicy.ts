@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SourceControlRateLimit from "@goat/source-control-core/server/SourceControlRateLimit";
@@ -176,6 +177,12 @@ export function isRateLimited(input: {
   );
 }
 
+export function rateLimitKind(input: { headers: Readonly<Record<string, string | undefined>>; body?: string; graphqlErrors?: ReadonlyArray<{ readonly message?: unknown }> }): "primary" | "secondary" {
+  const explicitSecondary = /secondary rate limit|abuse detection mechanism/i;
+  if (explicitSecondary.test(input.body ?? "") || (input.graphqlErrors ?? []).some((error) => typeof error.message === "string" && explicitSecondary.test(error.message))) return "secondary";
+  return input.headers["x-ratelimit-remaining"] === "0" ? "primary" : "secondary";
+}
+
 function namesLimit(text: unknown): boolean {
   return typeof text === "string" && /rate limit|abuse detection mechanism/i.test(text);
 }
@@ -185,7 +192,8 @@ export type GitHubAnswer<A> = {
   readonly headers: Readonly<Record<string, string | undefined>>;
 } & (
   | { readonly _tag: "Ok"; readonly value: A }
-  | { readonly _tag: "RateLimited" | "Unauthorized" | "NotFound" }
+  | { readonly _tag: "RateLimited"; readonly limitKind?: "primary" | "secondary" }
+  | { readonly _tag: "Unauthorized" | "NotFound" }
   | { readonly _tag: "Failed"; readonly messages?: ReadonlyArray<string> | undefined }
 );
 
@@ -199,6 +207,18 @@ export interface GitHubRequest {
   readonly timeout?: Duration.Input | undefined;
 }
 
+export interface GitHubRefusal {
+  readonly sequence: number;
+  readonly operation: string;
+  readonly status: number;
+  readonly resource: "core" | "graphql" | "search" | "code_search" | "unknown";
+  readonly hasRetryAfter: boolean;
+  readonly hasReset: boolean;
+  readonly kind: "primary" | "secondary";
+  readonly attempt: number;
+  readonly until: number;
+}
+
 /** REST/GraphQL share credentials, slots, quota reserves and host-wide pauses. */
 export class GitHubRequestPolicy extends Context.Service<
   GitHubRequestPolicy,
@@ -208,6 +228,7 @@ export class GitHubRequestPolicy extends Context.Service<
       input: GitHubRequest,
       send: (headers: Readonly<Record<string, string>>) => Effect.Effect<GitHubAnswer<A>, E, R>,
     ) => Effect.Effect<A, E | GitHubApiError, R>;
+    readonly refusals: (host: string) => Effect.Effect<ReadonlyArray<GitHubRefusal>>;
     readonly credential: (
       host: string,
     ) => Effect.Effect<
@@ -223,6 +244,11 @@ export const make = Effect.gen(function* () {
   const quota = yield* GitHubQuota.GitHubQuota;
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const slots = yield* Semaphore.make(CONCURRENCY);
+  const history = yield* Ref.make<{ next: number; byScope: ReadonlyMap<string, ReadonlyArray<GitHubRefusal>> }>({ next: 1, byScope: new Map() });
+  const refusals = Effect.fn("GitHubRequestPolicy.refusals")(function* (host: string) {
+    const scope = yield* SourceControlRateLimit.CredentialScope;
+    return (yield* Ref.get(history)).byScope.get(`${normalizeHost(host)}\0${scope}`) ?? [];
+  });
 
   const credential: GitHubRequestPolicy["Service"]["credential"] = Effect.fn(
     "GitHubRest.credential",
@@ -260,7 +286,8 @@ export const make = Effect.gen(function* () {
     const key = { provider: SourceControlProviderKind.make("github"), host };
 
     // Settlement annotates the request span with status and rate-limit attributes.
-    const settle = Effect.fnUntraced(function* (lease: number, answer: GitHubAnswer<A>) {
+    const bucketKey = { ...key, resource: input.resource };
+    const settle = Effect.fnUntraced(function* (leases: { host: number; bucket: number }, answer: GitHubAnswer<A>) {
       yield* quota.observe(host, answer.headers);
       yield* Effect.annotateCurrentSpan({
         ...(answer.status === undefined ? {} : { "http.response.status_code": answer.status }),
@@ -268,18 +295,34 @@ export const make = Effect.gen(function* () {
       });
       switch (answer._tag) {
         case "Ok":
-          yield* limits.recordSuccess({ ...key, lease });
+          yield* limits.recordSuccess({ ...key, lease: leases.host });
+          yield* limits.recordSuccess({ ...bucketKey, lease: leases.bucket });
           return answer.value;
         case "RateLimited": {
-          const retryAt = retryAtFrom(answer.headers, yield* Clock.currentTimeMillis);
-          yield* limits.recordRateLimit({ ...key, lease, retryAt });
-          yield* Effect.annotateCurrentSpan({
-            "github.rate_limited": true,
-            ...(retryAt === undefined ? {} : { "github.retry_at": retryAt }),
+          const now = yield* Clock.currentTimeMillis;
+          const primary = answer.limitKind !== "secondary" && (answer.limitKind === "primary" || answer.headers["x-ratelimit-remaining"] === "0");
+          const retryAt = primary ? retryAtFrom(answer.headers, now) : SourceControlRateLimit.retryAtFromHeader(answer.headers["retry-after"], now);
+          const reported = answer.headers["x-ratelimit-resource"];
+          const reportedResource = reported === "core" || reported === "graphql" || reported === "search" || reported === "code_search" ? reported : input.resource;
+          const limitKey = primary ? { ...key, resource: reportedResource } : key;
+          const lease = !primary ? leases.host : reportedResource === input.resource ? leases.bucket : yield* limits.check(limitKey, { allowPaused: true });
+          const recorded = yield* limits.recordRateLimit({ ...limitKey, lease, retryAt, ...(primary ? {} : { minimumCooldownMs: 60_000 }) });
+          const headerResource = answer.headers["x-ratelimit-resource"];
+          const resource = headerResource === "core" || headerResource === "graphql" || headerResource === "search" || headerResource === "code_search" ? headerResource : "unknown";
+          const rawOperation = input.operation;
+          const operation = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/u.test(rawOperation) && !rawOperation.includes(Redacted.value(token)) ? rawOperation : "unknown";
+          const historyKey = `${host}\0${scope || fingerprint}`;
+          yield* Ref.update(history, (state) => {
+            const next = new Map(state.byScope);
+            if (next.size >= 64 && !next.has(historyKey)) { const oldest = next.keys().next().value; if (oldest !== undefined) next.delete(oldest); }
+            const event: GitHubRefusal = { sequence: state.next, operation, status: answer.status ?? 0, resource, hasRetryAfter: answer.headers["retry-after"] !== undefined, hasReset: answer.headers["x-ratelimit-reset"] !== undefined, kind: primary ? "primary" : "secondary", attempt: recorded.attempt, until: recorded.retryAt };
+            next.set(historyKey, [...(next.get(historyKey) ?? []), event].slice(-32));
+            return { next: state.next + 1, byScope: next };
           });
+          yield* Effect.annotateCurrentSpan({ "github.rate_limited": true, "github.retry_at": recorded.retryAt });
           return yield* new GitHubApiRateLimitError({
             ...context,
-            ...(retryAt === undefined ? {} : { retryAt }),
+            retryAt: recorded.retryAt,
           });
         }
         case "Unauthorized":
@@ -299,17 +342,9 @@ export const make = Effect.gen(function* () {
     });
 
     const run = Effect.gen(function* () {
-      const lease = yield* quota
-        .admit(host, input.resource, { allowReserve: input.allowReserve })
-        .pipe(
-          Effect.andThen(limits.check(key, input.allowReserve ? { allowPaused: true } : undefined)),
-          Effect.tapError((paused) =>
-            Effect.annotateCurrentSpan({
-              "github.paused": true,
-              "github.retry_at": paused.retryAt,
-            }),
-          ),
-        );
+      yield* quota.admit(host, input.resource, { allowReserve: input.allowReserve });
+      const hostLease = yield* limits.check(key);
+      const bucketLease = yield* limits.check(bucketKey);
       // One deadline covers the headers and the body: a host that answers headers and then
       // stalls must not hold a shared slot for undici's own five-minute body timeout.
       const answer = yield* send({
@@ -322,7 +357,7 @@ export const make = Effect.gen(function* () {
             Effect.fail(new GitHubApiRequestError({ ...context, cause: new Cause.TimeoutError() })),
         }),
       );
-      return yield* settle(lease, answer);
+      return yield* settle({ host: hostLease, bucket: bucketLease }, answer);
     });
     // The rate-limit scope follows the credential, so a pause on one account never blocks another.
     return yield* slots
@@ -330,7 +365,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, scope || fingerprint));
   });
 
-  return GitHubRequestPolicy.of({ request, credential });
+  return GitHubRequestPolicy.of({ request, credential, refusals });
 });
 
 export const layer = Layer.effect(GitHubRequestPolicy, make);

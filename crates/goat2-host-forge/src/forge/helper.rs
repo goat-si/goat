@@ -224,6 +224,7 @@ struct Inner {
     pauses: Mutex<HashMap<(CredentialIdentity, PauseMechanism), u64>>,
     /// The helper's last value-free quota report per credential (host diagnostics).
     quota: Mutex<HashMap<CredentialIdentity, QuotaSeen>>,
+    refusals: Mutex<HashMap<CredentialIdentity, Vec<Refusal>>>,
 }
 
 /// One credential's GitHub buckets as the helper last reported them.
@@ -241,6 +242,19 @@ pub struct QuotaBucket {
     /// Restored from the host after a helper restart, not yet seen on GitHub.
     pub restored: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Refusal {
+    pub sequence: u64,
+    pub operation: String,
+    pub status: u16,
+    pub resource: String,
+    pub has_retry_after: bool,
+    pub has_reset: bool,
+    pub kind: String,
+    pub attempt: u32,
+    pub until: u64,
+}
 /// One credential's quota and pauses for host diagnostics (no secret, no source fingerprint).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotaReport {
@@ -248,6 +262,7 @@ pub struct QuotaReport {
     pub quota: Option<QuotaSeen>,
     /// (mechanism, until in ms since the epoch).
     pub pauses: Vec<(&'static str, u64)>,
+    pub refusals: Vec<Refusal>,
 }
 
 enum Machine {
@@ -281,6 +296,7 @@ struct Generation {
     /// Credentials this helper process already answered with its own pause report (so it applied
     /// the stored pauses sent with every earlier request): it keeps its own state afterwards.
     restored: Mutex<HashSet<CredentialIdentity>>,
+    refusal_sequences: Mutex<HashMap<CredentialIdentity, u64>>,
 }
 
 struct PendingState {
@@ -371,6 +387,7 @@ impl HelperBackend {
                 changed,
                 pauses: Mutex::new(HashMap::new()),
                 quota: Mutex::new(HashMap::new()),
+                refusals: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -390,7 +407,18 @@ impl HelperBackend {
             .lock()
             .expect("forge quota poisoned")
             .clone();
+        let refusals = self
+            .inner
+            .refusals
+            .lock()
+            .expect("forge refusals poisoned")
+            .clone();
         let mut identities: Vec<CredentialIdentity> = quota.keys().cloned().collect();
+        for identity in refusals.keys() {
+            if !identities.contains(identity) {
+                identities.push(identity.clone());
+            }
+        }
         for (identity, _) in pauses.keys() {
             if !identities.contains(identity) {
                 identities.push(identity.clone());
@@ -408,6 +436,7 @@ impl HelperBackend {
                 QuotaReport {
                     quota: quota.get(&identity).cloned(),
                     pauses: active,
+                    refusals: refusals.get(&identity).cloned().unwrap_or_default(),
                     identity,
                 }
             })
@@ -991,12 +1020,28 @@ impl ScopedForgeBackend for HelperBackend {
 enum PauseMechanism {
     PrimaryQuotaReserve,
     RateLimitBackoff,
+    PrimaryCore,
+    PrimaryGraphql,
+    PrimarySearch,
+    PrimaryCodeSearch,
+    ReserveCore,
+    ReserveGraphql,
+    ReserveSearch,
+    ReserveCodeSearch,
 }
 impl PauseMechanism {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "primary-quota-reserve" => Some(Self::PrimaryQuotaReserve),
             "rate-limit-backoff" => Some(Self::RateLimitBackoff),
+            "primary-core" => Some(Self::PrimaryCore),
+            "primary-graphql" => Some(Self::PrimaryGraphql),
+            "primary-search" => Some(Self::PrimarySearch),
+            "primary-code_search" => Some(Self::PrimaryCodeSearch),
+            "reserve-core" => Some(Self::ReserveCore),
+            "reserve-graphql" => Some(Self::ReserveGraphql),
+            "reserve-search" => Some(Self::ReserveSearch),
+            "reserve-code_search" => Some(Self::ReserveCodeSearch),
             _ => None,
         }
     }
@@ -1004,6 +1049,14 @@ impl PauseMechanism {
         match self {
             Self::PrimaryQuotaReserve => "primary-quota-reserve",
             Self::RateLimitBackoff => "rate-limit-backoff",
+            Self::PrimaryCore => "primary-core",
+            Self::PrimaryGraphql => "primary-graphql",
+            Self::PrimarySearch => "primary-search",
+            Self::PrimaryCodeSearch => "primary-code_search",
+            Self::ReserveCore => "reserve-core",
+            Self::ReserveGraphql => "reserve-graphql",
+            Self::ReserveSearch => "reserve-search",
+            Self::ReserveCodeSearch => "reserve-code_search",
         }
     }
 }
@@ -1211,6 +1264,7 @@ impl Inner {
             closing: AtomicBool::new(false),
             timeout: self.config.timeout,
             restored: Mutex::new(HashSet::new()),
+            refusal_sequences: Mutex::new(HashMap::new()),
         });
         Ok((generation, child, stdin, stdout, receiver))
     }
@@ -1755,14 +1809,16 @@ unsafe fn errno_location() -> *mut libc::c_int {
 
 /// The helper's value-free quota report: at most one entry per GitHub bucket, plain numbers only.
 fn parse_quota(value: &Value) -> Option<Vec<QuotaBucket>> {
-    let items = value.as_array().filter(|items| items.len() <= 2)?;
+    let items = value.as_array().filter(|items| items.len() <= 4)?;
     let mut buckets: Vec<QuotaBucket> = Vec::new();
     for item in items {
         let item = item.as_object().filter(|item| item.len() == 5)?;
         let resource = item
             .get("resource")
             .and_then(Value::as_str)
-            .filter(|resource| matches!(*resource, "core" | "graphql"))?;
+            .filter(|resource| {
+                matches!(*resource, "core" | "graphql" | "search" | "code_search")
+            })?;
         if buckets.iter().any(|bucket| bucket.resource == resource) {
             return None;
         }
@@ -1789,8 +1845,9 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    let extras =
-        usize::from(object.contains_key("pauses")) + usize::from(object.contains_key("quota"));
+    let extras = usize::from(object.contains_key("pauses"))
+        + usize::from(object.contains_key("quota"))
+        + usize::from(object.contains_key("refusals"));
     if object.len() != 2 + extras || !object.contains_key("id") {
         return false;
     }
@@ -1865,7 +1922,7 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 let Some(identity) = call.identity.as_ref() else {
                     return false;
                 };
-                let Some(updates) = updates.as_array().filter(|items| items.len() <= 2) else {
+                let Some(updates) = updates.as_array().filter(|items| items.len() <= 10) else {
                     return false;
                 };
                 let mut parsed = Vec::new();
@@ -1924,6 +1981,70 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 for (mechanism, until) in parsed {
                     if until > epoch_ms() {
                         pauses.insert((identity.clone(), mechanism), until);
+                    }
+                }
+            }
+            if let Some(report) = object.get("refusals") {
+                let Some(identity) = call.identity.as_ref() else {
+                    return false;
+                };
+                let Some(items) = report.as_array().filter(|items| items.len() <= 32) else {
+                    return false;
+                };
+                let mut parsed = Vec::<Refusal>::new();
+                for item in items {
+                    let Ok(event) = serde_json::from_value::<Refusal>(item.clone()) else {
+                        return false;
+                    };
+                    if event.sequence == 0
+                        || event.sequence > MAX_ID
+                        || event.until == 0
+                        || event.until > MAX_ID
+                        || event.status > 599
+                        || event.attempt == 0
+                        || event.attempt > 64
+                        || event.operation.is_empty()
+                        || event.operation.len() > 64
+                        || !event.operation.bytes().enumerate().all(|(i, c)| {
+                            c.is_ascii_alphabetic()
+                                || (i > 0 && (c.is_ascii_digit() || c == b'_' || c == b'.'))
+                        })
+                        || !matches!(
+                            event.resource.as_str(),
+                            "core" | "graphql" | "search" | "code_search" | "unknown"
+                        )
+                        || !matches!(event.kind.as_str(), "primary" | "secondary")
+                        || parsed
+                            .last()
+                            .is_some_and(|previous| previous.sequence >= event.sequence)
+                    {
+                        return false;
+                    }
+                    parsed.push(event);
+                }
+                if !parsed.is_empty() {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut sequences = generation
+                        .refusal_sequences
+                        .lock()
+                        .expect("forge refusal sequences poisoned");
+                    let last = sequences.get(identity).copied().unwrap_or(0);
+                    let mut stored = owner.refusals.lock().expect("forge refusals poisoned");
+                    if stored.len() >= 64 && !stored.contains_key(identity) {
+                        stored.clear();
+                    }
+                    let events = stored.entry(identity.clone()).or_default();
+                    for event in parsed.iter().filter(|event| event.sequence > last) {
+                        tracing::warn!(operation = %event.operation, status = event.status, resource = %event.resource, has_retry_after = event.has_retry_after, has_reset = event.has_reset, kind = %event.kind, attempt = event.attempt, until = event.until, "GitHub rate limit refusal");
+                        events.push(event.clone());
+                    }
+                    if events.len() > 32 {
+                        events.drain(..events.len() - 32);
+                    }
+                    if let Some(event) = parsed.last() {
+                        sequences.insert(identity.clone(), last.max(event.sequence));
                     }
                 }
             }
@@ -2331,6 +2452,7 @@ mod tests {
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
                 restored: Mutex::new(HashSet::new()),
+                refusal_sequences: Mutex::new(HashMap::new()),
             }),
             receiver,
         )
@@ -3212,6 +3334,7 @@ mod credential_writer_tests {
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
                 restored: Mutex::new(HashSet::new()),
+                refusal_sequences: Mutex::new(HashMap::new()),
             }),
             receiver,
         )
@@ -3903,10 +4026,54 @@ mod credential_writer_tests {
             "pauses": [{"identity": wire_identity(&identity), "mechanism": "primary-quota-reserve", "until": until}],
             "quota": [bucket("core", 100), bucket("graphql", 4948)],
         })));
+        #[derive(Clone)]
+        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Capture(captured.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let refusal = json!({"refusals": [{"sequence": 1, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}]});
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(receive(refusal.clone()));
+            assert!(receive(refusal));
+        });
+        let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("GitHub rate limit refusal").count(), 1);
+        for field in [
+            "getIssue",
+            "403",
+            "core",
+            "secondary",
+            "attempt=1",
+            "has_retry_after=false",
+            "has_reset=true",
+        ] {
+            assert!(log.contains(field), "missing {field} in {log}");
+        }
+        assert!(log.contains(&until.to_string()));
+        assert!(!log.contains("CANARY-quota-secret"));
         let reports = backend.quota_report();
         assert_eq!(reports.len(), 1);
         let report = &reports[0];
         assert_eq!(report.identity, identity);
+        assert_eq!(report.refusals.len(), 1);
+        assert_eq!(report.refusals[0].operation, "getIssue");
+        assert_eq!(report.refusals[0].status, 403);
+        assert_eq!(report.refusals[0].kind, "secondary");
+        assert_eq!(report.refusals[0].attempt, 1);
+        assert_eq!(report.refusals[0].until, until);
         assert_eq!(report.pauses, vec![("primary-quota-reserve", until)]);
         let buckets = &report.quota.as_ref().unwrap().buckets;
         assert_eq!(
@@ -3916,11 +4083,25 @@ mod credential_writer_tests {
                 .collect::<Vec<_>>(),
             vec![("core", 100), ("graphql", 4948)]
         );
+        assert!(receive(json!({
+            "pauses": [
+                {"identity": wire_identity(&identity), "mechanism": "primary-search", "until": until},
+                {"identity": wire_identity(&identity), "mechanism": "reserve-core", "until": until}
+            ],
+            "quota": [bucket("core", 100), bucket("graphql", 4948), bucket("search", 0), bucket("code_search", 8)]
+        })));
+        let updated = backend.quota_report();
+        assert_eq!(
+            updated[0].pauses,
+            vec![("primary-search", until), ("reserve-core", until)]
+        );
+        assert_eq!(updated[0].quota.as_ref().unwrap().buckets.len(), 4);
         for malformed in [
-            json!({"quota": [bucket("search", 1)]}),
+            json!({"quota": [bucket("bogus", 1)]}),
             json!({"quota": [bucket("core", 1), bucket("core", 2)]}),
             json!({"quota": [{"resource": "core", "limit": 1, "remaining": 1, "resetAtMs": until, "restored": false, "value": "CANARY-quota-secret"}]}),
             json!({"quota": {"core": 1}}),
+            json!({"refusals": [{"sequence": 2, "operation": "https://evil/secret", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}]}),
             json!({"other": []}),
         ] {
             assert!(!receive(malformed));
