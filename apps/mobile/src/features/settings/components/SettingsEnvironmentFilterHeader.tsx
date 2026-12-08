@@ -1,6 +1,6 @@
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { resolveEnvironmentMachineKind } from "@goat/contracts";
-import { Platform, Pressable } from "react-native";
+import { Platform, View } from "react-native";
 
 import { Menu } from "../../../components/ui/Menu";
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -180,13 +180,10 @@ export function AndroidSettingsEnvironmentFilter() {
         }
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Filter settings environments and projects"
-        className="size-[44px] items-center justify-center rounded-full"
-      >
+      {/* The menu anchor is the button and carries the label; this only draws the icon. */}
+      <View className="size-[44px] items-center justify-center rounded-full">
         <SymbolView name={filterIcon} size={22} tintColorClassName="accent-icon" />
-      </Pressable>
+      </View>
     </Menu>
   );
 }

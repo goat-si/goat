@@ -28,7 +28,7 @@ import {
   pullRequestStateAction,
 } from "./pullRequestActions";
 import * as Clipboard from "expo-clipboard";
-import { Menu } from "../../components/ui/Menu";
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
 import { usePullRequestReviewDraft } from "./usePullRequestReviewDraft";
@@ -1027,7 +1027,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           title={title}
           onBack={() => navigation.goBack()}
           trailing={
-            <Menu
+            <AndroidAnchoredMenu
               actions={[
                 {
                   id: "word-wrap",
@@ -1069,10 +1069,14 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 else void Clipboard.setStringAsync(selectedRow?.content ?? "");
               }}
             >
-              <View pointerEvents="none">
-                <IconButton icon="ellipsis" accessibilityLabel={gt("Diff options")} />
-              </View>
-            </Menu>
+              {(open) => (
+                <IconButton
+                  icon="ellipsis"
+                  accessibilityLabel={gt("Diff options")}
+                  onPress={open}
+                />
+              )}
+            </AndroidAnchoredMenu>
           }
         />
       ) : null}
