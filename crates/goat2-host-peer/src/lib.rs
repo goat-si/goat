@@ -13,6 +13,7 @@ pub mod hello;
 pub mod overflow;
 pub mod peer;
 pub mod pen;
+pub mod pen_retry;
 pub mod remote_panel;
 pub mod remote_projects;
 pub mod remote_settings;
