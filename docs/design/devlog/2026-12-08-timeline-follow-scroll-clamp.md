@@ -26,7 +26,7 @@ scroll chained out of an embedded frame).
      `rememberTimelinePosition` with the raw thread id, while the timeline keys positions by the
      scoped thread key, so `useTimelinePositionRestore` (`navigate({ releasesFollow: true })` when
      `atEnd === false`) reopened every later phase released.
-- Review round 1 (Codex gpt-6.1-terra xhigh): CHANGES, one P1 (end pin unsampled), two P2 fixed forward or recorded below.
+- Review round 1 (Codex gpt-6.1-terra xhigh): CHANGES, one P1 (end pin unsampled), two P2 recorded below. Round 2 on `47ddfef987`: APPROVE, P1 resolved, no new P0/P1.
 - Inferred from LegendList 3.3.5: the content height is React-rendered state, so the shrink and the
   growth land in separate DOM commits; `scrollAdjust` signals do not cover a browser clamp.
 
@@ -46,12 +46,12 @@ scroll chained out of an embedded frame).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix_timeline_end_pin_stream_follow` | fix-timeline-end-pin-stream-follow | viewport clamp sampling, regression test, probe key | `9b9e949088` (2026-12-08) |
+| `goat2_fix_timeline_end_pin_stream_follow` | fix-timeline-end-pin-stream-follow | viewport clamp sampling, regression test, probe key | `47ddfef987` (2026-12-08) |
 
 ## Verification Proofs
-On `9b9e949088`:
+On `9b9e949088` unless noted:
 - `timelineScrollClamp.browser.test.tsx`: before the fix 1 failed (`expected [ { source: 'scroll' } ] to deeply equal []`), 1 passed; after, 2 passed.
-- `coordinatorStream.performance.browser.test.tsx` (browser-perf): 5/5 passed with the fix; 3/3 with the production fix and the probe's original reset key.
+- `coordinatorStream.performance.browser.test.tsx` (browser-perf): 5/5 passed with the fix; 3/3 with the production fix and the probe's original reset key; 3/3 again on `47ddfef987`.
 - `vitest --project browser src/v1/seam/goat2/timeline/`: 13 files, 33 tests passed (includes `ScrollToEndPosition`).
 - `vitest --project unit src/v1/seam/goat2/timeline src/v1/components/chat`: 60 files, 416 tests passed (includes `useTimelineFollow`, `useTimelineEndPin`).
 - `apps/web` `pnpm run typecheck`, `pnpm run check:ratchets`, `node scripts/check-discipline.ts` (0 findings), `scripts/v1-lift.py --check` (0 problems): exit 0.
