@@ -3,7 +3,6 @@
   "planned.aria": "Planejado: {what}",
   "planned.files-archive": "Liste o que está dentro dos arquivos zip e arquivos SQLite",
   "planned.files-office": "Visualize arquivos do Word, Excel e PowerPoint",
-  "planned.machines": "Escolha e desperte as máquinas nas quais seus bots funcionam",
   "planned.machines-add": "Adicione uma máquina por SSH ou um link de emparelhamento",
   "planned.machines-connect": "Deixe telefones e computadores emparelharem com esta máquina",
   "planned.machines-pairing": "Emparelhar e revogar dispositivos",
@@ -11,7 +10,6 @@
   "planned.machines-run-agents": "Escolha se esta máquina executa agentes",
   "planned.panel-pull-requests": "Pull requests do thread",
   "planned.pull-requests": "Pull requests abertos ou revisados pelos seus bots",
-  "planned.routines": "Programações e gatilhos que iniciam bots",
   "planned.tooltip": "{what} · ainda não disponível",
   "planned.undecided": "A definir"
 }
