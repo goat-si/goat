@@ -8,8 +8,9 @@ export type ResizeCallback = (entries: readonly ResizeObserverEntry[]) => void;
 /** Observes one or more elements; callbacks of one frame run together in flushSync before paint. Returns the unsubscribe. */
 export declare function observeResize(elements: Element | readonly Element[], callback: ResizeCallback): () => void;
 
-/** Pauses the element's CSS animation (--visible-animation-state) while it is off screen, hidden or reduced motion is on. */
-export declare function observeVisibleAnimation(element: HTMLElement | SVGElement | null): void;
+/** Pauses the element's CSS animation (--visible-animation-state) while it is off screen, hidden or reduced motion is on.
+ * Returns the cleanup, or undefined for a null element or without IntersectionObserver. */
+export declare function observeVisibleAnimation(element: HTMLElement | SVGElement | null): (() => void) | undefined;
 
 export type PreviewAction = "toggle-panel" | "refresh" | "back" | "forward" | "focus-url" | "find" | "zoom-in" | "zoom-out" | "reset-zoom";
 /** Sends an action to the open preview panel. */

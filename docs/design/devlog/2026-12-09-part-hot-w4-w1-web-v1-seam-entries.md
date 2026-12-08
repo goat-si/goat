@@ -41,8 +41,12 @@ Observed on the branch tip:
   `@ts-expect-error` on an unknown rail destination, passed `tsc -p tsconfig.json` (exit 0) and was removed.
 - Drift guard: dropping `"artifacts"` from the declared tuple made `tsconfig.v1.json` fail with TS2322 at
   `railPrefsEntry.ts:7`; restored.
-- `vitest run --project unit src/v1/seam/goat2/narrowEntries.test.ts src/ui-state/shortcuts.previewFind.test.ts` -> 2 files,
-  5 tests passed. The new test proves vite resolves each alias to the very objects of the lifted modules.
+- `vitest run --project unit src/v1/seam/goat2/narrowEntries.test.ts src/ui-state/shortcuts.previewFind.test.ts
+  src/ui-state/uiState.test.ts` -> 3 files, 8 tests passed. The new test calls the plugin's `resolveId` for an importer
+  outside `src/v1` (failed with `null` when `@v1/solar` was dropped from `V1_NARROW_ENTRIES`; restored) and checks each
+  entry re-exports the very objects of the lifted modules.
+- Review (Grok 4.7, read-only) on `0ea3f461e4`: PASS, no P0/P1. Both P2s fixed forward: `observeVisibleAnimation` now
+  declares its cleanup return, and the test resolves as a GOAT 2 importer instead of through the in-tree alias map.
 - `pnpm check:ratchets` -> exit 0; `ts-orphan-exports-and-stubs` 320 / 320.
 - `node scripts/check-discipline.ts` -> 0 findings.
 
