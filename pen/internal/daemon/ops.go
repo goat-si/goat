@@ -303,6 +303,7 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	d.store = store
 	d.invites = invites
 	d.meshMu.Unlock()
+	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := relays != nil && !slices.Equal(d.cfg.RelayList(), relays)
 	if changed {
@@ -310,6 +311,10 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	}
 	d.cfg.Name = name
 	d.cfgMu.Unlock()
+	if changed {
+		d.forgetLearnedRelays()
+	}
+	d.relaysMu.Unlock()
 	if err := d.saveConfig(); err != nil {
 		return err
 	}

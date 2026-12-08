@@ -161,7 +161,8 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 		d.markSeen(noise, false, "")
 		return "error: " + err.Error()
 	}
-	sec, used, err := openMemberPathsVia(d.withEntitlement(ctx), d.directURLsForMember(m), d.relays(), d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+	plan := d.relayPlan()
+	sec, used, _, err := openMemberPathsFallback(d.withEntitlement(ctx), d.directURLsForMember(m), plan.mesh(), plan.fallback, d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 	if err != nil {
 		return res(err)
 	}
@@ -170,6 +171,7 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 		return res(directClose(used, err))
 	}
 	d.markSeen(noise, true, used)
+	d.noteMemberRelay(used)
 	return "taken"
 }
 
@@ -247,11 +249,16 @@ func OpenServiceVia(ctx context.Context, relays []string, id *ident.Identity, m 
 // OpenServicePath is OpenServiceVia that also returns the URL that won: a direct candidate's own URL when used is
 // relay.DirectLabel, else the relay's (pathrace.OpenPathsWinner).
 func OpenServicePath(ctx context.Context, relays []string, id *ident.Identity, m mesh.Member, name string) (*session.Secure, string, string, error) {
+	return openServicePathFallback(ctx, relays, nil, id, m, name)
+}
+
+// openServicePathFallback is OpenServicePath with fallback relays (openMemberPathsFallback).
+func openServicePathFallback(ctx context.Context, relays, fallback []string, id *ident.Identity, m mesh.Member, name string) (*session.Secure, string, string, error) {
 	noise, err := ident.DecodeKey(m.NoisePub)
 	if err != nil {
 		return nil, "", "", err
 	}
-	return openMemberPathsWinner(ctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
+	return openMemberPathsFallback(ctx, directURLs(m), relays, fallback, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
 }
 
 // Join runs the joiner side of tok against its relay and returns the verified set (not yet saved).

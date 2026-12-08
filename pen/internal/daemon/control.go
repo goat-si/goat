@@ -374,12 +374,17 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			if err := CheckConfig(cfg); err != nil {
 				return nil, err
 			}
+			d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 			d.cfgMu.Lock()
 			changed = !slices.Equal(cfg.RelayList(), d.cfg.RelayList())
 			if changed {
 				d.cfg.SetRelays(cfg.RelayList())
 			}
 			d.cfgMu.Unlock()
+			if changed {
+				d.forgetLearnedRelays()
+			}
+			d.relaysMu.Unlock()
 		}
 		if changed || d.anyReplaced() {
 			d.startUplinks()
@@ -610,9 +615,13 @@ type InviteReply struct {
 var errNoRelaysForInvite = errors.New("no relay configured; invite tokens require at least one relay")
 
 func (d *Daemon) requireRelaysForInvite() ([]string, error) {
-	relays := d.relays()
+	// The learned relays follow the configured ones: a member answered there, so a joiner reaches the mesh on them.
+	relays := d.relayPlan().mesh()
 	if len(relays) == 0 {
 		return nil, errNoRelaysForInvite
+	}
+	if len(relays) > mesh.MaxTokenRelays {
+		relays = relays[:mesh.MaxTokenRelays]
 	}
 	return relays, nil
 }

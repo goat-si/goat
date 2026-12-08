@@ -99,7 +99,10 @@ func everyMemberSet(line []byte) bool {
 
 // trafficPaths are the paths traffic is counted under by name: this node's relays and relay.DirectLabel (sessions
 // on the direct listener, which never cross a relay). Any other path counts as "" (other relays).
-func (d *Daemon) trafficPaths() []string { return append(slices.Clip(d.relays()), relay.DirectLabel) }
+func (d *Daemon) trafficPaths() []string {
+	p := d.relayPlan()
+	return append(append(p.mesh(), p.fallback...), relay.DirectLabel)
+}
 
 // meterAccepted counts an accepted session's stream bytes straight into the window.
 func (d *Daemon) meterAccepted(sec *session.Secure, relayURL string) stream.Link {

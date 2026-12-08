@@ -172,6 +172,12 @@ type Options struct {
 	EntitlementRefreshLead       time.Duration
 	// OnEntitlementRefresh, when set, is called after each POST /v1/entitlement/refresh attempt (tests).
 	OnEntitlementRefresh func(err error)
+	// FallbackRelays returns the relays this build may dial beyond the configured ones (the CLI passes relays.List);
+	// nil turns relay recovery off (relayrecovery.go).
+	FallbackRelays func() []string
+	// RelayFallbackAfter is how long no configured or learned uplink may be up before fallback uplinks open; zero
+	// uses defaultRelayFallbackAfter.
+	RelayFallbackAfter time.Duration
 }
 
 // Daemon is one running node.
@@ -197,6 +203,8 @@ type Daemon struct {
 	// loginFlights runs one completion per device code (login_flight.go).
 	loginFlights deviceLoginFlights
 	cfg          state.Config
+	// learned are the relays recovery learned (relayrecovery.go), guarded by cfgMu like cfg.
+	learned []string
 
 	direct    directState
 	codeJoins codeJoinBook
@@ -237,7 +245,9 @@ type Daemon struct {
 	upMu   sync.Mutex
 	slots  []*uplinkSlot
 	halted string // set once the uplinks are down for good ("stopped", "left")
-	runCtx context.Context
+	// fallbackOn is set while the fallback uplinks are open (relayrecovery.go); upMu guards it.
+	fallbackOn bool
+	runCtx     context.Context
 
 	mu       sync.Mutex
 	sessions map[uint64]*live
@@ -331,6 +341,8 @@ type Daemon struct {
 	reachChecks atomic.Int64
 	// signOutChecks counts signOutLoop's checks (tests wait on it instead of sleeping).
 	signOutChecks atomic.Int64
+	// recoveryTicks counts relayRecoveryLoop's checks (tests wait on it instead of sleeping).
+	recoveryTicks atomic.Int64
 	exitErr       error
 	wg            sync.WaitGroup
 }
@@ -497,6 +509,7 @@ func New(opt Options) (*Daemon, error) {
 		}
 	}
 	d.loadLocalAccountState()
+	loadLearnedRelays(d)
 	_, _, _ = d.ownerGuard.ReconcileView(d.lastView)
 	return d, nil
 }
@@ -579,6 +592,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.startupMDNS(ctx)
 	d.spawn(func() { d.lanAdviceLoop(ctx) })
 	d.spawn(func() { d.addrsLoop(ctx) })
+	d.spawn(func() { d.relayRecoveryLoop(ctx) })
 	if d.opt.SyncEvery > 0 {
 		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushPeriodic(ctx) }) })
 	}
@@ -640,7 +654,9 @@ func (d *Daemon) writeDaemonJSON(started time.Time) {
 
 // uplinkSlot is the uplink to one relay.
 type uplinkSlot struct {
-	url    string
+	url string
+	// source is "" for a configured relay, else relaySourceLearned or relaySourceFallback; upMu guards it.
+	source string
 	up     *relay.Uplink
 	cancel context.CancelFunc
 	mu     sync.Mutex
@@ -700,29 +716,43 @@ func (d *Daemon) startUplinks() {
 		return
 	}
 	d.slots, d.halted = nil, ""
-	for _, url := range d.relays() {
-		ctx, cancel := context.WithCancel(d.runCtx)
-		sl := &uplinkSlot{url: url, cancel: cancel, state: "connecting"}
-		sl.up = relay.NewUplinkInto(url, d.id, d.accept)
-		sl.up.Entitlement = d.entitlementToken
-		sl.up.OnAuthRejected = d.onUplinkAuthRejected
-		sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
-		sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
-		sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }
-		sl.up.ReplacedBackoff, sl.up.ReplacedMaxBackoff = d.replacedBackoff()
-		sl.up.OnReplaced = func(retryIn time.Duration) {
-			d.opt.Logf("%s: uplink replaced by another pen for this node (4409); dialing again in %v", url, retryIn.Round(time.Second))
-			d.setUplinkState(sl, "replaced")
-			d.writeDaemonJSON(d.now())
+	plan := d.relayPlan()
+	for _, url := range plan.configured {
+		d.addSlotLocked(url, "")
+	}
+	for _, url := range plan.learned {
+		d.addSlotLocked(url, relaySourceLearned)
+	}
+	if d.fallbackOn {
+		for _, url := range plan.fallback {
+			d.addSlotLocked(url, relaySourceFallback)
 		}
-		d.slots = append(d.slots, sl)
-		d.spawn(func() {
-			// With ReplacedBackoff set, Run outlives a 4409 and returns only when ctx ends (the slot is cancelled).
-			sl.up.Run(ctx)
-		})
 	}
 	d.upMu.Unlock()
 	d.publishRelaysLocked()
+}
+
+// addSlotLocked starts one uplink to url (upMu held, runCtx set).
+func (d *Daemon) addSlotLocked(url, source string) {
+	ctx, cancel := context.WithCancel(d.runCtx)
+	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting"}
+	sl.up = relay.NewUplinkInto(url, d.id, d.accept)
+	sl.up.Entitlement = d.entitlementToken
+	sl.up.OnAuthRejected = d.onUplinkAuthRejected
+	sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
+	sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
+	sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }
+	sl.up.ReplacedBackoff, sl.up.ReplacedMaxBackoff = d.replacedBackoff()
+	sl.up.OnReplaced = func(retryIn time.Duration) {
+		d.opt.Logf("%s: uplink replaced by another pen for this node (4409); dialing again in %v", url, retryIn.Round(time.Second))
+		d.setUplinkState(sl, "replaced")
+		d.writeDaemonJSON(d.now())
+	}
+	d.slots = append(d.slots, sl)
+	d.spawn(func() {
+		// With ReplacedBackoff set, Run outlives a 4409 and returns only when ctx ends (the slot is cancelled).
+		sl.up.Run(ctx)
+	})
 }
 
 // Defaults for an uplink's next dial after a 4409 (contract "Node side of the uplink"): a node that a stale socket
@@ -809,9 +839,10 @@ func (d *Daemon) publishRelaysLocked() {
 	d.upMu.Lock()
 	states := make([]SnapshotRelay, 0, len(d.slots))
 	for _, sl := range d.slots {
-		states = append(states, SnapshotRelay{URL: sl.url, Uplink: sl.get()})
+		states = append(states, SnapshotRelay{URL: sl.url, Uplink: sl.get(), Source: sl.source})
 	}
 	d.upMu.Unlock()
+	slices.SortStableFunc(states, func(a, b SnapshotRelay) int { return sourceRank(a.Source) - sourceRank(b.Source) })
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if slices.Equal(states, d.snapRelays) {
@@ -838,6 +869,7 @@ func (d *Daemon) stopUplinks(why string) {
 	for _, sl := range d.slots {
 		sl.cancel()
 	}
+	d.fallbackOn = false
 	if d.halted != "stopped" && d.halted != "left" {
 		d.halted = why
 	}
@@ -859,6 +891,7 @@ type RelayState struct {
 	Uplink string `json:"uplink"`
 	RTTMs  int64  `json:"rttMs,omitempty"`
 	RTTAt  int64  `json:"rttAt,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 func (d *Daemon) relayStates() []RelayState {
@@ -867,7 +900,7 @@ func (d *Daemon) relayStates() []RelayState {
 	out := make([]RelayState, 0, len(d.slots))
 	for _, sl := range d.slots {
 		sl.mu.Lock()
-		r := RelayState{URL: sl.url, Uplink: sl.state}
+		r := RelayState{URL: sl.url, Uplink: sl.state, Source: sl.source}
 		if !sl.rttAt.IsZero() {
 			r.RTTMs, r.RTTAt = max(sl.rtt.Milliseconds(), 1), sl.rttAt.UnixMilli()
 		}
@@ -877,6 +910,7 @@ func (d *Daemon) relayStates() []RelayState {
 		}
 		out = append(out, r)
 	}
+	slices.SortStableFunc(out, func(a, b RelayState) int { return sourceRank(a.Source) - sourceRank(b.Source) })
 	return out
 }
 

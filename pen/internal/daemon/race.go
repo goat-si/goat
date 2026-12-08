@@ -66,10 +66,16 @@ func openMemberPathsVia(ctx context.Context, direct, relays []string, id *ident.
 
 // openMemberPathsWinner is openMemberPathsVia that also returns the URL that won (pathrace.OpenPathsWinner).
 func openMemberPathsWinner(ctx context.Context, direct, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, string, error) {
+	return openMemberPathsFallback(ctx, direct, relays, nil, id, nodeID, noise, payload)
+}
+
+// openMemberPathsFallback is openMemberPathsWinner with fallback relays that join once every relay failed without the
+// member's answer (pathrace.OpenPathsFallback; relay recovery, relayrecovery.go).
+func openMemberPathsFallback(ctx context.Context, direct, relays, fallback []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, string, error) {
 	if ControlStream(payload) {
 		ctx = relay.WithControl(ctx)
 	}
-	return pathrace.OpenPathsWinner(ctx, direct, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
+	return pathrace.OpenPathsFallback(ctx, direct, relays, fallback, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
 	})
 }

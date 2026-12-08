@@ -6,12 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
@@ -354,5 +356,28 @@ func TestServiceRestoresExplicitZeroRelaySetting(t *testing.T) {
 		if got := serviceZeroRelay(st, !value); got != value {
 			t.Fatalf("got %v want %v", got, value)
 		}
+	}
+}
+
+func TestDaemonOptionsWiresRelayRecoveryToThisBuildsRelays(t *testing.T) {
+	st := tmpStore(t)
+	t.Setenv(state.Env("RELAY_RECOVERY"), "")
+	opt := daemonOptions(st)
+	if opt.FallbackRelays == nil || !slices.Equal(opt.FallbackRelays(), relays.List()) {
+		t.Fatal("relay recovery is not wired to this build's relay list by default")
+	}
+	t.Setenv(state.Env("RELAY_RECOVERY"), "off")
+	if daemonOptions(st).FallbackRelays != nil {
+		t.Fatal("RELAY_RECOVERY=off left relay recovery on")
+	}
+}
+
+func TestUpComparesOnlyTheConfiguredRelaysWithConfig(t *testing.T) {
+	states := []daemon.RelayState{{URL: "https://a.example", Uplink: "connecting"}, {URL: "https://b.example", Uplink: "up", Source: "learned"}}
+	if !sameRelays(states, []string{"https://a.example"}) {
+		t.Fatal("a learned relay made goat2-pen up think the relays changed")
+	}
+	if sameRelays(states, []string{"https://a.example", "https://b.example"}) {
+		t.Fatal("a learned relay counted as configured")
 	}
 }

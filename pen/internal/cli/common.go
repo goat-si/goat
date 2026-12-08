@@ -17,6 +17,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
@@ -165,6 +166,11 @@ func daemonOptions(st *state.Store) daemon.Options {
 				opt.OnPushRevoke = func(context.Context, string, []string) error { return rerr }
 			}
 		}
+	}
+	// Relay recovery (daemon relayrecovery.go): a node whose relays were retired while it slept falls back to, and learns,
+	// this build's relays (the list a phone may dial). GOAT2_PEN_RELAY_RECOVERY=off turns it off.
+	if envBool(true, state.Env("RELAY_RECOVERY")) {
+		opt.FallbackRelays = relays.List
 	}
 	opt.OnView = refreshSSHConfig
 	return opt

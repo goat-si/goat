@@ -23,10 +23,12 @@ type Snapshot struct {
 	LANAdvice   string `json:"lanAdvice,omitempty"`
 }
 
-// SnapshotRelay is a configured relay and its uplink's state: connecting, up or replaced.
+// SnapshotRelay is a relay and its uplink's state: connecting, up or replaced. Source is absent for a configured relay
+// and "learned" or "fallback" for one relay recovery added (relayrecovery.go); those follow the configured ones.
 type SnapshotRelay struct {
 	URL    string `json:"url"`
 	Uplink string `json:"uplink"`
+	Source string `json:"source,omitempty"`
 }
 
 // SnapshotMember is a member in a snapshot; User and HostKeys are always present.
