@@ -29,12 +29,14 @@ native-rust-ios = ["dep:goat2-phone"]
 
 [dependencies]
 # The process-wide spawn lock (spawn_guard): device helpers and installers spawn under it.
+goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-phone = { workspace = true, optional = true }
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
+image.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
 rand.workspace = true

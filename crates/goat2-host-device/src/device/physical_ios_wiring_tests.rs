@@ -73,6 +73,10 @@ struct FakeState {
     revoke_release: Option<Arc<tokio::sync::Notify>>,
     revoke_observed_udid: Option<String>,
     revoke_observed_notify: Option<Arc<tokio::sync::Notify>>,
+    /// When set, `screenshot_png` fails with this (a locked or unconfirmed screen).
+    screenshot_error: Option<PhysicalIosError>,
+    /// When set, `screenshot_png` answers these bytes instead of [fake_png].
+    screenshot_bytes: Option<Vec<u8>>,
 }
 
 impl Default for FakeState {
@@ -158,6 +162,8 @@ impl Default for FakeState {
             revoke_release: None,
             revoke_observed_udid: None,
             revoke_observed_notify: None,
+            screenshot_error: None,
+            screenshot_bytes: None,
         }
     }
 }
@@ -207,7 +213,12 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(BackendCall::Screenshot(udid.into()));
-        Ok(super::test_support::fake_png(1170, 2532))
+        if let Some(err) = s.screenshot_error.clone() {
+            return Err(err);
+        }
+        Ok(s.screenshot_bytes
+            .clone()
+            .unwrap_or_else(|| super::test_support::fake_png(1170, 2532)))
     }
 
     async fn observe(
@@ -2661,5 +2672,94 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
         "unused inputTicket minted before DeviceService disable must be 401, got {revoked_unused_b}"
     );
 
+    f.finish().await;
+}
+
+/// Pen 2 phone relay on a physical iPhone: a locked or unconfirmed screen sends no pixels, input
+/// reaches the backend as the operator, and `releaseHid` releases.
+#[tokio::test]
+async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
+    use goat2_contracts::PhoneRelayInput;
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, false).await;
+    f.backend.state.lock().unwrap().screenshot_bytes =
+        Some(super::test_support::real_png(30, 60, "lock-screen-note"));
+    let frame = f
+        .service
+        .relay_phone_frame(Some("local"), UDID)
+        .await
+        .unwrap();
+    assert!(!frame.secure_screen, "{frame:?}");
+    let image = frame.frame.expect("pixels of an unlocked iPhone");
+    assert_eq!((image.width, image.height), (30, 60));
+    assert_eq!(image.mime_type, "image/jpeg");
+    for (err, reason) in [
+        (PhysicalIosError::DeviceLocked, "device_locked"),
+        (PhysicalIosError::LockStateUnknown, "secure_state_unknown"),
+    ] {
+        f.backend.state.lock().unwrap().screenshot_error = Some(err);
+        let frame = f
+            .service
+            .relay_phone_frame(Some("local"), UDID)
+            .await
+            .unwrap();
+        assert!(frame.secure_screen, "{frame:?}");
+        assert_eq!(frame.reason.as_deref(), Some(reason));
+        assert!(frame.frame.is_none(), "no pixels while {reason}");
+    }
+
+    let sent = |f: &Fixture| {
+        f.backend
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, BackendCall::SendInput { .. }))
+            .count()
+    };
+    let escape = PhoneRelayInput::PressKey {
+        key: "Escape".into(),
+    };
+    // A read-only iPhone (control off) takes no relayed input either.
+    let refused = f
+        .service
+        .relay_phone_input(Some("local"), UDID, &escape)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "control_disabled", "{refused:?}");
+    assert_eq!(sent(&f), 0);
+    f.service
+        .settings_physical_ios_control_mode(UDID, true)
+        .await
+        .unwrap();
+    let accepted = f
+        .service
+        .relay_phone_input(Some("local"), UDID, &escape)
+        .await
+        .unwrap();
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(sent(&f), 1, "{:?}", f.backend.calls());
+    f.service
+        .relay_phone_input(Some("local"), UDID, &PhoneRelayInput::ReleaseHid)
+        .await
+        .unwrap();
+    assert!(
+        f.backend
+            .calls()
+            .contains(&BackendCall::ReleaseHid(UDID.into()))
+    );
+
+    // Locked: the input is refused with device_locked and never reaches the device.
+    f.backend.state.lock().unwrap().foreground.locked = true;
+    let err = f
+        .service
+        .relay_phone_input(
+            Some("local"),
+            UDID,
+            &PhoneRelayInput::Tap { x: 5000, y: 5000 },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "device_locked", "{err:?}");
+    assert!(err.message.contains("device_locked"), "{err:?}");
+    assert_eq!(sent(&f), 1, "{:?}", f.backend.calls());
     f.finish().await;
 }

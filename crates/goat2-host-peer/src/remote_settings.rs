@@ -350,6 +350,12 @@ pub fn is_devices_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::DeviceSettings { .. })
 }
 
+/// True for the Pen 2 phone relay steps (a device's picture or input) that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY] accepts.
+pub fn is_phone_relay_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::DeviceSettings { request, .. } if request.is_phone_relay())
+}
+
 /// True for the Fleet > Routing frame that only a peer advertising
 /// [crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING] accepts (older peers decode the allowlist closed).
 pub fn is_fleet_routing_frame(frame: &ClientFrame) -> bool {
@@ -379,7 +385,11 @@ pub fn is_bots_frame(frame: &ClientFrame) -> bool {
 pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
-        ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
+        // A device's picture shows what is on its screen and its input drives it: the same trust
+        // as starting a thread there, like a setup change.
+        ClientFrame::DeviceSettings { request, .. } => {
+            request.changes_setup() || request.is_phone_relay()
+        }
         ClientFrame::FleetRouting { .. } => true,
         _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
     }

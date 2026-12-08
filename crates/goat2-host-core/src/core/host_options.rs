@@ -151,6 +151,9 @@ pub struct HostOptions {
     /// Optional shared supervised `agent-iphone` daemon shared between `DeviceService` and
     /// `phone_engine` so `device.*` and `screen.phone()` never spawn competing daemons.
     pub shared_phone_daemon: Option<Arc<crate::device::physical_ios::NativeDaemon>>,
+    /// A device service built by the caller (tests: one over a fake device hub). When set it is
+    /// used as is and [Self::shared_phone_daemon] is not read for it.
+    pub devices: Option<Arc<crate::device::DeviceService>>,
     /// Optional computer-use approval desk (C5-47: set when this host runs the real computer-use
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
@@ -393,6 +396,7 @@ impl HostOptions {
             app_engine: None,
             phone_engine: None,
             shared_phone_daemon: None,
+            devices: None,
             cua_desk: None,
             preview_frames: None,
             browser_preview_frames: None,

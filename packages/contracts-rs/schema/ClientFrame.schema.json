@@ -1048,6 +1048,66 @@
             "allowControl"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone\nrelay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: a\nphysical iPhone or an Android device sends no pixels while it shows a lock or secure screen,\nor while that cannot be ruled out. The iOS Simulator has no lock or secure-screen signal; its\npicture is sent as the local Device tab shows it.",
+          "properties": {
+            "deviceId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "hostId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "phoneFrame",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deviceId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).\nEach input is complete on its own (a tap is down and up), so nothing stays pressed between\nrequests. Refused with `device_locked` / `secure_screen_active` while the device is locked\nor shows a secure screen (physical iPhones and Android); Android input is also refused with\n`secure_state_unknown` when that cannot be read. The iOS Simulator reports no lock or\nsecure-screen state, so its pictures and input are not gated on one.",
+          "properties": {
+            "deviceId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "hostId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "input": {
+              "$ref": "#/$defs/PhoneRelayInput"
+            },
+            "kind": {
+              "const": "phoneInput",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deviceId",
+            "input"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2805,6 +2865,156 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "PhoneRelayButton": {
+      "description": "A hardware button a remote Device tab can press.",
+      "oneOf": [
+        {
+          "enum": [
+            "home",
+            "appSwitcher"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "back",
+          "description": "Android back (iOS has none and refuses it).",
+          "type": "string"
+        }
+      ]
+    },
+    "PhoneRelayInput": {
+      "description": "One input a person sends to a device on another machine. Points are in ten-thousandths of the\npicture from its top-left corner (`0..=10000` on each axis), whatever its pixel size.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "tap",
+              "type": "string"
+            },
+            "x": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "durationMs": {
+              "format": "uint64",
+              "maximum": 5000,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "swipe",
+              "type": "string"
+            },
+            "x1": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "x2": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y1": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y2": {
+              "format": "uint16",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A key by its DOM `KeyboardEvent.key` name (`Escape`, `Enter`, `Backspace`, `Tab`,\narrows, `Space`) or one printable ASCII character.",
+          "properties": {
+            "key": {
+              "maxLength": 32,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "pressKey",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/PhoneRelayButton"
+            },
+            "type": {
+              "const": "button",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Let go of anything the device's input session may still hold (the remote twin of\n`screen.phone()`'s `releaseHid`).",
+          "properties": {
+            "type": {
+              "const": "releaseHid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },

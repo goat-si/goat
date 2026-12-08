@@ -153,6 +153,9 @@ pub struct FakeHubLog {
     pub webrtc_closes: Vec<(String, String)>,
     /// Requests that reached the hub carrying `Authorization`, `Cookie` or a `wsTicket` query parameter.
     pub leaked_credentials: usize,
+    /// `(path?query, message)` of every message the hub's input sockets received: text as sent,
+    /// binary as `bin:<first byte hex>:<rest as UTF-8>` (serve-sim's tagged JSON).
+    pub ws_inputs: Vec<(String, String)>,
 }
 
 /// State of the fake `expo-device-hub`; outlives hub restarts so tests can read what it saw.
@@ -164,6 +167,12 @@ pub struct FakeHubState {
     stop: StdMutex<watch::Sender<bool>>,
     /// When set, an Android shutdown request is logged and then held this long before it answers.
     android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
+    /// When set, the screenshot routes answer these bytes instead of [fake_png].
+    screenshot: StdMutex<Option<Vec<u8>>>,
+    /// The screen config (tag `0x82`) a serve-sim helper socket reports before it admits input.
+    sim_screen: StdMutex<Value>,
+    /// When set, input sockets drop the connection on a close without answering it.
+    reset_on_close: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -175,7 +184,28 @@ impl FakeHubState {
             frames_sent: AtomicUsize::new(0),
             stop: StdMutex::new(watch::channel(false).0),
             android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
+            screenshot: StdMutex::new(None),
+            sim_screen: StdMutex::new(
+                json!({ "width": 390, "height": 844, "orientation": "portrait" }),
+            ),
+            reset_on_close: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Input sockets drop the connection on a close without answering it (a hub that died).
+    pub fn reset_input_sockets_on_close(&self, reset: bool) {
+        self.reset_on_close.store(reset, Ordering::SeqCst);
+    }
+
+    /// Every later serve-sim helper socket reports this screen config (orientation,
+    /// `inputUnavailable`).
+    pub fn set_sim_screen(&self, config: Value) {
+        *self.sim_screen.lock().unwrap_or_else(|p| p.into_inner()) = config;
+    }
+
+    /// Every later screenshot answers `bytes` (e.g. a decodable PNG from [real_png]).
+    pub fn set_screenshot(&self, bytes: Vec<u8>) {
+        *self.screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
     }
 
     /// Holds every later Android shutdown request for `ms` after logging it, so a test can
@@ -279,6 +309,41 @@ pub fn fake_png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// A decodable `width` x `height` PNG filled with one colour, with a `tEXt` chunk carrying
+/// `text` before `IEND` (metadata a relay must not pass on).
+pub fn real_png(width: u32, height: u32, text: &str) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([20, 120, 220, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode fake PNG");
+    let mut png = out.into_inner();
+    let iend = png.len() - 12;
+    let mut chunk = Vec::new();
+    let body = [b"Comment\0".as_slice(), text.as_bytes()].concat();
+    chunk.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    let typed = [b"tEXt".as_slice(), &body].concat();
+    chunk.extend_from_slice(&typed);
+    chunk.extend_from_slice(&png_crc32(&typed).to_be_bytes());
+    png.splice(iend..iend, chunk);
+    png
+}
+
+fn png_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
 fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
     Router::new()
         .route("/readyz", get(|| async { "ok" }))
@@ -290,8 +355,8 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/vendor/serve-sim/grid/api/shutdown", post(hub_shutdown))
         .route("/vendor/serve-sim/api/screenshot", post(hub_screenshot))
         .route("/vendor/serve-emu/api/screenshot", post(hub_screenshot))
-        .route("/vendor/serve-sim/helper/ws", get(hub_ws_echo))
-        .route("/vendor/serve-emu/ws", get(hub_ws_echo))
+        .route("/vendor/serve-sim/helper/ws", get(hub_input_ws))
+        .route("/vendor/serve-emu/ws", get(hub_input_ws))
         .route("/vendor/serve-emu/api/devices", get(hub_list))
         .route(
             "/vendor/serve-emu/api/stream-settings",
@@ -440,7 +505,13 @@ async fn hub_screenshot(State(state): State<Arc<FakeHubState>>, uri: axum::http:
         })
         .unwrap_or_default();
     state.record(|log| log.screenshots.push(device));
-    ([(CONTENT_TYPE, "image/png")], fake_png(390, 844)).into_response()
+    let bytes = state
+        .screenshot
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .unwrap_or_else(|| fake_png(390, 844));
+    ([(CONTENT_TYPE, "image/png")], bytes).into_response()
 }
 
 async fn hub_offer(
@@ -541,6 +612,63 @@ async fn hub_ws_echo(ws: WebSocketUpgrade) -> Response {
                 WsMsg::Close(_) => break,
                 _ => continue,
             };
+            if socket.send(reply).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// serve-sim's helper socket and serve-emu's socket: echo like [hub_ws_echo] and record every
+/// message. A serve-sim helper socket opened for a `device` first reports its screen (tag
+/// `0x82`) and admits input (tag `0x83`), as the real helper does once it is running.
+async fn hub_input_ws(
+    State(state): State<Arc<FakeHubState>>,
+    uri: axum::http::Uri,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let target = uri
+        .path_and_query()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_default();
+    let admit = uri.path().ends_with("/helper/ws") && !query_device_param(&uri).is_empty();
+    let screen = state
+        .sim_screen
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .to_string();
+    ws.on_upgrade(move |mut socket| async move {
+        if admit {
+            let mut config = vec![0x82];
+            config.extend_from_slice(screen.as_bytes());
+            if socket.send(WsMsg::Binary(config.into())).await.is_err()
+                || socket.send(WsMsg::Binary(vec![0x83].into())).await.is_err()
+            {
+                return;
+            }
+        }
+        while let Some(Ok(msg)) = socket.recv().await {
+            let (seen, reply) = match msg {
+                WsMsg::Text(text) => (text.to_string(), WsMsg::Text(format!("echo:{text}").into())),
+                WsMsg::Binary(bytes) => {
+                    let seen = match bytes.split_first() {
+                        Some((tag, rest)) => {
+                            format!("bin:{tag:02x}:{}", String::from_utf8_lossy(rest))
+                        }
+                        None => "bin:".to_owned(),
+                    };
+                    (seen, WsMsg::Binary(bytes))
+                }
+                // Answer the close, as a WebSocket server does, after every message before it.
+                WsMsg::Close(_) => {
+                    if !state.reset_on_close.load(Ordering::SeqCst) {
+                        let _ = futures_util::SinkExt::close(&mut socket).await;
+                    }
+                    break;
+                }
+                _ => continue,
+            };
+            state.record(|log| log.ws_inputs.push((target.clone(), seen)));
             if socket.send(reply).await.is_err() {
                 break;
             }

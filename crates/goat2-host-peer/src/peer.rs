@@ -198,6 +198,12 @@ pub const MESH_CAP_UI_REMOTE_COMPUTER_USE: &str = "ui_remote_settings.computer_u
 /// service (`device_settings` in `PeerRpcBody::UiSettings`, `ManageSettings`, and thread-control trust
 /// for setup changes). A host sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_DEVICES: &str = "ui_remote_settings.devices/1";
+/// Peer relays one of its devices to a person's remote Device tab on another machine: one latest
+/// picture (`device_settings` `phoneFrame`, withheld while the device is locked or shows a secure
+/// screen) and one complete input (`phoneInput`: tap, swipe, key with Escape, button, releaseHid),
+/// both with thread-control trust. Older peers that serve [MESH_CAP_UI_REMOTE_DEVICES] decode these
+/// kinds as a bad frame, so a host sends them only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_PHONE_RELAY: &str = "ui_remote_settings.devices.phone_relay/1";
 /// Peer serves Fleet > Routing's Remote MCP Connect for a person on another machine: its status, settings,
 /// client tokens and revocation (`fleet_routing` in `PeerRpcBody::UiSettings`, `ManageSettings` and
 /// thread-control trust). A new client token goes back once, never kept in the request-key store. A host
@@ -365,6 +371,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
     MESH_CAP_UI_REMOTE_COMPUTER_USE,
     MESH_CAP_UI_REMOTE_DEVICES,
+    MESH_CAP_UI_REMOTE_PHONE_RELAY,
     MESH_CAP_UI_REMOTE_FLEET_ROUTING,
     MESH_CAP_UI_REMOTE_MEMORY,
     MESH_CAP_UI_REMOTE_BOTS,
