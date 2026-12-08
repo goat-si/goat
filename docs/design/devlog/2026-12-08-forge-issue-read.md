@@ -16,4 +16,6 @@ NOT RUN: live GitHub reads; independent review; GOAT 1 issue-preview comparison 
 
 Rebased on `5e589ef96d876301b769f0ea354695f298a0919f`; the combined stack at preview code head `7a0af7ada0cab3dedfc6e47f9180041aca685014` passed contract bless (6), issue fixtures (12), roundtrip (44), workspace typecheck, ratchets, v1-lift, helper tests (191 + 264), fakeHost/port/preview unit tests (55), focused browser tests (24), formatting, host check, clippy on touched crates and host-forge (412). The wiring suite passed 69 and timed out in the existing VCS live-status stream test; the issue handler passed. The independent GH-35a review raised the existing cross-repository forge access model; the lead accepted that model for this slice because existing PR reads and previews use it too.
 
-NOT RUN: wiring suite rerun; live GitHub reads; GOAT 1 issue-preview comparison (the requested file is absent at the pinned ref).
+The wiring suite reran on code head `8f9bc0cbd5b6a7530cd471ce255629f4e094a147`, based on `c7fd8d8532c6ecf8b6c0cea83290a0e08814deb2`, and passed all 70 tests.
+
+NOT RUN: live GitHub reads; GOAT 1 issue-preview comparison (the requested file is absent at the pinned ref).
