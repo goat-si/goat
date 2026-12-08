@@ -74,7 +74,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
-    : scene === "artifacts" ? withArtifactCalls(withRichBlocks(demoWorld()))
+    : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
@@ -105,6 +105,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     fake.showFleetSnapshot(demoFleetSnapshot());
   }
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
+  // Checkpoint Restore/Undo and Fork in a new worktree on Mac Studio's thread (PR #4611 evidence): the host forwards them.
+  if (scene === "remote-checkpoints") {
+    fake.serveRemoteCheckpoints();
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
   if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
   if (scene === "machine-picker") {
     // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).

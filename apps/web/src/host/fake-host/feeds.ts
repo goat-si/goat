@@ -292,6 +292,11 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
     this.cleanupRunHeld = opts.hold === true;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
+  /** Serve a remote thread's checkpoints, Restore/Undo and worktree forks as a host with the remote flags does. */
+  serveRemoteCheckpoints() {
+    this.remoteCheckpointsServed = true;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** Ends the running cleanup run: the preview's worktrees are removed, then the report and the run's end go out. */
   finishCleanupRun() {
     const run = this.cleanupRun;
