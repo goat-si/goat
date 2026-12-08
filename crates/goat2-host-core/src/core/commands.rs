@@ -1669,6 +1669,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ResolveBotProposal { .. }
         | Command::RefreshProviders { .. }
         | Command::RestoreBot { .. }
+        | Command::BotChatTab { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WorkStallWait { .. }

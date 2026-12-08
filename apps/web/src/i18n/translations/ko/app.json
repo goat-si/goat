@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "채팅 닫기",
+  "app.botChatTabs.newChat": "새 채팅",
+  "app.botChatTabs.rename": "채팅 이름 바꾸기",
+  "app.botChatTabs.reopen": "닫은 채팅 다시 열기",
+  "app.botChatTabs.tabs": "봇 채팅",
   "app.buildStampTitle": "{branch} · 빌드 {builtAt}",
   "app.chunkLoadFailed": "화면을 불러오지 못했습니다. 다시 불러와 주세요.",
   "app.demo": "데모",

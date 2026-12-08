@@ -189,6 +189,7 @@ export declare const V1CommandPalette: ComponentType<{
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
   readonly openBot: (botId: string) => void;
+  readonly stepBot?: (direction: 1 | -1) => void;
   readonly projectsUnavailable: () => string | null;
   readonly searcher: HostThreadSearcher | null;
   readonly connected: boolean;
@@ -1881,3 +1882,4 @@ export declare function startWorkspaceFocus(): () => void;
 export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;
 export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
 export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;
+export declare function requestThreadRename(initialTitle: string): Promise<string | null>;

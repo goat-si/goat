@@ -24,6 +24,8 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_model_picker" }
   | { readonly type: "previous_thread" }
   | { readonly type: "next_thread" }
+  | { readonly type: "previous_bot" | "next_bot" | "rename_thread" }
+  | { readonly type: "jump_bot"; readonly index: number }
   | { readonly type: "toggle_pin_thread" }
   | { readonly type: "toggle_settle_thread" }
   | { readonly type: "copy_thread_reference" }
@@ -187,6 +189,13 @@ export function resolveDailyShortcut(
         case "thread.next":
           if (ctx.hasOverlay) return null;
           return { type: "next_thread" };
+        case "bot.previous":
+        case "bot.next":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: command === "bot.previous" ? "previous_bot" : "next_bot" };
+        case "thread.rename":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "rename_thread" };
         case "thread.pin":
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inExpandedCombobox) return null;
           return { type: "toggle_pin_thread" };
@@ -224,6 +233,11 @@ export function resolveDailyShortcut(
           if (jumpMatch) {
             if (ctx.hasOverlay) return null;
             return { type: "jump_slot", index: Number(jumpMatch[1]) - 1 };
+          }
+          const botJump = /^bot\.jump\.([1-9])$/.exec(command);
+          if (botJump) {
+            if (ctx.hasOverlay || ctx.inTerminal) return null;
+            return { type: "jump_bot", index: Number(botJump[1]) - 1 };
           }
           return null;
         }

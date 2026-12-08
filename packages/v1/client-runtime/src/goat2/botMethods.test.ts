@@ -78,6 +78,19 @@ const BOT_CARD: ThreadCard = {
 };
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
+  it("maps chat tabs and sends tab actions", async () => {
+    const bot = { ...MEMBER_BOT, chatTabs: [{ threadId: "tab-1" }, { threadId: "tab-2", closedAt: "2026-12-02T01:02:03.000Z" }] };
+    expect(toV1BotProfile(bot, "machine").chatTabs).toEqual(bot.chatTabs);
+    expect(toV1BotProfile(MEMBER_BOT, "machine")).not.toHaveProperty("chatTabs");
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { botId: bot.botId, threadId: "tab-1", bot } }) });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const value = yield* registerGoat2BotMethods()[CHANNEL_GATEWAY_WS_METHODS.botChatTab](wire, { botId: BotId.make(bot.botId), clientRequestId: "request", action: { op: "open" } });
+      return { value, sent: host.sent };
+    })));
+    expect(result.value.threadId).toBe("tab-1");
+    expect(result.sent).toEqual(expect.arrayContaining([expect.objectContaining({ type: "bot_chat_tab", botId: bot.botId, clientRequestId: "request", action: { op: "open" } })]));
+  });
   it("inherits the main bot model when creating without a model", async () => {
     const result = await run(Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble({

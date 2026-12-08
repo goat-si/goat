@@ -407,3 +407,4 @@ export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
 
 export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
 export { toggleThreadRightPanelMaximized } from "./rightPanel/V1ThreadRightPanel";
+export { requestThreadRename } from "./RenameThreadDialog";

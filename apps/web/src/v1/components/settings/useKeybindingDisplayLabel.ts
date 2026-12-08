@@ -12,6 +12,9 @@ export function useKeybindingDisplayLabel() {
     if (command.startsWith("thread.jump.")) {
       return gt("Thread: Jump: {number}", { number: command.slice("thread.jump.".length) });
     }
+    if (command.startsWith("bot.jump.")) {
+      return gt("Bot: Jump: {number}", { number: command.slice("bot.jump.".length) });
+    }
     if (command.startsWith("modelPicker.jump.")) {
       return gt("Model Picker: Jump: {number}", {
         number: command.slice("modelPicker.jump.".length),

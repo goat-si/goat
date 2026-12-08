@@ -31,6 +31,8 @@ import {
   ChannelResolveBotProposalInput,
   ChannelDeleteBotInput,
   ChannelRestoreBotInput,
+  ChannelBotChatTabInput,
+  ChannelBotChatTabResult,
   ChannelSetBotHiddenInput,
   ChannelListChildWorkInput,
   ChannelListChildWorkResult,
@@ -170,6 +172,11 @@ const ChannelDeleteBotRpc = Rpc.make(CHANNEL_GATEWAY_WS_METHODS.deleteBot, {
 const ChannelRestoreBotRpc = Rpc.make(CHANNEL_GATEWAY_WS_METHODS.restoreBot, {
   payload: ChannelRestoreBotInput,
   success: ChannelBotResult,
+  error: ChannelRpcError,
+});
+const ChannelBotChatTabRpc = Rpc.make(CHANNEL_GATEWAY_WS_METHODS.botChatTab, {
+  payload: ChannelBotChatTabInput,
+  success: ChannelBotChatTabResult,
   error: ChannelRpcError,
 });
 
@@ -332,6 +339,7 @@ export const ChannelRpcs = RpcGroup.make(
   ChannelSetBotHiddenRpc,
   ChannelDeleteBotRpc,
   ChannelRestoreBotRpc,
+  ChannelBotChatTabRpc,
   ChannelFollowThreadRpc,
   ChannelStopFollowingThreadRpc,
   ChannelListFollowedThreadsRpc,

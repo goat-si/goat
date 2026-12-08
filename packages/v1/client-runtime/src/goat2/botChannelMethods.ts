@@ -327,7 +327,8 @@ export function ingestGoat2BotMessage(
     }
     yield* ensureGoat2BotsSnapshot(wire);
     const bot = getGoat2CachedBots(wire).find(
-      (candidate) => candidate.sessionThreadId === address.threadId && isLiveBot(candidate),
+      (candidate) => isLiveBot(candidate) && (candidate.sessionThreadId === address.threadId ||
+        candidate.chatTabs?.some((tab) => tab.threadId === address.threadId && !tab.closedAt)),
     );
     if (bot === undefined) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
@@ -339,7 +340,7 @@ export function ingestGoat2BotMessage(
     const value = yield* wire.command(
       {
         type: "send_input",
-        threadId: bot.sessionThreadId,
+        threadId: address.threadId,
         text: input.text,
         mode: "followup",
         ...(attachments !== undefined ? { attachments } : {}),
@@ -348,7 +349,7 @@ export function ingestGoat2BotMessage(
     );
     if (attachments !== undefined) {
       for (const att of attachments) {
-        recordGoat2AttachmentThread(wire, att.id, bot.sessionThreadId);
+        recordGoat2AttachmentThread(wire, att.id, address.threadId);
       }
     }
     const inputId = value?.inputId;
@@ -360,7 +361,7 @@ export function ingestGoat2BotMessage(
     }
     return Schema.decodeUnknownSync(ChannelIngestResult)({
       inputId,
-      conversationId: bot.sessionThreadId,
+      conversationId: address.threadId,
       bindingId: `goat2-bot:${bot.botId}`,
       duplicate: false,
       state: "accepted",

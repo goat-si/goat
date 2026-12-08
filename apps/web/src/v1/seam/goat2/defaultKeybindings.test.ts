@@ -61,6 +61,9 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("composer.effort")).toEqual(["mod+shift+e"]);
     expect(keyOf("thread.previous")).toEqual(["mod+shift+["]);
     expect(keyOf("thread.next")).toEqual(["mod+shift+]"]);
+    expect(keyOf("bot.previous")).toEqual(["alt+arrowup"]);
+    expect(keyOf("bot.next")).toEqual(["alt+arrowdown"]);
+    expect(keyOf("thread.rename")).toEqual(["alt+r"]);
     expect(keyOf("thread.pin")).toEqual(["mod+shift+p"]);
     expect(keyOf("composer.stash")).toEqual(["mod+s"]);
     expect(keyOf("thread.steerQueuedMessage")).toEqual(["mod+shift+enter"]);
@@ -83,7 +86,8 @@ describe("GOAT 2 default keybindings", () => {
       ),
     );
     expect(core.size).toBeGreaterThanOrEqual(30);
-    expect(core.size).toBeLessThanOrEqual(40);
+    // #4246 added bot.previous, bot.next and thread.rename (asked for by name); the cap still guards against drift.
+    expect(core.size).toBeLessThanOrEqual(42);
   });
 });
 

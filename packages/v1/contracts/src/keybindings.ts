@@ -20,6 +20,11 @@ export const THREAD_JUMP_KEYBINDING_COMMANDS = [
 ] as const;
 export type ThreadJumpKeybindingCommand = (typeof THREAD_JUMP_KEYBINDING_COMMANDS)[number];
 
+export const BOT_JUMP_KEYBINDING_COMMANDS = [
+  "bot.jump.1", "bot.jump.2", "bot.jump.3", "bot.jump.4", "bot.jump.5",
+  "bot.jump.6", "bot.jump.7", "bot.jump.8", "bot.jump.9",
+] as const;
+
 export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
   "modelPicker.jump.1",
   "modelPicker.jump.2",
@@ -44,6 +49,7 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.settle",
   "thread.pin",
   "thread.regenerateTitle",
+  "thread.rename",
   "thread.undo",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;
@@ -58,6 +64,9 @@ const MODEL_PICKER_KEYBINDING_COMMANDS = [
 export type ModelPickerKeybindingCommand = (typeof MODEL_PICKER_KEYBINDING_COMMANDS)[number];
 
 export const STATIC_KEYBINDING_COMMANDS = [
+  "bot.previous",
+  "bot.next",
+  ...BOT_JUMP_KEYBINDING_COMMANDS,
   "workspace.focusNext",
   "workspace.focusPrevious",
   "sidebar.toggle",

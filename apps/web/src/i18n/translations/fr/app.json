@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "Fermer la discussion",
+  "app.botChatTabs.newChat": "Nouvelle discussion",
+  "app.botChatTabs.rename": "Renommer la discussion",
+  "app.botChatTabs.reopen": "Rouvrir la discussion fermée",
+  "app.botChatTabs.tabs": "Discussions du bot",
   "app.buildStampTitle": "{branch} · compilé {builtAt}",
   "app.chunkLoadFailed": "Impossible de charger cette vue. Rechargez pour réessayer.",
   "app.demo": "Démo",

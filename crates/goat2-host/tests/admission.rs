@@ -1275,6 +1275,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         dev_import: None,
         pull_request_methods: Vec::new(),
         bot_model_policy: false,
+        bot_chat_tabs: false,
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

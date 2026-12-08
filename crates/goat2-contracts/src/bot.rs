@@ -316,6 +316,92 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime_mode: Option<crate::RuntimeMode>,
+    /// More chats of this bot (#4246): `bot` threads of the same bot beside
+    /// [Self::session_thread_id], in tab order. Each shares the bot's identity, instructions,
+    /// memory, tools and capabilities and has its own provider and model (its card's engine).
+    /// The session thread is always the first tab and is never listed here. Absent (the
+    /// default) = the bot has its one session thread only, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BotChatTab>>")]
+    pub chat_tabs: Vec<BotChatTab>,
+}
+
+/// [BotProfile::chat_tabs]: one more chat of a bot. Closing keeps the thread (`closedAt` set);
+/// reopening clears it, most recently closed first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChatTab {
+    pub thread_id: ThreadId,
+    /// RFC 3339 time a person closed the tab; absent while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_at: Option<String>,
+}
+
+impl BotProfile {
+    /// Whether `thread` is one of this bot's chats: its session thread or a chat tab (open or
+    /// closed).
+    pub fn owns_chat(&self, thread: &ThreadId) -> bool {
+        &self.session_thread_id == thread || self.chat_tabs.iter().any(|t| &t.thread_id == thread)
+    }
+
+    /// The open chats in tab order: the session thread first, then the open chat tabs.
+    pub fn open_chats(&self) -> Vec<ThreadId> {
+        std::iter::once(self.session_thread_id.clone())
+            .chain(
+                self.chat_tabs
+                    .iter()
+                    .filter(|t| t.closed_at.is_none())
+                    .map(|t| t.thread_id.clone()),
+            )
+            .collect()
+    }
+
+    /// The chat tab to reopen when none is named: the most recently closed one (the later in
+    /// tab order on a tie).
+    pub fn last_closed_chat(&self) -> Option<&ThreadId> {
+        self.chat_tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.closed_at.as_deref().map(|at| (at, i, &t.thread_id)))
+            .max_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, _, id)| id)
+    }
+}
+
+/// At most this many chat tabs per bot (open and closed), beside its session thread.
+pub const BOT_CHAT_TABS_MAX: usize = 32;
+
+/// `bot_chat_tab` (#4246): what to do with one of a bot's chat tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BotChatTabAction {
+    /// Start a new chat of the bot. `title` names the tab (else the bot's name);
+    /// `modelSelection` picks its provider and model (else the bot's default model).
+    Open {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 200))]
+        title: Option<String>,
+        #[serde(
+            default,
+            rename = "modelSelection",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        model_selection: Option<crate::ModelSelection>,
+    },
+    /// Close a chat tab (its thread is kept). The session thread cannot be closed.
+    Close {
+        #[serde(rename = "threadId")]
+        thread_id: ThreadId,
+    },
+    /// Reopen a closed chat tab: the one named, else the most recently closed.
+    Reopen {
+        #[serde(default, rename = "threadId", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread_id: Option<ThreadId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -518,6 +604,7 @@ mod tests {
             trust_origin: Default::default(),
             tools: None,
             approved_fallbacks: Vec::new(),
+            chat_tabs: Vec::new(),
         };
         let encoded = serde_json::to_value(&isolated).unwrap();
         assert_eq!(encoded["excludeSharedMemory"], serde_json::json!(true));

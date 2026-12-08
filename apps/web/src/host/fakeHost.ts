@@ -641,6 +641,7 @@ export class FakeHost implements Transport {
       pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+      botChatTabs: true,
       ...(this.world.forgePullRequests
         ? {
             forge: true,
@@ -3175,6 +3176,45 @@ export class FakeHost implements Transport {
         if (t && t.card.archivedAt) this.touch(t, { archivedAt: null });
         for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
         return this.ok({ botId: bot.botId, threadId: bot.sessionThreadId, bot });
+      }
+      case "bot_chat_tab": {
+        // As the real host (crates/goat2-host-core/src/bot/chat_tabs.rs, #4246).
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.archivedAt) return this.fail("not_allowed", "this bot is archived; restore it before changing its chats");
+        const tabs = [...(prev.chatTabs ?? [])];
+        const action = frame.action;
+        let threadId: string;
+        if (action.op === "open") {
+          const selection = action.modelSelection ?? prev.defaultModelSelection;
+          threadId = `t-${prev.botId}-${frame.clientRequestId}`;
+          const title = action.title?.trim() || prev.name;
+          const card = blankCard(threadId, "bot", title, now, { botId: prev.botId, parent: null, model: selection.model, cwd: "~" });
+          card.engine = { ...card.engine, providerInstanceId: selection.instanceId, modelSelection: selection };
+          const t: FakeThread = { card, lines: [] };
+          this.world.threads[threadId] = t;
+          this.append(t, { type: "thread.created", kind: "bot", title, projectId: null, botId: prev.botId, parent: null, engine: card.engine, followUpMode: "followup" });
+          this.touch(t, {});
+          tabs.push({ threadId });
+        } else if (action.op === "close") {
+          if (action.threadId === prev.sessionThreadId) return this.fail("not_allowed", "the bot's first chat cannot be closed");
+          const at = tabs.findIndex((t) => t.threadId === action.threadId);
+          if (at < 0) return this.fail("thread_not_found", "not one of this bot's chats");
+          tabs[at] = { threadId: action.threadId, closedAt: tabs[at]?.closedAt ?? now };
+          threadId = action.threadId;
+        } else {
+          const closed = tabs.flatMap((t, at) => (t.closedAt ? [{ threadId: t.threadId, closedAt: t.closedAt, at }] : [])).sort((a, b) => (a.closedAt < b.closedAt ? -1 : a.closedAt > b.closedAt ? 1 : a.at - b.at));
+          const target = action.threadId ?? closed.at(-1)?.threadId;
+          const at = target ? tabs.findIndex((t) => t.threadId === target) : -1;
+          if (!target || at < 0) return this.fail("thread_not_found", "this bot has no closed chat to reopen");
+          tabs[at] = { threadId: target };
+          threadId = target;
+        }
+        const bot: BotProfile = { ...prev, chatTabs: tabs };
+        this.world.bots[i] = bot;
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId, bot });
       }
       case "delete_bot": {
         const i = this.world.bots.findIndex((b) => b.botId === frame.botId);

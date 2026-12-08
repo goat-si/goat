@@ -131,6 +131,11 @@ remoteThreadCommands?: boolean,
  */
 botModelPolicy?: boolean,
 /**
+ * This host runs bot chat tabs (#4246): `bot_chat_tab` and [crate::BotProfile::chat_tabs].
+ * Clients show a bot's tab bar only when this is true. Omitted when false.
+ */
+botChatTabs?: boolean,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */

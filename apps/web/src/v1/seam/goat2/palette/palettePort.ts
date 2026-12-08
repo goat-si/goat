@@ -31,6 +31,8 @@ export interface PaletteHostPort {
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
   readonly openBot: (botId: string) => void;
+  /** Open the previous (-1) or next (1) bot in the sidebar's order (#4246, bot.previous / bot.next). */
+  readonly stepBot?: (direction: 1 | -1) => void;
   readonly projectsUnavailable: () => string | null;
   readonly searcher: HostThreadSearcher | null;
   readonly connected: boolean;

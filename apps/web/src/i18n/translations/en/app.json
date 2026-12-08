@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "Close chat",
+  "app.botChatTabs.newChat": "New chat",
+  "app.botChatTabs.rename": "Rename chat",
+  "app.botChatTabs.reopen": "Reopen closed chat",
+  "app.botChatTabs.tabs": "Bot chats",
   "app.buildStampTitle": "{branch} · built {builtAt}",
   "app.chunkLoadFailed": "This view could not be loaded. Reload to try again.",
   "app.demo": "Demo",

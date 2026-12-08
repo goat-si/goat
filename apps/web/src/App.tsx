@@ -76,7 +76,10 @@ import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage 
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "./providers/ModelChip.tsx";
+import { BotChatTabs } from "./bot-home/BotChatTabs.tsx";
+import { botNavigationIds, stepBotId } from "./ui-state/botNavigation.ts";
+import { activeBotChat, rememberBotChat, useRememberedBotChat } from "./bot-home/botChatTabs.ts";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { useMachineProviders } from "./providers/machineProviders.ts";
@@ -326,7 +329,18 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     }
   }, [settingsPath, settingsSearch, settingsHash]);
   const main = rows.find((r) => r.role === "main") ?? null;
-  const bot = rows.find((r) => r.botId === ui.botId) ?? main;
+  const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
+  // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.
+  const selectedProfile = selectedBot ? hostBots[selectedBot.botId] : undefined;
+  const rememberedChat = useRememberedBotChat(selectedBot?.botId ?? "");
+  const activeChat = selectedProfile ? activeBotChat(selectedProfile, rememberedChat) : null;
+  const tabCard = useHostSelector(
+    (s) => (activeChat && selectedProfile && activeChat !== selectedProfile.sessionThreadId ? s.state.cards[activeChat] ?? null : null),
+    Object.is,
+  );
+  const bot: BotRowData | null =
+    selectedBot && tabCard ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id } : selectedBot;
+  const showBotChatTabs = Boolean(selectedProfile && !selectedBot?.card?.machine && !selectedProfile.archivedAt && (client.botChatTabs() || (selectedProfile.chatTabs?.length ?? 0) > 0));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
@@ -925,8 +939,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useRef(projectsUnavailable);
@@ -967,6 +981,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}
       openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
+      stepBot={(direction) => {
+        const cur = shortcutStateRef.current;
+        const target = stepBotId(botNavigationIds(cur.rows, cur.ui.pinned), cur.ui.mode === "bots" ? cur.ui.botId : null, direction);
+        if (target) setUi({ mode: "bots", botId: target, panelThreadId: null });
+      }}
       projectsUnavailable={() => projectsUnavailableRef.current}
       searcher={hostSearcher}
       connected={connection === "open"}
@@ -1070,7 +1089,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
         onOpenThread={(threadId) => {
           const bot = rows.find((r) => r.threadId === threadId);
-          setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+          // A bot's chat tab (#4246) opens in its bot, on that tab.
+          const tabOwner = bot ? undefined : Object.values(hostBots).find((b) => b.chatTabs?.some((t) => t.threadId === threadId));
+          if (tabOwner) rememberBotChat(tabOwner.botId, threadId);
+          const botId = bot?.botId ?? tabOwner?.botId;
+          setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
         }}
         onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
       /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
@@ -1312,11 +1335,14 @@ function Disconnected() {
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
-  const { change, error, selection, applying } = useBotModelChange(
-    bot.botId,
+  const botModel = useBotModelChange(
+    bot.tabThreadId ? null : bot.botId,
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
+  // A chat tab (#4246) has its own model: change_thread on the tab, never the bot's default (update_bot).
+  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, bot.card?.engine.modelSelection ?? profileSelection);
+  const { change, error, selection, applying } = bot.tabThreadId ? tabModel : botModel;
   // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
   // would reach this host, not the bot's machine).
   // update_bot is not thread-scoped and no host forwards it, so this stays read-only even with remoteThreadCommands.
@@ -1401,9 +1427,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     }
     return out;
   }, [view]);
+  // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
+  const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
-    draftKey: `bot:${bot.botId}`,
+    draftKey: botDraftKey,
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
@@ -1414,12 +1442,12 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     () =>
       snap.outbox.filter(
         (e) =>
-          (e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)) &&
+          (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId) &&
           !thread.acceptedClientRequestIds.has(e.clientRequestId),
       ),
-    [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
+    [snap.outbox, bot.botId, bot.threadId, bot.tabThreadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: `bot:${bot.botId}` });
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
   const latestDraftSignature = useRef(draftSignature);
   latestDraftSignature.current = draftSignature;

@@ -23,6 +23,14 @@ const shortcut = {
   modKey: true,
 };
 
+it.effect("accepts bot navigation and manual rename commands", () =>
+  Effect.gen(function* () {
+    const commands = ["bot.previous", "bot.next", ...Array.from({ length: 9 }, (_, i) => `bot.jump.${i + 1}`), "thread.rename"];
+    const parsed = yield* decode(ResolvedKeybindingsConfig, commands.map((command) => ({ command, shortcut })));
+    assert.deepEqual(parsed.map((rule) => rule.command), commands);
+  }),
+);
+
 it.effect("accepts a title regeneration shortcut and drops unknown commands", () =>
   Effect.gen(function* () {
     const parsed = yield* decode(ResolvedKeybindingsConfig, [

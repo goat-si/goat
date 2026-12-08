@@ -51,6 +51,10 @@ export const BotProfile = Schema.Struct({
   defaultProjectId: Schema.NullOr(ProjectId),
   environmentId: EnvironmentId,
   sessionThreadId: ThreadId,
+  chatTabs: Schema.optionalKey(Schema.Array(Schema.Struct({
+    threadId: ThreadId,
+    closedAt: Schema.optionalKey(IsoDateTime),
+  }))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   /** Setup the creating person can retry after a template bot already exists. */

@@ -42,6 +42,23 @@ export function goatBotPaletteItems(
         },
       ]
     : [];
+  // #4246: step through the bots in the sidebar's order, with the bot.previous / bot.next shortcuts shown.
+  if (bots.length > 1) {
+    for (const [direction, title, command] of [[-1, "Previous bot", "bot.previous"], [1, "Next bot", "bot.next"]] as const) {
+      actions.push({
+        kind: "action",
+        value: `action:goat-bot:${command}`,
+        searchTerms: [title, "bot", "goat bot", direction < 0 ? "previous" : "next"],
+        title,
+        description: "Open the bot beside this one",
+        icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
+        shortcutCommand: command,
+        run: async () => {
+          currentPalettePort()?.stepBot?.(direction);
+        },
+      });
+    }
+  }
 
   const search: CommandPaletteActionItem[] = [];
   for (const bot of bots) {

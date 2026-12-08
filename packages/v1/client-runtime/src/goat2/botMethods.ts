@@ -19,6 +19,8 @@ import {
   type ChannelListBotsInput,
   type ChannelListBotsResult,
   type ChannelRestoreBotInput,
+  type ChannelBotChatTabInput,
+  type ChannelBotChatTabResult,
   type ChannelTaskChangesEvent,
   type ChannelUpdateBotInput,
   type ChannelUpdateBotResult,
@@ -236,6 +238,7 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     defaultProjectId: null,
     environmentId,
     sessionThreadId: bot.sessionThreadId,
+    ...(bot.chatTabs !== undefined ? { chatTabs: bot.chatTabs } : {}),
     createdAt: EPOCH_ISO,
     updatedAt: now,
     state: archived ? "deleted" : "active",
@@ -486,6 +489,19 @@ export function restoreGoat2Bot(
   }).pipe(Effect.mapError(mapBotError));
 }
 
+export function botChatTab(wire: Goat2Wire, input: ChannelBotChatTabInput): Effect.Effect<ChannelBotChatTabResult, ChannelGatewayError> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    const action = input.action.op === "open"
+      ? { op: "open" as const, ...(input.action.title !== undefined ? { title: input.action.title } : {}), ...(input.action.modelSelection ? { modelSelection: toGoat2ModelSelection(input.action.modelSelection) } : {}) }
+      : input.action;
+    const value = yield* wire.command({ type: "bot_chat_tab", botId: input.botId, action }, { clientRequestId: input.clientRequestId });
+    if (!value?.bot || !value.threadId || !value.botId) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    applyGoat2BotChanged(wire, value.bot);
+    return { botId: input.botId, threadId: ThreadId.make(value.threadId), bot: toV1BotProfile(value.bot, hello.environmentId) };
+  }).pipe(Effect.mapError(mapBotError));
+}
+
 function mapBotNote(note: Goat2ChannelBotNote) {
   return {
     index: note.index,
@@ -647,6 +663,8 @@ export const registerGoat2BotMethods = () => ({
     archiveGoat2Bot(wire, input as ChannelDeleteBotInput),
   [CHANNEL_GATEWAY_WS_METHODS.restoreBot]: (wire: Goat2Wire, input: unknown) =>
     restoreGoat2Bot(wire, input as ChannelRestoreBotInput),
+  [CHANNEL_GATEWAY_WS_METHODS.botChatTab]: (wire: Goat2Wire, input: unknown) =>
+    botChatTab(wire, input as ChannelBotChatTabInput),
   [CHANNEL_GATEWAY_WS_METHODS.listBotNotes]: (wire: Goat2Wire, input: unknown) =>
     listGoat2BotNotes(wire, (input ?? {}) as ChannelListBotNotesInput),
   [CHANNEL_GATEWAY_WS_METHODS.ensureBot]: (wire: Goat2Wire, input: unknown) =>

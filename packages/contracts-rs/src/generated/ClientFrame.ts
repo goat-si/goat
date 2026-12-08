@@ -7,6 +7,7 @@ import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
@@ -524,7 +525,7 @@ machine?: MachineRef, } | { "type": "restore_bot", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

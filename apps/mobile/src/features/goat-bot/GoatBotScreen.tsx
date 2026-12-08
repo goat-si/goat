@@ -77,6 +77,7 @@ function hasGoatBotMediaAttachment(
   });
 }
 import { GoatBotComposer } from "./GoatBotComposer";
+import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
@@ -419,7 +420,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     ? { environmentId: member.environmentId, threadId: member.sessionThreadId }
     : undefined;
   const mainName = goatBotName(props.main ?? null);
-  const session = useMobileGoatBotSession(props.visible, props.taskId ?? null, member);
+  // Bot chat tabs (#4246): a task screen stays on its task; the bot's chat shows the chosen tab.
+  const chatBot = props.taskId ? null : (member ?? props.main ?? null);
+  // The session runs the tab actions; it is made just below, so the switcher reads it when tapped.
+  const chatTabRun = useRef<MobileBotChatTabRun | null>(null);
+  const readChatTabRun = useCallback(() => chatTabRun.current, []);
+  const chatTabs = useMobileBotChatTabs(chatBot, readChatTabRun);
+  const session = useMobileGoatBotSession(
+    props.visible,
+    props.taskId ?? null,
+    member,
+    chatTabs?.chatThreadId ?? null,
+  );
+  chatTabRun.current = session.onChatTab;
   const title = goatBotName(member ?? props.main ?? null);
   const editing = useMobileBotEditing(member, mainName);
   const copy = availabilityCopy(mainName, title);
@@ -525,7 +538,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     },
     [taskId, session.supportsTaskThreads, landEvent, onSelectTask],
   );
-  const memberModelMenu = useMobileGoatBotMemberModelMenu(member, goatBotName(props.main ?? null));
+  // The header's model menu is the bot's default model (update_bot): a chat tab (#4246) keeps its own
+  // model, so the menu stays on the bot's first chat.
+  const memberModelMenu = useMobileGoatBotMemberModelMenu(
+    chatTabs?.chatThreadId ? null : member,
+    goatBotName(props.main ?? null),
+  );
   const mainModelMenu = useMobileGoatBotModelMenu();
   const draftOwner = useGoatBotDraftOwner(
     {
@@ -1013,6 +1031,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             {homeError}
           </Text>
         ) : null}
+        {chatBot && chatTabs ? <MobileBotChatSwitcher bot={chatBot} tabs={chatTabs} hostSupports={session.chatTabsSupported} /> : null}
         <MobileGoatBotAlertRequest
           requestId={attentionIndex < 0 ? props.attentionRequest : undefined}
           environmentId={session.historyEnvironmentId}

@@ -632,6 +632,8 @@ export class HostClient {
   private remoteDeleteArchiveSupported: boolean | null = null;
   /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
   private softDeleteReceiptsValue: boolean | null = null;
+  /** host_status.botChatTabs (#4246): the host opens, closes and reopens bot chat tabs (bot_chat_tab). */
+  private botChatTabsValue = false;
   /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
   private remoteSecretAnswersSupported: boolean | null = null;
   /** The host serves images and files of another machine's thread (host_status remoteAssets). */
@@ -844,6 +846,7 @@ export class HostClient {
       this.remoteThreadCommandsSupported = caps?.remoteThreadCommands ?? null;
       this.remoteDeleteArchiveSupported = caps?.remoteDeleteArchive ?? null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
+      this.botChatTabsValue = event === "status" && typed?.botChatTabs === true;
       this.remoteSecretAnswersSupported = caps?.remoteSecretAnswers ?? null;
       this.remoteAssetsSupported = caps?.remoteAssets ?? null;
       this.remoteSkillsSupported = caps?.remoteSkills ?? null;
@@ -2782,6 +2785,11 @@ export class HostClient {
    */
   softDeleteReceipts(): boolean | null {
     return this.softDeleteReceiptsValue;
+  }
+
+  /** host_status.botChatTabs (#4246): whether this host runs bot chat tabs; false before a status. */
+  botChatTabs(): boolean {
+    return this.botChatTabsValue;
   }
 
   /**

@@ -472,6 +472,7 @@ pub(super) async fn host_status(
                             Vec::new()
                         },
                         bot_model_policy: host.bot_model_policy(),
+                        bot_chat_tabs: true,
                     },
                 );
                 last = Some(current);

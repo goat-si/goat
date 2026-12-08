@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "Fechar chat",
+  "app.botChatTabs.newChat": "Novo chat",
+  "app.botChatTabs.rename": "Renomear chat",
+  "app.botChatTabs.reopen": "Reabrir chat fechado",
+  "app.botChatTabs.tabs": "Chats do bot",
   "app.buildStampTitle": "{branch} · compilado {builtAt}",
   "app.chunkLoadFailed": "Não foi possível carregar esta tela. Recarregue para tentar de novo.",
   "app.demo": "Demonstração",
