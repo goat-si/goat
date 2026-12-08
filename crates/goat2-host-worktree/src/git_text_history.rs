@@ -153,7 +153,7 @@ pub fn select_with_budget(messages: &[Message], budget: usize) -> Option<String>
 }
 
 /// v1 keeps the last 2,000 UTF-16 units of command output.
-pub fn command_tail(output: &str) -> String {
+fn command_tail(output: &str) -> String {
     let units: Vec<u16> = output.encode_utf16().collect();
     if units.len() <= 2_000 {
         return output.to_owned();

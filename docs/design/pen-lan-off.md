@@ -133,7 +133,7 @@ off), so a Pen started outside the host never changes before the person can turn
   reason when migration kept it on, and on Windows a fixed "Relay only on Windows" line. The Add a machine dialog takes
   and renews the lease (B).
 - Code-join discovery (review r1 P1): today the new machine lists only tailnet peers that answer the direct health probe
-  (`crates/goat2-host-core/src/tailnet.rs:41-56`, `:165-180`; `apps/web/src/onboarding/CodeJoinGate.tsx:80-95`), so with
+  (`crates/goat2-host-mesh/src/tailnet.rs:41-56`, `:165-180`; `apps/web/src/onboarding/CodeJoinGate.tsx:80-95`), so with
   listeners off the screen would never appear. `tailnet_peers_list` also returns tailnet peers that did not answer
   (marked `goat: unknown`), and the gate shows them under "Not reachable yet" with one line: open Add a machine on that
   computer (macOS or Linux), then Refresh; Refresh probes again. Windows peers (Tailscale reports the OS) show "Windows

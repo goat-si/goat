@@ -50,7 +50,7 @@ fn configured_text_model(driver: &str) -> &'static str {
 
 /// v1 textGenerationDefaultModel: the preferred model when the catalog lists it, else the catalog's default, else (Codex)
 /// its first current model, else the first model able to generate text, else the configured default.
-pub fn text_generation_default_model(entry: &ServerProviderEntry) -> String {
+pub(crate) fn text_generation_default_model(entry: &ServerProviderEntry) -> String {
     let capable: Vec<_> = entry
         .probe
         .models
@@ -128,7 +128,7 @@ pub fn resolve_text_generation_route(
 /// (:173-179), which GOAT 2's generator does not do, so readiness is false there instead of
 /// advertising a model the provider no longer offers. (v1's awaitingFirstCheck, provider-level
 /// capability and quota checks have no GOAT 2 probe fields yet.)
-pub fn selection_ready(
+fn selection_ready(
     selection: &goat2_contracts::ModelSelection,
     providers: &[goat2_contracts::ServerProviderEntry],
 ) -> bool {

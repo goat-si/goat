@@ -90,7 +90,7 @@ async fn pen_call(
 }
 
 /// One control op on this machine's Pen node with the read deadline (code_join answers).
-pub async fn pen_request(data_dir: &Path, request: Value) -> Result<Value, IdentityError> {
+pub(crate) async fn pen_request(data_dir: &Path, request: Value) -> Result<Value, IdentityError> {
     pen_call(data_dir, request, PEN_READ_TIMEOUT).await
 }
 
