@@ -1,0 +1,377 @@
+//! [AcpEngineFactory]: its builder and probe helpers, and the [EngineFactory] impl.
+
+use super::*;
+
+impl AcpEngineFactory {
+    pub fn new(flavor: Arc<dyn AcpFlavor>) -> Self {
+        Self {
+            flavor,
+            resolver: None,
+            timeouts: AcpTimeouts::default(),
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            mcp_bridge: McpBridgeCommand::locate(),
+            probe: false,
+            suppress_instance_notifications: false,
+            text_generation: false,
+            probe_config: Arc::default(),
+            deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
+            idle_turn_settlement: None,
+            transcript_settlement: None,
+            advertisement_graces: (
+                crate::probe::MODEL_ADVERTISEMENT_GRACE,
+                crate::probe::COMMAND_ADVERTISEMENT_GRACE,
+            ),
+            url_auth: None,
+            sign_in: None,
+            write_hook: None,
+        }
+    }
+
+    /// Call `hook` with every line right after it was written and flushed to the agent (tests).
+    pub fn with_write_hook(mut self, hook: WriteHook) -> Self {
+        self.write_hook = Some(hook);
+        self
+    }
+
+    /// Return a clone whose disposable sessions keep eager sign-in (`probe = false`) while
+    /// suppressing per-step instance notifications (e.g. `catalog_check` notifies once at the end).
+    pub(crate) fn suppressing_instance_notifications(&self) -> Self {
+        let mut copy = self.clone();
+        copy.suppress_instance_notifications = true;
+        copy
+    }
+
+    /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
+    pub fn with_sign_in(mut self, run: Arc<crate::sign_in::SignInRun>) -> Self {
+        self.sign_in = Some(run);
+        self
+    }
+
+    /// Probes hand an agent's URL sign-in to `handler` and answer the agent with its consent
+    /// (v1 probe.ts:466-487). Sessions keep their own sign-in path.
+    pub fn with_url_auth(mut self, handler: UrlAuthHandler) -> Self {
+        self.url_auth = Some(handler);
+        self
+    }
+
+    /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
+    pub fn with_deferred_finalize(mut self, debounce: Duration) -> Self {
+        self.deferred_finalize = debounce;
+        self
+    }
+
+    /// Use this hold instead of [BACKGROUND_COMMAND_HOLD] (tests).
+    pub fn with_background_command_hold(mut self, hold: Duration) -> Self {
+        self.background_command_hold = hold;
+        self
+    }
+
+    /// Override [AcpFlavor::idle_turn_settlement] (tests).
+    pub fn with_idle_turn_settlement(mut self, policy: Option<IdleTurnSettlement>) -> Self {
+        self.idle_turn_settlement = Some(policy);
+        self
+    }
+
+    /// Override [AcpFlavor::transcript_settlement] (tests).
+    pub fn with_transcript_settlement(
+        mut self,
+        policy: Option<TranscriptSettlementPolicy>,
+    ) -> Self {
+        self.transcript_settlement = Some(policy);
+        self
+    }
+
+    /// Use these advertisement waits instead of v1's (tests: a wait far longer than the probe
+    /// deadline shows the deadline bounds it, round 7 part 8a.3).
+    pub fn with_advertisement_graces(mut self, models: Duration, commands: Duration) -> Self {
+        self.advertisement_graces = (models, commands);
+        self
+    }
+
+    /// The factory for provider probes (see [crate::probe]): session setup that answers
+    /// "authentication required" fails instead of signing in.
+    pub fn for_probe(mut self) -> Self {
+        self.probe = true;
+        self
+    }
+
+    /// Ephemeral read-only text generation (see [crate::text_generation]): never triggers
+    /// interactive sign-in and immediately denies all permission, elicitation, and client tool
+    /// requests.
+    pub(crate) fn for_text_generation(mut self) -> Self {
+        self.probe = true;
+        self.text_generation = true;
+        self
+    }
+
+    /// Use this bridge command instead of [McpBridgeCommand::locate].
+    pub fn with_mcp_bridge(mut self, bridge: McpBridgeCommand) -> Self {
+        self.mcp_bridge = Some(bridge);
+        self
+    }
+
+    /// No stdio bridge: agents that need it fail to start (tests of the fail-closed path).
+    pub fn without_mcp_bridge(mut self) -> Self {
+        self.mcp_bridge = None;
+        self
+    }
+
+    pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    pub fn with_timeouts(mut self, timeouts: AcpTimeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+
+    pub fn flavor(&self) -> &Arc<dyn AcpFlavor> {
+        &self.flavor
+    }
+
+    /// This factory as `target` runs it: the flavor's [AcpFlavor::with_target] (private home,
+    /// per-instance credentials, Antigravity auth config), else this factory unchanged. Sessions
+    /// and probes both go through it.
+    pub fn for_target(
+        &self,
+        target: Option<&goat2_engine_api::ProviderTarget>,
+    ) -> Result<std::borrow::Cow<'_, Self>, EngineError> {
+        let Some(target) = target else {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        };
+        Ok(match self.flavor.with_target(target)? {
+            Some(flavor) => {
+                let mut factory = self.clone();
+                factory.flavor = flavor;
+                std::borrow::Cow::Owned(factory)
+            }
+            None => std::borrow::Cow::Borrowed(self),
+        })
+    }
+}
+
+#[async_trait]
+impl EngineFactory for AcpEngineFactory {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    /// P0-01.8: the session's instructions go through `gate` wherever they are written (see
+    /// [AcpEngineFactory::start_inner_gated]); the session keeps the gate for its first prompt
+    /// and for a restart after a sign-in.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        let factory = self.for_target(spec.instance.as_ref())?;
+        let max_retries = if factory.probe || factory.sign_in.is_some() {
+            0
+        } else {
+            factory.flavor.transient_open_retries()
+        };
+        let mut attempt = 0;
+        loop {
+            match factory.start_inner_gated(spec.clone(), gate.clone()).await {
+                Ok(started) => {
+                    return Ok(EngineHandle {
+                        session: Box::new(started.session),
+                        events: started.events,
+                        engine_ref: started.engine_ref,
+                    });
+                }
+                Err(failure) => {
+                    // A refusal wrote nothing and is never retried here.
+                    if is_refusal(&failure.error) {
+                        return Err(failure.error);
+                    }
+                    let links = signin_links(failure.events);
+                    if !links.is_empty() && !factory.probe {
+                        return Ok(SigninPending::handle(
+                            factory.into_owned(),
+                            spec,
+                            gate,
+                            failure.error,
+                            links,
+                        ));
+                    }
+                    if failure.retryable && attempt < max_retries {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        continue;
+                    }
+                    return Err(failure.error);
+                }
+            }
+        }
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.flavor.capabilities()
+    }
+
+    fn screen_approval_identity(&self) -> bool {
+        self.flavor.screen_approval_identity()
+    }
+
+    /// The flavor's interactive CLI ([AcpFlavor::terminal_resume]) with the instance's launch
+    /// program and environment (crate::terminal).
+    fn terminal_resume(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        session: &goat2_contracts::EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
+        let factory = self.for_target(Some(target))?;
+        crate::terminal::launch(factory.flavor.as_ref(), target, session, engine)
+    }
+
+    /// v1's status check for the flavor's driver kind (see [crate::probe::probe_provider]): Grok
+    /// and fx read their CLIs, Antigravity resolves its runtime without starting it, registry
+    /// agents open a probe session. Failures are reported in the result, as v1 snapshots do.
+    async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        Ok(crate::probe::probe_provider(self).await)
+    }
+
+    /// [Self::probe] for one instance: its launch settings apply over the factory's probe launch
+    /// as `SessionSpec.launch` applies to sessions, and its home goes through
+    /// [AcpEngineFactory::for_target] as a session's does (see [crate::probe::probe_instance]).
+    async fn probe_instance(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        crate::probe::probe_instance(self, target).await
+    }
+
+    /// [Self::probe_instance] with the probe's options: a refresh with
+    /// `refresh_models` makes Antigravity check its model catalog again (see
+    /// [crate::probe::probe_instance_with]).
+    async fn probe_instance_with(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        crate::probe::probe_instance_with(self, target, options).await
+    }
+
+    async fn probe_instance_full(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
+        crate::probe::probe_instance_full(self, target, options).await
+    }
+
+    async fn generate_text(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        crate::text_generation::generate(self, target, request).await
+    }
+
+    /// Antigravity and Grok sign in from provider settings (v1 `makeAntigravityAuth`,
+    /// `makeGrokAuth`); other flavors keep the trait's refusal.
+    fn setup(&self) -> goat2_contracts::ProviderSetup {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::setup();
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::setup();
+        }
+        goat2_contracts::ProviderSetup {
+            can_authenticate: false,
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+
+    async fn auth_methods(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Vec<goat2_contracts::ProviderAuthMethod>, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::methods_for_target(self, target);
+        }
+        if self.flavor.grok_auth().is_some() {
+            return Ok(crate::agents::grok_sign_in::methods());
+        }
+        Err(EngineError::Unsupported("auth_methods".into()))
+    }
+
+    async fn auth_start(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        method_id: Option<String>,
+        updates: mpsc::UnboundedSender<goat2_contracts::ProviderAuthState>,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::start(self, target, updates);
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::start(self, target, method_id, updates);
+        }
+        Err(EngineError::Unsupported("auth_start".into()))
+    }
+
+    async fn auth_respond(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: goat2_contracts::ProviderAuthResponse,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::respond(
+                self,
+                target,
+                flow_id,
+                interaction_id,
+                response,
+            );
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::respond(
+                self,
+                target,
+                flow_id,
+                interaction_id,
+                response,
+            );
+        }
+        Err(EngineError::Unsupported("auth_respond".into()))
+    }
+
+    async fn auth_cancel(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        flow_id: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::cancel(self, target, flow_id);
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::cancel(self, target, flow_id);
+        }
+        Err(EngineError::Unsupported("auth_cancel".into()))
+    }
+
+    async fn auth_logout(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::logout(self, target).await;
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::logout(self, target);
+        }
+        Err(EngineError::Unsupported("auth_logout".into()))
+    }
+}
