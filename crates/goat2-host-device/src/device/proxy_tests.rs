@@ -1377,6 +1377,7 @@ async fn idle_hub_protected_by_active_stream_and_reclaimed_without_shutting_down
         super::DeviceIdleConfig {
             agent_idle_timeout: Duration::from_millis(80),
             hub_idle_timeout: Duration::from_millis(120),
+            ..super::DeviceIdleConfig::default()
         },
     );
     enable_device_support(&svc, false).await;
@@ -1542,6 +1543,7 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
         super::DeviceIdleConfig {
             agent_idle_timeout: Duration::from_secs(60),
             hub_idle_timeout: Duration::from_millis(20),
+            ..super::DeviceIdleConfig::default()
         },
     );
     enable_device_support(&svc, false).await;
@@ -1739,5 +1741,284 @@ async fn close_with_shutdown_drops_session_and_shuts_down_owned_emulator() {
     assert!(svc.sessions_for_thread("t-and09").await.is_empty());
     assert_eq!(svc.agent_releaser.pending_count(), 0);
     assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
+    svc.shutdown_all().await;
+}
+
+/// Runs the idle sweep by hand until `done` holds (bounded at 10 s), checking `invariant` after
+/// every sweep.
+async fn sweep_until(
+    svc: &DeviceService,
+    mut done: impl FnMut() -> bool,
+    mut invariant: impl FnMut(),
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        svc.reclaim_idle_if_due().await;
+        invariant();
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+fn emulator_reclaim_service(
+    tmp: &tempfile::TempDir,
+    fake: Arc<FakeDeviceHost>,
+    hub_idle_timeout: Duration,
+) -> Arc<DeviceService> {
+    DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".to_owned(),
+        fake,
+        super::DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_secs(60),
+            hub_idle_timeout,
+            emulator_idle_timeout: Duration::from_millis(250),
+        },
+    )
+}
+
+async fn open_owned_emulator(svc: &DeviceService, thread_id: &str) {
+    let session = svc
+        .open(super::DeviceOpenInput {
+            thread_id: thread_id.into(),
+            host_id: None,
+            device_id: "Pixel_8_API_35".into(),
+            platform: super::DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+    assert_eq!(session.device_id, "emulator-5556");
+}
+
+async fn close_thread(svc: &DeviceService, thread_id: &str) {
+    svc.close(super::DeviceCloseInput {
+        thread_id: thread_id.into(),
+        host_id: None,
+        device_id: None,
+        shutdown: None,
+    })
+    .await
+    .unwrap();
+}
+
+/// An emulator GOAT booted keeps burning host CPU (QEMU measured 803%) after its last thread lets
+/// go. Once nothing holds it for the emulator idle timeout it is shut down; an emulator a person
+/// started and a simulator are never touched, and the idle hub waits for the emulator so the
+/// emulator is never stranded without a hub to stop it.
+#[tokio::test]
+async fn idle_goat_booted_emulator_is_reclaimed_before_the_hub_and_others_stay_up() {
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "external").booted(),
+        FakeHubDevice::android("Pixel_8_API_35", "Pixel_8_API_35"),
+        FakeHubDevice::ios(SIM, "iPhone 16").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_millis(20));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+
+    // An open session protects the emulator however long it sits idle.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    svc.reclaim_idle_if_due().await;
+    assert!(fake.hub().log().shutdowns.is_empty());
+
+    close_thread(&svc, "owned").await;
+    assert!(
+        sweep_until(
+            &svc,
+            || !fake.hub().log().shutdowns.is_empty(),
+            || {
+                if fake.hub().log().shutdowns.is_empty() {
+                    assert_eq!(fake.hub_stops(), 0, "hub stopped before the idle emulator");
+                }
+            },
+        )
+        .await,
+        "an idle GOAT-booted emulator must be reclaimed"
+    );
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
+    assert!(
+        sweep_until(&svc, || fake.hub_stops() == 1, || {}).await,
+        "the idle hub stops once the emulator is gone"
+    );
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
+    svc.shutdown_all().await;
+}
+
+/// A hub lease (stream, RPC, WebRTC peer) keeps an idle GOAT-booted emulator up: reclaim and
+/// lease admission exclude each other.
+#[tokio::test]
+async fn hub_lease_protects_idle_goat_booted_emulator_from_reclaim() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_secs(60));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+
+    let lease = svc.acquire_hub_lease().await;
+    for _ in 0..30 {
+        svc.reclaim_idle_if_due().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        fake.hub().log().shutdowns.is_empty(),
+        "a live hub lease must keep the emulator up"
+    );
+    drop(lease);
+    assert!(
+        sweep_until(&svc, || !fake.hub().log().shutdowns.is_empty(), || {}).await,
+        "the emulator is reclaimed once the lease ends"
+    );
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
+    svc.shutdown_all().await;
+}
+
+/// E1: an open that arrives while an idle emulator is being shut down waits for the shutdown and
+/// boots the AVD again; it never attaches to the dying emulator, and the AVD boots exactly once
+/// more.
+#[tokio::test]
+async fn open_during_idle_emulator_shutdown_waits_and_boots_afresh() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_secs(60));
+    enable_device_support(&svc, false).await;
+    let open_goat_dev = |svc: Arc<DeviceService>| async move {
+        svc.open(super::DeviceOpenInput {
+            thread_id: "reopen".into(),
+            host_id: None,
+            device_id: "goat-dev".into(),
+            platform: super::DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+    };
+    let first = open_goat_dev(svc.clone()).await.unwrap();
+    assert_eq!(first.device_id, "emulator-5554");
+    close_thread(&svc, "reopen").await;
+
+    fake.hub().hold_android_shutdowns(400);
+    let sweeper = {
+        let svc = svc.clone();
+        tokio::spawn(async move {
+            loop {
+                svc.reclaim_idle_if_due().await;
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+    };
+    assert!(
+        wait_until_cond(|| !fake.hub().log().shutdowns.is_empty()).await,
+        "the idle emulator shutdown starts"
+    );
+    let reopened = open_goat_dev(svc.clone()).await.unwrap();
+    sweeper.abort();
+    assert_eq!(reopened.device_id, "emulator-5554");
+    assert_eq!(fake.hub().log().boots, vec!["goat-dev", "goat-dev"]);
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5554"]);
+    assert!(
+        fake.hub()
+            .devices()
+            .iter()
+            .any(|d| d.id == "emulator-5554" && d.booted),
+        "the reopened emulator is running"
+    );
+    svc.shutdown_all().await;
+}
+
+/// E3: the idle kill is bound to the emulator instance. When the emulator GOAT booted exits and
+/// another AVD comes up on the same serial, that serial is not shut down, even though the last
+/// device list still showed GOAT's AVD there.
+#[tokio::test]
+async fn idle_reclaim_never_stops_another_avd_on_a_reused_serial() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_secs(60));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+    // One sweep starts the idle clock from the stale list, then the instance is replaced.
+    svc.reclaim_idle_if_due().await;
+    assert!(fake.hub().remove_device("emulator-5556"));
+    fake.hub()
+        .add_device(FakeHubDevice::android("emulator-5556", "Other_AVD").booted());
+
+    for _ in 0..40 {
+        svc.reclaim_idle_if_due().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        fake.hub().log().shutdowns.is_empty(),
+        "another AVD on the reused serial must keep running"
+    );
+    svc.shutdown_all().await;
+}
+
+/// A stream or RPC that starts and ends between two sweeps still counts as use: the idle clock
+/// restarts from the lease's release, so the emulator is not stopped right after it was used.
+#[tokio::test]
+async fn lease_used_between_sweeps_restarts_the_emulator_idle_clock() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_secs(60));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+    svc.reclaim_idle_if_due().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(svc.acquire_hub_lease().await);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // 300 ms since the clock started, 100 ms since the lease: not idle long enough.
+    svc.reclaim_idle_if_due().await;
+    assert!(
+        fake.hub().log().shutdowns.is_empty(),
+        "a lease between sweeps must restart the idle clock"
+    );
+    assert!(
+        sweep_until(&svc, || !fake.hub().log().shutdowns.is_empty(), || {}).await,
+        "the emulator is reclaimed once idle for the full timeout after the lease"
+    );
+    svc.shutdown_all().await;
+}
+
+/// The same AVD restarted by a person on the same serial is a new instance (new boot id): it is
+/// never stopped, and once its record is dropped the idle hub may stop again.
+#[tokio::test]
+async fn idle_reclaim_never_stops_the_same_avd_restarted_on_its_serial() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_millis(20));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+    svc.reclaim_idle_if_due().await;
+    fake.hub().restart_in_place("emulator-5556");
+
+    assert!(
+        sweep_until(&svc, || fake.hub_stops() == 1, || {}).await,
+        "the hub stops once the restarted emulator is known not to be GOAT's"
+    );
+    assert!(
+        fake.hub().log().shutdowns.is_empty(),
+        "the person's restarted emulator must keep running"
+    );
     svc.shutdown_all().await;
 }

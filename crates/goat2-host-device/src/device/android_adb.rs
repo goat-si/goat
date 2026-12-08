@@ -319,6 +319,35 @@ async fn avd_name(serial: &str) -> Option<String> {
         .find(|s| !s.is_empty() && *s != "OK" && !s.starts_with("KO"))
         .map(str::to_owned)
 }
+/// The running emulator's guest kernel boot id (`/proc/sys/kernel/random/boot_id`), new on every
+/// boot, so it tells one emulator instance from a later one on the same serial and AVD. `None`
+/// for a non-emulator serial or when adb cannot read it.
+pub async fn emulator_boot_id(serial: &str) -> Option<String> {
+    if !is_android_emulator_serial(serial) || !valid_serial(serial) {
+        return None;
+    }
+    let out = run_adb(
+        &[
+            "-s",
+            serial,
+            "shell",
+            "cat",
+            "/proc/sys/kernel/random/boot_id",
+        ],
+        SHORT,
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_boot_id(&String::from_utf8_lossy(&out.stdout))
+}
+fn parse_boot_id(stdout: &str) -> Option<String> {
+    let id = stdout.trim();
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .then(|| id.to_ascii_lowercase())
+}
 pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
     let out = run_adb(&["devices", "-l"], SHORT).await.ok()?;
     if !out.status.success() {
@@ -675,6 +704,20 @@ pub async fn cleanup_goat_owned_forwards_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn boot_id_is_read_only_for_emulators_and_must_look_like_a_kernel_uuid() {
+        assert_eq!(emulator_boot_id("R5CT12345AB").await, None);
+        assert_eq!(
+            parse_boot_id("8C1E1F4A-2B3D-4E5F-8A9B-0C1D2E3F4A5B\r\n").as_deref(),
+            Some("8c1e1f4a-2b3d-4e5f-8a9b-0c1d2e3f4a5b")
+        );
+        assert_eq!(parse_boot_id(""), None);
+        assert_eq!(
+            parse_boot_id("cat: /proc/sys/kernel/random/boot_id: denied"),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn kill_emulator_refuses_physical_serials_before_running_adb() {

@@ -164,6 +164,8 @@ pub struct FakeHubState {
     stop: StdMutex<watch::Sender<bool>>,
     /// When set, an Android shutdown request is logged and then held this long before it answers.
     android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
+    /// Boot generation per serial: bumped on every boot so each emulator instance has its own id.
+    boot_generations: StdMutex<std::collections::HashMap<String, u64>>,
 }
 
 impl FakeHubState {
@@ -175,6 +177,7 @@ impl FakeHubState {
             frames_sent: AtomicUsize::new(0),
             stop: StdMutex::new(watch::channel(false).0),
             android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
+            boot_generations: StdMutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -205,10 +208,40 @@ impl FakeHubState {
 
     /// Plugs `device` into the fake hub's list (a phone that joined adb).
     pub fn add_device(&self, device: FakeHubDevice) {
+        self.bump_boot_generation(&device.id);
         self.devices
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(device);
+    }
+
+    /// Simulates the same AVD restarted on the same serial outside GOAT: same listing, new boot id.
+    pub fn restart_in_place(&self, serial: &str) {
+        self.bump_boot_generation(serial);
+    }
+
+    fn bump_boot_generation(&self, serial: &str) {
+        *self
+            .boot_generations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(serial.to_owned())
+            .or_default() += 1;
+    }
+
+    /// The boot id of a running emulator on `serial`, `None` when none runs there.
+    pub fn boot_id(&self, serial: &str) -> Option<String> {
+        let running = self
+            .devices()
+            .iter()
+            .any(|d| d.id == serial && d.booted && d.platform == DevicePlatform::Android);
+        let generation = *self
+            .boot_generations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(serial)
+            .unwrap_or(&0);
+        running.then(|| format!("{serial}-boot-{generation}"))
     }
 
     /// MJPEG responses the hub is still writing (a proxied stream that was cut drops to zero).
@@ -378,6 +411,7 @@ async fn hub_boot(State(state): State<Arc<FakeHubState>>, Json(body): Json<Value
         "Pixel_8_API_35" => Some("emulator-5556"),
         _ => None,
     } {
+        state.bump_boot_generation(serial);
         let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(dev) = devices.iter_mut().find(|d| d.id == id) {
             (dev.id, dev.booted) = (serial.into(), true);
@@ -741,6 +775,10 @@ impl DeviceHost for FakeDeviceHost {
 
     async fn install_tool(&self, _tool: DeviceToolKind) -> Result<(), DeviceError> {
         Ok(())
+    }
+
+    async fn emulator_boot_id(&self, serial: &str) -> Option<String> {
+        self.hub_state.boot_id(serial)
     }
 }
 
