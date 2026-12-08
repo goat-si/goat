@@ -105,7 +105,7 @@ Baseline: origin/goat2 `806ad517298` (2026-12-08).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_r4_perf_p1_07_linux_cgroup | R4 lane (Linux lane machine) | this change | base `806ad517298` (2026-12-08) |
+| goat2_r4_perf_p1_07_linux_cgroup | R4 lane (Linux lane machine) | this change, PR #4423 (open, not merged) | `7d4fd05f519` on base `b919302ea76`, then `f39e69e2878` (non-Linux `dead_code` fix) and this devlog update (2026-12-08) |
 
 ## Verification Proofs
 On the Linux lane machine (systemd 255, cgroup v2), branch working tree on `806ad517298`:
@@ -126,8 +126,20 @@ On the Linux lane machine (systemd 255, cgroup v2), branch working tree on `806a
   `an_owned_scope_stops_while_placing_is_suspended` failed ("the scope was not stopped while placing was
   suspended"); without the release check, `a_released_or_exited_child_is_never_moved` failed ("systemd was
   called"); restored, `cargo test -p goat2-engine-api --lib agent_memory_limit` -> 11 passed.
-- NOT RUN: macOS and Windows builds (only the Linux target is installed on the lane machine); the
-  `goat2-host-core` test suite (one added call, covered by `cargo check --workspace --tests` and clippy).
+- macOS (Mac mini, arm64, review worktree): on `7d4fd05f519` `cargo check`/`clippy -D warnings` found one
+  `dead_code` warning (`Shared.pid`/`start_time`, read only on Linux); fixed in `f39e69e2878`. On `f39e69e2878`:
+  `cargo check -p goat2-engine-{api,acp,claude,codex,sdk} -p goat2-host-diagnostics -p goat2-host-core --tests`,
+  `cargo clippy ... --tests --no-deps -- -D warnings` and `cargo test -p goat2-engine-api --lib agent_memory_limit`
+  -> exit 0, 0 warnings, 6 passed.
+- Windows 11 (review worktree): on `f39e69e2878` `cargo check` exit 0 and `cargo test -p goat2-engine-api --lib
+  agent_memory_limit` exit 0 (6 passed). `cargo clippy --keep-going ... -- -D warnings` exits 101 on both the head
+  and its base `b919302ea76` with the same 75 distinct diagnostics (crate, file, message); none only on the head.
+  Those Windows clippy failures predate this change (e.g. unused `tokio_output`/`tokio_status` imports in
+  `spawn_guard.rs` tests) and stop clippy before `goat2-host-core`.
+- Fast CI on PR #4423 head `f39e69e2878`: PR Fast Gate, Fast Rust check, Fast TypeScript checks, Repo Hygiene ->
+  success.
+- NOT RUN: the `goat2-host-core` test suite (one added call, covered by `cargo check --workspace --tests`, Linux
+  and macOS clippy); Windows clippy of `goat2-host-core` (blocked by the pre-existing failures above).
 
 ## Open Gaps
 - P2 (review round 2, fix forward): an ACP terminal created before the session agent's placement settles (the
