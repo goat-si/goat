@@ -441,6 +441,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }
+        // An agent reading this machine's redacted diagnostics: the trust of starting a thread
+        // here, which can already run any command on this machine.
+        | PeerRpcBody::HostDiagnostics { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => PeerCapability::RemoteDispatch,
     }
 }
@@ -581,5 +584,34 @@ mod tests {
         assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
         assert!(!access.peer_may("worker-node", PeerCapability::ManageSettings));
         assert!(!access.peer_may("worker-node", PeerCapability::ManageThreads));
+    }
+
+    /// An agent's read of this machine's diagnostics has the trust of starting a thread here, and
+    /// is a read (no brain fence).
+    #[test]
+    fn remote_diagnostics_needs_remote_dispatch_and_is_not_an_agent_write() {
+        let body = PeerRpcBody::HostDiagnostics {
+            caller_thread_id: goat2_contracts::ThreadId::new("t".to_owned()),
+            include_logs: None,
+            log_limit: Some(5),
+            min_log_level: Some("warn".into()),
+            log_category: None,
+        };
+        assert_eq!(
+            required_peer_rpc_capability(&body),
+            PeerCapability::RemoteDispatch
+        );
+        assert!(!body.is_agent_write());
+        let wire = serde_json::to_value(&body).unwrap();
+        assert_eq!(wire["op"], "host_diagnostics");
+        assert_eq!(wire["minLogLevel"], "warn");
+        let back: PeerRpcBody = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            back,
+            PeerRpcBody::HostDiagnostics {
+                log_limit: Some(5),
+                ..
+            }
+        ));
     }
 }

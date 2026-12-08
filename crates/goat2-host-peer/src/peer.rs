@@ -47,6 +47,10 @@ pub const MESH_CAP_REMOTE_RESEND: &str = "remote_dispatch.resend/1";
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
 pub const MESH_CAP_REMOTE_DECISIONS: &str = "remote_dispatch.decisions/1";
+/// Peer serves `PeerRpcBody::HostDiagnostics`: an agent on another machine reads this machine's
+/// read-only diagnostics snapshot (`host.diagnostics` with `host`), redacted here before it is
+/// sent. Rescans are never run for another machine.
+pub const MESH_CAP_REMOTE_DIAGNOSTICS: &str = "remote_dispatch.diagnostics/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -302,6 +306,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,
+    MESH_CAP_REMOTE_DIAGNOSTICS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,

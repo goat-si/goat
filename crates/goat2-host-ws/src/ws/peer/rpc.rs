@@ -279,6 +279,7 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }
+        | PeerRpcBody::HostDiagnostics { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => false,
     }
 }

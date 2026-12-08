@@ -297,17 +297,14 @@ impl Host {
         caller: &Caller,
         args: TaskCancelArgs,
     ) -> SurfaceResult {
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-            Ok(Some(peer_host)) => {
-                return err(
-                    ErrorCode::Unavailable,
-                    "not_supported",
-                    format!("Remote task.cancel on host '{peer_host}' is not available yet"),
-                );
-            }
-            Ok(None) => {}
-            Err(e) => return e,
-        }
+        // A thread on another machine is cancelled there (PeerRpcBody::CancelThread); the owning
+        // machine checks that the caller launched it. Every local precondition below (argument
+        // checks, write approval, the clientRequestId key) runs first for both.
+        let remote =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(remote) => remote,
+                Err(e) => return e,
+            };
         let reason = match args.reason.as_deref() {
             Some(raw) => {
                 let trimmed = raw.trim();
@@ -338,19 +335,25 @@ impl Host {
                 "clientRequestId must be 1 to 256 non-blank characters",
             );
         }
-        let card = match self.own_child_or_launch(caller, &args.task_id) {
-            Ok(c) => c,
-            Err(e) => return *e,
+        let local_card = match remote {
+            Some(_) => None,
+            None => match self.own_child_or_launch(caller, &args.task_id) {
+                Ok(c) => Some(c),
+                Err(e) => return *e,
+            },
         };
         if let Err(result) = crate::mcp::extra_dispatch::authorize_task_cancel(self, caller).await {
             return result;
         }
         let reserved_key = if let Some(ref req_id) = args.client_request_id {
             let key = crate::mcp::keys::key_for(caller.thread_id.as_str(), "task.cancel", req_id);
-            let key_args = json!({
+            let mut key_args = json!({
                 "taskId": args.task_id,
                 "reason": reason,
             });
+            if let Some(peer) = &remote {
+                key_args["host"] = json!(peer);
+            }
             let handle = self.keys();
             match &handle.0 {
                 crate::mcp::keys::Keys::Durable(store) => {
@@ -401,6 +404,18 @@ impl Host {
         } else {
             None
         };
+        let Some(card) = local_card else {
+            let peer = remote.unwrap_or_default();
+            let outcome = crate::mcp::remote_dispatch::task_cancel_remote(
+                self,
+                caller,
+                &peer,
+                args.task_id.clone(),
+                reason.clone(),
+            )
+            .await;
+            return finish_remote_cancel_key(reserved_key, outcome).await;
+        };
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => {
@@ -439,4 +454,38 @@ impl Host {
         }
         result
     }
+}
+
+/// Settles a remote task.cancel's clientRequestId key by what the owning machine did: its answer
+/// (a cancel or a refusal) is recorded or released like a local cancel's; a cancel that never left
+/// releases the key; a send whose answer was lost keeps the key reserved, so a retry with that key
+/// answers `outcome_unknown` and never sends a second cancel.
+async fn finish_remote_cancel_key(
+    reserved_key: Option<(
+        std::sync::Arc<crate::mcp::keys::KeyStore>,
+        crate::mcp::keys::Key,
+    )>,
+    outcome: crate::mcp::remote_dispatch::RemoteCancelOutcome,
+) -> SurfaceResult {
+    use crate::mcp::remote_dispatch::RemoteCancelOutcome;
+    let (result, keep) = match outcome {
+        RemoteCancelOutcome::Answered(result) | RemoteCancelOutcome::NotSent(result) => {
+            (result, false)
+        }
+        RemoteCancelOutcome::Unknown(result) => (result, true),
+    };
+    if let Some((store, key)) = reserved_key
+        && !keep
+    {
+        let res_clone = result.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if res_clone.is_ok() {
+                store.complete(&key, &res_clone, crate::mcp::keys::now_ms())
+            } else {
+                store.release(&key)
+            }
+        })
+        .await;
+    }
+    result
 }
