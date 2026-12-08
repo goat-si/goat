@@ -43,7 +43,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
   - Manual fast-only or hosted-cache warm: `-f lane=fast [-f crates=...]` or `-f lane=warm-hosted-cache`.
 - **Concurrency asymmetry:**
   - `pull_request`: `cancel-in-progress: true` keyed on event + ref so superseded PR pushes stop immediately.
-  - `goat2` branch pushes: `cancel-in-progress: false` so an in-flight push check finishes while newer pushes coalesce behind it.
+  - `goat2` branch pushes: `cancel-in-progress: false` so an in-flight push check finishes while newer pushes coalesce behind it. A push whose head commit is a PR merge (subject has `(#N)` or starts with `Merge pull request #`) skips every job in 0s; force pushes and direct pushes/branch merges run the fast subset (owner 2026-12-08).
   - `workflow_dispatch`: keyed on `github.run_id` with `cancel-in-progress: false` so later pushes never cancel requested batch or release evidence. Cancel superseded manual runs explicitly with `gh run cancel`.
 - **Exact-head proof:** missing, skipped, cancelled, timed-out, or older-head runs never count as passing evidence. Never rerun passing checks on unchanged code. Never allow `[skip ci]` in a squash commit subject.
 - **Policy lock:** never add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows.

@@ -8,8 +8,9 @@
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
-# * No push trigger (owner, 2026-12-08): a PR lands only after its fast CI is green on its exact head, so a merge or
-#   force push to goat2/main runs nothing automatically. Run CI on a landed tip by hand (workflow_dispatch).
+# * Pushes to goat2/main (owner, 2026-12-08): a PR squash/merge commit (subject has "(#N)" or starts with "Merge pull
+#   request #") already passed fast CI on its exact head, so every job skips (0 runner seconds). Force pushes and
+#   direct pushes/branch merges run the fast subset. Any other tip run is started by hand (workflow_dispatch).
 # * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
 #   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
@@ -23,6 +24,10 @@ name: CI
 run-name: CI ${{ github.event_name == 'workflow_dispatch' && format('lane={0}{1}', inputs.lane, inputs.crates != '' && format(' crates={0}', inputs.crates) || '') || (github.event_name == 'pull_request' && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full') && 'draft-skip' || 'fast') }} ${{ github.ref_name }}
 
 on:
+  push:
+    branches:
+      - goat2
+      - main
   pull_request:
     branches:
       - goat2
@@ -47,7 +52,7 @@ concurrency:
   # A dispatched run is a group of its own (keyed on run_id): a later PR run or another dispatch never cancels the
   # evidence someone asked for (OpenCodex #5037: a merge cancelled the requested full lane in the second it started).
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
-  # Pull requests: a new push to the PR branch cancels the running check. Dispatched runs always finish.
+  # Pull requests: a new push to the PR branch cancels the running check. Branch pushes and dispatched runs finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -651,6 +656,8 @@ jobs:
 
   hygiene:
     name: Repo Hygiene
+    # PR merge pushes skip (see the push note at the top); every other event runs it.
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
     # Pure git/python hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds
     # (FAST_CI_LIDGE moves it to lidge while the hosted queue is backed up; see above jobs).
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
@@ -758,7 +765,8 @@ jobs:
   # ambiguity so checks are never silently skipped.
   changes:
     name: Detect changed areas
-    if: ${{ github.event_name != 'workflow_dispatch' }}
+    # PR merge pushes skip this, so every fast job (they need its outputs) skips too.
+    if: "${{ github.event_name != 'workflow_dispatch' && (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:

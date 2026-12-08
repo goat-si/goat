@@ -760,7 +760,13 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
     NodeAssert.ok(block, `ci.yml has no job named ${required}`);
     const condition = /\n    if: (.+)\n/.exec(block)?.[1] ?? "";
     if (required === "Repo Hygiene") {
-      NodeAssert.equal(condition, "", "Repo Hygiene runs on every event");
+      // Every event except a push whose head commit is a PR merge (it already passed fast CI on its exact head).
+      NodeAssert.equal(
+        condition,
+        // Double-quoted: in a plain YAML scalar " #" would start a comment and cut the expression.
+        "\"${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}\"",
+        "Repo Hygiene runs on every event but a PR merge push",
+      );
       continue;
     }
     // The exact shape, so an added "|| github.event_name == 'push'" cannot slip through.
