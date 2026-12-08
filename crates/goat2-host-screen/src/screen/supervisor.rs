@@ -93,6 +93,8 @@ pub enum SupervisorError {
     PendingLimit,
     #[error("screen cell stopped")]
     Stopped,
+    #[error("computer use is halted by an emergency stop")]
+    EmergencyStopped,
     #[error(transparent)]
     Child(#[from] ChildError),
 }
@@ -1236,6 +1238,7 @@ pub struct CellResult {
 struct State {
     busy: bool,
     reserved: bool,
+    active_mode: Option<super::goat_port::CellMode>,
     child: Option<Session>,
     lost: bool,
     last_good_cell_id: Option<String>,
@@ -1668,6 +1671,7 @@ impl Drop for Ticket {
                 let mut state = self.thread.state.lock().unwrap();
                 state.busy = false;
                 state.reserved = false;
+                state.active_mode = None;
                 state.lost |= self.owns_child;
                 self.idle_ready.notify_waiters();
             }
@@ -1699,6 +1703,8 @@ pub struct Supervisor {
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    emergency_stop: Option<watch::Receiver<goat2_contracts::ComputerUseControlState>>,
+    stop_generation: watch::Sender<u64>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     vault_policy: Mutex<Option<VaultPolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
@@ -1778,6 +1784,20 @@ impl Supervisor {
         self.site_notes = site_notes;
         self
     }
+    /// Live host-wide computer-use emergency stop signal observed on cell admission and tab calls.
+    pub fn with_emergency_stop(
+        mut self,
+        rx: Option<watch::Receiver<goat2_contracts::ComputerUseControlState>>,
+    ) -> Self {
+        self.emergency_stop = rx;
+        self
+    }
+    /// Whether a host-wide computer-use emergency stop is currently active.
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.emergency_stop
+            .as_ref()
+            .is_some_and(|rx| rx.borrow().emergency_stopped)
+    }
     /// The host-owned secret request service for tab credential fills (`tab.fillSecret`, etc.).
     pub fn with_secret_requests(
         self,
@@ -1809,6 +1829,8 @@ impl Supervisor {
             tab_port: None,
             cursor_phases: None,
             site_notes: None,
+            emergency_stop: None,
+            stop_generation: watch::channel(0u64).0,
             secret_requests: Mutex::new(None),
             vault_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
@@ -1876,6 +1898,54 @@ impl Supervisor {
         if let Some(engine) = &self.app_engine {
             engine.clear_thread_cursors(thread_id);
         }
+    }
+
+    /// Cancels every active or pending screen-mode cell across all threads and hides tracked
+    /// browser/desktop cursor targets. `CellMode::Code` cells remain alive for non-screen tool
+    /// calls while any in-flight or subsequent tab call inside them is aborted immediately via the
+    /// live emergency-stop watch channel in `ScreenChild`.
+    pub fn cancel_screen_cells(&self) -> Vec<String> {
+        self.stop_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        let entries: Vec<(String, Arc<Thread>)> = self
+            .threads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, thread)| (id.clone(), thread.clone()))
+            .collect();
+        let mut cancelled = Vec::new();
+        for (thread_id, thread) in entries {
+            let cancel_cell = {
+                let state = thread.state.lock().unwrap();
+                let is_screen_cell = state.active_mode == Some(super::goat_port::CellMode::Screen)
+                    || (state.busy && state.active_mode != Some(super::goat_port::CellMode::Code));
+                if is_screen_cell {
+                    thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
+                }
+                is_screen_cell
+            };
+            let cursor_targets: Vec<_> = {
+                let mut bindings = thread
+                    .bindings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut bindings.cursor_targets)
+            };
+            let had_cursors = !cursor_targets.is_empty();
+            if let Some(phases) = &self.cursor_phases {
+                for target in &cursor_targets {
+                    phases.ended(target, crate::cursor::CursorHideReason::Ended);
+                }
+            }
+            if cancel_cell || had_cursors {
+                if let Some(engine) = &self.app_engine {
+                    engine.clear_thread_cursors(&thread_id);
+                }
+                cancelled.push(thread_id);
+            }
+        }
+        cancelled
     }
 
     /// Updates agent-requested native cursor visibility (`screen.cursor.setEnabled`) on the
@@ -1952,11 +2022,26 @@ impl Supervisor {
         request: CellRequest<'_>,
         secret_policy: SecretVaultPolicy,
     ) -> Result<CellResult, SupervisorError> {
+        let mode = request.mode;
+        let cancel_error = || {
+            if mode == super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
+                SupervisorError::EmergencyStopped
+            } else {
+                SupervisorError::Stopped
+            }
+        };
+        if mode == super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
+            return Err(SupervisorError::EmergencyStopped);
+        }
+        ticket.thread.state.lock().unwrap().active_mode = Some(mode);
+        if mode == super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
+            return Err(SupervisorError::EmergencyStopped);
+        }
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
             Slot::Waiting(acquire) => {
                 let permit = tokio::select! { biased;
-                    _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                    _ = ticket.cancel.changed() => return Err(cancel_error()),
                     permit = acquire => permit.expect("supervisor semaphore remains open"),
                 };
                 (permit, true)
@@ -1964,7 +2049,10 @@ impl Supervisor {
         };
         ticket.thread.state.lock().unwrap().reserved = true;
         if ticket.cancel.has_changed().unwrap_or(true) {
-            return Err(SupervisorError::Stopped);
+            return Err(cancel_error());
+        }
+        if mode == super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
+            return Err(SupervisorError::EmergencyStopped);
         }
         let mut child = {
             let mut state = ticket.thread.state.lock().unwrap();
@@ -1999,7 +2087,7 @@ impl Supervisor {
                     continue;
                 }
                 tokio::select! { biased;
-                    _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                    _ = ticket.cancel.changed() => return Err(cancel_error()),
                     permit = self.live_slots.clone().acquire_owned() => break permit.expect("live semaphore remains open"),
                     _ = &mut notified => {},
                 }
@@ -2018,11 +2106,17 @@ impl Supervisor {
             });
             let mut startup = Startup { cancel, task };
             let spawned = tokio::select! { biased;
-                _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                _ = ticket.cancel.changed() => return Err(cancel_error()),
                 result = &mut startup.task => result.map_err(|_| ChildError::Io(std::io::Error::other("screen child startup task failed")))??,
             };
             ticket.owns_child = true;
             child = Some(spawned);
+        }
+        if ticket.cancel.has_changed().unwrap_or(true) {
+            return Err(cancel_error());
+        }
+        if mode == super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
+            return Err(SupervisorError::EmergencyStopped);
         }
         let mut child = child.expect("child was spawned");
         child.child().set_site_notes(self.site_notes.clone());
@@ -2034,9 +2128,13 @@ impl Supervisor {
             SecretVaultPolicy::Disabled { .. } => None,
         };
         let vault_policy = self.vault_policy.lock().unwrap().clone();
+        let emergency_stop_watch = super::child::EmergencyStopWatch {
+            state: self.emergency_stop.clone(),
+            generation: self.stop_generation.subscribe(),
+        };
         let result = tokio::select! { biased;
-            _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            _ = ticket.cancel.changed() => { child.kill().await; return Err(cancel_error()); },
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {
@@ -2106,6 +2204,7 @@ impl Supervisor {
             state.idle_generation = state.idle_generation.wrapping_add(1);
             state.busy = false;
             state.reserved = false;
+            state.active_mode = None;
             (context_reset, state.idle_generation, state_restored_to)
         };
         ticket.finished = true;

@@ -234,7 +234,46 @@ pub(super) async fn handoff_take_over(
     })
 }
 
+struct ActiveStopGuard {
+    clock: Arc<std::sync::Mutex<crate::core::EmergencyStopClock>>,
+}
+
+impl Drop for ActiveStopGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .clock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.active_stops = guard.active_stops.saturating_sub(1);
+    }
+}
+
+struct ActiveResumeGuard {
+    clock: Arc<std::sync::Mutex<crate::core::EmergencyStopClock>>,
+}
+
+impl Drop for ActiveResumeGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .clock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.resume_in_progress = false;
+    }
+}
+
 impl Host {
+    /// Whether a host-wide computer-use emergency stop is currently active.
+    pub fn is_computer_use_emergency_stopped(&self) -> bool {
+        self.inner.computer_use_state.borrow().emergency_stopped
+            || self
+                .inner
+                .opts
+                .app_engine
+                .as_ref()
+                .is_some_and(|engine| engine.control_state().emergency_stopped)
+    }
+
     /// Immediately halts all active computer-use sessions and leases on this host (e.g., on
     /// physical Esc or Stop all) and requires explicit human resume before automation continues.
     pub async fn emergency_stop_computer_use(&self, reason: &str) -> Vec<ThreadId> {
@@ -243,25 +282,51 @@ impl Host {
         } else {
             reason.trim().to_owned()
         };
-        let (mut halted, state) = match self.inner.opts.app_engine.as_ref() {
+        let stopped_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let immediate_state = goat2_contracts::ComputerUseControlState {
+            emergency_stopped: true,
+            reason: Some(normalized.clone()),
+            stopped_at: Some(stopped_at),
+        };
+        // Increment the stop epoch and publish `emergency_stopped == true` synchronously before
+        // cancelling in-flight cells or awaiting the control lock so neither concurrent admissions
+        // nor an in-flight resume can ever overwrite this stop.
+        let stop_epoch = {
+            let mut clock = self
+                .inner
+                .computer_use_stop_clock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            clock.stop_epoch = clock.stop_epoch.wrapping_add(1);
+            clock.active_stops = clock.active_stops.saturating_add(1);
+            clock.latest_stop_state = Some(immediate_state.clone());
+            let _ = self
+                .inner
+                .computer_use_state
+                .send_replace(immediate_state.clone());
+            clock.stop_epoch
+        };
+        let _active_stop = ActiveStopGuard {
+            clock: self.inner.computer_use_stop_clock.clone(),
+        };
+        let mut halted_screen_threads = self.inner.screen.cancel_screen_cells();
+
+        let _control_guard = self.inner.computer_use_control_lock.lock().await;
+        // Re-cancel any screen cells that may have been racing before the control lock settled.
+        halted_screen_threads.extend(self.inner.screen.cancel_screen_cells());
+
+        let (mut halted, mut state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let halted = engine.emergency_stop_all(&normalized).await;
                 (halted, engine.control_state())
             }
-            None => {
-                let stopped_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                (
-                    Vec::new(),
-                    goat2_contracts::ComputerUseControlState {
-                        emergency_stopped: true,
-                        reason: Some(normalized),
-                        stopped_at: Some(stopped_at),
-                    },
-                )
-            }
+            None => (Vec::new(), immediate_state.clone()),
         };
+        if !state.emergency_stopped {
+            state = immediate_state;
+        }
         let halted_phone_threads = self.inner.devices.emergency_stop_physical_sessions().await;
         for tid in halted_phone_threads {
             let tid = ThreadId::new(tid);
@@ -273,19 +338,57 @@ impl Host {
             let _ = phone_engine.emergency_stop_all().await;
             self.inner.devices.notify_state_changed();
         }
-        let _ = self.inner.computer_use_state.send_replace(state);
+        for tid in halted_screen_threads {
+            if tid.starts_with("repl-session:") {
+                continue;
+            }
+            let tid = ThreadId::new(tid);
+            if !halted.contains(&tid) {
+                halted.push(tid);
+            }
+        }
+        {
+            let mut clock = self
+                .inner
+                .computer_use_stop_clock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if clock.stop_epoch == stop_epoch && state.emergency_stopped {
+                clock.latest_stop_state = Some(state.clone());
+                let _ = self.inner.computer_use_state.send_replace(state);
+            }
+        }
         halted
     }
 
     /// Explicitly resumes computer use on this host after an emergency stop.
     pub async fn resume_computer_use_emergency_stop(&self) -> bool {
+        let _control_guard = self.inner.computer_use_control_lock.lock().await;
+        let (was_stopped, epoch_before) = {
+            let mut clock = self
+                .inner
+                .computer_use_stop_clock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if clock.active_stops > 0 {
+                return false;
+            }
+            clock.resume_in_progress = true;
+            (
+                self.inner.computer_use_state.borrow().emergency_stopped,
+                clock.stop_epoch,
+            )
+        };
+        let _active_resume = ActiveResumeGuard {
+            clock: self.inner.computer_use_stop_clock.clone(),
+        };
         let (resumed, state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let resumed = engine.resume_emergency_stop().await;
                 (resumed, engine.control_state())
             }
             None => (
-                self.inner.computer_use_state.borrow().emergency_stopped,
+                was_stopped,
                 goat2_contracts::ComputerUseControlState::default(),
             ),
         };
@@ -295,8 +398,62 @@ impl Host {
             let _ = phone_engine.resume_all().await;
         }
         self.inner.devices.resume_all_devices().await;
-        let _ = self.inner.computer_use_state.send_replace(state);
-        resumed || phone_was_stopped
+        let superseded = {
+            let mut clock = self
+                .inner
+                .computer_use_stop_clock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let engine_state = self
+                .inner
+                .opts
+                .app_engine
+                .as_ref()
+                .map(|engine| engine.control_state());
+            let engine_stopped = engine_state
+                .as_ref()
+                .is_some_and(|current| current.emergency_stopped);
+            let newer_stop =
+                clock.stop_epoch != epoch_before || clock.active_stops > 0 || engine_stopped;
+            clock.resume_in_progress = false;
+            if !newer_stop {
+                let _ = self.inner.computer_use_state.send_replace(state);
+            } else {
+                let restored = engine_state
+                    .filter(|current| current.emergency_stopped)
+                    .or_else(|| {
+                        clock
+                            .latest_stop_state
+                            .clone()
+                            .filter(|saved| saved.emergency_stopped)
+                    })
+                    .unwrap_or_else(|| {
+                        let stopped_at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as u64);
+                        goat2_contracts::ComputerUseControlState {
+                            emergency_stopped: true,
+                            reason: Some(crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned()),
+                            stopped_at: Some(stopped_at),
+                        }
+                    });
+                clock.latest_stop_state = Some(restored.clone());
+                let _ = self.inner.computer_use_state.send_replace(restored);
+            }
+            newer_stop
+        };
+        if superseded {
+            // A newer emergency stop arrived while this resume was awaiting phone/device layers;
+            // re-enforce the stop across all layers and never publish the stale resumed snapshot.
+            let _ = self.inner.screen.cancel_screen_cells();
+            let _ = self.inner.devices.emergency_stop_physical_sessions().await;
+            if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+                let _ = phone_engine.emergency_stop_all().await;
+                self.inner.devices.notify_state_changed();
+            }
+            return false;
+        }
+        was_stopped || resumed || phone_was_stopped
     }
 
     /// Notifies the computer-use engine of OS session lock/unlock transitions.

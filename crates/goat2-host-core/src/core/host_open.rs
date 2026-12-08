@@ -134,12 +134,6 @@ impl Host {
             .as_ref()
             .map_or_else(Default::default, |e| e.control_state());
         let (computer_use_state, _) = tokio::sync::watch::channel(initial_cua_state);
-        if let Some(engine) = &app_engine {
-            let tx = computer_use_state.clone();
-            engine.set_control_state_observer(Arc::new(move |state| {
-                let _ = tx.send_replace(state);
-            }));
-        }
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         screen_relay.set_environment(crate::screen::relay::LOCAL_SCREEN_ENVIRONMENT_ID.into());
         let tab_port = Arc::new(crate::screen::browser_helper::FallbackTabPort::new(
@@ -507,7 +501,8 @@ impl Host {
                         tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
                     ))
                     .with_cursor_phases(Some(cursor_phases.clone()))
-                    .with_site_notes(Some(site_notes.clone())),
+                    .with_site_notes(Some(site_notes.clone()))
+                    .with_emergency_stop(Some(computer_use_state.subscribe())),
                 ),
                 cell_journals,
                 site_notes,
@@ -589,6 +584,8 @@ impl Host {
                 settings,
                 lan: Default::default(),
                 computer_use_state,
+                computer_use_control_lock: tokio::sync::Mutex::new(()),
+                computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
                 appearance,
                 skills,
                 mcp_servers,
@@ -620,6 +617,35 @@ impl Host {
                 dev_import_lock: Mutex::new(()),
             }),
         };
+        if let Some(engine) = &host.inner.opts.app_engine {
+            let tx = host.inner.computer_use_state.clone();
+            let clock = host.inner.computer_use_stop_clock.clone();
+            let screen = Arc::downgrade(&host.inner.screen);
+            let engine_weak = Arc::downgrade(engine);
+            engine.set_control_state_observer(Arc::new(move |state| {
+                let emergency_stopped = state.emergency_stopped;
+                {
+                    let mut guard = clock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if emergency_stopped {
+                        guard.stop_epoch = guard.stop_epoch.wrapping_add(1);
+                        guard.latest_stop_state = Some(state.clone());
+                        let _ = tx.send_replace(state);
+                    } else if guard.active_stops == 0
+                        && !guard.resume_in_progress
+                        && engine_weak
+                            .upgrade()
+                            .is_none_or(|e| !e.control_state().emergency_stopped)
+                    {
+                        let _ = tx.send_replace(state);
+                    }
+                }
+                if emergency_stopped && let Some(screen) = screen.upgrade() {
+                    let _ = screen.cancel_screen_cells();
+                }
+            }));
+        }
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

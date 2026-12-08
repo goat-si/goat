@@ -64,6 +64,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "evaluation_failed" => {
             "The JavaScript expression failed to parse and did not run; fix the expression syntax and retry."
         }
+        "computer_use_emergency_stopped" => {
+            "Resume computer use explicitly before using browser automation."
+        }
         _ => "Nothing was sent; check the tab with observe() before trying again.",
     }
 }

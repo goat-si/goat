@@ -12,6 +12,7 @@ export interface SecretFillContext {
   readonly guards: TabGuardStore;
   readonly requestId: string;
   readonly remainingMs: () => number;
+  readonly signal?: AbortSignal;
   readonly resolveSelectorBackendId?: (selector: string) => Promise<number | null>;
 }
 
@@ -272,9 +273,11 @@ async function callStructuredBackendNodeFill(
   functionDeclaration: string,
 ): Promise<StructuredFillResult> {
   if (!ctx.page.sendCdp) return { status: "unavailable" };
+  if (ctx.signal?.aborted) return { status: "aborted_pre_effect" };
   const resolved = await resolveBackendNodeObjectId(ctx, backendNodeId);
   if (resolved.kind !== "ok") return { status: resolved.status };
   try {
+    if (ctx.signal?.aborted) return { status: "aborted_pre_effect" };
     const call = (await ctx.page.sendCdp("Runtime.callFunctionOn", {
       objectId: resolved.objectId,
       arguments: [{ value: expectedOrigin }, { value: payload }],
@@ -285,9 +288,9 @@ async function callStructuredBackendNodeFill(
     if (out && typeof out === "object") {
       return out as StructuredFillResult;
     }
-    return { status: "unavailable" };
+    return { status: ctx.signal?.aborted ? "aborted_post_effect" : "unavailable" };
   } catch {
-    return { status: "unavailable" };
+    return { status: ctx.signal?.aborted ? "aborted_post_effect" : "unavailable" };
   } finally {
     await ctx.page.sendCdp("Runtime.releaseObject", { objectId: resolved.objectId }).catch(() => undefined);
   }
@@ -314,6 +317,12 @@ async function withPostFillFenceRebind<T>(
 }
 
 function finalizeStructuredFillOutcome(requestId: string, res: StructuredFillResult | undefined): ScreenTabOutcome {
+  if (res?.status === "aborted_pre_effect") {
+    return refused("expired");
+  }
+  if (res?.status === "aborted_post_effect") {
+    return { kind: "unknown", reason: "lost_channel" };
+  }
   if (res?.status === "ok") {
     const delivery = res.delivery ?? "none";
     return dispatchedOk(requestId, {
@@ -330,11 +339,13 @@ async function fillTargetBackendNode(
   backendNodeId: number,
   expectedOrigin: string,
   value: string,
-): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "unavailable"> {
+): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "unavailable" | "aborted_pre_effect" | "aborted_post_effect"> {
   if (!ctx.page.sendCdp) return "unavailable";
+  if (ctx.signal?.aborted) return "aborted_pre_effect";
   const resolved = await resolveBackendNodeObjectId(ctx, backendNodeId);
   if (resolved.kind !== "ok") return resolved.status;
   try {
+    if (ctx.signal?.aborted) return "aborted_pre_effect";
     const call = (await ctx.page.sendCdp("Runtime.callFunctionOn", {
       objectId: resolved.objectId,
       arguments: [{ value: expectedOrigin }, { value }],
@@ -354,9 +365,9 @@ async function fillTargetBackendNode(
     })) as Record<string, unknown> | undefined;
     const out = (call?.["result"] as { value?: unknown } | undefined)?.value;
     if (out === "ok" || out === "field_mismatch" || out === "origin_mismatch") return out;
-    return "unavailable";
+    return ctx.signal?.aborted ? "aborted_post_effect" : "unavailable";
   } catch {
-    return "unavailable";
+    return ctx.signal?.aborted ? "aborted_post_effect" : "unavailable";
   } finally {
     await ctx.page.sendCdp("Runtime.releaseObject", { objectId: resolved.objectId }).catch(() => undefined);
   }
@@ -375,12 +386,15 @@ export async function executeTabSecretFill(
   op: "fill_secret" | "fill_login" | "fill_card",
   request: Readonly<Record<string, unknown>>,
 ): Promise<ScreenTabOutcome> {
+  const isExpired = (): boolean => ctx.signal?.aborted === true || ctx.remainingMs() <= 0;
+  if (isExpired()) return refused("expired");
   const expectedOrigin = normalizeExpectedOrigin(request["origin"]);
   if (!expectedOrigin) return refused("params_not_allowed");
   const target = parseOptionalTarget(request["target"]);
   if (target === null) return refused("params_not_allowed");
   if (!verifyLiveOrigin(ctx.page, expectedOrigin)) return refused("origin_mismatch");
   const currentLoaderId = await readMainFrameLoaderId(ctx.page);
+  if (isExpired()) return refused("expired");
   if (ctx.guards.isEvaluateTainted(ctx.tabId, ctx.threadKey, expectedOrigin, currentLoaderId)) {
     return refused("redaction_refused");
   }
@@ -395,16 +409,19 @@ export async function executeTabSecretFill(
     ) {
       return refused("params_not_allowed");
     }
+    if (isExpired()) return refused("expired");
     if (!ctx.guards.recordSecretValues(ctx.threadKey, [value])) return refused("redaction_history_lost");
     if (target.kind === "ref") {
       const status = await withPostFillFenceRebind(ctx, expectedOrigin, currentLoaderId, () =>
         fillTargetBackendNode(ctx, target.backendNodeId, expectedOrigin, value),
       );
+      if (status === "aborted_pre_effect") return refused("expired");
+      if (status === "aborted_post_effect") return { kind: "unknown", reason: "lost_channel" };
       return status === "ok" ? dispatchedOk(ctx.requestId, { filled: true, delivery: "complete" }) : refused(status);
     }
     const expr = buildSingleSecretFillExpression(expectedOrigin, value, fillKind, target.kind === "selector" ? target.selector : undefined);
     const evalRes = await withPostFillFenceRebind(ctx, expectedOrigin, currentLoaderId, () =>
-      ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs())),
+      ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs()), ctx.signal),
     );
     if (!evalRes.ok) return { kind: "unknown", reason: "lost_channel" };
     const status = (evalRes.value as { status?: string } | undefined)?.status;
@@ -420,6 +437,7 @@ export async function executeTabSecretFill(
     const username = optNonEmpty(request["username"] ?? nested?.["username"]);
     const password = optNonEmpty(request["password"] ?? nested?.["password"]);
     if (username === null || password === null || (!username && !password)) return refused("params_not_allowed");
+    if (isExpired()) return refused("expired");
     const secretVals = [password, username].filter((v): v is string => typeof v === "string");
     if (!ctx.guards.recordSecretValues(ctx.threadKey, secretVals)) return refused("redaction_history_lost");
     const creds = {
@@ -434,7 +452,7 @@ export async function executeTabSecretFill(
     }
     const expr = buildLoginFillExpression(expectedOrigin, creds, target.kind === "selector" ? target.selector : undefined);
     const evalRes = await withPostFillFenceRebind(ctx, expectedOrigin, currentLoaderId, () =>
-      ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs())),
+      ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs()), ctx.signal),
     );
     if (!evalRes.ok) return { kind: "unknown", reason: "lost_channel" };
     return finalizeStructuredFillOutcome(ctx.requestId, evalRes.value as StructuredFillResult | undefined);
@@ -460,6 +478,7 @@ export async function executeTabSecretFill(
   ) {
     return refused("params_not_allowed");
   }
+  if (isExpired()) return refused("expired");
   const secretVals = [number, cvc, expMonth, expYear, name].filter((v): v is string => typeof v === "string");
   if (!ctx.guards.recordSecretValues(ctx.threadKey, secretVals)) return refused("redaction_history_lost");
   const cardPayload = {
@@ -477,7 +496,7 @@ export async function executeTabSecretFill(
   }
   const expr = buildCardFillExpression(expectedOrigin, cardPayload, target.kind === "selector" ? target.selector : undefined);
   const evalRes = await withPostFillFenceRebind(ctx, expectedOrigin, currentLoaderId, () =>
-    ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs())),
+    ctx.page.evaluateExpression(expr, Math.max(100, ctx.remainingMs()), ctx.signal),
   );
   if (!evalRes.ok) return { kind: "unknown", reason: "lost_channel" };
   return finalizeStructuredFillOutcome(ctx.requestId, evalRes.value as StructuredFillResult | undefined);
