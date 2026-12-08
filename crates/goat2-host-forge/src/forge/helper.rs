@@ -226,6 +226,7 @@ struct Inner {
     pauses: Mutex<HashMap<(CredentialIdentity, PauseMechanism), u64>>,
     /// The helper's last value-free quota report per credential (host diagnostics).
     quota: Mutex<HashMap<CredentialIdentity, QuotaSeen>>,
+    refusals: Mutex<HashMap<CredentialIdentity, Vec<Refusal>>>,
 }
 
 /// One credential's GitHub buckets as the helper last reported them.
@@ -243,6 +244,19 @@ pub struct QuotaBucket {
     /// Restored from the host after a helper restart, not yet seen on GitHub.
     pub restored: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Refusal {
+    pub sequence: u64,
+    pub operation: String,
+    pub status: u16,
+    pub resource: String,
+    pub has_retry_after: bool,
+    pub has_reset: bool,
+    pub kind: String,
+    pub attempt: u32,
+    pub until: u64,
+}
 /// One credential's quota and pauses for host diagnostics (no secret, no source fingerprint).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotaReport {
@@ -250,6 +264,7 @@ pub struct QuotaReport {
     pub quota: Option<QuotaSeen>,
     /// (mechanism, until in ms since the epoch).
     pub pauses: Vec<(&'static str, u64)>,
+    pub refusals: Vec<Refusal>,
 }
 
 enum Machine {
@@ -283,6 +298,8 @@ struct Generation {
     /// Credentials this helper process already answered with its own pause report (so it applied
     /// the stored pauses sent with every earlier request): it keeps its own state afterwards.
     restored: Mutex<HashSet<CredentialIdentity>>,
+    refusal_sequences: Mutex<HashMap<CredentialIdentity, u64>>,
+    snapshot_revisions: Mutex<HashMap<CredentialIdentity, u64>>,
 }
 
 struct PendingState {
@@ -290,6 +307,7 @@ struct PendingState {
     late: HashMap<u64, Late>,
 }
 struct Late {
+    identity: Option<CredentialIdentity>,
     dispatched: bool,
     expires: tokio::time::Instant,
     kind: LateKind,
@@ -373,6 +391,7 @@ impl HelperBackend {
                 changed,
                 pauses: Mutex::new(HashMap::new()),
                 quota: Mutex::new(HashMap::new()),
+                refusals: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -392,7 +411,18 @@ impl HelperBackend {
             .lock()
             .expect("forge quota poisoned")
             .clone();
+        let refusals = self
+            .inner
+            .refusals
+            .lock()
+            .expect("forge refusals poisoned")
+            .clone();
         let mut identities: Vec<CredentialIdentity> = quota.keys().cloned().collect();
+        for identity in refusals.keys() {
+            if !identities.contains(identity) {
+                identities.push(identity.clone());
+            }
+        }
         for (identity, _) in pauses.keys() {
             if !identities.contains(identity) {
                 identities.push(identity.clone());
@@ -410,6 +440,7 @@ impl HelperBackend {
                 QuotaReport {
                     quota: quota.get(&identity).cloned(),
                     pauses: active,
+                    refusals: refusals.get(&identity).cloned().unwrap_or_default(),
                     identity,
                 }
             })
@@ -1005,12 +1036,28 @@ impl ScopedForgeBackend for HelperBackend {
 enum PauseMechanism {
     PrimaryQuotaReserve,
     RateLimitBackoff,
+    PrimaryCore,
+    PrimaryGraphql,
+    PrimarySearch,
+    PrimaryCodeSearch,
+    ReserveCore,
+    ReserveGraphql,
+    ReserveSearch,
+    ReserveCodeSearch,
 }
 impl PauseMechanism {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "primary-quota-reserve" => Some(Self::PrimaryQuotaReserve),
             "rate-limit-backoff" => Some(Self::RateLimitBackoff),
+            "primary-core" => Some(Self::PrimaryCore),
+            "primary-graphql" => Some(Self::PrimaryGraphql),
+            "primary-search" => Some(Self::PrimarySearch),
+            "primary-code_search" => Some(Self::PrimaryCodeSearch),
+            "reserve-core" => Some(Self::ReserveCore),
+            "reserve-graphql" => Some(Self::ReserveGraphql),
+            "reserve-search" => Some(Self::ReserveSearch),
+            "reserve-code_search" => Some(Self::ReserveCodeSearch),
             _ => None,
         }
     }
@@ -1018,6 +1065,14 @@ impl PauseMechanism {
         match self {
             Self::PrimaryQuotaReserve => "primary-quota-reserve",
             Self::RateLimitBackoff => "rate-limit-backoff",
+            Self::PrimaryCore => "primary-core",
+            Self::PrimaryGraphql => "primary-graphql",
+            Self::PrimarySearch => "primary-search",
+            Self::PrimaryCodeSearch => "primary-code_search",
+            Self::ReserveCore => "reserve-core",
+            Self::ReserveGraphql => "reserve-graphql",
+            Self::ReserveSearch => "reserve-search",
+            Self::ReserveCodeSearch => "reserve-code_search",
         }
     }
 }
@@ -1225,6 +1280,8 @@ impl Inner {
             closing: AtomicBool::new(false),
             timeout: self.config.timeout,
             restored: Mutex::new(HashSet::new()),
+            refusal_sequences: Mutex::new(HashMap::new()),
+            snapshot_revisions: Mutex::new(HashMap::new()),
         });
         Ok((generation, child, stdin, stdout, receiver))
     }
@@ -1444,6 +1501,7 @@ impl Generation {
             pending.late.insert(
                 id,
                 Late {
+                    identity: call.identity,
                     dispatched: true,
                     expires,
                     kind: LateKind::Request,
@@ -1452,6 +1510,7 @@ impl Generation {
             pending.late.insert(
                 cancel_id,
                 Late {
+                    identity: None,
                     dispatched: false,
                     expires,
                     kind: LateKind::Cancel,
@@ -1769,14 +1828,16 @@ unsafe fn errno_location() -> *mut libc::c_int {
 
 /// The helper's value-free quota report: at most one entry per GitHub bucket, plain numbers only.
 fn parse_quota(value: &Value) -> Option<Vec<QuotaBucket>> {
-    let items = value.as_array().filter(|items| items.len() <= 2)?;
+    let items = value.as_array().filter(|items| items.len() <= 4)?;
     let mut buckets: Vec<QuotaBucket> = Vec::new();
     for item in items {
         let item = item.as_object().filter(|item| item.len() == 5)?;
         let resource = item
             .get("resource")
             .and_then(Value::as_str)
-            .filter(|resource| matches!(*resource, "core" | "graphql"))?;
+            .filter(|resource| {
+                matches!(*resource, "core" | "graphql" | "search" | "code_search")
+            })?;
         if buckets.iter().any(|bucket| bucket.resource == resource) {
             return None;
         }
@@ -1796,6 +1857,130 @@ fn parse_quota(value: &Value) -> Option<Vec<QuotaBucket>> {
     Some(buckets)
 }
 
+fn record_refusals(generation: &Generation, identity: &CredentialIdentity, report: &Value) -> bool {
+    let Some(items) = report.as_array().filter(|items| items.len() <= 32) else {
+        return false;
+    };
+    let mut parsed = Vec::<Refusal>::new();
+    for item in items {
+        let Ok(event) = serde_json::from_value::<Refusal>(item.clone()) else {
+            return false;
+        };
+        if event.sequence == 0
+            || event.sequence > MAX_ID
+            || event.until == 0
+            || event.until > MAX_ID
+            || event.status > 599
+            || event.attempt == 0
+            || event.attempt > 64
+            || event.operation.is_empty()
+            || event.operation.len() > 64
+            || !event.operation.bytes().enumerate().all(|(i, c)| {
+                c.is_ascii_alphabetic() || (i > 0 && (c.is_ascii_digit() || c == b'_' || c == b'.'))
+            })
+            || !matches!(
+                event.resource.as_str(),
+                "core" | "graphql" | "search" | "code_search" | "unknown"
+            )
+            || !matches!(event.kind.as_str(), "primary" | "secondary")
+            || parsed
+                .last()
+                .is_some_and(|previous| previous.sequence >= event.sequence)
+        {
+            return false;
+        }
+        parsed.push(event);
+    }
+    if !parsed.is_empty() {
+        let Some(owner) = generation.owner.upgrade() else {
+            return false;
+        };
+        let mut sequences = generation
+            .refusal_sequences
+            .lock()
+            .expect("forge refusal sequences poisoned");
+        if sequences.len() >= 64 && !sequences.contains_key(identity) {
+            sequences.clear();
+        }
+        let last = sequences.get(identity).copied().unwrap_or(0);
+        let mut stored = owner.refusals.lock().expect("forge refusals poisoned");
+        if stored.len() >= 64 && !stored.contains_key(identity) {
+            stored.clear();
+        }
+        let events = stored.entry(identity.clone()).or_default();
+        for event in parsed.iter().filter(|event| event.sequence > last) {
+            tracing::warn!(operation = %event.operation, status = event.status, resource = %event.resource, has_retry_after = event.has_retry_after, has_reset = event.has_reset, kind = %event.kind, attempt = event.attempt, until = event.until, "GitHub rate limit refusal");
+            events.push(event.clone());
+        }
+        if events.len() > 32 {
+            events.drain(..events.len() - 32);
+        }
+        if let Some(event) = parsed.last() {
+            sequences.insert(identity.clone(), last.max(event.sequence));
+        }
+    }
+    true
+}
+
+/// Validate the generation-local revision. Legacy replies are accepted only until this
+/// credential has sent a versioned snapshot in the current helper generation.
+fn snapshot_order(
+    generation: &Generation,
+    identity: &CredentialIdentity,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(bool, Option<u64>)> {
+    let revision = match object.get("snapshotRevision") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|value| *value > 0 && *value <= MAX_ID)?,
+        ),
+    };
+    let revisions = generation
+        .snapshot_revisions
+        .lock()
+        .expect("forge snapshot revisions poisoned");
+    let previous = revisions.get(identity).copied();
+    Some((
+        revision.map_or(previous.is_none(), |value| {
+            previous.is_none_or(|last| value > last)
+        }),
+        revision,
+    ))
+}
+fn commit_snapshot_revision(
+    generation: &Generation,
+    identity: &CredentialIdentity,
+    revision: Option<u64>,
+    pending: &PendingState,
+) -> bool {
+    if let Some(revision) = revision {
+        let mut revisions = generation
+            .snapshot_revisions
+            .lock()
+            .expect("forge snapshot revisions poisoned");
+        if revisions.len() >= MAX_PENDING + MAX_LATE && !revisions.contains_key(identity) {
+            // Retain every credential with an outstanding normal or late reply.
+            revisions.retain(|key, _| {
+                pending
+                    .calls
+                    .values()
+                    .any(|call| call.identity.as_ref() == Some(key))
+                    || pending
+                        .late
+                        .values()
+                        .any(|late| late.identity.as_ref() == Some(key))
+            });
+        }
+        if revisions.len() >= MAX_PENDING + MAX_LATE && !revisions.contains_key(identity) {
+            return false;
+        }
+        revisions.insert(identity.clone(), revision);
+    }
+    true
+}
+
 fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return false;
@@ -1803,8 +1988,10 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    let extras =
-        usize::from(object.contains_key("pauses")) + usize::from(object.contains_key("quota"));
+    let extras = usize::from(object.contains_key("pauses"))
+        + usize::from(object.contains_key("quota"))
+        + usize::from(object.contains_key("refusals"))
+        + usize::from(object.contains_key("snapshotRevision"));
     if object.len() != 2 + extras || !object.contains_key("id") {
         return false;
     }
@@ -1875,11 +2062,26 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             if !call.dispatched {
                 return false;
             }
+            let identity = call.identity.as_ref();
+            let has_snapshot = object.contains_key("pauses")
+                || object.contains_key("quota")
+                || object.contains_key("snapshotRevision");
+            let (apply_snapshot, revision) = if has_snapshot {
+                let Some(identity) = identity else {
+                    return false;
+                };
+                let Some(order) = snapshot_order(generation, identity, object) else {
+                    return false;
+                };
+                order
+            } else {
+                (false, None)
+            };
             if let Some(updates) = object.get("pauses") {
                 let Some(identity) = call.identity.as_ref() else {
                     return false;
                 };
-                let Some(updates) = updates.as_array().filter(|items| items.len() <= 2) else {
+                let Some(updates) = updates.as_array().filter(|items| items.len() <= 10) else {
                     return false;
                 };
                 let mut parsed = Vec::new();
@@ -1909,36 +2111,47 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                     }
                     parsed.push((mechanism, until));
                 }
-                let Some(owner) = generation.owner.upgrade() else {
+                if apply_snapshot {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut pauses = owner.pauses.lock().expect("forge pauses poisoned");
+                    pauses.retain(|_, until| *until > epoch_ms());
+                    if generation.retired.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let additional = parsed
+                        .iter()
+                        .filter(|(mechanism, until)| {
+                            *until > epoch_ms()
+                                && !pauses.contains_key(&(identity.clone(), *mechanism))
+                        })
+                        .count();
+                    if pauses.len() + additional > 64 {
+                        return false;
+                    }
+                    // The helper reports its whole current state for this credential: a pause it no
+                    // longer reports was lifted (GitHub showed quota again). Requests sent before this
+                    // answer carried the stored pauses, so the helper already applied them.
+                    generation
+                        .restored
+                        .lock()
+                        .expect("forge restored poisoned")
+                        .insert(identity.clone());
+                    pauses.retain(|(key, _), _| key != identity);
+                    for (mechanism, until) in parsed {
+                        if until > epoch_ms() {
+                            pauses.insert((identity.clone(), mechanism), until);
+                        }
+                    }
+                }
+            }
+            if let Some(report) = object.get("refusals") {
+                let Some(identity) = call.identity.as_ref() else {
                     return false;
                 };
-                let mut pauses = owner.pauses.lock().expect("forge pauses poisoned");
-                pauses.retain(|_, until| *until > epoch_ms());
-                if generation.retired.load(Ordering::SeqCst) {
+                if !record_refusals(generation, identity, report) {
                     return false;
-                }
-                let additional = parsed
-                    .iter()
-                    .filter(|(mechanism, until)| {
-                        *until > epoch_ms() && !pauses.contains_key(&(identity.clone(), *mechanism))
-                    })
-                    .count();
-                if pauses.len() + additional > 64 {
-                    return false;
-                }
-                // The helper reports its whole current state for this credential: a pause it no
-                // longer reports was lifted (GitHub showed quota again). Requests sent before this
-                // answer carried the stored pauses, so the helper already applied them.
-                generation
-                    .restored
-                    .lock()
-                    .expect("forge restored poisoned")
-                    .insert(identity.clone());
-                pauses.retain(|(key, _), _| key != identity);
-                for (mechanism, until) in parsed {
-                    if until > epoch_ms() {
-                        pauses.insert((identity.clone(), mechanism), until);
-                    }
                 }
             }
             if let Some(report) = object.get("quota") {
@@ -1948,25 +2161,171 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 let Some(buckets) = parse_quota(report) else {
                     return false;
                 };
-                let Some(owner) = generation.owner.upgrade() else {
-                    return false;
-                };
-                let mut quota = owner.quota.lock().expect("forge quota poisoned");
-                if quota.len() >= 64 && !quota.contains_key(identity) {
-                    quota.clear();
+                if apply_snapshot {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut quota = owner.quota.lock().expect("forge quota poisoned");
+                    if quota.len() >= 64 && !quota.contains_key(identity) {
+                        quota.clear();
+                    }
+                    quota.insert(
+                        identity.clone(),
+                        QuotaSeen {
+                            buckets,
+                            observed_at_ms: epoch_ms(),
+                        },
+                    );
                 }
-                quota.insert(
-                    identity.clone(),
-                    QuotaSeen {
-                        buckets,
-                        observed_at_ms: epoch_ms(),
-                    },
-                );
+            }
+            if apply_snapshot
+                && has_snapshot
+                && let Some(identity) = identity
+                && !commit_snapshot_revision(generation, identity, revision, &pending)
+            {
+                return false;
             }
             Some(pending.calls.remove(&id).expect("pending call").answer)
         } else if let Some(late) = pending.late.remove(&id) {
-            // A cancelled call's pauses and quota are dropped: the next answer reports them again.
+            // Keep newly observed refusals from a canceled call. A repeated old report must not
+            // resurrect a pause that a newer response has already cleared.
             if !late.dispatched {
+                return false;
+            }
+            let has_snapshot = object.contains_key("pauses")
+                || object.contains_key("quota")
+                || object.contains_key("snapshotRevision");
+            let (apply_snapshot, revision) = if has_snapshot {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let Some(order) = snapshot_order(generation, identity, object) else {
+                    return false;
+                };
+                order
+            } else {
+                (false, None)
+            };
+            let mut fresh_refusal = false;
+            if let Some(report) = object.get("refusals") {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let last = generation
+                    .refusal_sequences
+                    .lock()
+                    .expect("forge refusal sequences poisoned")
+                    .get(identity)
+                    .copied()
+                    .unwrap_or(0);
+                fresh_refusal = report
+                    .as_array()
+                    .and_then(|items| items.last())
+                    .and_then(|item| item.get("sequence"))
+                    .and_then(Value::as_u64)
+                    .is_some_and(|sequence| sequence > last);
+                if !record_refusals(generation, identity, report) {
+                    return false;
+                }
+            }
+            if let Some(updates) = object.get("pauses") {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let Some(updates) = updates.as_array().filter(|items| items.len() <= 10) else {
+                    return false;
+                };
+                let mut parsed = Vec::new();
+                for update in updates {
+                    let Some(update) = update.as_object().filter(|item| item.len() == 3) else {
+                        return false;
+                    };
+                    if update.get("identity") != Some(&wire_identity(identity)) {
+                        return false;
+                    }
+                    let Some(mechanism) = update
+                        .get("mechanism")
+                        .and_then(Value::as_str)
+                        .and_then(PauseMechanism::parse)
+                    else {
+                        return false;
+                    };
+                    let Some(until) = update
+                        .get("until")
+                        .and_then(Value::as_u64)
+                        .filter(|value| *value > 0 && *value <= MAX_ID)
+                    else {
+                        return false;
+                    };
+                    if parsed.iter().any(|(previous, _)| *previous == mechanism) {
+                        return false;
+                    }
+                    parsed.push((mechanism, until));
+                }
+                if apply_snapshot && (revision.is_some() || fresh_refusal) {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut pauses = owner.pauses.lock().expect("forge pauses poisoned");
+                    pauses.retain(|_, until| *until > epoch_ms());
+                    if generation.retired.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let additional = parsed
+                        .iter()
+                        .filter(|(mechanism, until)| {
+                            *until > epoch_ms()
+                                && !pauses.contains_key(&(identity.clone(), *mechanism))
+                        })
+                        .count();
+                    if pauses.len() + additional > 64 {
+                        return false;
+                    }
+                    if revision.is_some() {
+                        generation
+                            .restored
+                            .lock()
+                            .expect("forge restored poisoned")
+                            .insert(identity.clone());
+                        pauses.retain(|(key, _), _| key != identity);
+                    }
+                    for (mechanism, until) in parsed {
+                        if until > epoch_ms() {
+                            let entry = pauses.entry((identity.clone(), mechanism)).or_default();
+                            *entry = (*entry).max(until);
+                        }
+                    }
+                }
+            }
+            if let Some(report) = object.get("quota") {
+                let Some(identity) = late.identity.as_ref() else {
+                    return false;
+                };
+                let Some(buckets) = parse_quota(report) else {
+                    return false;
+                };
+                if apply_snapshot {
+                    let Some(owner) = generation.owner.upgrade() else {
+                        return false;
+                    };
+                    let mut quota = owner.quota.lock().expect("forge quota poisoned");
+                    if quota.len() >= 64 && !quota.contains_key(identity) {
+                        quota.clear();
+                    }
+                    quota.insert(
+                        identity.clone(),
+                        QuotaSeen {
+                            buckets,
+                            observed_at_ms: epoch_ms(),
+                        },
+                    );
+                }
+            }
+            if apply_snapshot
+                && has_snapshot
+                && let Some(identity) = late.identity.as_ref()
+                && !commit_snapshot_revision(generation, identity, revision, &pending)
+            {
                 return false;
             }
             if matches!(late.kind, LateKind::Cancel)
@@ -2345,6 +2704,8 @@ mod tests {
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
                 restored: Mutex::new(HashSet::new()),
+                refusal_sequences: Mutex::new(HashMap::new()),
+                snapshot_revisions: Mutex::new(HashMap::new()),
             }),
             receiver,
         )
@@ -2669,6 +3030,7 @@ mod tests {
         generation.pending.lock().unwrap().late.insert(
             cancel.id,
             Late {
+                identity: None,
                 dispatched: true,
                 expires: tokio::time::Instant::now() + Duration::from_secs(1),
                 kind: LateKind::Cancel,
@@ -2695,6 +3057,7 @@ mod tests {
                     pending.late.insert(
                         test_wire_id(),
                         Late {
+                            identity: None,
                             dispatched: true,
                             expires: tokio::time::Instant::now() + Duration::from_secs(1),
                             kind: LateKind::Request,
@@ -3226,6 +3589,8 @@ mod credential_writer_tests {
                 closing: AtomicBool::new(false),
                 timeout: Duration::from_secs(5),
                 restored: Mutex::new(HashSet::new()),
+                refusal_sequences: Mutex::new(HashMap::new()),
+                snapshot_revisions: Mutex::new(HashMap::new()),
             }),
             receiver,
         )
@@ -3746,6 +4111,106 @@ mod credential_writer_tests {
         );
     }
 
+    #[test]
+    fn newer_snapshots_survive_reversed_responses_and_helper_restart() {
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        let (mut running, _receiver) = generation();
+        Arc::get_mut(&mut running).unwrap().owner = Arc::downgrade(&backend.inner);
+        let snapshot =
+            CredentialSnapshot::external(metadata(), SecretValue::new("CANARY-revision-secret"))
+                .unwrap();
+        let identity = snapshot.identity().clone();
+        let until = epoch_ms() + 600_000;
+        let send = |revision: u64, pauses: Value, cancelled: bool| {
+            let id = test_wire_id();
+            if cancelled {
+                running.pending.lock().unwrap().late.insert(
+                    id,
+                    Late {
+                        identity: Some(identity.clone()),
+                        dispatched: true,
+                        expires: tokio::time::Instant::now() + Duration::from_secs(5),
+                        kind: LateKind::Request,
+                    },
+                );
+            } else {
+                let (answer, _rx) = oneshot::channel();
+                running.pending.lock().unwrap().calls.insert(
+                    id,
+                    Pending {
+                        answer,
+                        dispatched: true,
+                        shutdown: false,
+                        identity: Some(identity.clone()),
+                    },
+                );
+            }
+            let mut frame = json!({"id": id, "snapshotRevision": revision, "pauses": pauses, "quota": [{"resource":"graphql", "limit":5000, "remaining": if revision.is_multiple_of(2) {0} else {5000}, "resetAtMs":until, "restored":false}]});
+            if cancelled {
+                frame["error"] = json!({"code":"cancelled", "message":"cancelled"});
+            } else {
+                frame["result"] = json!({});
+            }
+            receive_frame(&running, &serde_json::to_vec(&frame).unwrap())
+        };
+        let pause = |mechanism| json!({"identity": wire_identity(&identity), "mechanism": mechanism, "until": until});
+        assert!(send(2, json!([pause("primary-graphql")]), false));
+        assert!(send(2, json!([]), false));
+        assert!(!send(0, json!([]), false));
+        assert!(send(1, json!([]), false));
+        assert!(send(1, json!([]), true));
+        assert_eq!(
+            backend.quota_report()[0].quota.as_ref().unwrap().buckets[0].remaining,
+            0
+        );
+        assert_eq!(
+            backend.quota_report()[0].pauses,
+            vec![("primary-graphql", until)]
+        );
+        assert!(send(
+            4,
+            json!([pause("primary-graphql"), pause("primary-core")]),
+            true
+        ));
+        assert!(send(3, json!([]), false));
+        assert_eq!(
+            backend.quota_report()[0].quota.as_ref().unwrap().buckets[0].remaining,
+            0
+        );
+        let (mut restarted, _rx) = generation();
+        Arc::get_mut(&mut restarted).unwrap().owner = Arc::downgrade(&backend.inner);
+        let frame = PreparedFrame {
+            id: test_wire_id(),
+            bytes: serde_json::to_vec(&json!({"id": 1, "method":"pr.get", "params": {}})).unwrap(),
+            fence: None,
+            identity: Some(identity),
+        };
+        let restored: Value = serde_json::from_slice(
+            &backend
+                .inner
+                .restore_frame(&restarted, frame)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let mut mechanisms: Vec<_> = restored["params"]["pauses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["mechanism"].as_str().unwrap())
+            .collect();
+        mechanisms.sort_unstable();
+        assert_eq!(mechanisms, vec!["primary-core", "primary-graphql"]);
+        assert!(!restored.to_string().contains("CANARY-revision-secret"));
+    }
+
     /// A pause the helper stops reporting (it saw fresh quota) must leave the host's mirror, or the
     /// host keeps handing it back to the helper until its old deadline.
     #[test]
@@ -3917,10 +4382,54 @@ mod credential_writer_tests {
             "pauses": [{"identity": wire_identity(&identity), "mechanism": "primary-quota-reserve", "until": until}],
             "quota": [bucket("core", 100), bucket("graphql", 4948)],
         })));
+        #[derive(Clone)]
+        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Capture(captured.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let refusal = json!({"refusals": [{"sequence": 1, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}]});
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(receive(refusal.clone()));
+            assert!(receive(refusal));
+        });
+        let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("GitHub rate limit refusal").count(), 1);
+        for field in [
+            "getIssue",
+            "403",
+            "core",
+            "secondary",
+            "attempt=1",
+            "has_retry_after=false",
+            "has_reset=true",
+        ] {
+            assert!(log.contains(field), "missing {field} in {log}");
+        }
+        assert!(log.contains(&until.to_string()));
+        assert!(!log.contains("CANARY-quota-secret"));
         let reports = backend.quota_report();
         assert_eq!(reports.len(), 1);
         let report = &reports[0];
         assert_eq!(report.identity, identity);
+        assert_eq!(report.refusals.len(), 1);
+        assert_eq!(report.refusals[0].operation, "getIssue");
+        assert_eq!(report.refusals[0].status, 403);
+        assert_eq!(report.refusals[0].kind, "secondary");
+        assert_eq!(report.refusals[0].attempt, 1);
+        assert_eq!(report.refusals[0].until, until);
         assert_eq!(report.pauses, vec![("primary-quota-reserve", until)]);
         let buckets = &report.quota.as_ref().unwrap().buckets;
         assert_eq!(
@@ -3930,15 +4439,68 @@ mod credential_writer_tests {
                 .collect::<Vec<_>>(),
             vec![("core", 100), ("graphql", 4948)]
         );
+        assert!(receive(json!({
+            "pauses": [
+                {"identity": wire_identity(&identity), "mechanism": "primary-search", "until": until},
+                {"identity": wire_identity(&identity), "mechanism": "reserve-core", "until": until}
+            ],
+            "quota": [bucket("core", 100), bucket("graphql", 4948), bucket("search", 0), bucket("code_search", 8)]
+        })));
+        let updated = backend.quota_report();
+        assert_eq!(
+            updated[0].pauses,
+            vec![("primary-search", until), ("reserve-core", until)]
+        );
+        assert_eq!(updated[0].quota.as_ref().unwrap().buckets.len(), 4);
         for malformed in [
-            json!({"quota": [bucket("search", 1)]}),
+            json!({"quota": [bucket("bogus", 1)]}),
             json!({"quota": [bucket("core", 1), bucket("core", 2)]}),
             json!({"quota": [{"resource": "core", "limit": 1, "remaining": 1, "resetAtMs": until, "restored": false, "value": "CANARY-quota-secret"}]}),
             json!({"quota": {"core": 1}}),
+            json!({"refusals": [{"sequence": 2, "operation": "https://evil/secret", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}]}),
             json!({"other": []}),
         ] {
             assert!(!receive(malformed));
         }
+        let late_id = test_wire_id();
+        generation.pending.lock().unwrap().late.insert(
+            late_id,
+            Late {
+                identity: Some(identity.clone()),
+                dispatched: true,
+                expires: tokio::time::Instant::now() + Duration::from_secs(5),
+                kind: LateKind::Request,
+            },
+        );
+        let late = json!({"id": late_id, "error": {"code": "cancelled", "message": "cancelled"}, "refusals": [{"sequence": 2, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": false, "kind": "secondary", "attempt": 2, "until": until}], "pauses": [{"identity": wire_identity(&identity), "mechanism": "rate-limit-backoff", "until": until}]});
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&late).unwrap()
+        ));
+        assert_eq!(backend.quota_report()[0].refusals.len(), 2);
+        assert!(
+            backend.quota_report()[0]
+                .pauses
+                .contains(&("rate-limit-backoff", until))
+        );
+        // A stale canceled response must not resurrect a pause a newer response cleared.
+        assert!(receive(json!({"pauses": []})));
+        let stale_id = test_wire_id();
+        generation.pending.lock().unwrap().late.insert(
+            stale_id,
+            Late {
+                identity: Some(identity.clone()),
+                dispatched: true,
+                expires: tokio::time::Instant::now() + Duration::from_secs(5),
+                kind: LateKind::Request,
+            },
+        );
+        let stale = json!({"id": stale_id, "error": {"code": "cancelled", "message": "cancelled"}, "refusals": [{"sequence": 1, "operation": "getIssue", "status": 403, "resource": "core", "hasRetryAfter": false, "hasReset": true, "kind": "secondary", "attempt": 1, "until": until}], "pauses": [{"identity": wire_identity(&identity), "mechanism": "rate-limit-backoff", "until": until}]});
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&stale).unwrap()
+        ));
+        assert!(backend.quota_report()[0].pauses.is_empty());
         assert!(!format!("{:?}", backend.quota_report()).contains("CANARY-quota-secret"));
     }
 

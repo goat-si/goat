@@ -178,3 +178,50 @@ test("timeline bounds optional review hunks without dropping comments", async ()
   assert.equal(((await send(4, "pr.timeline", { ...key, credential }))?.error as { code: string }).code, "transport");
   await server.close();
 });
+
+test("a refusal recorded before cancellation still reaches host diagnostics", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  let ready: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { ready = resolve; });
+  const refusal = { sequence: 1, operation: "getIssue", status: 403, resource: "core", hasRetryAfter: false, hasReset: false, kind: "secondary", attempt: 1, until: Date.now() + 60_000 };
+  const driver = { getPullRequest: (_key: unknown, signal: AbortSignal) => new Promise<never>((_resolve, reject) => { ready?.(); signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }), refusalReport: async () => [refusal], pauseUpdates: async () => [{ mechanism: "rate-limit-backoff", until: refusal.until }] } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = (id: number, method: string, params: unknown) => server.handleLine(JSON.stringify({ id, method, params }));
+  try {
+    send(1, "initialize", { protocol: 1, driver: "fake" }); await tick();
+    send(2, "pr.get", { ...key, credential: { provider: "github", origin: "https://example.test", account: "alice", sourceFingerprint: "fixture", value: "secret-canary" } }); await started;
+    send(3, "cancel", { targetId: 2 });
+    for (let i = 0; i < 10 && !replies.some((r) => r.id === 3); i++) await tick();
+    const result = replies.find((r) => r.id === 2); assert.deepEqual(result?.refusals, [refusal]); assert.ok(typeof result?.snapshotRevision === "number" && result.snapshotRevision > 0); assert.equal((result?.pauses as Array<{ mechanism: string }>)[0]?.mechanism, "rate-limit-backoff"); assert.ok(!JSON.stringify(result).includes("secret-canary"));
+  } finally { await server.close(); }
+});
+
+test("a canceled request still reports a refusal if pause snapshot fails", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  let ready: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { ready = resolve; });
+  const refusal = { sequence: 1, operation: "getIssue", status: 403, resource: "core", hasRetryAfter: false, hasReset: false, kind: "secondary", attempt: 1, until: Date.now() + 60_000 };
+  const driver = { getPullRequest: (_key: unknown, signal: AbortSignal) => new Promise<never>((_resolve, reject) => { ready?.(); signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }), refusalReport: async () => [refusal], pauseUpdates: async () => { throw new Error("snapshot failed"); } } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = (id: number, method: string, params: unknown) => server.handleLine(JSON.stringify({ id, method, params }));
+  try {
+    send(1, "initialize", { protocol: 1, driver: "fake" }); await tick();
+    send(2, "pr.get", { ...key, credential: { provider: "github", origin: "https://example.test", account: "alice", sourceFingerprint: "fixture", value: "secret-canary" } }); await started;
+    send(3, "cancel", { targetId: 2 });
+    for (let i = 0; i < 10 && !replies.some((r) => r.id === 3); i++) await tick();
+    assert.deepEqual(replies.find((r) => r.id === 2)?.refusals, [refusal]);
+  } finally { await server.close(); }
+});
+
+test("pause telemetry never echoes a credential hidden in identity metadata", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const driver = { getPullRequest: async () => { throw new Error("refused"); }, pauseUpdates: async () => [{ mechanism: "rate-limit-backoff", until: Date.now() + 60_000 }] } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = (id: number, method: string, params: unknown) => server.handleLine(JSON.stringify({ id, method, params }));
+  try {
+    send(1, "initialize", { protocol: 1, driver: "fake" }); await tick();
+    send(2, "pr.get", { ...key, credential: { provider: "github", origin: "https://example.test", account: "alice", sourceFingerprint: "secretcanary", value: "secretcanary" } });
+    for (let i = 0; i < 10 && !replies.some((r) => r.id === 2); i++) await tick();
+    const result = replies.find((r) => r.id === 2); assert.ok(result); assert.ok(!JSON.stringify(result).includes("secretcanary"));
+  } finally { await server.close(); }
+});

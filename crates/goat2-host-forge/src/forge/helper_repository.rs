@@ -142,6 +142,8 @@ mod tests {
             closing: AtomicBool::new(false),
             timeout: Duration::from_secs(10),
             restored: Mutex::new(HashSet::new()),
+            refusal_sequences: Mutex::new(HashMap::new()),
+            snapshot_revisions: Mutex::new(HashMap::new()),
         });
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),

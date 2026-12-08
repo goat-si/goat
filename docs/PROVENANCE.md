@@ -4786,3 +4786,9 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 | Compared source | Treatment |
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/composer/useComposerIssueSource.ts`, `composerIssueItems.ts` | Orca `src/renderer/src/components/new-workspace/source-search/use-smart-workspace-github-search.ts:48` @ `1ff2ea4ccf43` | Independently implemented: debounce, ignore stale results, and resolve exact numbers separately. Uses GOAT's repository-scoped issue search and composer picker. |
+
+## GitHub rate-limit policy (RL-A)
+
+| GOAT 2 | Compared source | Treatment |
+|---|---|---|
+| `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts`, `GitHubRest.ts`, `GitHubQuota.ts`, `gitHubGraphQlClient.ts`; `apps/forge-helper/v1/packages/source-control-core/src/server/SourceControlRateLimit.ts` | GOAT 1 `origin/dev` `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84`, `GitHubRequestPolicy.ts:245-305`; T3 Code `333cad380384dd42cf30c33c5cb95c57c404ca8b`, `GitHubRequestPolicy.ts:151-166,384-385,423` | Adapted: bucket-specific primary pauses, host-wide secondary backoff, decaying attempts, and value-free refusal diagnostics. |

@@ -36,6 +36,20 @@ pub(crate) fn forge_quota_diagnostics(
                 })
                 .collect(),
             observed_at: entry.observed_at_ms.map(at),
+            refusals: entry
+                .refusals
+                .iter()
+                .map(|event| ForgeQuotaRefusal {
+                    operation: event.operation.clone(),
+                    status: event.status,
+                    resource: event.resource.clone(),
+                    has_retry_after: event.has_retry_after,
+                    has_reset: event.has_reset,
+                    kind: event.kind.clone(),
+                    attempt: event.attempt,
+                    until: at(event.until),
+                })
+                .collect(),
             pauses: entry
                 .pauses
                 .iter()
@@ -56,6 +70,41 @@ mod tests {
     use goat2_host_diagnostics::test_support::seed_data_dir;
 
     use super::*;
+
+    #[test]
+    fn forge_quota_includes_value_free_rate_limit_refusals() {
+        let entry = crate::forge::host::ForgeQuotaEntry {
+            provider: "github".into(),
+            origin: "https://github.com".into(),
+            account: Some("alice".into()),
+            source: "settings",
+            buckets: vec![],
+            observed_at_ms: None,
+            pauses: vec![],
+            refusals: vec![crate::forge::helper::Refusal {
+                sequence: 1,
+                operation: "getIssue".into(),
+                status: 403,
+                resource: "core".into(),
+                has_retry_after: false,
+                has_reset: true,
+                kind: "secondary".into(),
+                attempt: 2,
+                until: 1_800_000_000_000,
+            }],
+        };
+        let json = serde_json::to_value(forge_quota_diagnostics(&[entry])).unwrap();
+        let event = &json[0]["refusals"][0];
+        assert_eq!(event["operation"], "getIssue");
+        assert_eq!(event["status"], 403);
+        assert_eq!(event["resource"], "core");
+        assert_eq!(event["hasRetryAfter"], false);
+        assert_eq!(event["hasReset"], true);
+        assert_eq!(event["kind"], "secondary");
+        assert_eq!(event["attempt"], 2);
+        assert!(event["until"].as_str().unwrap().contains('T'));
+        assert!(!json.to_string().contains("sourceFingerprint"));
+    }
 
     #[tokio::test]
     async fn host_storage_consent_ticket_survives_restart_across_host_generations() {

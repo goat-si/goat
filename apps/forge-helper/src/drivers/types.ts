@@ -40,6 +40,7 @@ export interface ProviderAdapter {
   /** v1 SourceControlProviderKind, for example "github". */
   readonly kind: string;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
+  refusalReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<import("../protocol.ts").RefusalReport>>;
   quotaReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<import("../protocol.ts").QuotaReport>>;
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;

@@ -280,10 +280,11 @@ export interface PullRequestActivity {
   }>;
 }
 
-export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff";
+export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff" | `primary-${"core" | "graphql" | "search" | "code_search"}` | `reserve-${"core" | "graphql" | "search" | "code_search"}`;
+export type RefusalReport = import("../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts").GitHubRefusal;
 export interface Pause { readonly mechanism: PauseMechanism; readonly until: number }
 /** Value-free quota of one GitHub bucket for the admitted credential (host diagnostics). */
-export interface QuotaReport { readonly resource: "core" | "graphql"; readonly limit: number; readonly remaining: number; readonly resetAtMs: number; readonly restored: boolean }
+export interface QuotaReport { readonly resource: "core" | "graphql" | "search" | "code_search"; readonly limit: number; readonly remaining: number; readonly resetAtMs: number; readonly restored: boolean }
 export const MAX_PAUSES = 64;
 
 export type RepositoryKey = Omit<PullRequestKey, "number">;
@@ -305,6 +306,7 @@ export interface ForgeDriver {
   getPullRequestDiffFileContents?(key: ContentsKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffFileContentsResult>;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
   quotaReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<QuotaReport>>;
+  refusalReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<RefusalReport>>;
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   resolveGitLabCliCredential?(input: { cwd: string; origin: string; account: string | null }, signal: AbortSignal): Promise<GitLabCliIdentity>;
   dispose?(): Promise<void>;
