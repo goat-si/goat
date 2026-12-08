@@ -20,13 +20,24 @@ fn url() -> String {
     format!("https://github.com/acme/repo/pull/{NUMBER}")
 }
 
-/// Folders a thread may carry that are not an absolute path on this host.
-fn foreign_cwds() -> Vec<&'static str> {
-    let mut cwds = vec!["repo/x"];
+/// An absolute folder in this OS's own form that does not exist on this host, as a thread from
+/// another machine of the same OS carries.
+fn absent_folder() -> String {
+    std::env::temp_dir()
+        .join(crate::util::new_id("absent-checkout"))
+        .join("repo")
+        .display()
+        .to_string()
+}
+
+/// Folders a thread may carry that are not a folder on this host: relative, another OS's form, or
+/// absolute but absent here.
+fn foreign_cwds() -> Vec<String> {
+    let mut cwds = vec!["repo/x".to_owned(), absent_folder()];
     #[cfg(unix)]
-    cwds.push(r"C:\Users\x\repo");
+    cwds.push(r"C:\Users\x\repo".to_owned());
     #[cfg(windows)]
-    cwds.push("/home/x/repo");
+    cwds.push("/home/x/repo".to_owned());
     cwds
 }
 
@@ -182,7 +193,7 @@ async fn link_from_a_foreign_thread_folder_stores_only_a_local_absolute_folder()
             &codex,
             &format!("link-{index}"),
             &start,
-            Some(foreign),
+            Some(&foreign),
         )
         .await;
 
@@ -228,7 +239,7 @@ async fn explicit_url_reads_from_a_foreign_thread_folder_use_the_host_context() 
             &codex,
             &format!("read-{index}"),
             &start,
-            Some(foreign),
+            Some(&foreign),
         )
         .await;
 
@@ -258,9 +269,9 @@ async fn explicit_url_reads_from_a_foreign_thread_folder_use_the_host_context() 
 
 #[tokio::test]
 async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
-    let mut stored = vec!["", "repo/x"];
+    let mut stored = vec!["".to_owned(), "repo/x".to_owned(), absent_folder()];
     #[cfg(unix)]
-    stored.push(r"C:\Users\x\repo");
+    stored.push(r"C:\Users\x\repo".to_owned());
     for (index, bad) in stored.into_iter().enumerate() {
         for thread_is_local in [true, false] {
             let forge = Forge::new(PullRequestState::Open);
@@ -278,7 +289,7 @@ async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
             // A link written before links checked their folder.
             let summary = fallback_pr_summary(&parse_pr_url(&url()).unwrap());
             host.forge()
-                .try_link_thread_pr(tid.clone(), PathBuf::from(bad), summary)
+                .try_link_thread_pr(tid.clone(), PathBuf::from(&bad), summary)
                 .unwrap();
 
             for path in [
@@ -320,7 +331,7 @@ async fn watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
             &codex,
             &format!("watch-{index}"),
             &start,
-            Some(foreign),
+            Some(&foreign),
         )
         .await;
 
@@ -433,9 +444,9 @@ fn watch_failures(host: &Host) -> Vec<(u64, bool)> {
 
 #[tokio::test]
 async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
-    let mut legacy = vec!["repo/x"];
+    let mut legacy = vec!["repo/x".to_owned(), absent_folder()];
     #[cfg(unix)]
-    legacy.push(r"C:\Users\x\repo");
+    legacy.push(r"C:\Users\x\repo".to_owned());
     for (index, bad) in legacy.into_iter().enumerate() {
         let forge = Forge::new(PullRequestState::Open);
         let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
@@ -472,7 +483,7 @@ async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
             assert_eq!(swept, Ok(()), "{bad:?} round {round}");
         }
         assert!(
-            forge.cwds().iter().all(|cwd| cwd.is_absolute()),
+            !forge.cwds().is_empty() && forge.cwds().iter().all(|cwd| cwd.is_dir()),
             "{bad:?}: every read runs from a folder on this host: {:?}",
             forge.cwds()
         );
@@ -511,7 +522,7 @@ async fn ui_watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
             &codex,
             &format!("ui-watch-{index}"),
             &start,
-            Some(foreign),
+            Some(&foreign),
         )
         .await;
 
