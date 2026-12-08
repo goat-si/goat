@@ -15,10 +15,8 @@ import {
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
-import {
-  REACT_COMPILER_ALLOWLIST_PATH, bailoutKey, formatBailout, listAppFiles, loadWebCompiler, measureAppBailouts, readAllowlist,
-  unlistedBailouts, type CompilerTransform, type ReactCompilerAllowlist,
-} from "./react-compiler-bailouts.ts";
+import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
+import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
 
@@ -664,85 +662,11 @@ export function measureRepoRatchets(
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
-  const compiler = measureReactCompilerRatchets(repoRoot);
-  byRatchet["react-compiler-bailouts"].push(...compiler.bailouts);
-  byRatchet["react-compiler-unlisted-bailouts"].push(...compiler.unlisted);
+  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot));
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
   return byRatchet;
-}
-
-/**
- * React Compiler bailouts in apps/web/src (owner 2026-12-08: a render-time `ref.current =` made the compiler skip
- * useDirectoryEntries and its fresh values looped FileBrowserPanel into a renderer OOM). Runs the compiler the app ships
- * (oxc-transform-react, resolved from apps/web) on every production source. A bailout the allowlist does not name is
- * reported first, as file:line (function: reasons); an allowlist entry that compiles now is reported as stale.
- */
-export function measureReactCompilerRatchets(
-  repoRoot: string,
-  options: {
-    readonly files?: readonly string[];
-    readonly read?: (file: string) => string;
-    readonly allowlist?: ReactCompilerAllowlist;
-    readonly transform?: CompilerTransform;
-  } = {},
-): { bailouts: RatchetFinding[]; unlisted: RatchetFinding[] } {
-  const bailouts = measureAppBailouts(
-    repoRoot,
-    options.files ?? listAppFiles(repoRoot, "apps/web/src"),
-    "apps/web/src",
-    options.read,
-    options.transform ?? loadWebCompiler(repoRoot),
-  );
-  const { unlisted, stale } = unlistedBailouts(bailouts, options.allowlist ?? readAllowlist(repoRoot));
-  const unlistedKeys = new Set(unlisted.map(bailoutKey));
-  const ordered = [...unlisted, ...bailouts.filter((bailout) => !unlistedKeys.has(bailoutKey(bailout)))];
-  return {
-    bailouts: ordered.map((bailout) => ({
-      ratchet: "react-compiler-bailouts",
-      file: bailout.file,
-      line: bailout.line,
-      detail: (unlistedKeys.has(bailoutKey(bailout)) ? "NEW " : "") + formatBailout(bailout),
-    })),
-    unlisted: [
-      ...unlisted.map((bailout): RatchetFinding => ({
-        ratchet: "react-compiler-unlisted-bailouts",
-        file: bailout.file,
-        line: bailout.line,
-        detail: `${formatBailout(bailout)}; make it compile (node scripts/react-compiler-bailouts.ts ${bailout.file}) or allowlist "${bailoutKey(bailout)}" in ${REACT_COMPILER_ALLOWLIST_PATH} with the reason`,
-      })),
-      ...stale.map((key): RatchetFinding => ({
-        ratchet: "react-compiler-unlisted-bailouts",
-        file: key.slice(0, key.indexOf("#")),
-        line: 1,
-        detail: `"${key}" compiles now: remove it from ${REACT_COMPILER_ALLOWLIST_PATH}`,
-      })),
-    ],
-  };
-}
-
-/** One finding per .rs file under crates/goat2-host/src, weighted by its line count. */
-export function measureHostFacadeLines(repoRoot: string): RatchetFinding[] {
-  const raw = NodeChildProcess.execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src"],
-    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const findings: RatchetFinding[] = [];
-  for (const entry of raw.split("\0")) {
-    if (!entry.endsWith(".rs")) continue;
-    let text: string;
-    try {
-      text = NodeFS.readFileSync(NodePath.join(repoRoot, entry), "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // a tracked deletion
-      throw error;
-    }
-    const lines = countLines(text);
-    findings.push({ ratchet: "goat2-host-src-lines", file: entry, line: lines, detail: `${lines} lines`, weight: lines });
-  }
-  return findings.sort((a, b) => b.line - a.line);
 }
 
 interface LayerReport {

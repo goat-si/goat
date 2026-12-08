@@ -4,8 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
-import { analyzeReactCompilerBailouts, isCompiledReactSource, loadWebCompiler, unlistedBailouts } from "./react-compiler-bailouts.ts";
-import { evaluateRatchets, formatRatchetReport, measureReactCompilerRatchets, RATCHET_IDS, type RatchetConfig, type RatchetFinding, type RatchetId } from "./ratchets.ts";
+import { analyzeReactCompilerBailouts, isCompiledReactSource, loadWebCompiler, measureReactCompilerRatchets, unlistedBailouts } from "./react-compiler-bailouts.ts";
+import { evaluateRatchets, formatRatchetReport, RATCHET_IDS, type RatchetConfig, type RatchetFinding, type RatchetId } from "./ratchets.ts";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const transform = loadWebCompiler(repoRoot);

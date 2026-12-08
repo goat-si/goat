@@ -82,8 +82,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesReloadNonce, setFilesReloadNonce] = useState(0);
-  // The page's clock for relative times: read again whenever the memory status or the file list changes, as the
-  // renders those caused did before; a plain `hostCtx.now()` here would be cached for the page's lifetime once compiled.
+  // Clock for relative times, re-read when the status or files change (a plain hostCtx.now() would stay cached once compiled).
   const [clock, setClock] = useState(() => ({ feed, files, at: hostCtx.now() }));
   if (clock.feed !== feed || clock.files !== files) setClock({ feed, files, at: hostCtx.now() });
   const nowMs = clock.at.getTime();

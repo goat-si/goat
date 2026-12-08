@@ -8,6 +8,7 @@ import * as NodeFS from "node:fs";
 import { createRequire } from "node:module";
 import * as NodePath from "node:path";
 import ts from "typescript";
+import type { RatchetFinding } from "./ratchets.ts";
 
 export interface CompilerDiagnostic {
   readonly severity: string;
@@ -194,4 +195,53 @@ export function listAppFiles(repoRoot: string, dir: string): string[] {
     maxBuffer: 64 * 1024 * 1024,
   });
   return [...new Set(raw.split("\0").filter((file) => file.length > 0 && NodeFS.existsSync(NodePath.join(repoRoot, file))))].sort();
+}
+
+/**
+ * React Compiler bailouts in apps/web/src (owner 2026-12-08: a render-time `ref.current =` made the compiler skip
+ * useDirectoryEntries and its fresh values looped FileBrowserPanel into a renderer OOM). Runs the compiler the app ships
+ * (oxc-transform-react, resolved from apps/web) on every production source. A bailout the allowlist does not name is
+ * reported first, as file:line (function: reasons); an allowlist entry that compiles now is reported as stale.
+ */
+export function measureReactCompilerRatchets(
+  repoRoot: string,
+  options: {
+    readonly files?: readonly string[];
+    readonly read?: (file: string) => string;
+    readonly allowlist?: ReactCompilerAllowlist;
+    readonly transform?: CompilerTransform;
+  } = {},
+): { bailouts: RatchetFinding[]; unlisted: RatchetFinding[] } {
+  const bailouts = measureAppBailouts(
+    repoRoot,
+    options.files ?? listAppFiles(repoRoot, "apps/web/src"),
+    "apps/web/src",
+    options.read,
+    options.transform ?? loadWebCompiler(repoRoot),
+  );
+  const { unlisted, stale } = unlistedBailouts(bailouts, options.allowlist ?? readAllowlist(repoRoot));
+  const unlistedKeys = new Set(unlisted.map(bailoutKey));
+  const ordered = [...unlisted, ...bailouts.filter((bailout) => !unlistedKeys.has(bailoutKey(bailout)))];
+  return {
+    bailouts: ordered.map((bailout) => ({
+      ratchet: "react-compiler-bailouts",
+      file: bailout.file,
+      line: bailout.line,
+      detail: (unlistedKeys.has(bailoutKey(bailout)) ? "NEW " : "") + formatBailout(bailout),
+    })),
+    unlisted: [
+      ...unlisted.map((bailout): RatchetFinding => ({
+        ratchet: "react-compiler-unlisted-bailouts",
+        file: bailout.file,
+        line: bailout.line,
+        detail: `${formatBailout(bailout)}; make it compile (node scripts/react-compiler-bailouts.ts ${bailout.file}) or allowlist "${bailoutKey(bailout)}" in ${REACT_COMPILER_ALLOWLIST_PATH} with the reason`,
+      })),
+      ...stale.map((key): RatchetFinding => ({
+        ratchet: "react-compiler-unlisted-bailouts",
+        file: key.slice(0, key.indexOf("#")),
+        line: 1,
+        detail: `"${key}" compiles now: remove it from ${REACT_COMPILER_ALLOWLIST_PATH}`,
+      })),
+    ],
+  };
 }
