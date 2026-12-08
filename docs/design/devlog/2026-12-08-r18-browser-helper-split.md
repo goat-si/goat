@@ -25,12 +25,15 @@ follows `Inner::spawn` to `browser_helper/inner.rs`. `scripts/ratchets.json` is 
 ## Proof (fresh, on `f994328178`)
 
 - Whitespace and trailing-comma insensitive token comparison: production code equal to the original apart from
-  `pub(super)` and module wiring; test bodies equal apart from import headers; 9/9 raw-string JS mocks byte-identical.
+  `pub(super)` and module wiring; test bodies equal apart from import headers; 9/9 raw-string JS mocks byte-identical
+  at the split commit.
 - `cargo fmt --check`: ok. `cargo clippy -p goat2-host-screen -p goat2-host --all-targets -- -D warnings`: ok.
 - `cargo test -p goat2-host-screen`: 276 + 1 passed, 0 failed. `-- --list`: 277 before and after, identical apart from
   the new module paths of moved tests (27 `browser_helper` tests listed on macOS; the 28th is `cfg(windows)`).
 - `pnpm run check:ratchets`: exit 0, `rust-file-lines-over-1000` 243 / 244 (base 244 / 244).
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings, after a follow-up commit. The moved test files count as
+  added lines, so six unchanged sleeps got `discipline-allow: test-fixed-sleep` comments: five bounded polls, and the
+  slow mock's deliberate `setTimeout`, whose comment is a JS `//` line inside that raw string (no change to what the mock does).
 - Independent review (Codex `gpt-6.1-terra`, xhigh): PASS, no P0-P3 findings.
 
 NOT RUN: Windows and Linux builds of the `cfg(windows)` / `cfg(unix)` paths (code moved verbatim; covered by full CI on the tip).
