@@ -2237,6 +2237,101 @@ const PEER_RPC_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// Extracts a bounded, non-blank `reqId` from raw peer request JSON so parse-error replies
 /// (`bad_frame` / `invalid_request`) correlate back to the caller instead of leaving it hanging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BadPeerRpcDiagnostic {
+    req_id: Option<String>,
+    op: Option<String>,
+    frame_type: Option<String>,
+    reason: &'static str,
+}
+
+fn safe_snake_identifier(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| {
+            !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .map(str::to_owned)
+}
+
+/// Maps a `PeerRpcRequest` deserialization error to a fixed, secret-free diagnostic label.
+/// Never echoes raw JSON text, field values, unknown key names, or unknown variant names.
+fn classify_peer_rpc_bad_frame_error(err: &serde_json::Error) -> &'static str {
+    use serde_json::error::Category;
+    match err.classify() {
+        Category::Syntax | Category::Eof | Category::Io => return "invalid_json",
+        Category::Data => {}
+    }
+    let msg = err.to_string();
+    for known in [
+        "unknown UI command field",
+        "unsupported UI command",
+        "expected UI command",
+        "remove_worktree requires threadId",
+        "only a side chat start is a UI command",
+        "invalid answer_secret_request",
+        "unknown asset URL request field",
+        "unsupported asset URL request",
+        "expected asset URL request",
+        "asset URL request without a thread",
+        "expected UI settings frame",
+        "missing UI settings frame type",
+        "unsupported UI settings frame",
+        "peer settings frame must not carry machine",
+        "invalid UI settings frame",
+        "expected UI provider flow frame",
+        "missing UI provider flow frame type",
+        "unsupported UI provider flow frame",
+        "peer provider flow frame must not carry machine",
+        "invalid UI provider flow frame",
+    ] {
+        if msg.starts_with(known) {
+            return known;
+        }
+    }
+    if msg.starts_with("missing field ") {
+        "missing_field"
+    } else if msg.starts_with("unknown field ") {
+        "unknown_field"
+    } else if msg.starts_with("unknown variant ") {
+        "unknown_variant"
+    } else if msg.starts_with("invalid type:") {
+        "invalid_type"
+    } else if msg.starts_with("invalid value:") {
+        "invalid_value"
+    } else if msg.starts_with("invalid length") {
+        "invalid_length"
+    } else {
+        "decode_failed"
+    }
+}
+
+fn inspect_bad_peer_rpc_frame(text: &str, err: Option<&serde_json::Error>) -> BadPeerRpcDiagnostic {
+    let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
+    let req_id = parsed
+        .as_ref()
+        .and_then(|v| v.get("reqId"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+        .map(str::to_owned);
+    let body = parsed.as_ref().and_then(|v| v.get("body"));
+    let op = safe_snake_identifier(body.and_then(|b| b.get("op")));
+    let frame_type = safe_snake_identifier(
+        body.and_then(|b| b.get("frame"))
+            .and_then(|f| f.get("type")),
+    );
+    let reason = match err {
+        Some(err) => classify_peer_rpc_bad_frame_error(err),
+        None => "invalid_req_id",
+    };
+    BadPeerRpcDiagnostic {
+        req_id,
+        op,
+        frame_type,
+        reason,
+    }
+}
+
 fn extract_peer_req_id(text: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()?
@@ -2386,9 +2481,18 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                         }
                         let req = match serde_json::from_str::<PeerRpcRequest>(&text) {
                             Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
-                            _ => {
+                            result => {
+                                let diag = inspect_bad_peer_rpc_frame(&text, result.as_ref().err());
+                                tracing::warn!(
+                                    node = %peer.node_id,
+                                    req_id = %diag.req_id.as_deref().unwrap_or(""),
+                                    op = %diag.op.as_deref().unwrap_or(""),
+                                    frame_type = %diag.frame_type.as_deref().unwrap_or(""),
+                                    reason = diag.reason,
+                                    "rejected invalid peer RPC request"
+                                );
                                 let resp = PeerRpcResponse::err(
-                                    extract_peer_req_id(&text).unwrap_or_default(),
+                                    diag.req_id.unwrap_or_default(),
                                     crate::api::ErrorCode::InvalidRequest,
                                     "bad_frame",
                                     "Invalid peer RPC request",
@@ -3092,6 +3196,101 @@ mod peer_terminal_gate_tests {
             }),
             PeerEnqueueOutcome::Enqueued
         );
+    }
+    #[test]
+    fn bad_peer_rpc_diagnostic_identifies_frame_and_never_leaks_secrets() {
+        use goat2_host_peer::rpc::PeerRpcRequest;
+        let bad_send = serde_json::json!({
+            "reqId": "req-1",
+            "body": {
+                "op": "ui_thread_control",
+                "frame": {
+                    "type": "send_input",
+                    "reqId": "r",
+                    "clientRequestId": "c",
+                    "threadId": "t",
+                    "text": "hi",
+                    "mode": "followup",
+                    "bogusField": true
+                }
+            }
+        })
+        .to_string();
+        let err = serde_json::from_str::<PeerRpcRequest>(&bad_send).unwrap_err();
+        let diag = inspect_bad_peer_rpc_frame(&bad_send, Some(&err));
+        assert_eq!(diag.req_id.as_deref(), Some("req-1"));
+        assert_eq!(diag.op.as_deref(), Some("ui_thread_control"));
+        assert_eq!(diag.frame_type.as_deref(), Some("send_input"));
+        assert_eq!(diag.reason, "unknown UI command field");
+
+        // Invalid reqId reports invalid_req_id without echoing invalid id text.
+        let blank_req = serde_json::json!({
+            "reqId": "   ",
+            "body": { "op": "ui_new_thread_options" }
+        })
+        .to_string();
+        let diag = inspect_bad_peer_rpc_frame(&blank_req, None);
+        assert_eq!(diag.req_id, None);
+        assert_eq!(diag.op.as_deref(), Some("ui_new_thread_options"));
+        assert_eq!(diag.reason, "invalid_req_id");
+
+        // Secrets placed anywhere in malformed peer RPC frames must never appear in diagnostics.
+        let canary = "CANARY-SECRET-VALUE";
+        for raw in [
+            format!(r#"{{"reqId":"r-mal","body":"{canary}"#),
+            serde_json::json!({
+                "reqId": "r-sec-1",
+                "body": {
+                    "op": "ui_thread_control",
+                    "frame": {
+                        "type": "answer_secret_request",
+                        "reqId": "r",
+                        "clientRequestId": "c",
+                        "threadId": "t",
+                        "requestId": "q",
+                        "answer": canary
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "reqId": "r-sec-2",
+                "body": {
+                    "op": "ui_thread_control",
+                    "frame": {
+                        "type": "answer_secret_request",
+                        "reqId": "r",
+                        "clientRequestId": "c",
+                        "threadId": "t",
+                        "requestId": "q",
+                        "answer": { "type": "save", "secret": [canary] }
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "reqId": "r-sec-3",
+                "body": {
+                    "op": canary,
+                    "frame": { "type": canary }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "reqId": "r-sec-4",
+                canary: true,
+                "body": { "op": "ui_new_thread_options" }
+            })
+            .to_string(),
+        ] {
+            let err = serde_json::from_str::<PeerRpcRequest>(&raw).unwrap_err();
+            let diag = inspect_bad_peer_rpc_frame(&raw, Some(&err));
+            let formatted = format!("{diag:?}");
+            assert!(
+                !formatted.contains("CANARY"),
+                "diagnostic leaked secret canary for {raw}: {formatted}"
+            );
+        }
     }
 }
 

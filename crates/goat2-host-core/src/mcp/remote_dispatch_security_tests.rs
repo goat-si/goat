@@ -835,3 +835,71 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn peer_rpc_send_input_with_context_records_and_model_override_round_trips_and_enforces_access()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = open_test_host(tmp.path()).await;
+    let access = build_access("worker-node", "full-peer");
+
+    let wire = json!({
+        "reqId": "req-send-4450",
+        "body": {
+            "op": "ui_thread_control",
+            "frame": {
+                "type": "send_input",
+                "reqId": "r-send-4450",
+                "clientRequestId": "cid-send-4450",
+                "threadId": "thr_missing_4450",
+                "text": "check context",
+                "mode": "followup",
+                "contextRecords": [
+                    {
+                        "kind": "thread",
+                        "mentionId": "m_1",
+                        "threadId": "thr_ctx",
+                        "title": "Mentioned thread",
+                        "machine": { "nodeId": "full-peer", "name": "Travel Mac" }
+                    }
+                ],
+                "modelOverride": {
+                    "selection": {
+                        "instanceId": "codex",
+                        "model": "gpt-6.1-terra"
+                    }
+                }
+            }
+        }
+    });
+    let req: PeerRpcRequest = serde_json::from_value(wire)
+        .expect("send_input with contextRecords + modelOverride must decode");
+
+    // Non-full peer (Worker) must still be denied fail-closed before command execution.
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "Worker Node".into(),
+    };
+    let denied = handle_peer_rpc_with_access(&host, &worker, req.clone(), Some(&access)).await;
+    assert!(!denied.ok, "worker must be denied ui_thread_control");
+    let denied_err = denied.error.expect("denied error");
+    assert_eq!(denied_err.code, ErrorCode::PermissionDenied);
+
+    // Full peer passes wire decode and access checks and reaches the host command handler
+    // (returning thread_not_found for the nonexistent thread, never bad_frame).
+    let full = Peer {
+        node_id: "full-peer".into(),
+        name: "Travel Mac".into(),
+    };
+    let resp = handle_peer_rpc_with_access(&host, &full, req, Some(&access)).await;
+    assert!(
+        resp.ok,
+        "full peer send_input must reach command handler (got outer RPC error: {resp:?})"
+    );
+    let reply: crate::api::CommandReply =
+        serde_json::from_value(resp.value.expect("value")).expect("decode CommandReply");
+    let cmd_err = reply.expect_err("nonexistent thread should return CommandError");
+    assert_eq!(cmd_err.reason, "thread_not_found");
+
+    host.shutdown().await;
+}
