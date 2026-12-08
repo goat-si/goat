@@ -4,7 +4,14 @@ import {
   MachineInterestCoordinator,
   type MachineInterestHoldOptions,
   type MachineInterestSink,
+  VISIBLE_IDLE_MACHINES,
+  VISIBLE_MACHINES_MAX,
+  fleetMachineBusy,
+  sameFleetMembers,
+  visibleFleetMachines,
 } from "@goat2/client";
+
+export { VISIBLE_IDLE_MACHINES, VISIBLE_MACHINES_MAX, fleetMachineBusy, visibleFleetMachines };
 
 export interface MobileFleetSnapshot {
   readonly environmentId: string;
@@ -26,66 +33,6 @@ interface ScreenHold {
   readonly options: MachineInterestHoldOptions | undefined;
 }
 const screenHolds = new Set<ScreenHold>();
-
-/** Remote machines held "visible" when none of them has work: the host's default card-link budget
- * (pen_links.rs DEFAULT_MAX_ACTIVE_LINKS). */
-export const VISIBLE_IDLE_MACHINES = 8;
-/** Upper bound on visible holds, one ref-counted hold each; the host admits links by its own budget. */
-export const VISIBLE_MACHINES_MAX = 128;
-
-/** A machine with running or waiting work: the host's work counts, or its sample's admission (running + waiting). */
-export function fleetMachineBusy(machine: FleetMachine): boolean {
-  const work = machine.work;
-  if (work !== undefined && work.running + work.attention > 0) return true;
-  const admission = machine.sample?.admission;
-  return admission !== undefined && admission.running + admission.waiting > 0;
-}
-
-/**
- * The remote machines the phone holds "visible" so the host relays their cards (docs/lanes/goat2_fleet_scale_100.md,
- * phone row: it used to be the first 8 by node id, so at 23 or 100 machines a machine with running or waiting threads
- * past the 8th never showed). Machines with work come first, every one of them up to VISIBLE_MACHINES_MAX, then idle
- * ones in fleet order fill up to VISIBLE_IDLE_MACHINES. Every other machine stays reachable: the fleet switcher lists
- * all, and selecting one holds it at focus.
- */
-export function visibleFleetMachines(
-  machines: ReadonlyArray<FleetMachine>,
-  localNodeId: string,
-): ReadonlyArray<FleetMachine> {
-  const busy: FleetMachine[] = [];
-  const idle: FleetMachine[] = [];
-  for (const machine of machines) {
-    if (machine.status.machine.nodeId === localNodeId) continue;
-    (fleetMachineBusy(machine) ? busy : idle).push(machine);
-  }
-  const count = Math.min(VISIBLE_MACHINES_MAX, Math.max(VISIBLE_IDLE_MACHINES, busy.length));
-  return [...busy, ...idle].slice(0, count);
-}
-
-/**
- * What the phone shows of a machine: who it is, whether it is online, and its running and waiting counts (which decide
- * its hold and its fleet row). A reading-only change (lastSeenAt, CPU) of any machine used to republish the whole list
- * and re-render every list reading it (PERF fleet).
- */
-function sameMembers(a: ReadonlyArray<FleetMachine>, b: ReadonlyArray<FleetMachine>): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const leftMachine = a[i];
-    const rightMachine = b[i];
-    const left = leftMachine?.status;
-    const right = rightMachine?.status;
-    if (
-      left?.machine.nodeId !== right?.machine.nodeId ||
-      left?.machine.name !== right?.machine.name ||
-      left?.state !== right?.state ||
-      leftMachine?.work?.running !== rightMachine?.work?.running ||
-      leftMachine?.work?.attention !== rightMachine?.work?.attention ||
-      (leftMachine !== undefined && rightMachine !== undefined && fleetMachineBusy(leftMachine) !== fleetMachineBusy(rightMachine))
-    )
-      return false;
-  }
-  return true;
-}
 
 function publish() {
   snapshots = [...sessions].map((session) => ({
@@ -166,7 +113,7 @@ export class FleetInterestSession {
   }
 
   update(machines: ReadonlyArray<FleetMachine>): void {
-    const changed = !this.published || !sameMembers(this.machines, machines);
+    const changed = !this.published || !sameFleetMembers(this.machines, machines);
     this.machines = machines;
     if (!changed) return;
     this.published = true;

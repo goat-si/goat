@@ -40,3 +40,16 @@ Slice 5 (devlog `docs/design/devlog/2026-12-08-goat2-client-s5-subagents-outbox.
   `collectAcceptedClientRequestIds`, and the bounded LRU/WeakMap `ThreadConfirmationTracker`.
 - Wire & frame utilities (`src/wire.ts`): shared frame narrowing types, wire size limits (`exceedsHostFrameLimit`,
   `exceedsClientFrameLimit`), `HOST_TYPES`, `TERMINAL_INPUT_OVERFLOW`, and `decodePhoneHello`.
+
+Slice 6 (devlog `docs/design/devlog/2026-12-08-r3-client-s6.md`):
+
+- Fleet summary/delta & visibility (`src/fleet.ts`): `FLEET_SUMMARY_FIRST_FRAME_MS`, `fleetMachineOfSummary`,
+  `createFleetSummaryState` / `applyFleetSummaryFrame`, `fleetMachineBusy`, `visibleFleetMachines`, and
+  `sameFleetMembers`.
+- Push/1 & card-sync core (`src/cardSync.ts`): `GOAT2_PUSH_CAPABILITY`, `PHONE_PUSH_COALESCE_MS`,
+  `mergeCardCursor`, `applyCardCursorCaughtUp`, `removeRemoteFromCardCursor`, `isStaleCardUpdate`,
+  `isEndedCardStatus`, `cardsSettled`, `cardSnoozed`, WeakMap card revisions, `createPersistThrottle`
+  (over ambient-free `TimerPort`), and launcher ownership (`makeLauncherOwnerIndex`, `launcherChange`).
+- Thread live-stream & log-line sync (`src/threadSync.ts`): `appendStream`, `keepTail`, `isToolOutputKind`,
+  `mergeLines`, `newestRunId`, `completedInNewestRun`, `hasCompletedItem`, `reopenedNative`,
+  `outputPersisted`, `finishToolOutputMap`, `applyTextAppendUpdate`, and `threadCursorEquals`.

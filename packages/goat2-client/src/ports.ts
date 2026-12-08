@@ -16,3 +16,11 @@ export interface StoragePort {
   readonly setItem: (key: string, value: string) => void;
   readonly removeItem: (key: string) => void;
 }
+
+/**
+ * Ambient-free timer port for platform-neutral throttling/debouncing without DOM or Node timer globals.
+ */
+export interface TimerPort<Handle = unknown> {
+  readonly setTimeout: (callback: () => void, ms: number) => Handle;
+  readonly clearTimeout: (handle: Handle) => void;
+}

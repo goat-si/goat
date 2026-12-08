@@ -24,7 +24,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, collectAcceptedClientRequestIds, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
+import { MachineInterestCoordinator, collectAcceptedClientRequestIds, isStaleCardUpdate, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -1398,7 +1398,7 @@ export class HostClient {
       const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[key];
       if (full) full.cards.add(key);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
-      else if (prev && prev.cardSeq > frame.card.cardSeq) return;
+      else if (isStaleCardUpdate(prev, frame.card)) return;
       if (frame.card.fenced) this.replayKnownUnfenced.delete(key);
       // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
       // all read it as stopped.

@@ -1,0 +1,323 @@
+// Platform-neutral thread live-stream, log-line, and tool-output sync core shared by Web
+// (apps/web/src/host/store.ts) and Mobile runtime (packages/v1/client-runtime/src/goat2/threadProjection.ts).
+import {
+  COMMAND_OUTPUT_TAIL_UTF16,
+  isKnownTurnItem,
+  type ContentStreamKind,
+  type LogLine,
+  type ThreadCursor,
+  type TurnItem,
+} from "@goat2/contracts-rs";
+
+/** UTF-16 stream slice held as `{ base, text }` where `text` starts at UTF-16 offset `base`. */
+export interface StreamBuffer {
+  readonly base: number;
+  readonly text: string;
+}
+
+/** Stream kinds that carry tool output rather than assistant/reasoning/plan text. */
+export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
+
+/**
+ * Live or recently-finished output of a tool item (`command_output` or `file_change_output`).
+ * `base`: UTF-16 units dropped from the front when keeping a command tail (omitted when 0).
+ * `rev`: count of full replacements (`replace: true` or offset-0 rewrite), omitted when 0.
+ * `finishedRunId`: set when the item/run ended without persisted output in the log.
+ */
+export interface ToolOutput {
+  readonly kind: ToolOutputKind;
+  readonly text: string;
+  readonly base?: number;
+  readonly rev?: number;
+  readonly finishedRunId?: string;
+}
+
+/** Maximum finished live tool outputs retained per thread (oldest entries pruned FIFO). */
+export const FINISHED_OUTPUTS_KEPT = 64;
+
+/** True when `kind` is a tool-output stream kind. */
+export function isToolOutputKind(kind: ContentStreamKind | null | undefined): kind is ToolOutputKind {
+  return kind === "command_output" || kind === "file_change_output";
+}
+
+/**
+ * Applies one `text_append` chunk into a held `{ base, text }` buffer:
+ * - `replace: true`: replaces buffer with `{ base: frame.offset, text: frame.text }`.
+ * - `offset === 0` (without `replace: true`): treats replayed prefixes as `"same"`, otherwise replaces from 0.
+ * - `offset > end`: gap past the held end -> `"resync"`.
+ * - `offset + text.length <= base`: wholly before kept tail -> `"same"`.
+ * - Overlapping slice mismatch -> `"resync"`; wholly covered overlap -> `"same"`; else appends new suffix.
+ */
+export function appendStream(
+  held: StreamBuffer | null,
+  frame: { readonly offset: number; readonly text: string; readonly replace?: boolean | undefined },
+): StreamBuffer | "same" | "resync" {
+  if (frame.replace === true) return { base: frame.offset, text: frame.text };
+  if (frame.offset === 0) {
+    // Guard duplicate/replayed offset-0 chunks (without replace: true): never truncate an already-received longer stream.
+    if (held !== null) {
+      if (held.base === 0) {
+        if (frame.text.length <= held.text.length && held.text.startsWith(frame.text)) return "same";
+      } else {
+        if (frame.text.length <= held.base) return "same";
+        if (
+          frame.text.length <= held.base + held.text.length &&
+          held.text.startsWith(frame.text.slice(held.base))
+        ) {
+          return "same";
+        }
+      }
+    }
+    return { base: 0, text: frame.text };
+  }
+  const base = held?.base ?? 0;
+  const text = held?.text ?? "";
+  const end = base + text.length;
+  if (frame.offset > end) return "resync";
+  if (frame.offset + frame.text.length <= base) return "same";
+  const from = Math.max(frame.offset, base);
+  const shared = Math.min(end, frame.offset + frame.text.length);
+  if (frame.text.slice(from - frame.offset, shared - frame.offset) !== text.slice(from - base, shared - base)) {
+    return "resync";
+  }
+  if (frame.offset + frame.text.length <= end) return "same";
+  return { base, text: text + frame.text.slice(end - frame.offset) };
+}
+
+/** Cuts a stream to its last `max` UTF-16 units without splitting a surrogate pair. */
+export function keepTail(stream: StreamBuffer, max: number): StreamBuffer {
+  if (stream.text.length <= max) return stream;
+  let cut = stream.text.length - max;
+  const unit = stream.text.charCodeAt(cut);
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1;
+  return { base: stream.base + cut, text: stream.text.slice(cut) };
+}
+
+/** Merges two log-line lists by `seq` (deduped, ascending). Entries in `b` win on equal `seq`. */
+export function mergeLines(a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>): LogLine[] {
+  const bySeq = new Map<number, LogLine>();
+  for (const line of a) bySeq.set(line.seq, line);
+  for (const line of b) bySeq.set(line.seq, line);
+  return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
+}
+
+/** Returns the newest `run.started` line's `runId` in `lines`, or `null` if none is held. */
+export function newestRunId(lines: ReadonlyArray<LogLine>): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line !== undefined && line.type === "run.started") return line.runId;
+  }
+  return null;
+}
+
+/**
+ * True when the newest run in `lines` already has an `item.completed` for `itemId`.
+ * With no `run.started` held, any completion of `itemId` counts.
+ */
+export function completedInNewestRun(lines: ReadonlyArray<LogLine>, itemId: string): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line === undefined) continue;
+    if (line.type === "item.completed" && line.item.id === itemId) return true;
+    if (line.type === "run.started") return false;
+  }
+  return false;
+}
+
+/**
+ * Reverse scan for a matching `item.completed` line, stopping early when the matching `run.started`
+ * is reached (Web `store.ts` `item_started` guard).
+ */
+export function hasCompletedItem(
+  lines: ReadonlyArray<LogLine>,
+  itemId: string,
+  runId: string | null,
+): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line === undefined) continue;
+    if (line.type === "item.completed" && line.item.id === itemId && (runId === null || line.runId === runId)) {
+      return true;
+    }
+    if (runId !== null && line.type === "run.started" && line.runId === runId) return false;
+  }
+  return false;
+}
+
+/**
+ * True when a `provider_native` subagent `item` in `"running"` state has a newer `updatedAt` than
+ * its latest `item.completed` line in `lines` (a native child reopened for another turn under the same item id).
+ */
+export function reopenedNative(item: TurnItem, lines: ReadonlyArray<LogLine>): boolean {
+  if (
+    !isKnownTurnItem(item) ||
+    item.type !== "subagent" ||
+    item.origin !== "provider_native" ||
+    item.status !== "running"
+  ) {
+    return false;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line === undefined || line.type !== "item.completed" || line.item.id !== item.id) continue;
+    if (
+      !isKnownTurnItem(line.item) ||
+      line.item.type !== "subagent" ||
+      line.item.origin !== "provider_native" ||
+      line.item.runId !== item.runId ||
+      line.item.driver !== item.driver ||
+      line.item.subagentId !== item.subagentId
+    ) {
+      return false;
+    }
+    return Date.parse(item.updatedAt) > Date.parse(line.item.updatedAt);
+  }
+  return false;
+}
+
+/** True when an `item.completed` line carries its output inline or in a blob reference. */
+export function outputPersisted(line: { readonly item: TurnItem; readonly blob?: unknown }): boolean {
+  return typeof (line.item as { readonly output?: unknown }).output === "string" || line.blob != null;
+}
+
+/**
+ * Marks one item's unfinished live tool output (or all unfinished entries when `itemId` is omitted)
+ * as finished under `runId`, pruning the oldest finished entries past `FINISHED_OUTPUTS_KEPT`.
+ * Returns the exact `outputs` reference unchanged when nothing transitions.
+ */
+export function finishToolOutputMap<T extends ToolOutput>(
+  outputs: Readonly<Record<string, T>>,
+  runId: string,
+  itemId?: string,
+): Readonly<Record<string, T>> {
+  if (itemId !== undefined) {
+    const cur = outputs[itemId];
+    if (cur === undefined || cur.finishedRunId !== undefined) return outputs;
+    const next: Record<string, T> = { ...outputs, [itemId]: { ...cur, finishedRunId: runId } };
+    pruneFinishedEntries(next);
+    return next;
+  }
+  let anyUnfinished = false;
+  for (const id in outputs) {
+    const cur = outputs[id];
+    if (cur !== undefined && cur.finishedRunId === undefined) {
+      anyUnfinished = true;
+      break;
+    }
+  }
+  if (!anyUnfinished) return outputs;
+  const next: Record<string, T> = { ...outputs };
+  for (const id in next) {
+    const cur = next[id];
+    if (cur !== undefined && cur.finishedRunId === undefined) {
+      next[id] = { ...cur, finishedRunId: runId };
+    }
+  }
+  pruneFinishedEntries(next);
+  return next;
+}
+
+function pruneFinishedEntries<T extends ToolOutput>(items: Record<string, T>): void {
+  const finished: string[] = [];
+  for (const id in items) {
+    if (items[id]?.finishedRunId !== undefined) finished.push(id);
+  }
+  const excess = finished.length - FINISHED_OUTPUTS_KEPT;
+  for (let i = 0; i < excess; i++) {
+    const id = finished[i];
+    if (id !== undefined) delete items[id];
+  }
+}
+
+/** Frame fields consumed by `applyTextAppendUpdate`. */
+export interface TextAppendFrameInput {
+  readonly itemId: string;
+  readonly offset: number;
+  readonly text: string;
+  readonly replace?: boolean | undefined;
+  readonly streamKind?: ContentStreamKind | undefined;
+}
+
+/** Discriminated decision returned by `applyTextAppendUpdate` so each client updates its own state shape. */
+export type TextAppendUpdate =
+  | { readonly kind: "noop" }
+  | { readonly kind: "resync" }
+  | { readonly kind: "tool_output"; readonly itemId: string; readonly value: ToolOutput }
+  | {
+      readonly kind: "streaming";
+      readonly itemId: string;
+      readonly text: string;
+      readonly streamKind: ContentStreamKind;
+      readonly streamKindChanged: boolean;
+      readonly isFirstDelta: boolean;
+    };
+
+/**
+ * Pure `text_append` reducer shared by Web (`store.ts`) and Mobile runtime (`threadProjection.ts`).
+ * Decides whether a chunk is a no-op, requires `resync_item`, updates `toolOutput` (with
+ * `COMMAND_OUTPUT_TAIL_UTF16` tailing and `rev` tracking), or updates `streaming` + `streamKinds`.
+ */
+export function applyTextAppendUpdate(
+  state: {
+    readonly lines: ReadonlyArray<LogLine>;
+    readonly streaming: Readonly<Record<string, string>>;
+    readonly streamKinds: Readonly<Record<string, ContentStreamKind>>;
+    readonly toolOutput: Readonly<Record<string, ToolOutput>> | undefined;
+  },
+  frame: TextAppendFrameInput,
+): TextAppendUpdate {
+  let output = state.toolOutput?.[frame.itemId];
+  if (output?.finishedRunId !== undefined) {
+    // A finished output is never written again; a stream for its id belongs to a later run (reused id).
+    if (newestRunId(state.lines) === output.finishedRunId || completedInNewestRun(state.lines, frame.itemId)) {
+      return { kind: "noop" };
+    }
+    output = undefined;
+  }
+  if (output !== undefined || isToolOutputKind(frame.streamKind)) {
+    if (output === undefined && completedInNewestRun(state.lines, frame.itemId)) {
+      return { kind: "noop" };
+    }
+    const next = appendStream(output !== undefined ? { base: output.base ?? 0, text: output.text } : null, frame);
+    if (next === "resync") return { kind: "resync" };
+    if (next === "same") return { kind: "noop" };
+    const kind: ToolOutputKind =
+      output?.kind ?? (isToolOutputKind(frame.streamKind) ? frame.streamKind : "command_output");
+    const kept = kind === "command_output" ? keepTail(next, COMMAND_OUTPUT_TAIL_UTF16) : next;
+    const replaced = output !== undefined && (frame.replace === true || frame.offset === 0);
+    const rev = (output?.rev ?? 0) + (replaced ? 1 : 0);
+    const value: ToolOutput = {
+      kind,
+      text: kept.text,
+      ...(kept.base > 0 ? { base: kept.base } : {}),
+      ...(rev > 0 ? { rev } : {}),
+    };
+    return { kind: "tool_output", itemId: frame.itemId, value };
+  }
+  const have = state.streaming[frame.itemId];
+  if (have === undefined && completedInNewestRun(state.lines, frame.itemId)) {
+    return { kind: "noop" };
+  }
+  const next = appendStream(have === undefined ? null : { base: 0, text: have }, {
+    text: frame.text,
+    replace: frame.replace,
+    offset: frame.replace === true ? 0 : frame.offset,
+  });
+  if (next === "resync") return { kind: "resync" };
+  if (next === "same") return { kind: "noop" };
+  const existingKind = state.streamKinds[frame.itemId];
+  const streamKind: ContentStreamKind = existingKind ?? frame.streamKind ?? "assistant_text";
+  return {
+    kind: "streaming",
+    itemId: frame.itemId,
+    text: next.text,
+    streamKind,
+    streamKindChanged: existingKind !== streamKind,
+    isFirstDelta: have === undefined,
+  };
+}
+
+/** Value equality for nullable `ThreadCursor` pairs (`epoch` and `seq`). */
+export function threadCursorEquals(a: ThreadCursor | null, b: ThreadCursor | null): boolean {
+  return a === b || (a !== null && b !== null && a.epoch === b.epoch && a.seq === b.seq);
+}
