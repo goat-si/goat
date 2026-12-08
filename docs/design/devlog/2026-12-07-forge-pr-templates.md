@@ -125,3 +125,8 @@ unit suite passed 54 tests, and both picker browser suites passed 14. Formatting
 The refreshed round-trip suite passed all 44 tests. Workspace typecheck, ratchets and
 v1-lift also passed on `8d524eb7b6`.
 `cargo check -p goat2-host-core -p goat2-host --tests` passed on the refreshed integration.
+On the refreshed integration, the full forge run had 423 passes and two watcher timeouts:
+`clean_repo_local_replay_emits_no_spurious_status_update` and
+`tracked_files_under_common_build_dir_names_refresh_live_while_ignored_build_dirs_stay_quiet`
+failed waiting for `VcsStatusUpdate` after 30 seconds. Both are outside template handling;
+isolated checks and a serial rerun are pending.
