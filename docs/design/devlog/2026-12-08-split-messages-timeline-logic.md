@@ -4,7 +4,7 @@ Lane `goat2_ts_r5_split_messages_timeline_logic`, base `origin/goat2` `8051f3b8a
 
 ## What changed
 
-`apps/web/src/v1/components/chat/MessagesTimeline.logic.ts` (2,515 lines) is now a 57-line public entry that re-exports the same 47 names and keeps `deriveMessagesTimelineRowsWithState`. The implementation lives in `apps/web/src/v1/components/chat/messages-timeline/`:
+`apps/web/src/v1/components/chat/MessagesTimeline.logic.ts` (2,515 lines) is now a 57-line public entry that re-exports the same 47 names and keeps `deriveMessagesTimelineRowsWithState`. The implementation lives in `apps/web/src/v1/seam/goat2/timeline/messages-timeline/`:
 
 | Module | Lines | Holds |
 |---|---|---|
@@ -20,7 +20,11 @@ Lane `goat2_ts_r5_split_messages_timeline_logic`, base `origin/goat2` `8051f3b8a
 | `rowStability.ts` | 231 | stable row reuse and input comparison |
 | `deriveRows.ts` | 813 | `deriveMessagesTimelineRows` |
 
-Four blocks of `deriveMessagesTimelineRows` moved verbatim into helpers (`scanCompactionRuns`, `insertWorktreeSetupRow`, `joinRunAssistantCopyTexts`, `markMemoryAndWorkLogRows`); `MessagesTimelineRowsInput` is now an explicit alias with the same fields. `timelineStreamingRows.ts`, `turnThreadTargets.ts` and `seam/components/chat/turnArtifactTargets.ts` import row types from `messages-timeline/types`, which removes their type cycles through the entry.
+Four blocks of `deriveMessagesTimelineRows` moved verbatim into helpers (`scanCompactionRuns`, `insertWorktreeSetupRow`, `joinRunAssistantCopyTexts`, `markMemoryAndWorkLogRows`); `MessagesTimelineRowsInput` is now an explicit alias with the same fields. `seam/components/chat/turnArtifactTargets.ts` imports row types from `messages-timeline/types`; the lifted `timelineStreamingRows.ts` and adapted `turnThreadTargets.ts` keep their recorded bytes.
+
+## v1 lift registration (PR #4559 Repo Hygiene fix)
+
+`MessagesTimeline.logic.ts` is an adapted GOAT 1 lift, so the split follows the `split:` pattern of #4558: the folder lives under `apps/web/src/v1/seam/`, `scripts/v1-lift.d/timeline.txt` records the new adapted SHA-256 and a `split:` line pinning the folder, and `docs/v1-lift-inventory.md` is regenerated. The moved code was outside the code budget at its lifted path; `scripts/lib/ratchet-source.ts` now exempts a split folder only when it is listed in `LIFT_SPLIT_SEAM_FOLDERS` and pinned by a `split:` line (same rule as `MIGRATED_LIFT_SEAM_FILES`), so `non-null-assertions` stays 320/320.
 
 ## Proof (commit `63145a51c6`)
 
