@@ -149,10 +149,26 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
     setBusy((s) => { const n = new Set(s); n.delete(key); return n; });
     if (text !== null) setNote(text);
   };
-  const createInvite = async (): Promise<CommandResult> => {
+  // An invite made after the page went away (or the person cancelled) has no QR on screen: it is cancelled on the host.
+  const createInvite = async (signal: AbortSignal): Promise<CommandResult> => {
     const result = await client.command({ type: "create_phone_invite" });
-    if (result.ok && result.value?.phoneInvite) setInvite(result.value.phoneInvite);
+    const made = result.ok ? result.value?.phoneInvite : undefined;
+    if (signal.aborted) {
+      if (made) void client.command({ type: "cancel_phone_invite", inviteId: made.inviteId });
+      return result;
+    }
+    if (made) setInvite(made);
     return result;
+  };
+  // Each pairing attempt owns offerWait's controller; Cancel, a new attempt and leaving the page abort it.
+  const startAttempt = () => {
+    offerWait.current?.abort();
+    const attempt = new AbortController();
+    offerWait.current = attempt;
+    return attempt;
+  };
+  const endAttempt = (attempt: AbortController) => {
+    if (offerWait.current === attempt) offerWait.current = null;
   };
   // One pairing at a time, from the status read through Turn on and pair to the invite (review r2): a second invite
   // would replace the first at the host and leave a dead QR.
@@ -165,11 +181,14 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const pair = () => void (async () => {
     if (pairing) return;
     setNote(null);
+    const attempt = startAttempt();
     // This connection's status, never the feed's null between a reconnect and the host's first status.
     setBusyKey("status", true);
-    const read = await readLanConnections(client);
+    const read = await readLanConnections(client, undefined, attempt.signal);
     setBusyKey("status", false);
+    if (read.kind === "aborted") return;
     if (read.kind === "timeout") {
+      endAttempt(attempt);
       setNote(webT("settings.devices.statusWait"));
       return;
     }
@@ -180,38 +199,31 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
       // migrating) may be stored off, either of which would cut the phone off after pairing.
       const blocked = lan.relayOnly ? (anonymous ? "windows" : null) : lan.setting === true ? null : "lan";
       if (blocked !== null) {
+        endAttempt(attempt);
         setOffer(blocked);
         return;
       }
     }
     setOffer(null);
-    await run("invite", createInvite);
+    await run("invite", () => createInvite(attempt.signal));
+    endAttempt(attempt);
   })();
   // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
   // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
   const turnOnAndPair = () => void run("lan", async () => {
-    offerWait.current?.abort();
-    const wait = new AbortController();
-    offerWait.current = wait;
+    const wait = startAttempt();
     const saved = await client.updateSettings({ lanConnections: true });
     if (!saved.ok || wait.signal.aborted) return saved;
     const listener = await waitForLanListener(client, undefined, wait.signal);
     if (listener.kind === "aborted") return saved;
     if (listener.kind !== "listening") {
-      if (offerWait.current === wait) offerWait.current = null;
+      endAttempt(wait);
       setNote(listener.kind === "failed" ? webT("settings.devices.lanFailed", { message: listener.message }) : webT("settings.devices.lanTimeout"));
       return saved;
     }
     setOffer(null);
-    const result = await client.command({ type: "create_phone_invite" });
-    const made = result.ok ? result.value?.phoneInvite : undefined;
-    // The page went away while the invite was being made: nothing shows its QR, so it is cancelled on the host.
-    if (wait.signal.aborted) {
-      if (made) void client.command({ type: "cancel_phone_invite", inviteId: made.inviteId });
-      return result;
-    }
-    if (offerWait.current === wait) offerWait.current = null;
-    if (made) setInvite(made);
+    const result = await createInvite(wait.signal);
+    endAttempt(wait);
     return result;
   });
   const remove = (targets: readonly PhoneRow[], question: string) => {

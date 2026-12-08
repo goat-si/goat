@@ -82,6 +82,9 @@ device pairing over Tailscale with a fresh accountless Dev install; Electron Dev
   still null, so a click could pair with the switch unknown; P2: Pair a device stayed enabled during Turn on and pair.
   Fixed red-first: Pair reads this connection's host_status first (`readLanConnections`; a host without the switch
   answers a status with no `lanConnections`), and one pairing runs at a time (2 new tests, red before).
+- Confirmation (same reviewer, on `e2ca787830`; asked because the lane brief requires confirmed approval): APPROVE, no new
+  P0/P1. Its P2 (leaving during the status read could still make an undisplayed invite) was fixed forward red-first:
+  the status read takes the attempt's abort signal and a late invite is cancelled on the host.
 
 ## Open Gaps
 

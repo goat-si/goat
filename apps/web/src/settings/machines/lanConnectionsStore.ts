@@ -31,25 +31,32 @@ export function useLanConnections(client: HostClient | null): LanConnectionsStat
 }
 
 /** The switch as this connection's host_status reports it; lan null in a status: a host without the switch. */
-export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" };
+export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" } | { readonly kind: "aborted" };
 
 /**
  * Waits for this connection's host_status: between a (re)connect and the host's first status the feed holds null,
  * which must not read as "a host without the switch" (review r2: a cached phone capacity keeps Pair a device on screen
  * through a reconnect).
  */
-export function readLanConnections(client: HostClient, timeoutMs = 10_000): Promise<LanRead> {
+export function readLanConnections(client: HostClient, timeoutMs = 10_000, signal?: AbortSignal): Promise<LanRead> {
   return new Promise((resolve) => {
     let done = false;
     let stop: (() => void) | null = null;
+    const onAbort = () => finish({ kind: "aborted" });
     const finish = (result: LanRead) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       stop?.();
       resolve(result);
     };
     const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    if (signal?.aborted) {
+      finish({ kind: "aborted" });
+      return;
+    }
+    signal?.addEventListener("abort", onAbort);
     // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
     stop = client.watchHostStatus((status) => {
       if (status !== null) finish({ kind: "known", lan: (status as { lanConnections?: LanConnectionsStatus }).lanConnections ?? null });

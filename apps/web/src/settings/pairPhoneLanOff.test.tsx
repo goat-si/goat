@@ -64,7 +64,8 @@ async function mount(identity: MachineIdentity | null, setup: (fake: FakeHost) =
     container.remove();
   };
   await settle();
-  return { fake, client, container };
+  const unmount = () => act(() => root.unmount());
+  return { fake, client, container, unmount };
 }
 
 async function click(container: HTMLElement, label: string) {
@@ -267,5 +268,24 @@ describe("pairing waits for this connection's status and runs one at a time (rev
     await settle();
     expect(fake.phoneInviteCalls).toBe(1);
     expect(container.querySelector<HTMLButtonElement>("[data-devices-pair]")?.disabled).toBe(false);
+  });
+});
+describe("leaving the page ends a pairing in progress (review r3 P2)", () => {
+  it("makes no invite when the status arrives after the page is gone", async () => {
+    const { fake, container, unmount } = await mount({ ...noAccount, account: "account" }, (f) => {
+      f.servePhones();
+      f.serveLanConnections({ setting: true });
+    });
+    fake.holdHostStatus();
+    act(() => fake.drop());
+    await settle();
+    act(() => fake.reconnect());
+    await settle();
+    act(() => container.querySelector<HTMLButtonElement>("[data-devices-pair]")!.click());
+    await settle();
+    unmount();
+    act(() => fake.releaseHostStatus());
+    await settle();
+    expect(fake.phoneInviteCalls, "nothing would show its QR").toBe(0);
   });
 });
