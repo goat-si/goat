@@ -39,7 +39,7 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 `busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
-`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.deployments`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
+`issue.get`, `issue.comments`, `issue.search`, `pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.deployments`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
 `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
@@ -75,6 +75,9 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `credential.gitlab_cli` | `{cwd, origin, account}` | `{provider: "gitlab", origin, account, sourceFingerprint}` |
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
+| `issue.get` | `{cwd, host, repository, number, credential?, pauses?}` | Bounded issue detail, restricted to the requested host and repository |
+| `issue.comments` | Issue identity and `page` (1–1000) | `{items, hasOlder}`; GitHub comments in pages of at most 30, with response identities checked |
+| `issue.search` | Repository identity, `number`, `page` (1–33), `state`, `query`, `labels`, `assignedToMe`, credential | `{items, hasMore, incomplete}`; GitHub search scoped to this repository and excluding pull requests |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
 
 GitHub detail may include `closingIssues`: a bounded list (at most ten) and its total count. It is omitted if the separate GraphQL read is unsupported or fails; the core detail remains available.

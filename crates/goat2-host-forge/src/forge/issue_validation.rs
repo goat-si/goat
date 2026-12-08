@@ -1,5 +1,32 @@
 use goat2_contracts::{IssueActor, IssueDetail, PullRequestRef};
 
+pub(super) fn valid_comments(
+    page: &goat2_contracts::IssueCommentPage,
+    reference: &PullRequestRef,
+    page_number: u16,
+) -> bool {
+    page.items.len() <= 30
+        && page.has_older == (page_number > 1)
+        && page.items.iter().all(|comment| {
+            comment.id > 0
+                && comment.id <= 9_007_199_254_740_991
+                && comment.body.encode_utf16().count() <= 65536
+                && comment.created_at.len() <= 64
+                && chrono::DateTime::parse_from_rfc3339(&comment.created_at).is_ok()
+                && comment.author.as_ref().is_none_or(valid_actor)
+                && comment.url.len() <= 2048
+                && url::Url::parse(&comment.url).is_ok_and(|url| {
+                    let expected = format!(
+                        "https://{}/{}/issues/{}#issuecomment-{}",
+                        reference.host, reference.repository, reference.number, comment.id
+                    );
+                    url::Url::parse(&expected).is_ok_and(|wanted| {
+                        url == wanted && url.username().is_empty() && url.password().is_none()
+                    })
+                })
+        })
+}
+
 fn valid_actor(actor: &IssueActor) -> bool {
     !actor.login.trim().is_empty()
         && actor.login.encode_utf16().count() <= 100

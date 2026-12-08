@@ -1384,7 +1384,7 @@ pub struct IssueDetail {
     #[schemars(length(max = 100))]
     pub assignees: Vec<IssueActor>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum IssueState {
     Open,
@@ -1409,4 +1409,51 @@ pub struct IssueLabel {
     pub name: String,
     #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
     pub color: String,
+}
+
+/// One bounded, repository-scoped issue comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueComment {
+    pub id: u64,
+    #[schemars(length(max = 2048))]
+    pub url: String,
+    #[schemars(length(max = 65536))]
+    pub body: String,
+    #[schemars(length(max = 64))]
+    pub created_at: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<IssueActor>")]
+    pub author: Option<IssueActor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueCommentPage {
+    #[schemars(length(max = 30))]
+    pub items: Vec<IssueComment>,
+    pub has_older: bool,
+}
+
+/// Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueSearchInput {
+    pub state: IssueState,
+    #[schemars(length(max = 256))]
+    pub query: String,
+    #[schemars(length(max = 10))]
+    pub labels: Vec<String>,
+    pub assigned_to_me: bool,
+    #[schemars(range(min = 1, max = 33))]
+    pub page: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueSearchPage {
+    #[schemars(length(max = 30))]
+    pub items: Vec<IssueDetail>,
+    pub has_more: bool,
+    pub incomplete: bool,
 }

@@ -42,6 +42,7 @@ export interface DemoForgePullRequestsScene {
   readonly items: PullRequestSummary[];
   readonly issues: import("@goat2/contracts-rs").IssueDetail[];
   readonly details: Record<number, PullRequestDetail>;
+  readonly issueComments?: Record<number, import("@goat2/contracts-rs").IssueCommentPage>;
   readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly assignees: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
@@ -351,7 +352,8 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     host,
     repository,
     items: [pr7712, pr7709, pr7704, pr7698],
-    issues: [{ host, repository, number: 7688, url: `https://${host}/${repository}/issues/7688`, title: "Keep provider caches isolated", state: "open", stateReason: null, body: "Keep model catalogs isolated by account.", commentCount: 2, author: { login: "jun", name: "Jun Park", avatarUrl: null }, labels: [{ name: "bug", color: "cc0000" }, { name: "providers", color: "6688aa" }], assignees: [] }],
+    issues: [{ host, repository, number: 7688, url: `https://${host}/${repository}/issues/7688`, title: "Keep provider caches isolated", state: "open", stateReason: null, body: "Provider caches should remain scoped to the selected account.\n\n**Acceptance:** changing accounts must not reuse stale models.", commentCount: 1, author: { ...AUTHOR_JUN, name: AUTHOR_JUN.name ?? null, avatarUrl: null }, labels: [{ name: "providers", color: "0E8A16" }, { name: "bug", color: "D93F0B" }], assignees: [{ ...AUTHOR_MIRA, name: AUTHOR_MIRA.name ?? null, avatarUrl: null }] }],
+    issueComments: { 7688: { items: [{ id: 1, url: `https://${host}/${repository}/issues/7688#issuecomment-1`, body: "I can reproduce this when switching accounts. The cache key needs the account identity.", createdAt: "2026-12-07T10:00:00Z", author: { ...AUTHOR_MIRA, name: AUTHOR_MIRA.name ?? null, avatarUrl: null } }], hasOlder: false } },
     details: Object.fromEntries(Object.entries(details).map(([number, detail]) => [number, { ...detail, assignees: number === "7712" ? [AUTHOR_MIRA] : [AUTHOR_JUN], milestone: { current: number === "7712" ? { number: 1, title: "Winter release", description: "Finish the release", dueOn: null } : null } }])),
     baseBranches: { 7712: ["main", "release", "goat2"] },
     labels,

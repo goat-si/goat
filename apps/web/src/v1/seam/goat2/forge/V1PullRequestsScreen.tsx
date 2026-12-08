@@ -25,6 +25,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { summaryToRef, useForgePort } from "./forgePort.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
+import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
@@ -62,7 +63,6 @@ import {
 const WIDE_SPLIT_MEDIA_QUERY = "(min-width: 1024px)";
 const INITIAL_EXCERPT_PREFETCH_COUNT = 5;
 const INTENT_PREFETCH_DELAY_MS = 120;
-
 function isWideSplitViewport(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -154,10 +154,10 @@ export function V1PullRequestsScreen({
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [selectedEntry, setSelectedEntry] = useState<ListedPullRequest | null>(null);
+  const [showIssues, setShowIssues] = useState(false);
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>("summary");
   const [detailMaximized, setDetailMaximized] = useState(false);
   const [enrichmentByKey, setEnrichmentByKey] = useState<Record<string, PullRequestRowEnrichment>>({});
-
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const externalSearchRefHolder = useRef(externalSearchInputRef);
   externalSearchRefHolder.current = externalSearchInputRef;
@@ -704,6 +704,7 @@ export function V1PullRequestsScreen({
     setDetailMaximized(false);
   };
 
+  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} version={version} onBack={() => setShowIssues(false)} />;
   return (
     <div
       data-pulls-screen=""
@@ -718,6 +719,7 @@ export function V1PullRequestsScreen({
       >
         <ScrollArea className="min-h-0 flex-1">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
+            <div><Button size="xs" variant="outline" onClick={() => setShowIssues(true)}>{webT("pullRequestPanel.issues")}</Button></div>
             <V1PullRequestsToolbar
               filters={scopedFilters} supportsListInvolvement={port.supportsPullRequestListInvolvement?.() === true}
               workspaceProjects={workspaceProjects}

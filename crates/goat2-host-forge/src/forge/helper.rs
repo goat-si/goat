@@ -828,6 +828,8 @@ impl ScopedForgeBackend for HelperBackend {
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestSearch
             | ForgeOperation::IssueGet
+            | ForgeOperation::IssueComments
+            | ForgeOperation::IssueSearch
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestWorkflowRuns
@@ -883,6 +885,8 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestSearch
                     | ForgeOperation::IssueGet
+                    | ForgeOperation::IssueComments
+                    | ForgeOperation::IssueSearch
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestWorkflowRuns

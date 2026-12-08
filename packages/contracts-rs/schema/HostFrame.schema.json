@@ -2562,6 +2562,12 @@
         "issue": {
           "$ref": "#/$defs/IssueDetail"
         },
+        "issueComments": {
+          "$ref": "#/$defs/IssueCommentPage"
+        },
+        "issueSearch": {
+          "$ref": "#/$defs/IssueSearchPage"
+        },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
           "items": {
@@ -8761,6 +8767,68 @@
       ],
       "type": "object"
     },
+    "IssueComment": {
+      "additionalProperties": false,
+      "description": "One bounded, repository-scoped issue comment.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "createdAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "body",
+        "createdAt",
+        "author"
+      ],
+      "type": "object"
+    },
+    "IssueCommentPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasOlder": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueComment"
+          },
+          "maxItems": 30,
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "hasOlder"
+      ],
+      "type": "object"
+    },
     "IssueDetail": {
       "additionalProperties": false,
       "description": "Bounded issue detail returned by the forge issue read.",
@@ -8867,6 +8935,30 @@
       "required": [
         "name",
         "color"
+      ],
+      "type": "object"
+    },
+    "IssueSearchPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueDetail"
+          },
+          "maxItems": 30,
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "hasMore",
+        "incomplete"
       ],
       "type": "object"
     },

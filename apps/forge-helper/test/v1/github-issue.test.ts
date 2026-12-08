@@ -43,3 +43,33 @@ test("issue reads do not share credentials or send a token to another host", asy
     assert.equal(h.requests.length, 2);
   } finally { await h.runtime.dispose(); }
 });
+
+test("issue comment pages use the pinned credential and a bounded page size", async () => {
+  const h = harness((request) => {
+    assert.equal(request.url, "https://api.github.com/repos/acme/web/issues/7/comments?per_page=30&page=2");
+    return { body: [{ id: 4, html_url: "https://github.com/acme/web/issues/7#issuecomment-4", body: "Older comment", created_at: "2026-12-01T00:00:00Z", user: { login: "alice", name: null, avatar_url: null } }] };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const comments = await adapter.getIssueComments!({ ...key, page: 2 }, credential("fixture"), signal());
+    assert.equal(comments.items[0]?.body, "Older comment");
+    assert.equal(h.requests[0]?.authorization, "Bearer fixture");
+    assert.ok(h.noReplay.every(Boolean));
+    await assert.rejects(adapter.getIssueComments!({ ...key, page: 0 }, credential("fixture"), signal()));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("issue search is repository-scoped and excludes pull requests", async () => {
+  const h = harness((request) => {
+    const url = new URL(request.url);
+    assert.equal(url.pathname, "/search/issues");
+    assert.equal(url.searchParams.get("q"), 'repo:acme/web is:issue is:open assignee:@me label:"bug" cache');
+    return { body: { total_count: 1, incomplete_results: false, items: [{ ...issue, state: "open" }] } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const page = await adapter.searchIssues!({ ...key, state: "open", query: "cache", labels: ["bug"], assignedToMe: true, page: 1 }, credential("fixture"), signal());
+    assert.equal(page.items[0]?.title, "Example");
+    assert.equal(h.requests[0]?.authorization, "Bearer fixture");
+  } finally { await h.runtime.dispose(); }
+});

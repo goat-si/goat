@@ -15,3 +15,18 @@ test("issue.get validates identity and closed response before returning it", asy
   assert.equal((replies.find((v) => v.id === 3)?.error as { code: string }).code, "transport");
   await server.close();
 });
+
+test("issue pages reject invalid input and foreign response identities", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw Error("unexpected"); }, getIssueComments: async () => ({ items: [{ id: 1, url: "https://evil.example/acme/web/issues/7#issuecomment-1", body: "oops", createdAt: "2026-12-01T00:00:00Z", author: null }], hasOlder: true }), searchIssues: async () => ({ items: [{ ...issue, repository: "other/repo" }], hasMore: false, incomplete: false }) }), write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fake" } })); await tick();
+  const base = { cwd: "/repo", host: "github.com", repository: "acme/web", number: 7, credential: { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "fixture-token" } };
+  server.handleLine(JSON.stringify({ id: 2, method: "issue.comments", params: { ...base, page: 2 } }));
+  server.handleLine(JSON.stringify({ id: 3, method: "issue.search", params: { ...base, page: 1, state: "open", query: "cache", labels: [], assignedToMe: false } }));
+  server.handleLine(JSON.stringify({ id: 4, method: "issue.search", params: { ...base, page: 1, state: "open", query: "repo:evil/project", labels: [], assignedToMe: false } }));
+  await tick(); await tick();
+  for (const id of [2, 3]) assert.equal((replies.find((v) => v.id === id)?.error as { code: string }).code, "transport");
+  assert.equal((replies.find((v) => v.id === 4)?.error as { code: string }).code, "bad_request");
+  await server.close();
+});

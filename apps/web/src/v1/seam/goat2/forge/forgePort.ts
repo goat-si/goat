@@ -163,6 +163,10 @@ export interface ForgePort extends PrActionsPort {
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsIssueGet?(): boolean;
   getIssue?(input: Omit<CommandBody<"issue_get">, "type">): Promise<import("@goat2/contracts-rs").IssueDetail>;
+  supportsIssueComments?(): boolean;
+  getIssueComments?(input: Omit<CommandBody<"issue_comments">, "type">): Promise<import("@goat2/contracts-rs").IssueCommentPage>;
+  supportsIssueSearch?(): boolean;
+  searchIssues?(input: Omit<CommandBody<"issue_search">, "type">): Promise<import("@goat2/contracts-rs").IssueSearchPage>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
   supportsPullRequestDeployments?(): boolean;
@@ -731,6 +735,22 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
       if (!result.value?.issue) throw new Error(webT("forge.invalidResponse", { operation: "issue_get" }));
       return result.value.issue;
+    },
+    supportsIssueComments: () => enabled && prWriteMethods.has("issue_comments"),
+    async getIssueComments(input) {
+      if (!enabled || !prWriteMethods.has("issue_comments")) throw unavailableError();
+      const result = await client.issueComments(input);
+      if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
+      if (!result.value?.issueComments) throw new Error(webT("forge.invalidResponse", { operation: "issue_comments" }));
+      return result.value.issueComments;
+    },
+    supportsIssueSearch: () => enabled && prWriteMethods.has("issue_search"),
+    async searchIssues(input) {
+      if (!enabled || !prWriteMethods.has("issue_search")) throw unavailableError();
+      const result = await client.issueSearch(input);
+      if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
+      if (!result.value?.issueSearch) throw new Error(webT("forge.invalidResponse", { operation: "issue_search" }));
+      return result.value.issueSearch;
     },
     supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
     supportsPullRequestDeployments: () => enabled && prWriteMethods.has("pull_request_deployments"),

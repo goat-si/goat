@@ -7,6 +7,12 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
         PrReadParams::Issue => {
             serde_json::from_value(value).map(|issue| ForgeRead::Issue(Box::new(issue)))
         }
+        PrReadParams::IssueComments { .. } => {
+            serde_json::from_value(value).map(|page| ForgeRead::IssueComments(Box::new(page)))
+        }
+        PrReadParams::IssueSearch { .. } => {
+            serde_json::from_value(value).map(|page| ForgeRead::IssueSearch(Box::new(page)))
+        }
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
@@ -166,6 +172,18 @@ fn input_for(
     let mut input = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"number":request.number.get()});
     let method = match params {
         PrReadParams::Issue => "issue.get",
+        PrReadParams::IssueComments { page } => {
+            input["page"] = json!(page);
+            "issue.comments"
+        }
+        PrReadParams::IssueSearch { input: search } => {
+            input["page"] = json!(search.page);
+            input["state"] = json!(search.state);
+            input["query"] = json!(search.query);
+            input["labels"] = json!(search.labels);
+            input["assignedToMe"] = json!(search.assigned_to_me);
+            "issue.search"
+        }
         PrReadParams::CheckoutInfo => "pr.checkout_info",
         PrReadParams::Timeline => "pr.timeline",
         PrReadParams::ViewedFiles => "pr.viewed_files",

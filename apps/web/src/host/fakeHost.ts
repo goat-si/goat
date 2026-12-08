@@ -64,6 +64,7 @@ export interface FakeWorld {
     items: PullRequestSummary[];
     issues?: import("@goat2/contracts-rs").IssueDetail[];
     details?: Record<number, import("@goat2/contracts-rs").PullRequestDetail>;
+    issueComments?: Record<number, import("@goat2/contracts-rs").IssueCommentPage>;
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
     assignees?: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
@@ -638,6 +639,9 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                     ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
                     "pull_request_list_filters",
+                    ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
+                    ...(this.world.forgePullRequests.issueComments ? ["issue_comments"] : []),
+                    ...(this.world.forgePullRequests.issues ? ["issue_search"] : []),
                     ...(this.world.forgePullRequests.milestones ? ["pull_request_milestone_candidates", "pull_request_set_milestone"] : []),
                   ],
                 }
@@ -2262,6 +2266,20 @@ export class FakeHost implements Transport {
       case "issue_get": {
         const issue = this.world.forgePullRequests?.issues?.find((item) => item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase() && item.number === frame.issue.number);
         return issue ? this.ok({ issue }) : this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      }
+      case "issue_comments": {
+        const scene = this.world.forgePullRequests;
+        const issue = scene?.issues?.find((item) => item.number === frame.issue.number && item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase());
+        const comments = scene?.issueComments?.[frame.issue.number];
+        if (!issue || !comments || issue.host !== frame.issue.host || issue.repository !== frame.issue.repository || frame.page !== 1) return this.fail("not_available", "Issue comments are not available in this demo.");
+        return this.ok({ issueComments: comments });
+      }
+      case "issue_search": {
+        const scene = this.world.forgePullRequests;
+        if (!scene?.issues || (scene.cwd && scene.cwd !== frame.cwd)) return this.fail("not_available", "Issue search is not available in this demo.");
+        const input = frame.input;
+        const items = scene.issues.filter((issue) => issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        return this.ok({ issueSearch: { items: items.slice((input.page - 1) * 30, input.page * 30), hasMore: items.length > input.page * 30, incomplete: false } });
       }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");

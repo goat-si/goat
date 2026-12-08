@@ -868,6 +868,66 @@ macro_rules! client_frame_pull_request_writes {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Read one bounded page of issue comments through the selected host.
+            #[serde(deserialize_with = "closed_issue_comments")]
+            #[schemars(extend("additionalProperties" = false))]
+            IssueComments {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                cwd: crate::ProjectText,
+                issue: crate::IssueRef,
+                #[schemars(range(min = 1, max = 1000))]
+                page: u16,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                thread_id: Option<ThreadId>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Search issues in the workspace's origin repository.
+            #[serde(deserialize_with = "closed_issue_search")]
+            #[schemars(extend("additionalProperties" = false))]
+            IssueSearch {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                cwd: crate::ProjectText,
+                input: crate::IssueSearchInput,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                thread_id: Option<ThreadId>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
         }
     };
 }

@@ -107,6 +107,30 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueComments { .. })
+        && !client.supports_ui_issue_comments
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to read issue comments there"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueSearch { .. })
+        && !client.supports_ui_issue_search
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to search issues there"),
+            retryable: false,
+            details: None,
+        });
+    }
     // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
     if matches!(
         frame,

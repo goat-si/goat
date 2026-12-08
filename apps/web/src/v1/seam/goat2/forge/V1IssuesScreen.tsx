@@ -1,0 +1,61 @@
+import { useEffect, useState } from "react";
+import type { IssueDetail, IssueRef, IssueSearchInput } from "@goat2/contracts-rs";
+import { useWebT } from "../../../../i18n/index.ts";
+import { Button } from "../../../components/ui/button";
+import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
+import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
+import type { ForgePort } from "./forgePort.ts";
+
+type Project = { id: string; title: string; workspaceRoot: string };
+export function V1IssuesScreen({ port, projects, version, onBack }: { port: ForgePort; projects: readonly Project[]; version: number; onBack: () => void }) {
+  const t = useWebT();
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
+  const project = projects.find((item) => item.id === projectId) ?? projects[0];
+  const [query, setQuery] = useState("");
+  const [labels, setLabels] = useState("");
+  const [assigned, setAssigned] = useState(false);
+  const [state, setState] = useState<"open" | "closed">("open");
+  const [input, setInput] = useState<IssueSearchInput>({ state: "open", query: "", labels: [], assignedToMe: false, page: 1 });
+  const [items, setItems] = useState<IssueDetail[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [selected, setSelected] = useState<IssueRef | null>(null);
+  const [retry, setRetry] = useState(0);
+  // ratchet-allow react-effect-hooks -- reads the chosen repository and drops obsolete search responses
+  useEffect(() => {
+    let cancelled = false;
+    if (!project || !port.supportsIssueSearch?.() || !port.searchIssues) { setItems([]); return; }
+    setLoading(true); setError(false);
+    if (input.page === 1) setItems([]);
+    void port.searchIssues({ cwd: project.workspaceRoot, input }).then((page) => {
+      if (cancelled) return;
+      setItems((current) => input.page === 1 ? page.items : [...current, ...page.items.filter((item) => !current.some((old) => old.host === item.host && old.repository === item.repository && old.number === item.number))]);
+      setHasMore(page.hasMore); setIncomplete(page.incomplete);
+    }).catch(() => { if (!cancelled) setError(true); }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [port, project?.id, project?.workspaceRoot, input, version, retry]);
+  if (selected && project) return <V1IssueDetailSurface key={`${selected.host}/${selected.repository}#${selected.number}`} port={port} cwd={project.workspaceRoot} issue={selected} threadId={null} onBack={() => setSelected(null)} backLabel={t("pullRequestPanel.issuesBack")} />;
+  return <div data-issues-screen="" className="flex min-h-0 flex-1 flex-col overflow-auto bg-background p-5 text-foreground">
+    <div className="mx-auto w-full max-w-3xl space-y-4">
+      <div className="flex items-center gap-3"><Button size="xs" variant="outline" onClick={onBack}>{t("pullRequest.backToList")}</Button><h2 className="text-base font-medium">{t("pullRequestPanel.issues")}</h2></div>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
+        <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className="block rounded border border-border bg-background p-2 text-foreground" value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setInput((old) => ({ ...old, page: 1 })); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+        <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesSearch")}<input aria-label={t("pullRequestPanel.issuesSearch")} className="block rounded border border-border bg-background p-2 text-foreground" value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.labels")}<input aria-label={t("pullRequestPanel.labels")} className="block rounded border border-border bg-background p-2 text-foreground" value={labels} onChange={(event) => setLabels(event.target.value)} /></label>
+        <label className="space-y-1 text-xs text-muted-foreground">{t("pulls.sidebar.statusHeading")}<select aria-label={t("pulls.sidebar.statusHeading")} className="block rounded border border-border bg-background p-2 text-foreground" value={state} onChange={(event) => setState(event.target.value === "closed" ? "closed" : "open")}><option value="open">{t("pullRequestPanel.issuesOpen")}</option><option value="closed">{t("pullRequestPanel.issuesClosed")}</option></select></label>
+        <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={assigned} onChange={(event) => setAssigned(event.target.checked)} />{t("pullRequestPanel.issuesAssigned")}</label>
+        <Button type="submit" size="sm" disabled={!project || loading}>{t("pullRequestPanel.issuesSubmit")}</Button>
+      </form>
+      {!project || !port.supportsIssueSearch?.() || !port.searchIssues ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issuesUnavailable")}</p> : <>
+        {error ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issuesUnavailable")} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></p> : null}
+        {loading ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p> : null}
+        {incomplete ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issuesIncomplete")}</p> : null}
+        {!loading && !error && items.length === 0 ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issuesEmpty")}</p> : null}
+        <div className="divide-y divide-border rounded border border-border">{items.map((item) => <button type="button" key={`${item.host}/${item.repository}#${item.number}`} onClick={() => setSelected({ host: item.host, repository: item.repository, number: item.number })} className="block w-full space-y-1 p-3 text-left hover:bg-muted/50"><span className="text-sm">#{item.number} {item.title}</span><div className="flex flex-wrap gap-1">{item.labels.map((label) => <PullRequestLabelChip key={label.name} label={label} />)}</div></button>)}</div>
+        {hasMore ? <Button size="sm" variant="outline" disabled={loading} onClick={() => setInput((old) => ({ ...old, page: old.page + 1 }))}>{t("pullRequestPanel.issuesLoadMore")}</Button> : null}
+      </>}
+    </div>
+  </div>;
+}

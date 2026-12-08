@@ -1655,6 +1655,22 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     pub pull_request_deployments: Option<Box<PullRequestDeployments>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IssueCommentPage")]
+    pub issue_comments: Option<Box<crate::IssueCommentPage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IssueSearchPage")]
+    pub issue_search: Option<Box<crate::IssueSearchPage>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.

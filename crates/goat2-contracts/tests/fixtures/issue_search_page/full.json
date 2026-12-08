@@ -1,0 +1,1 @@
+{"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Example","state":"open","stateReason":null,"body":"Details","commentCount":1,"author":{"login":"alice","name":null,"avatarUrl":null},"labels":[{"name":"bug","color":"ff0000"}],"assignees":[]}],"hasMore":false,"incomplete":false}

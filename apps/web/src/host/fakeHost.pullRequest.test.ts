@@ -78,3 +78,19 @@ it("serves the configured demo issue only for its exact repository and number", 
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "other")).toMatchObject({ ok: false });
   host.close();
 });
+
+it("serves the demo issue only for its own repository", async () => {
+  const world = demoWorld();
+  world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");
+  const host = new FakeHost(world);
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  await tick();
+  const issue = { host: "github.com", repository: "goat-si/goat", number: 7688 };
+  host.send({ type: "issue_get", reqId: "issue", clientRequestId: "issue", cwd: "/demo/web-dashboard", issue } as ClientFrame);
+  host.send({ type: "issue_get", reqId: "foreign", clientRequestId: "foreign", cwd: "/demo/web-dashboard", issue: { ...issue, repository: "elsewhere/repo" } } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "issue")).toMatchObject({ ok: true, value: { issue: { title: "Keep provider caches isolated" } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "foreign")).toMatchObject({ ok: false });
+  host.close();
+});
