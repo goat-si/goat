@@ -21,7 +21,7 @@ description: Operate physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / f
 ---
 
 <phone_use>
-iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) first; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.
+iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.
 </phone_use>
 
 ## Phone Use first (iPhone, iOS Simulator, Android emulator or device)

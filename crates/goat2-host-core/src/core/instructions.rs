@@ -2642,7 +2642,9 @@ mod tests {
         assert!(sc_block.contains("screen.app()"));
         assert!(sc_block.contains("screen.phone()"));
         assert!(
-            sc_block.contains("UI only via `screen.phone()`, never `adb`/`simctl` input"),
+            sc_block.contains(
+                "UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"
+            ),
             "<screen_code> must route phone/simulator/emulator UI through screen.phone():\n{sc_block}"
         );
     }

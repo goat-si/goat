@@ -435,14 +435,14 @@ pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
 /// Holds the unified 4-surface routing ladder and cell-batching rules once so `<browser>`,
 /// `<computer_use>`, and `<phone_use>` do not repeat them.
 pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
-shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI only via `screen.phone()`, never `adb`/`simctl` input. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
+shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
 
 /// Compact resident pointer for `phone-use` (Codex caps each resident block at 4,000 B).
 /// Lives here so the prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts`) measures
 /// it with the other resident skill cores; `phone_use.rs` re-exports it.
 pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
-iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) first; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
+iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
 </phone_use>";
 
 /// Compact resident pointer for Universal Code Mode (`goat_run`; < 400 bytes).
@@ -2643,7 +2643,11 @@ mod tests {
 
         // Unified 4-surface routing ladder in <screen_code> L0.
         assert!(SCREEN_CODE_SKILL_CORE.contains("shell/API (data, plumbing) > `screen.tab()`"));
-        assert!(SCREEN_CODE_SKILL_CORE.contains("UI only via `screen.phone()`"));
+        assert!(
+            SCREEN_CODE_SKILL_CORE.contains(
+                "UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"
+            )
+        );
         assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.app()`"));
         assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.phone()`"));
 

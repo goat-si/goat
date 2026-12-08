@@ -240,9 +240,10 @@ fn compute_live_capability_mask(
     }
 }
 
-/// True when this host can drive phones for `thread`: a phone engine is attached and device
-/// support plus agent device access are on for the thread's project (what
-/// `HostPhoneAccessPolicy::check_readiness` requires). Gates the resident `<phone_use>` block.
+/// True when phone use is configured for `thread`: a phone engine is attached and device support
+/// plus agent device access are on for the thread's project. This is configuration availability for
+/// the resident `<phone_use>` block; transient state (emergency stop, device host down, media stop)
+/// is still refused per call by `HostPhoneAccessPolicy::check_readiness`.
 pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool {
     if host.inner.opts.phone_engine.is_none() {
         return false;

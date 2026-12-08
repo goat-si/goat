@@ -26,5 +26,5 @@ Android emulators with raw `adb shell input/screencap/uiautomator` and `xcrun si
 
 ## Budget
 
-Full session profiles grow by 688 B each (`prompt_budget.json`: codex 4819 -> 5507); the minimal profile is
-unchanged (1004). The `prompt-budget` ratchet ceiling rises by the measured 722 B (18846 -> 19568).
+Full session profiles grow by 712 B each (`prompt_budget.json`: codex 4819 -> 5531); the minimal profile is
+unchanged (1004). The `prompt-budget` ratchet ceiling rises by the measured 746 B (18846 -> 19592).
