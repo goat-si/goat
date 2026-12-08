@@ -13,7 +13,7 @@
 //!
 //! The lease stays recorded as owed until the daemon answers for it (released, or gone or moved
 //! on). A release the daemon did not answer is retried after each of [`RELEASE_RETRY_DELAYS`];
-//! after the last one the next control status read reconciles it ([`reconcile`]). Revocation
+//! after the last one retries continue at a slower cadence. Revocation
 //! (pause, control-mode off) drops the owed lease and shutdown ([`close`]) ends every retry.
 
 use std::collections::{HashMap, HashSet};
@@ -39,6 +39,12 @@ pub(super) const RELEASE_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
 ];
+
+/// Continue reconciling without a viewer once the fast retries have been exhausted.
+#[cfg(not(test))]
+const RELEASE_SLOW_DELAY: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const RELEASE_SLOW_DELAY: Duration = Duration::from_secs(1);
 
 /// Service lease bookkeeping for every daemon device id, shared by the backend and the release
 /// tasks it starts.
@@ -202,8 +208,8 @@ pub(super) fn close(fences: &Fences) {
     fences.closed.send_replace(true);
 }
 
-/// A control status read for `dev_id` (`lock`, from the daemon): releases a lease whose
-/// retries ran out if the daemon still reports it as the service's, or forgets it when the
+/// A control status read for `dev_id` (`lock`, from the daemon): releases an owed lease
+/// if the daemon still reports it as the service's, or forgets it when the
 /// daemon reports another owner, another epoch or no lease. `true` when the lease `lock`
 /// reports is one the service is releasing, so nothing new may be tied to its epoch.
 pub(super) fn reconcile(
@@ -344,7 +350,7 @@ fn spawn_release(adapter: Arc<Goat2PhoneAdapter>, fences: Fences, dev_id: String
 }
 
 /// Releases whatever lease `dev_id` owes until the daemon answers for it, nothing is owed any
-/// more (a revocation or a newer grant), the retries run out or the service shuts down. The only
+/// more (a revocation or a newer grant), or the service shuts down. The only
 /// release task of its device while it runs.
 async fn release_owed(adapter: &Goat2PhoneAdapter, fences: &Fences, dev_id: &str) {
     let mut closed = fences.closed.subscribe();
@@ -354,20 +360,20 @@ async fn release_owed(adapter: &Goat2PhoneAdapter, fences: &Fences, dev_id: &str
         let Some(epoch) = with_fence(fences, dev_id, |f| f.next_release(shutting_down)) else {
             return;
         };
-        if release_once(adapter, dev_id, epoch).await {
+        let settled = tokio::select! {
+            result = release_once(adapter, dev_id, epoch) => result,
+            _ = closed.wait_for(|closed| *closed) => {
+                with_fence(fences, dev_id, |f| f.releasing = false);
+                return;
+            }
+        };
+        if settled {
             with_fence(fences, dev_id, |f| f.release_settled(epoch));
             continue;
         }
-        let Some(delay) = delays.next() else {
-            with_fence(fences, dev_id, |f| f.releasing = false);
-            tracing::warn!(
-                "physical iOS service lease release unconfirmed after retries; the next control \
-                 status read retries it"
-            );
-            return;
-        };
+        let delay = delays.next().copied().unwrap_or(RELEASE_SLOW_DELAY);
         tokio::select! {
-            () = tokio::time::sleep(*delay) => {}
+            () = tokio::time::sleep(delay) => {}
             _ = closed.wait_for(|closed| *closed) => {
                 with_fence(fences, dev_id, |f| f.releasing = false);
                 return;

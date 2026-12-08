@@ -2679,11 +2679,9 @@ async fn a_failed_service_lease_release_is_retried_until_the_daemon_confirms_it(
     );
 }
 
-/// Red before: nothing reconciled a release that kept failing. Now, after the bounded retries
-/// run out, the next control status read (keep-awake revalidation on the idle sweep) releases a
-/// lease the daemon still reports as the service's at that epoch.
+/// A status read during retries keeps keep-awake read-only while the owed lease settles.
 #[tokio::test]
-async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_read() {
+async fn keep_awake_stays_read_only_while_service_lease_retries() {
     let fake = FakeDaemon::start().await;
     let backend = fake.backend();
     fake.state.fail_releases.store(usize::MAX, Ordering::SeqCst);
@@ -2696,10 +2694,7 @@ async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_re
         "the release is retried: {:?}",
         service_releases(&fake)
     );
-    // Retries are bounded: no attempt after the last one, and the lease still stands.
-    // discipline-allow: test-fixed-sleep proves a negative: no release attempt after the last bounded retry (0.5 + 1 + 2 s)
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(service_releases(&fake).len(), 4);
+    // The failed requests leave the lease standing until a release is confirmed.
     assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
 
     fake.state.fail_releases.store(0, Ordering::SeqCst);
@@ -2711,17 +2706,68 @@ async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_re
     );
     assert!(
         within(Duration::from_secs(5), || lease_owner(&fake).is_none()).await,
-        "the status read reconciles the standing lease"
+        "the standing lease settles during retries"
     );
     let releases = service_releases(&fake);
-    assert_eq!(releases.len(), 5);
-    assert_eq!(releases[4]["controlEpoch"], service_epoch);
+    assert!(releases.len() >= 5);
+    assert!(releases.iter().all(|r| r["controlEpoch"] == service_epoch));
+    let release_count = releases.len();
     assert!(within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await);
     // Settled: later status reads release nothing more.
     assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
     // discipline-allow: test-fixed-sleep proves a negative: a settled lease is not released again by later status reads
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(service_releases(&fake).len(), 5);
+    assert_eq!(service_releases(&fake).len(), release_count);
+}
+
+/// A lease must settle even when no viewer triggers a control status read.
+#[tokio::test]
+async fn service_lease_slow_retry_recovers_without_a_viewer() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    fake.state.fail_releases.store(usize::MAX, Ordering::SeqCst);
+    tap_once(&backend).await;
+    let epoch = fake.state.epoch.load(Ordering::SeqCst);
+    assert!(
+        within(Duration::from_secs(12), || service_releases(&fake).len()
+            >= 4)
+        .await
+    );
+    fake.state.fail_releases.store(0, Ordering::SeqCst);
+    assert!(
+        within(Duration::from_secs(4), || lease_owner(&fake).is_none()).await,
+        "slow retry must release the lease without a status read"
+    );
+    let releases = service_releases(&fake);
+    assert!(releases.len() >= 5);
+    assert!(releases.iter().all(|r| r["controlEpoch"] == epoch));
+    assert!(within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await);
+}
+
+/// Shutdown wakes the task even when it is waiting for the slow retry.
+#[tokio::test]
+async fn service_lease_slow_retry_stops_on_shutdown() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    fake.state.fail_releases.store(usize::MAX, Ordering::SeqCst);
+    tap_once(&backend).await;
+    assert!(
+        within(Duration::from_secs(12), || service_releases(&fake).len()
+            >= 4)
+        .await
+    );
+    assert_eq!(
+        backend.service_lease_tasks(),
+        1,
+        "slow retry remains active"
+    );
+    backend.seal_shutdown();
+    assert!(
+        within(Duration::from_millis(500), || backend.service_lease_tasks()
+            == 0)
+        .await,
+        "shutdown wakes the retry task"
+    );
 }
 
 /// Retries never outlive a pause (revocation) or shutdown, and never release a lease the
