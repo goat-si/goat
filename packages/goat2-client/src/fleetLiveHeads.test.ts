@@ -89,6 +89,27 @@ describe("fleet live heads (FLEET-WIRE-3)", () => {
     ]);
   });
 
+  it("checks loaded cards before folding: a loaded child never lists twice, a loaded parent never hides its child's request", () => {
+    const machines = [
+      peer(
+        digest([
+          { threadId: "p", titleShort: "Parent", status: "running", providerInstanceId: "codex", activityBucket30s: 5 },
+          { threadId: "c", titleShort: "Child", status: "needs_you", providerInstanceId: "codex", activityBucket30s: 6, parentThreadId: "p" },
+        ]),
+      ),
+    ];
+    const rows = (loaded: ReadonlyArray<string>) =>
+      fleetLiveHeadRows(machines, { localNodeId: LIVE_SCENARIO_LOCAL.nodeId, hydrated: (_, id) => loaded.includes(id) }).map(
+        (row) => [row.threadId, row.status, row.foldedChildren],
+      );
+    expect(rows([])).toEqual([["p", "needs_you", 1]]);
+    // The child's card is loaded: the parent lists alone and does not take the child's request.
+    expect(rows(["c"])).toEqual([["p", "running", 0]]);
+    // The parent's card is loaded: the child's request keeps a row of its own.
+    expect(rows(["p"])).toEqual([["c", "needs_you", 0]]);
+    expect(rows(["p", "c"])).toEqual([]);
+  });
+
   it("keeps the previous rows' identity while nothing a row shows changed", () => {
     const state = createFleetSummaryState();
     const [first, reading] = LIVE_SCENARIO;

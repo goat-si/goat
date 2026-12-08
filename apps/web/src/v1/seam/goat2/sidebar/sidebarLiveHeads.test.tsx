@@ -137,6 +137,41 @@ describe("ThreadSidebarStatusView live head rows", () => {
     act(() => view.root.unmount());
   });
 
+  it("keeps the open thread's live row listed when it falls past the section's first page", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    setWebLocaleForTest("en");
+    const heads = Array.from({ length: 80 }, (_, n) => ({
+      threadId: "t" + String(n).padStart(2, "0"),
+      titleShort: "Run " + n,
+      status: "running" as const,
+      providerInstanceId: "codex",
+      activityBucket30s: 1000 - n,
+    }));
+    const machines = applyFleetSummaryFrame(createFleetSummaryState(), {
+      type: "fleet_summary",
+      machines: [
+        { machine: LIVE_SCENARIO_LOCAL, state: "online" },
+        { machine: LIVE_SCENARIO_PEER, state: "online", lastSeenAt: "2026-12-08T00:00:00Z", liveHeads: { storeEpoch: 1, digestSeq: 1, heads, overflow: 0, contentHash: "d".repeat(64) } },
+      ],
+    })!.machines;
+    const live = liveHeadRowsOf(snapshotOf(machines), {});
+    const openKey = threadKey("t79", { nodeId: PEER });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ThreadSidebarStatusView roots={[]} pinnedRows={[]} snoozedOpen={false} onSnoozedOpenChange={() => {}} rankOf={new Map()} cardByKey={new Map()}
+          activeRootKey={null} sidebarThreadSortOrder={"updated_at" as never} nowMs={0} keyOf={keyOf} sectionOf={() => "settled"}
+          renderRow={() => null} liveHeadRows={live} onOpenLiveHead={() => {}} activeThreadKey={openKey} />,
+      );
+    });
+    const shown = [...container.querySelectorAll("[data-live-head-row]")].map((el) => el.getAttribute("data-live-head-row"));
+    expect(shown.length).toBeLessThan(80);
+    expect(shown).toContain(openKey);
+    act(() => root.unmount());
+  });
+
   it("opens the remote thread's machine-scoped key on click", () => {
     const onOpen = vi.fn();
     const view = render(0, new Map(), onOpen);

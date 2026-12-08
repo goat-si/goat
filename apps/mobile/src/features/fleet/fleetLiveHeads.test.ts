@@ -49,6 +49,23 @@ describe("mobileLiveHeadRows", () => {
     ]);
   });
 
+  it("picks for each peer the first hub that the filter keeps and that holds its heads, and dedups loaded threads across hubs", () => {
+    const other = EnvironmentId.make("env-other");
+    const a = peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId);
+    const b = peerSnapshot(other, "other-node");
+    // Selecting the peer through hub B lists it through B, though hub A relays it too.
+    expect(mobileLiveHeadRows([a, b], [], remoteMachineKey(other, LIVE_SCENARIO_PEER.nodeId)).map((row) => row.environmentId)).toEqual([other, other]);
+    // Hub A holds no heads for the peer (an older hub): hub B's heads list.
+    const bare: MobileFleetSnapshot = { ...a, machines: a.machines.map((m) => ({ ...m, liveHeads: undefined })) };
+    expect(mobileLiveHeadRows([bare, b], [], null).map((row) => [row.environmentId, row.threadId])).toEqual([
+      [other, "t-ask"],
+      [other, "t-build"],
+    ]);
+    // A shell loaded through hub B hides the head hub A would list.
+    const loadedViaB = [{ environmentId: other, id: encodeRemoteMachineThreadId(LIVE_SCENARIO_PEER.nodeId, "t-ask") }];
+    expect(mobileLiveHeadRows([a, b], loadedViaB, null).map((row) => row.threadId)).toEqual(["t-build"]);
+  });
+
   it("never lists a machine the phone is paired with directly: its threads load as its own shells", () => {
     const direct = EnvironmentId.make("env-direct");
     const rows = mobileLiveHeadRows([peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId), peerSnapshot(direct, LIVE_SCENARIO_PEER.nodeId)], [], null);
