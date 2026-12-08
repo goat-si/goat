@@ -349,6 +349,7 @@ export interface KeepAwakeSettingsSource {
  * with update_settings); null until the first settings frame, when the host refuses the feed, or while disabled. */
 export function useLocalKeepAwakeSetting(source: KeepAwakeSettingsSource | null, enabled: boolean): boolean | null {
   const [value, setValue] = useState<boolean | null>(null);
+  // ratchet-allow react-effect-hooks -- subscribes to the local host's settings feed (external store) for keep-awake
   useEffect(() => {
     setValue(null);
     if (!enabled || source === null) return;
@@ -456,6 +457,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   }, []);
 
   const ready = options.ready;
+  // ratchet-allow react-effect-hooks -- replays desktop IPC events queued before the host's cards caught up
   useEffect(() => {
     if (!ready) return;
     const pending = pendingRef.current;
