@@ -98,5 +98,6 @@ pub fn build_peer_host_status_with_telemetry(
         relay_telemetry: relay_telemetry.map(Box::new),
         drain_state,
         auto_update: host.auto_update_state(),
+        live_heads: host.live_heads_poke(),
     }
 }

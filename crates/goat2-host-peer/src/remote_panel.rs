@@ -62,6 +62,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "issue_get",
     "issue_comments",
     "issue_search",
+    "issue_write",
     "pull_request_check_log",
     "pull_request_timeline",
     "pull_request_viewed_files",
@@ -133,6 +134,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestList { thread_id, .. }
         | ClientFrame::PullRequestSearch { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
+        | ClientFrame::IssueWrite { thread_id, .. }
         | ClientFrame::PullRequestRunAction { thread_id, .. }
         | ClientFrame::PullRequestUpdate { thread_id, .. }
         | ClientFrame::PullRequestComment { thread_id, .. }
@@ -225,6 +227,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestSearch { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::IssueWrite { machine, .. }
         | ClientFrame::PullRequestRunAction { machine, .. }
         | ClientFrame::PullRequestUpdate { machine, .. }
         | ClientFrame::PullRequestComment { machine, .. }

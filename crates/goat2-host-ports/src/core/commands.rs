@@ -30,6 +30,7 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestList { thread_id, .. }
         | Command::PullRequestSearch { thread_id, .. }
         | Command::PullRequestGet { thread_id, .. }
+        | Command::IssueWrite { thread_id, .. }
         | Command::PullRequestRunAction { thread_id, .. }
         | Command::PullRequestUpdate { thread_id, .. }
         | Command::PullRequestComment { thread_id, .. }

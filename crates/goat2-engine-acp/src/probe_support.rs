@@ -1010,7 +1010,8 @@ mod tests {
 
     /// Final review 6 finding D2 (v1 spawnFailure.ts:130-144 prints the paths whole): a working
     /// directory or executable under the home directory is shown from `~`, so probe results never
-    /// carry the user's home path.
+    /// carry the user's home path. The rest of the path keeps its own separators: a folder joined
+    /// onto the home with `Path::join` reads `~\goat2-test-no-such-dir` on Windows.
     #[test]
     fn failure_messages_show_home_paths_from_tilde() {
         let Some(home) = std::env::var("HOME").ok().filter(|h| h.len() > 1) else {
@@ -1021,7 +1022,10 @@ mod tests {
             spawn_failure_message(SpawnFailure::CwdInaccessible, Some(&cwd), "fx").unwrap();
         assert_eq!(
             message,
-            "The GOAT server process cannot enter the working directory `~/goat2-test-no-such-dir`."
+            format!(
+                "The GOAT server process cannot enter the working directory `~{}goat2-test-no-such-dir`.",
+                std::path::MAIN_SEPARATOR
+            )
         );
         let binary = format!("{home}/bin/grok");
         for failure in [SpawnFailure::PermissionDenied, SpawnFailure::ExecFailed] {

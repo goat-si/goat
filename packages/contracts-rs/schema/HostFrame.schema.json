@@ -2743,6 +2743,9 @@
         "issueSearch": {
           "$ref": "#/$defs/IssueSearchPage"
         },
+        "issueWrite": {
+          "$ref": "#/$defs/IssueWriteResult"
+        },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
           "items": {
@@ -5791,6 +5794,117 @@
         }
       ]
     },
+    "FleetLiveHead": {
+      "description": "One live thread of a machine as the fleet sees it without a card link (goat2-mesh `LiveHead`, same JSON).",
+      "properties": {
+        "activityBucket30s": {
+          "description": "`floor(updatedAt seconds / 30)`: token streaming inside a bucket never changes a head.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "launchedByNodeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsYouKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentThreadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerInstanceId": {
+          "type": "string"
+        },
+        "requestHash": {
+          "description": "16 hex characters; changes when a new request opens (the request text never crosses the fleet plane).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FleetLiveHeadStatus"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "titleShort": {
+          "description": "At most 48 characters.",
+          "type": "string"
+        },
+        "unreadAttention": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "titleShort",
+        "status",
+        "providerInstanceId",
+        "activityBucket30s"
+      ],
+      "type": "object"
+    },
+    "FleetLiveHeadStatus": {
+      "description": "A live head's state; `needs_you` ranks ahead of `running`.",
+      "enum": [
+        "needs_you",
+        "running"
+      ],
+      "type": "string"
+    },
+    "FleetLiveHeads": {
+      "description": "A machine's published live heads (Plane ①) as the hub verified them: heads sorted by `threadId`, at most\n[MAX_FLEET_LIVE_HEADS]; `overflow` counts live threads the machine's cap left out. `(storeEpoch, digestSeq)` only\ngrows for one machine, and `contentHash` (64 lowercase hex, SHA-256) changes exactly when heads or overflow do.",
+      "properties": {
+        "contentHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "digestSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heads": {
+          "items": {
+            "$ref": "#/$defs/FleetLiveHead"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "overflow": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "storeEpoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "storeEpoch",
+        "digestSeq",
+        "heads",
+        "overflow",
+        "contentHash"
+      ],
+      "type": "object"
+    },
     "FleetMachine": {
       "properties": {
         "cached": {
@@ -5798,6 +5912,10 @@
             "boolean",
             "null"
           ]
+        },
+        "liveHeads": {
+          "$ref": "#/$defs/FleetLiveHeads",
+          "description": "The machine's live heads (Plane ①, FLEET-WIRE-2): its `running` and `needs_you` threads as the hub last\nverified them, held without a card link. Absent when the hub holds no digest for the machine (an older peer,\nor none pulled yet)."
         },
         "sample": {
           "anyOf": [
@@ -5859,6 +5977,10 @@
             "string",
             "null"
           ]
+        },
+        "liveHeads": {
+          "$ref": "#/$defs/FleetLiveHeads",
+          "description": "The machine's live heads (Plane ①; [FleetMachine]'s `liveHeads`), so a summary lists every busy machine's\nrunning and waiting threads without a card link. Absent when the hub holds none for it."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef"
@@ -9303,6 +9425,119 @@
         "closed"
       ],
       "type": "string"
+    },
+    "IssueWriteResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "type": "string"
+            },
+            "close": {
+              "type": "boolean"
+            },
+            "comment": {
+              "type": "boolean"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "capabilities",
+              "type": "string"
+            },
+            "metadata": {
+              "type": "boolean"
+            },
+            "reopen": {
+              "type": "boolean"
+            },
+            "update": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "accountId",
+            "create",
+            "comment",
+            "update",
+            "close",
+            "reopen",
+            "metadata"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "labels",
+            "assignees",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "created",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "number",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "applied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ItemCompleted": {
       "description": "`item.completed`: a finished item. User messages and final assistant text are copied;\ntool calls keep name, summary and engine locator only.",

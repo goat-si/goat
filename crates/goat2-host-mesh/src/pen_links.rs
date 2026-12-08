@@ -56,6 +56,7 @@ mod card_source;
 mod fleet_rows;
 mod host_status;
 mod link_events;
+mod live_heads;
 mod machines;
 mod mux;
 mod peers;
@@ -111,6 +112,12 @@ pub const DEFAULT_MAX_CHILD_LINKS: usize = 8;
 /// links stay bounded at `max_active_links + max_child_links + max_work_links` (8 + 8 + 96 = 112, each one card
 /// projection of at most [crate::remote_links::REMOTE_CARDS_CAP] cards), and pooled mux streams (status refresh, RPCs)
 /// by the same number, so at most 224 Pen streams to other machines in all.
+///
+/// Live heads (Plane ①, FLEET-WIRE-2, `pen_links/live_heads.rs`) make this cap a cost choice, not a visibility one:
+/// every bound machine's running and needs-you threads (up to 64 heads each, the rest counted in `overflow`) reach
+/// `FleetMachine.liveHeads` from the 15 s status it already sends, linked or not, so 60-100 busy machines stay
+/// listed even with `max_work_links` at 8 or 0. A work link adds only what heads leave out: the full cards (finished
+/// threads, previews) and live card changes between statuses. [PenLinksConfig::max_work_links] sets it per host.
 pub const DEFAULT_MAX_WORK_LINKS: usize = 96;
 
 /// A machine counts as working for this long after a status last showed running or waiting threads, so a finished
@@ -850,6 +857,8 @@ pub struct PenLinks {
     reconcile_lock: Mutex<()>,
     /// Set once `stop()` begins so late callers never attach zombie links into shared `RemoteLinks`.
     stopped: AtomicBool,
+    /// Every bound machine's live heads (Plane ①), pulled only when a status announces a hash this hub lacks.
+    live_heads: live_heads::LiveHeadsHub,
 }
 
 struct Member {
@@ -999,6 +1008,7 @@ impl PenLinks {
             last_working: Mutex::new(HashSet::new()),
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
+            live_heads: live_heads::LiveHeadsHub::default(),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config

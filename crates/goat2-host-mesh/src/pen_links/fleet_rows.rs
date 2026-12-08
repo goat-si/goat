@@ -82,6 +82,10 @@ impl PenLinks {
             } else {
                 (None, None)
             };
+            // Heads only for a machine shown online: a machine that went away keeps no running rows.
+            let live_heads = (state == MachineState::Online)
+                .then(|| self.live_heads_of(&device_id))
+                .flatten();
             machines.push(FleetMachine {
                 status: MachineStatus {
                     link: Some(if self.machine_enabled(&device_id) == Some(true) {
@@ -100,6 +104,7 @@ impl PenLinks {
                 sample,
                 cached,
                 work,
+                live_heads,
             });
         }
         machines.sort_by(|a, b| a.status.machine.node_id.cmp(&b.status.machine.node_id));
@@ -163,6 +168,7 @@ impl PenLinks {
                 return false;
             };
             self.links.remove(device);
+            self.forget_live_heads(device);
             self.close_mux_peer(&node);
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());

@@ -383,6 +383,26 @@ impl LiveHeadTracker {
         self.republish()
     }
 
+    /// Rebuilds the live set from every card the store holds (a missed card, a store reset, a periodic reconcile).
+    /// Like [Self::card_changed] it returns a delta only when the published set changed, so a rebuild that finds
+    /// nothing new moves neither `digest_seq` nor `content_hash`.
+    pub fn reset<'a>(
+        &mut self,
+        cards: impl IntoIterator<Item = &'a ThreadCard>,
+    ) -> Option<LiveHeadDelta> {
+        self.live.clear();
+        self.ranked.clear();
+        for card in cards {
+            if let Some(head) = LiveHead::from_card(card) {
+                if let Some(old) = self.live.insert(head.thread_id.clone(), head.clone()) {
+                    self.ranked.remove(&old.rank());
+                }
+                self.ranked.insert(head.rank());
+            }
+        }
+        self.republish()
+    }
+
     fn republish(&mut self) -> Option<LiveHeadDelta> {
         let top: HashSet<&str> = self
             .ranked
@@ -510,6 +530,11 @@ impl LiveHeadDirectory {
         self.machines.len()
     }
 
+    /// Every machine held, heads or none, by node id.
+    pub fn node_ids(&self) -> impl Iterator<Item = &str> {
+        self.machines.keys().map(String::as_str)
+    }
+
     /// Replaces a machine's heads with a full digest newer than what the hub holds.
     pub fn apply_digest(&mut self, d: LiveHeadDigest) -> Result<(), LiveHeadError> {
         if d.node_id.is_empty() || d.node_id.len() > MAX_LIVE_HEAD_ID_BYTES {
@@ -621,6 +646,39 @@ impl LiveHeadDirectory {
         self.machines
             .iter()
             .flat_map(|(node, m)| m.heads.values().map(move |h| (node.as_str(), h)))
+    }
+}
+
+impl From<&LiveHead> for goat2_contracts::FleetLiveHead {
+    fn from(h: &LiveHead) -> Self {
+        Self {
+            thread_id: h.thread_id.clone(),
+            title_short: h.title_short.clone(),
+            status: match h.status {
+                LiveHeadStatus::NeedsYou => goat2_contracts::FleetLiveHeadStatus::NeedsYou,
+                LiveHeadStatus::Running => goat2_contracts::FleetLiveHeadStatus::Running,
+            },
+            provider_instance_id: h.provider_instance_id.clone(),
+            parent_thread_id: h.parent_thread_id.clone(),
+            launched_by_node_id: h.launched_by_node_id.clone(),
+            needs_you_kind: h.needs_you_kind.clone(),
+            request_hash: h.request_hash.clone(),
+            activity_bucket_30s: h.activity_bucket_30s,
+            unread_attention: h.unread_attention,
+        }
+    }
+}
+
+impl MachineLiveHeads {
+    /// The fleet feed's view of these heads (`FleetMachine.liveHeads`).
+    pub fn to_fleet(&self) -> goat2_contracts::FleetLiveHeads {
+        goat2_contracts::FleetLiveHeads {
+            store_epoch: self.store_epoch,
+            digest_seq: self.digest_seq,
+            heads: self.heads.values().map(Into::into).collect(),
+            overflow: self.overflow,
+            content_hash: hex(&self.content_hash),
+        }
     }
 }
 

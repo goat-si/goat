@@ -1723,6 +1723,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_issue_get: bool,
     supports_ui_issue_comments: bool,
     supports_ui_issue_search: bool,
+    supports_ui_issue_write: bool,
     supports_ui_remote_pr_worktree: bool,
     /// Peer accepts deployment reads and review actions.
     supports_ui_remote_pr_deployments: bool,
@@ -2119,6 +2120,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_SEARCH),
+        supports_ui_issue_write: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_WRITE),
         supports_ui_remote_pr_worktree: hello
             .hello
             .capabilities

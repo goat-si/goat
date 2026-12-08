@@ -665,6 +665,17 @@ pub struct FleetMachine {
     #[ts(optional)]
     #[schemars(with = "FleetMachineWork")]
     pub work: Option<FleetMachineWork>,
+    /// The machine's live heads (Plane ①, FLEET-WIRE-2): its `running` and `needs_you` threads as the hub last
+    /// verified them, held without a card link. Absent when the hub holds no digest for the machine (an older peer,
+    /// or none pulled yet).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "FleetLiveHeads")]
+    pub live_heads: Option<FleetLiveHeads>,
 }
 impl<'de> Deserialize<'de> for FleetMachine {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -678,6 +689,8 @@ impl<'de> Deserialize<'de> for FleetMachine {
             cached: Option<bool>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             work: Option<FleetMachineWork>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            live_heads: Option<FleetLiveHeads>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetMachine"))?;
@@ -686,6 +699,102 @@ impl<'de> Deserialize<'de> for FleetMachine {
             sample: r.sample,
             cached: r.cached,
             work: r.work,
+            live_heads: r.live_heads,
+        })
+    }
+}
+
+/// Most heads one machine's [FleetLiveHeads] carries (goat2-mesh `MAX_LIVE_HEADS_PER_MACHINE`).
+pub const MAX_FLEET_LIVE_HEADS: usize = 256;
+
+/// A live head's state; `needs_you` ranks ahead of `running`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetLiveHeadStatus {
+    NeedsYou,
+    Running,
+}
+
+/// One live thread of a machine as the fleet sees it without a card link (goat2-mesh `LiveHead`, same JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetLiveHead {
+    pub thread_id: String,
+    /// At most 48 characters.
+    pub title_short: String,
+    pub status: FleetLiveHeadStatus,
+    pub provider_instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub launched_by_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs_you_kind: Option<String>,
+    /// 16 hex characters; changes when a new request opens (the request text never crosses the fleet plane).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_hash: Option<String>,
+    /// `floor(updatedAt seconds / 30)`: token streaming inside a bucket never changes a head.
+    #[serde(rename = "activityBucket30s", with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub activity_bucket_30s: u64,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub unread_attention: bool,
+}
+
+/// A machine's published live heads (Plane ①) as the hub verified them: heads sorted by `threadId`, at most
+/// [MAX_FLEET_LIVE_HEADS]; `overflow` counts live threads the machine's cap left out. `(storeEpoch, digestSeq)` only
+/// grows for one machine, and `contentHash` (64 lowercase hex, SHA-256) changes exactly when heads or overflow do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetLiveHeads {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub store_epoch: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub digest_seq: u64,
+    #[schemars(length(max = 256))]
+    pub heads: Vec<FleetLiveHead>,
+    pub overflow: u32,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub content_hash: String,
+}
+impl<'de> Deserialize<'de> for FleetLiveHeads {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            store_epoch: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            digest_seq: u64,
+            heads: Vec<FleetLiveHead>,
+            overflow: u32,
+            content_hash: String,
+        }
+        let invalid = || serde::de::Error::custom("invalid FleetLiveHeads");
+        let r = Raw::deserialize(d).map_err(|_| invalid())?;
+        let hash_ok = r.content_hash.len() == 64
+            && r.content_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if r.heads.len() > MAX_FLEET_LIVE_HEADS || !hash_ok {
+            return Err(invalid());
+        }
+        Ok(Self {
+            store_epoch: r.store_epoch,
+            digest_seq: r.digest_seq,
+            heads: r.heads,
+            overflow: r.overflow,
+            content_hash: r.content_hash,
         })
     }
 }
@@ -985,6 +1094,16 @@ pub struct FleetMachineSummary {
     #[ts(optional)]
     #[schemars(with = "ThreadCounters")]
     pub counters: Option<ThreadCounters>,
+    /// The machine's live heads (Plane ①; [FleetMachine]'s `liveHeads`), so a summary lists every busy machine's
+    /// running and waiting threads without a card link. Absent when the hub holds none for it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "FleetLiveHeads")]
+    pub live_heads: Option<FleetLiveHeads>,
 }
 
 /// Peer supports placed remote starts on the Pen stream.

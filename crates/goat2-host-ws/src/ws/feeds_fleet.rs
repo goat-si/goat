@@ -83,6 +83,7 @@ pub(crate) fn project_fleet_summary(
                 last_seen_at: m.status.last_seen_at.clone(),
                 version: m.status.version.clone(),
                 counters: m.work.as_ref().and_then(|w| w.counters.clone()),
+                live_heads: m.live_heads.clone(),
             }
         })
         .collect();
@@ -107,6 +108,7 @@ pub(super) fn summary_eq_for_delta(
         && a.cached == b.cached
         && a.version == b.version
         && a.counters == b.counters
+        && a.live_heads == b.live_heads
 }
 
 /// Pure incremental diff between two compact fleet summaries. Returns `None` when nothing in the

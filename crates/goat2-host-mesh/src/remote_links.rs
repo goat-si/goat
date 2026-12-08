@@ -17,7 +17,8 @@ use goat2_mesh::connect::{DialGate, DialRank};
 use goat2_mesh::link::{
     CardConn, CardSource, LinkError, LinkStats, RetryWake, SourceFrame, run_link_with_retry,
 };
-use goat2_mesh::remote::{AttachError, RemoteCards};
+use goat2_mesh::remote::{AttachError, MAX_REMOTE_MACHINES, RemoteCards};
+use goat2_thread_store::remote_card_cache::RemoteCardCache;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
@@ -28,6 +29,9 @@ pub use goat2_host_peer::hello::{HelloCheck, HelloError, PeerHello, read_hello, 
 /// Cards held per remote machine (the most recently active; the client learns of the rest through
 /// `remotesTruncated`).
 pub const REMOTE_CARDS_CAP: usize = 5_000;
+
+/// The remote card cache in a host's data dir (FLEET-WIRE-2 Plane ②).
+pub const REMOTE_CARDS_FILE: &str = "remote_cards.sqlite";
 
 /// The subscription id this host uses on a remote host's socket.
 const SUB_ID: &str = "mesh-cards";
@@ -40,6 +44,7 @@ pub struct RemoteLinks {
     hub: Arc<RemoteCards>,
     gate: DialGate,
     links: Mutex<BTreeMap<String, Link>>,
+    writer: Option<Arc<crate::remote_card_mirror::Writer>>,
 }
 
 struct Link {
@@ -56,7 +61,93 @@ impl RemoteLinks {
             hub: RemoteCards::new(NonZeroUsize::new(REMOTE_CARDS_CAP).expect("non-zero cap")),
             gate: DialGate::default(),
             links: Mutex::new(BTreeMap::new()),
+            writer: None,
         })
+    }
+
+    /// Keep the host available if the persistent mirror cannot be opened.
+    pub fn with_cache_or_default(path: &std::path::Path) -> Arc<Self> {
+        match Self::with_cache(path) {
+            Ok(links) => links,
+            Err(error) => {
+                tracing::warn!(%error, "remote card cache unavailable; remote cards will not persist");
+                Self::new()
+            }
+        }
+    }
+
+    /// [Self::with_cache_or_default] on this host's [REMOTE_CARDS_FILE] in `data_dir`.
+    pub fn with_data_dir(data_dir: &std::path::Path) -> Arc<Self> {
+        Self::with_cache_or_default(&data_dir.join(REMOTE_CARDS_FILE))
+    }
+
+    /// Open the persistent mirror and hydrate before any link can start.
+    pub fn with_cache(
+        path: &std::path::Path,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let cache = RemoteCardCache::open(path)?;
+        let mut machines = cache.list_machines()?;
+        machines.sort_by_key(|m| {
+            m.cursor
+                .detached_at_ms
+                .unwrap_or(m.cursor.last_synced_at_ms)
+        });
+        let mut restored = Vec::new();
+        // Load the most recently detached machines first, bounding cold-start memory by the hub cap.
+        for machine in machines.into_iter().rev() {
+            let cursor = &machine.cursor;
+            if cursor.remote_epoch.is_empty()
+                || cursor.generation.as_deref().is_none_or(str::is_empty)
+            {
+                tracing::warn!(
+                    node_id = machine.node_id,
+                    "remote card cache has no usable source generation; skipping hydration"
+                );
+                continue;
+            }
+            if restored.len() == MAX_REMOTE_MACHINES {
+                continue;
+            }
+            match cache.load_machine_cards(&machine.node_id) {
+                Ok(cards) if cards.iter().all(|card| card.card_seq <= cursor.remote_seq) => {
+                    restored.push((machine, cards))
+                }
+                Ok(_) => tracing::warn!(
+                    node_id = machine.node_id,
+                    "remote card cache contains a card ahead of its cursor; skipping hydration"
+                ),
+                Err(error) => {
+                    tracing::warn!(node_id = machine.node_id, %error, "could not load cached remote cards")
+                }
+            }
+        }
+        restored.reverse();
+        let writer = crate::remote_card_mirror::Writer::start(cache)?;
+        let hub = RemoteCards::with_mirror(
+            NonZeroUsize::new(REMOTE_CARDS_CAP).expect("non-zero cap"),
+            MAX_REMOTE_MACHINES,
+            Some(writer.clone()),
+        );
+        for (saved, cards) in restored {
+            let machine = MachineRef {
+                node_id: saved.node_id.clone(),
+                name: saved.name.unwrap_or(saved.node_id),
+            };
+            if let Err(error) = hub.hydrate_detached(
+                machine,
+                Epoch::new(saved.cursor.remote_epoch),
+                saved.cursor.remote_seq,
+                cards,
+            ) {
+                tracing::warn!(%error, "could not hydrate remote card cache");
+            }
+        }
+        Ok(Arc::new(RemoteLinks {
+            hub,
+            gate: DialGate::default(),
+            links: Mutex::new(BTreeMap::new()),
+            writer: Some(writer),
+        }))
     }
 
     pub fn hub(&self) -> Arc<RemoteCards> {
@@ -112,9 +203,20 @@ impl RemoteLinks {
     /// host's resource policy closes uses [Self::detach]. A detached machine (no link, cards kept) is forgotten too.
     /// False when this host neither linked nor held the machine.
     pub fn remove(&self, node_id: &str) -> bool {
+        self.remove_inner(node_id, true)
+    }
+
+    pub(crate) fn remove_preserving_cache(&self, node_id: &str) -> bool {
+        self.remove_inner(node_id, false)
+    }
+
+    fn remove_inner(&self, node_id: &str, purge: bool) -> bool {
         let mut links = self.lock();
         // the hub first: the aborted task's feed must not own the machine when it drops (review r1 P1 1)
         let forgotten = self.hub.forget(node_id);
+        if purge {
+            self.hub.purge_mirror(node_id);
+        }
         let link = links.remove(node_id);
         let removed = link.map(|l| l.task.abort()).is_some();
         removed || forgotten
@@ -192,6 +294,10 @@ impl RemoteLinks {
         self.hub.forget_all();
         for (_, link) in std::mem::take(&mut *links) {
             link.task.abort();
+        }
+        drop(links);
+        if let Some(writer) = &self.writer {
+            writer.flush();
         }
     }
 }

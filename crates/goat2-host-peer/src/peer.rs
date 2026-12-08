@@ -136,6 +136,8 @@ pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
 pub const MESH_CAP_UI_ISSUE_COMMENTS: &str = "ui_remote_panels.issue_comments/1";
 /// Peer accepts repository-scoped issue search over remote panels.
 pub const MESH_CAP_UI_ISSUE_SEARCH: &str = "ui_remote_panels.issue_search/1";
+/// Peer accepts GitHub issue writes over remote panels.
+pub const MESH_CAP_UI_ISSUE_WRITE: &str = "ui_remote_panels.issue_write/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -251,6 +253,10 @@ pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_att
 /// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
 /// a thread's `artifacts/` folder).
 pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
+/// The peer announces its live heads ([goat2_mesh::live_heads::LiveHeadPoke], Plane ①) on `/mesh/host_status` as
+/// `liveHeads` and serves its whole [goat2_mesh::live_heads::LiveHeadDigest] on [PEER_LIVE_HEADS_PATH] and as the
+/// [PeerMuxOp::LiveHeads] mux op. A hub pulls only when the announced `contentHash` differs from what it holds.
+pub const MESH_CAP_LIVE_HEADS: &str = "live_heads/1";
 // A slice, not a fixed-length array: two PRs that each add a capability no longer break the build
 // by both bumping the same length.
 pub const MESH_CAPABILITIES: &[&str] = &[
@@ -305,6 +311,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_ISSUE_GET,
+    MESH_CAP_UI_ISSUE_WRITE,
     MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
@@ -333,6 +340,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_WATCH_POLICY,
     MESH_CAP_UI_ISSUE_COMMENTS,
     MESH_CAP_UI_ISSUE_SEARCH,
+    MESH_CAP_LIVE_HEADS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
@@ -353,6 +361,11 @@ pub const PEER_PANEL_STREAM_PATH: &str = "/mesh/panel_stream";
 
 /// The peer router's live host status RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
+
+/// The peer router's live heads digest path ([MESH_CAP_LIVE_HEADS]; Pen 2 authenticated members with
+/// [PeerCapability::ReadHostStatus] only; never on the UI listener): `mesh_hello`, then one
+/// [goat2_mesh::live_heads::LiveHeadDigest], then close.
+pub const PEER_LIVE_HEADS_PATH: &str = "/mesh/live_heads";
 
 /// The peer router's usage ledger RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_USAGE_PATH: &str = "/mesh/usage";
@@ -396,6 +409,9 @@ pub struct PeerMuxRequest {
 pub enum PeerMuxOp {
     HostStatus,
     Ping,
+    /// This host's whole live heads digest ([MESH_CAP_LIVE_HEADS] peers only; an older peer answers an
+    /// unreadable request with `ok: false`).
+    LiveHeads,
 }
 
 /// Multiplexed response returned over a persistent [PEER_MUX_PATH] stream.
@@ -406,6 +422,9 @@ pub struct PeerMuxResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<PeerHostStatus>,
+    /// The answer to [PeerMuxOp::LiveHeads].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_heads: Option<goat2_mesh::live_heads::LiveHeadDigest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -616,6 +635,21 @@ pub struct PeerHostStatus {
     /// the Update dialog shows each machine's last result. Absent from hosts before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<goat2_contracts::FleetAutoUpdateState>,
+    /// The peer's live heads announcement (Plane ①; [MESH_CAP_LIVE_HEADS]). Read leniently: an announcement this
+    /// host cannot read is dropped, never the status.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_live_heads_poke"
+    )]
+    pub live_heads: Option<goat2_mesh::live_heads::LiveHeadPoke>,
+}
+
+fn lenient_live_heads_poke<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<goat2_mesh::live_heads::LiveHeadPoke>, D::Error> {
+    let raw = <Option<serde_json::Value> as serde::Deserialize>::deserialize(d)?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).
