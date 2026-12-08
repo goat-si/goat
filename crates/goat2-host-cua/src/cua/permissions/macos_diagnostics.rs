@@ -1,0 +1,412 @@
+//! macOS Gatekeeper (`spctl`) assessment and caching, non-prompting Automation TCC
+//! preflight, and Input Monitoring (`CGPreflightListenEventAccess`) checks.
+
+use super::signature::{
+    BundleTrustMode, CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, is_dev_goat_bundle_id,
+    is_release_or_nightly_goat_bundle_id, is_valid_cdhash,
+};
+#[cfg(target_os = "macos")]
+use super::signature::{TOOL_TIMEOUT, run_bounded};
+
+pub const ENFORCE_GATEKEEPER_ENV: &str = "GOAT2_CUA_ENFORCE_GATEKEEPER";
+pub const AUTOMATION_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+pub const AUTOMATION_SETTINGS_PANE: &str = "Automation";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GatekeeperPolicy {
+    Advisory,
+    EnforceRelease,
+}
+impl GatekeeperPolicy {
+    pub fn from_env() -> Self {
+        if std::env::var(ENFORCE_GATEKEEPER_ENV).ok().is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        }) {
+            Self::EnforceRelease
+        } else {
+            Self::Advisory
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GatekeeperAssessment {
+    Accepted {
+        source: Option<String>,
+    },
+    SkippedAdHocDev,
+    /// Non-blocking advisory for locally Developer ID-signed unnotarized bundles under
+    /// [GatekeeperPolicy::Advisory] (or `.dev` bundles). Kept distinct from hard `Rejected`.
+    Advisory {
+        reason: String,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+impl GatekeeperAssessment {
+    pub fn is_blocking(&self, bundle_id: &str, policy: GatekeeperPolicy) -> bool {
+        policy == GatekeeperPolicy::EnforceRelease
+            && is_release_or_nightly_goat_bundle_id(bundle_id)
+            && matches!(self, Self::Rejected { .. })
+    }
+    pub fn diagnostic_note(&self, bundle_id: &str) -> Option<String> {
+        match self {
+            Self::Advisory { reason } => Some(format!(
+                "Gatekeeper advisory (local Developer ID unnotarized) for {bundle_id}: {}",
+                reason.split_whitespace().collect::<Vec<_>>().join(" ")
+            )),
+            Self::Rejected { reason } => Some(format!(
+                "Gatekeeper rejected {bundle_id}: {}",
+                reason.split_whitespace().collect::<Vec<_>>().join(" ")
+            )),
+            _ => None,
+        }
+    }
+    /// Separates non-blocking local Developer ID unnotarized diagnostics into
+    /// [GatekeeperAssessment::Advisory] when `policy` does not enforce notarization for this
+    /// bundle (`DF-701`).
+    pub fn classify_for_policy(self, info: &CodeSignatureInfo, policy: GatekeeperPolicy) -> Self {
+        match self {
+            Self::Rejected { reason }
+                if info.team_id.as_deref() == Some(GOAT_DEVELOPER_ID_TEAM)
+                    && reason.to_ascii_lowercase().contains("unnotarized")
+                    && (policy == GatekeeperPolicy::Advisory
+                        || is_dev_goat_bundle_id(&info.bundle_id)) =>
+            {
+                Self::Advisory { reason }
+            }
+            other => other,
+        }
+    }
+}
+pub fn parse_spctl_assessment(stdout: &str, stderr: &str, success: bool) -> GatekeeperAssessment {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if success {
+        GatekeeperAssessment::Accepted {
+            source: lines
+                .into_iter()
+                .filter_map(|line| line.strip_prefix("source="))
+                .next()
+                .map(str::to_owned),
+        }
+    } else {
+        let reason = if lines.is_empty() {
+            "assessment failed".to_owned()
+        } else {
+            lines.into_iter().take(3).collect::<Vec<_>>().join(" ")
+        };
+        GatekeeperAssessment::Rejected { reason }
+    }
+}
+
+/// Process-local cache for `spctl` Gatekeeper assessments keyed by `(cdhash, policy)` plus
+/// once-per-`(cdhash, process)` warning deduplication (`DF-102`).
+#[derive(Debug, Default)]
+pub struct SpctlAssessmentCache {
+    entries: std::collections::HashMap<(String, GatekeeperPolicy), GatekeeperAssessment>,
+    warned: std::collections::HashSet<(String, u32)>,
+}
+
+impl SpctlAssessmentCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, cdhash: &str, policy: GatekeeperPolicy) -> Option<GatekeeperAssessment> {
+        self.entries.get(&(cdhash.to_owned(), policy)).cloned()
+    }
+
+    pub fn insert(
+        &mut self,
+        cdhash: &str,
+        policy: GatekeeperPolicy,
+        assessment: GatekeeperAssessment,
+    ) {
+        if !matches!(assessment, GatekeeperAssessment::Unavailable { .. })
+            && is_valid_cdhash(cdhash)
+        {
+            if self.entries.len() >= 128 {
+                self.entries.clear();
+            }
+            self.entries.insert((cdhash.to_owned(), policy), assessment);
+        }
+    }
+
+    /// Returns a cached definitive assessment for `(cdhash, policy)` or runs `assess` once.
+    pub fn get_or_assess<F>(
+        &mut self,
+        cdhash: &str,
+        policy: GatekeeperPolicy,
+        assess: F,
+    ) -> GatekeeperAssessment
+    where
+        F: FnOnce() -> GatekeeperAssessment,
+    {
+        if let Some(cached) = self.get(cdhash, policy) {
+            return cached;
+        }
+        let result = assess();
+        self.insert(cdhash, policy, result.clone());
+        result
+    }
+
+    /// Returns `true` only on the first call for `(cdhash, pid)` in this process.
+    pub fn record_warn_once(&mut self, cdhash: &str, pid: u32) -> bool {
+        if self.warned.len() >= 256 {
+            self.warned.clear();
+        }
+        self.warned.insert((cdhash.to_owned(), pid))
+    }
+}
+
+static SPCTL_CACHE: std::sync::LazyLock<std::sync::Mutex<SpctlAssessmentCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(SpctlAssessmentCache::new()));
+
+/// Rate-limits Gatekeeper rejection/advisory logs to once per `(cdhash, process)` (`DF-102`).
+pub fn should_log_gatekeeper_warning(cdhash: &str) -> bool {
+    let mut cache = SPCTL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.record_warn_once(cdhash, std::process::id())
+}
+
+pub fn assess_gatekeeper(
+    app: &std::path::Path,
+    info: &CodeSignatureInfo,
+    mode: BundleTrustMode,
+) -> GatekeeperAssessment {
+    assess_gatekeeper_with_policy(app, info, mode, GatekeeperPolicy::from_env())
+}
+
+pub fn assess_gatekeeper_with_policy(
+    app: &std::path::Path,
+    info: &CodeSignatureInfo,
+    mode: BundleTrustMode,
+    policy: GatekeeperPolicy,
+) -> GatekeeperAssessment {
+    if mode == BundleTrustMode::AllowAdHocDevOnly
+        && is_dev_goat_bundle_id(&info.bundle_id)
+        && info.team_id.is_none()
+    {
+        return GatekeeperAssessment::SkippedAdHocDev;
+    }
+    if is_valid_cdhash(&info.cdhash) {
+        let cached = SPCTL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&info.cdhash, policy);
+        if let Some(hit) = cached {
+            return hit;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let raw = match run_bounded(
+        std::process::Command::new("/usr/sbin/spctl")
+            .args(["--assess", "--type", "execute", "--verbose=4"])
+            .arg(app),
+        TOOL_TIMEOUT,
+    ) {
+        Some(out) => parse_spctl_assessment(
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+            out.status.success(),
+        ),
+        None => GatekeeperAssessment::Unavailable {
+            reason: "spctl timed out or could not start".into(),
+        },
+    };
+    #[cfg(not(target_os = "macos"))]
+    let raw = {
+        let _ = app;
+        GatekeeperAssessment::Unavailable {
+            reason: "Gatekeeper assessment is macOS only".into(),
+        }
+    };
+    let assessment = raw.classify_for_policy(info, policy);
+    SPCTL_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(&info.cdhash, policy, assessment.clone());
+    assessment
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationGrantStatus {
+    Granted,
+    Denied,
+    NotDetermined,
+    AppNotRunning,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTargetStatus {
+    pub bundle_id: String,
+    pub status: AutomationGrantStatus,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationDiagnostics {
+    pub status: AutomationGrantStatus,
+    #[serde(default)]
+    pub targets: Vec<AutomationTargetStatus>,
+    #[serde(default = "default_automation_pane")]
+    pub settings_pane: String,
+    #[serde(default = "default_automation_url")]
+    pub settings_url: String,
+}
+fn default_automation_pane() -> String {
+    AUTOMATION_SETTINGS_PANE.into()
+}
+fn default_automation_url() -> String {
+    AUTOMATION_SETTINGS_URL.into()
+}
+impl Default for AutomationDiagnostics {
+    fn default() -> Self {
+        Self {
+            status: AutomationGrantStatus::Unknown,
+            targets: Vec::new(),
+            settings_pane: default_automation_pane(),
+            settings_url: default_automation_url(),
+        }
+    }
+}
+impl AutomationDiagnostics {
+    pub fn from_targets(targets: Vec<AutomationTargetStatus>) -> Self {
+        use AutomationGrantStatus::*;
+        let status = [Denied, Granted, NotDetermined, AppNotRunning]
+            .into_iter()
+            .find(|s| targets.iter().any(|t| t.status == *s))
+            .unwrap_or(Unknown);
+        Self {
+            status,
+            targets,
+            ..Self::default()
+        }
+    }
+    pub fn diagnostic_note(&self, app_name: &str) -> Option<String> {
+        if self.status != AutomationGrantStatus::Denied {
+            return None;
+        }
+        let ids = self
+            .targets
+            .iter()
+            .filter(|t| t.status == AutomationGrantStatus::Denied)
+            .map(|t| t.bundle_id.as_str())
+            .collect::<Vec<_>>();
+        let targets = if ids.is_empty() {
+            String::new()
+        } else {
+            format!(" for {}", ids.join(", "))
+        };
+        Some(format!(
+            "Allow {app_name} automation{targets} in System Settings > Privacy & Security > Automation."
+        ))
+    }
+}
+pub fn automation_status_from_osstatus(code: i32) -> AutomationGrantStatus {
+    match code {
+        0 => AutomationGrantStatus::Granted,
+        -1743 => AutomationGrantStatus::Denied,
+        -1744 => AutomationGrantStatus::NotDetermined,
+        -600 => AutomationGrantStatus::AppNotRunning,
+        _ => AutomationGrantStatus::Unknown,
+    }
+}
+pub fn probe_automation_tcc(target_bundle_id: &str) -> AutomationGrantStatus {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct AEDesc {
+            descriptor_type: u32,
+            data_handle: *mut c_void,
+        }
+        #[link(name = "CoreServices", kind = "framework")]
+        unsafe extern "C" {
+            fn AECreateDesc(kind: u32, data: *const c_void, size: isize, desc: *mut AEDesc) -> i32;
+            fn AEDisposeDesc(desc: *mut AEDesc) -> i32;
+            fn AEDeterminePermissionToAutomateTarget(
+                target: *const AEDesc,
+                event_class: u32,
+                event_id: u32,
+                ask: u8,
+            ) -> i32;
+        }
+        if target_bundle_id.is_empty() || !target_bundle_id.is_ascii() {
+            return AutomationGrantStatus::Unknown;
+        }
+        let bytes = target_bundle_id.as_bytes();
+        let mut desc = AEDesc {
+            descriptor_type: 0,
+            data_handle: std::ptr::null_mut(),
+        };
+        // AEDesc is initialized by AECreateDesc and disposed exactly once on success.
+        unsafe {
+            if AECreateDesc(
+                0x62756e64,
+                bytes.as_ptr().cast(),
+                bytes.len() as isize,
+                &mut desc,
+            ) != 0
+            {
+                return AutomationGrantStatus::Unknown;
+            }
+            let result = AEDeterminePermissionToAutomateTarget(&desc, 0x2a2a2a2a, 0x2a2a2a2a, 0);
+            AEDisposeDesc(&mut desc);
+            automation_status_from_osstatus(result)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target_bundle_id;
+        AutomationGrantStatus::Unknown
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionDiagnostics {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+    pub automation: AutomationDiagnostics,
+    pub gatekeeper: Option<GatekeeperAssessment>,
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    /// CoreGraphics read-only preflight for Input Monitoring (`ListenEvent` TCC service).
+    /// Never raises a system permission prompt.
+    fn CGPreflightListenEventAccess() -> bool;
+}
+
+/// Whether macOS Input Monitoring (`CGPreflightListenEventAccess`) is granted to this process.
+/// Read-only preflight that never prompts; returns `true` on non-macOS platforms.
+pub fn input_monitoring_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: read-only TCC preflight query with no arguments; never prompts.
+        unsafe { CGPreflightListenEventAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Non-blocking guidance surfaced when macOS Input Monitoring is missing (physical Esc tap needs it).
+pub fn input_monitoring_warning(app_name: &str) -> String {
+    format!(
+        "Physical Esc emergency stop needs Input Monitoring: open System Settings > Privacy & Security > Input Monitoring and turn on {app_name}."
+    )
+}

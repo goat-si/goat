@@ -217,3 +217,96 @@ describe("FleetScreen optimistic reconciliation and async rollback (F8)", () => 
     );
   });
 });
+
+describe("FleetScreen finish drain", () => {
+  function mountScreen(
+    drainState: string | undefined,
+    onCompleteDrainMachine: ((machineId: string) => Promise<void>) | undefined,
+  ) {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const restoreShims = installMinimalShims();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+      restoreShims();
+    });
+    act(() => {
+      root.render(
+        <V1I18n>
+          <FleetScreen
+            snapshot={makeSnapshot(drainState)}
+            unavailable={null}
+            live={true}
+            tab="table"
+            onTab={vi.fn()}
+            selectedMachineId={null}
+            onSelectMachine={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onCordonMachine={vi.fn(async () => {})}
+            onDrainMachine={vi.fn(async () => {})}
+            onCompleteDrainMachine={onCompleteDrainMachine}
+          />
+        </V1I18n>,
+      );
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
+    });
+    return container;
+  }
+
+  const menuActions = () =>
+    [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((item) => item.dataset.fleetAction);
+
+  it("offers an enabled Finish drain item right after the drain item on a draining machine and finishes the drain", async () => {
+    const onCompleteDrainMachine = vi.fn(async () => {});
+    const container = mountScreen("draining", onCompleteDrainMachine);
+
+    expect(menuActions()).toEqual(["cordon", "drain", "finish-drain", "settings"]);
+    const finish = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="finish-drain"]');
+    expect(finish?.disabled).toBe(false);
+    expect(finish?.textContent).toBe("Finish drain");
+
+    await act(async () => {
+      finish?.click();
+      await Promise.resolve();
+    });
+    expect(onCompleteDrainMachine).toHaveBeenCalledWith("dev-1");
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="drained"]')).not.toBeNull();
+    const notice = container.querySelector<HTMLElement>('[role="status"][data-fleet-action-feedback]');
+    expect(notice?.textContent).toContain("Mac Studio finished draining.");
+  });
+
+  it("reverts to draining and shows the host's refusal when runs are still active", async () => {
+    const onCompleteDrainMachine = vi.fn(() =>
+      Promise.reject(new Error("Cannot complete drain while 2 active run(s) remain.")),
+    );
+    const container = mountScreen("draining", onCompleteDrainMachine);
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="finish-drain"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onCompleteDrainMachine).toHaveBeenCalledWith("dev-1");
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="draining"]')).not.toBeNull();
+    expect(container.querySelector('[role="alert"][data-fleet-action-feedback]')?.textContent).toContain(
+      "Could not finish draining Mac Studio: Cannot complete drain while 2 active run(s) remain.",
+    );
+  });
+
+  it("renders Finish drain honestly disabled without a host handler", () => {
+    mountScreen("draining", undefined);
+    const finish = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="finish-drain"]');
+    expect(finish?.disabled).toBe(true);
+    expect(finish?.textContent).toContain("Host command unavailable");
+  });
+
+  it("hides Finish drain when the machine is not draining", () => {
+    mountScreen(undefined, vi.fn(async () => {}));
+    expect(menuActions()).toEqual(["cordon", "drain", "settings"]);
+  });
+});

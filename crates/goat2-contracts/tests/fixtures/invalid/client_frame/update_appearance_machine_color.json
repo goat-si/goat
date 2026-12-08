@@ -1,0 +1,8 @@
+{
+  "type": "update_appearance",
+  "reqId": "req-ap-3",
+  "clientRequestId": "ap-update-2",
+  "machineColor": {
+    "color": "#0169cc"
+  }
+}

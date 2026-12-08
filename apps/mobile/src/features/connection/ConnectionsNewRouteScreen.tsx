@@ -25,7 +25,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
-import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import { buildPairingUrl, extractPairingUrlFromQrPayload, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { splitEnvironmentSections } from "./environmentSections";
@@ -554,6 +554,16 @@ export function ConnectionsNewRouteScreen({
       await startPenPairing(hostInput.trim());
       return;
     }
+    if (looksLikeGoat2Pairing(hostInput, codeInput)) {
+      // GOAT 1's code exchange cannot reach a GOAT 2 computer; dialing it only ends in a misleading network or hub error.
+      setDiagnosis(null);
+      setPairingConnectionError(
+        gt(
+          "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
+        ),
+      );
+      return;
+    }
     await connectAndClose(buildPairingUrl(hostInput, codeInput), true);
   };
 
@@ -731,6 +741,11 @@ export function ConnectionsNewRouteScreen({
                 <Text className="px-4 text-sm leading-normal text-foreground-muted">
                   {gt(
                     "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
+                  )}
+                </Text>
+                <Text className="px-4 text-sm leading-normal text-foreground-muted">
+                  {gt(
+                    "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.",
                   )}
                 </Text>
                 <Text className="px-4 pt-2 text-sm font-goat-medium text-foreground-muted">

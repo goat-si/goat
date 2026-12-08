@@ -1,0 +1,350 @@
+//! Rate-limit usage per provider instance and account: recording it from probes, sessions and
+//! routes, forgetting it, and the latest snapshot on the wire.
+
+use super::*;
+
+impl Providers {
+    /// An engine's rate limits ([goat2_engine_api::EngineEvent::ProviderUsage]) for the session's
+    /// instance, kept as the latest for that instance and account. A snapshot naming another
+    /// instance than the session's is dropped (a driver can only speak for its own account).
+    pub fn record_usage(
+        &self,
+        host: &dyn ProvidersHost,
+        session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
+        session_epoch: u64,
+        producer: UsageProducer,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
+    ) {
+        // Stale is the host's to say (C5-17): a driver cannot make a live session's usage look
+        // ended. Recorded as absent, logged once.
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
+        if usage.status == Some(goat2_contracts::ProviderUsageStatus::Stale) {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("a driver sent rate limits marked stale; recorded as current");
+            }
+            usage.status = None;
+            usage.status_detail = None;
+        }
+        if session_instance != Some(&usage.provider_instance_id) {
+            tracing::debug!("rate limits for another provider instance than the session's dropped");
+            return;
+        }
+        let key = (
+            usage.provider_instance_id.to_string(),
+            usage.account_id.clone(),
+        );
+        {
+            let mut state = self.state.lock().expect("providers");
+            let current = state
+                .usage_epochs
+                .get(usage.provider_instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if session_epoch != current {
+                tracing::debug!(
+                    "rate limits from a session older than the instance's account dropped"
+                );
+                return;
+            }
+            state.usage_seq += 1;
+            let seq = state.usage_seq;
+            state.usage.insert(key, (seq, producer, usage));
+        }
+        self.publish(host);
+    }
+
+    /// Record a probe-produced usage snapshot (for example MiniMax Code quota from an ACP registry
+    /// probe, or Claude/Antigravity/Grok via `probe_instance_full`). Uses the `epoch` captured
+    /// before the probe started, verifies the instance is still present and enabled, and applies
+    /// GOAT v1 `resolveUsageLimitsAfterProbe` (`packages/provider-core/src/server/usageLimits.ts:94-110`):
+    /// - A transient `Unavailable` probe never overwrites a previously good snapshot in the same epoch.
+    /// - A probe whose `checked_at` is strictly older than an existing non-unavailable snapshot in the
+    ///   same epoch never overwrites the fresher snapshot.
+    pub fn record_probe_usage(
+        &self,
+        host: &dyn ProvidersHost,
+        epoch: u64,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
+    ) {
+        use goat2_contracts::ProviderUsageStatus;
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
+        if usage.status == Some(ProviderUsageStatus::Stale) {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("a driver sent rate limits marked stale; recorded as current");
+            }
+            usage.status = None;
+            usage.status_detail = None;
+        }
+        let instance_id = usage.provider_instance_id.clone();
+        let incoming_unavailable = usage.status == Some(ProviderUsageStatus::Unavailable);
+        let key = (instance_id.to_string(), usage.account_id.clone());
+        let recorded = {
+            let mut state = self.state.lock().expect("providers");
+            let active = state
+                .instances
+                .iter()
+                .any(|i| i.instance_id == instance_id.as_str() && i.enabled);
+            if !active {
+                tracing::debug!(
+                    instance = %instance_id,
+                    "probe usage for deleted or disabled provider instance dropped"
+                );
+                return;
+            }
+            let current = state
+                .usage_epochs
+                .get(instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if epoch != current {
+                tracing::debug!(
+                    "rate limits from a probe older than the instance's account dropped"
+                );
+                return;
+            }
+            let existing = state
+                .usage
+                .iter()
+                .filter(|((inst, _), _)| inst == instance_id.as_str())
+                .map(|(_, entry)| entry)
+                .max_by_key(|(seq, _, _)| *seq)
+                .map(|(_, _, snap)| snap);
+            if let Some(existing) = existing
+                && existing.status != Some(ProviderUsageStatus::Unavailable)
+            {
+                if incoming_unavailable {
+                    tracing::debug!(
+                        instance = %instance_id,
+                        "transient unavailable probe kept existing good usage snapshot"
+                    );
+                    return;
+                }
+                if let (Ok(existing_at), Ok(incoming_at)) = (
+                    chrono::DateTime::parse_from_rfc3339(&existing.checked_at),
+                    chrono::DateTime::parse_from_rfc3339(&usage.checked_at),
+                ) && existing_at > incoming_at
+                {
+                    tracing::debug!(
+                        instance = %instance_id,
+                        "older probe usage kept fresher existing usage snapshot"
+                    );
+                    return;
+                }
+            }
+            state.usage_seq += 1;
+            let seq = state.usage_seq;
+            state
+                .usage
+                .insert(key, (seq, UsageProducer::new("__probe__".into(), 0), usage));
+            true
+        };
+        if recorded {
+            self.publish(host);
+        }
+    }
+
+    /// A session routed away from the provider's own service
+    /// ([goat2_engine_api::EngineEvent::ProviderUsageRouted]): its reading is what the instance
+    /// shows while the session lives, over account limits other sessions report, since those do
+    /// not gate it. Mixed routing (one project through OpenCodex, another on OpenAI): the account
+    /// limits show again once no routed session of the instance lives. Same instance and epoch
+    /// checks as [Self::record_usage].
+    pub fn record_routed_usage(
+        &self,
+        host: &dyn ProvidersHost,
+        session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
+        session_epoch: u64,
+        producer: UsageProducer,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
+    ) {
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
+        usage.account_id = None;
+        usage.windows.clear();
+        usage.status = Some(goat2_contracts::ProviderUsageStatus::Unavailable);
+        if session_instance != Some(&usage.provider_instance_id) {
+            tracing::debug!(
+                "routed usage for another provider instance than the session's dropped"
+            );
+            return;
+        }
+        {
+            let mut state = self.state.lock().expect("providers");
+            let current = state
+                .usage_epochs
+                .get(usage.provider_instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if session_epoch != current {
+                tracing::debug!(
+                    "routed usage from a session older than the instance's account dropped"
+                );
+                return;
+            }
+            let held = state
+                .routed_usage
+                .entry(usage.provider_instance_id.to_string())
+                .or_default();
+            held.retain(|(by, _)| by != &producer);
+            held.push((producer, usage));
+        }
+        self.publish(host);
+    }
+
+    /// Clear usage recorded for `instance_id` (for example when a MiniMax Code probe reports
+    /// `QuotaReading::SignedOut`), honoring the pre-probe `epoch` and active instance check.
+    pub fn clear_probe_usage(&self, host: &dyn ProvidersHost, instance_id: &str, epoch: u64) {
+        let removed = {
+            let mut state = self.state.lock().expect("providers");
+            let active = state
+                .instances
+                .iter()
+                .any(|i| i.instance_id == instance_id && i.enabled);
+            let current = state.usage_epochs.get(instance_id).copied().unwrap_or(0);
+            if !active || current != epoch {
+                return;
+            }
+            let before = state.usage.len();
+            forget_usage(&mut state, instance_id);
+            state.usage.len() != before
+        };
+        if removed {
+            self.publish(host);
+        }
+    }
+
+    /// The session that reported rate limits ended ([Self::record_usage]'s producer): what it
+    /// reported last, and nobody reported after it, is shown as stale (C5-17). A newer report
+    /// from another session replaces it; a settings or auth change drops it.
+    pub fn usage_session_ended(&self, host: &dyn ProvidersHost, producer: &UsageProducer) {
+        let changed = {
+            let mut state = self.state.lock().expect("providers");
+            let mut changed = false;
+            for held in state.routed_usage.values_mut() {
+                let before = held.len();
+                held.retain(|(by, _)| by != producer);
+                changed |= held.len() != before;
+            }
+            state.routed_usage.retain(|_, held| !held.is_empty());
+            for (_, by, usage) in state.usage.values_mut() {
+                if by == producer
+                    && usage.status != Some(goat2_contracts::ProviderUsageStatus::Stale)
+                {
+                    usage.status = Some(goat2_contracts::ProviderUsageStatus::Stale);
+                    usage.status_detail = None;
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.publish(host);
+        }
+    }
+
+    /// The instance's usage epoch now: a session takes it before reading its settings.
+    pub fn usage_epoch(&self, instance_id: &str) -> u64 {
+        self.state
+            .lock()
+            .expect("providers")
+            .usage_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The rate limits recorded last for this instance (any account), account id cleared: what
+    /// the providers list shows.
+    pub fn latest_usage(
+        &self,
+        instance_id: &str,
+    ) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+        latest_usage_in(&self.state.lock().expect("providers"), instance_id)
+    }
+}
+
+/// The engine session that reported rate limits: its thread and engine process generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageProducer {
+    pub(super) thread: goat2_contracts::ThreadId,
+    pub(super) process_generation: u64,
+}
+
+impl UsageProducer {
+    pub fn new(thread: goat2_contracts::ThreadId, process_generation: u64) -> Self {
+        Self {
+            thread,
+            process_generation,
+        }
+    }
+}
+
+/// Drop every rate-limit snapshot of this instance (all accounts).
+pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
+    state
+        .usage
+        .retain(|(instance, _), _| instance != instance_id);
+    state.routed_usage.remove(instance_id);
+    state.usage_scopes.remove(instance_id);
+    *state
+        .usage_epochs
+        .entry(instance_id.to_owned())
+        .or_default() += 1;
+}
+
+pub(super) fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {
+    let redacted = detail.map(|d| goat2_secret_redaction::redact_diagnostic(&d));
+    goat2_contracts::usage::sanitize_usage_status_detail(redacted)
+}
+
+/// The rate limits recorded last for this instance (any account), account id cleared; while a
+/// routed session lives, its reading instead ([Providers::record_routed_usage]).
+pub(super) fn latest_usage_in(
+    state: &State,
+    instance_id: &str,
+) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+    if let Some((_, routed)) = state
+        .routed_usage
+        .get(instance_id)
+        .and_then(|held| held.last())
+    {
+        return Some(routed.clone());
+    }
+    state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|(_, entry)| entry)
+        .max_by_key(|(seq, _, _)| *seq)
+        .map(|(_, _, usage)| goat2_contracts::ProviderUsageSnapshot {
+            account_id: None,
+            ..usage.clone()
+        })
+}
+
+/// The providers-list usage of an instance: the latest limits, account id cleared, with the
+/// account key and masked label of lane goat2_p6_fleet_usage's identity rule
+/// ([usage_account::identity]).
+pub(super) fn wire_usage_in(
+    state: &State,
+    instance_id: &str,
+    driver: &str,
+    probe: &goat2_contracts::ProviderProbeResult,
+) -> Option<goat2_contracts::ProviderWireUsage> {
+    let mut wire: goat2_contracts::ProviderWireUsage = latest_usage_in(state, instance_id)?.into();
+    // Every account id the driver reported with this instance's limits, with its arrival order.
+    let reported = state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|((_, account), (seq, _, _))| (*seq, account.as_deref()));
+    let workspace = usage_account::workspace(state.usage_scopes.get(instance_id), probe);
+    if let Some(id) = usage_account::identity(reported, driver, probe, workspace) {
+        wire.account_key = Some(id.key);
+        wire.account_label = Some(id.label);
+    }
+    Some(wire)
+}

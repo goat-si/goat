@@ -183,6 +183,9 @@ impl ForgeHost {
     ) -> Result<GitStatusResult, ForgeHostError> {
         if options.refresh_upstream {
             let _ = self.refresh_upstream(cwd).await;
+            if options.include_pr {
+                self.invalidate_discovery_cache(cwd, None);
+            }
         }
         let mut status = crate::forge::git_actions::read_status_for_request(
             &self.git,

@@ -2,7 +2,7 @@ import { buildMobilePairingLink } from "@goat/shared/mobilePairingLink";
 import { resolveRemotePairingTarget } from "@goat/shared/remote";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import { buildPairingUrl, extractPairingUrlFromQrPayload, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 
 describe("buildPairingUrl", () => {
   it("uses HTTP for a schemeless IP address", () => {
@@ -72,5 +72,17 @@ describe("parsePairingUrl", () => {
       host: "https://desktop.tailnet.ts.net",
       code: "pairing-token",
     });
+  });
+});
+
+describe("looksLikeGoat2Pairing", () => {
+  it("knows GOAT 2's six-digit confirmation code and Pen's direct ports, and leaves GOAT 1 codes alone", () => {
+    expect(looksLikeGoat2Pairing("100.101.102.103", "482913")).toBe(true);
+    expect(looksLikeGoat2Pairing("192.168.1.20", " 482 913 ")).toBe(true);
+    expect(looksLikeGoat2Pairing("100.101.102.103:47021", "")).toBe(true);
+    expect(looksLikeGoat2Pairing("http://[fd7a:115c:a1e0::9]:47022/", "x")).toBe(true);
+    expect(looksLikeGoat2Pairing("192.168.1.100:3773", "pairing-token")).toBe(false);
+    expect(looksLikeGoat2Pairing("https://hub.tail1234.ts.net", "1234567")).toBe(false);
+    expect(looksLikeGoat2Pairing("hub.example.com:470210", "")).toBe(false);
   });
 });

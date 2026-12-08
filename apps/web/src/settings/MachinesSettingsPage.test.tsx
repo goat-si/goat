@@ -878,4 +878,80 @@ describe("Settings › Machines", () => {
 
     expect(container.querySelector('[data-peer-connect-error="remote-unlinked"]')).toBeNull();
   });
+  it("frees PeerConnectButton when an accepted open brings no live sample within the bounded wait, and after a refusal", async () => {
+    const quiet = makeMachine("remote-quiet", "Quiet Box", { state: "online", sample: null });
+    const local = makeMachine("local-0", "This Mac", { state: "online", sample: baseSample });
+    const { container, transport, emitFleet } = mountMachines(
+      { machines: [local, quiet] },
+      { initialMachineId: "remote-quiet" },
+    );
+    const opens = () =>
+      transport.sent.filter((f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine");
+    const button = () => container.querySelector<HTMLButtonElement>('[data-peer-connect="remote-quiet"]');
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // The host accepts the open, but no live sample follows: the button waits, bounded, then frees up as a retry.
+      act(() => {
+        button()?.click();
+      });
+      const accepted = opens().at(-1)!;
+      await act(async () => {
+        transport.emit({ type: "command_result", reqId: accepted.reqId, ok: true });
+      });
+      expect(button()?.textContent).toBe("Connecting…");
+      expect(button()?.disabled).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(14_999);
+      });
+      expect(button()?.disabled).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(button()?.disabled).toBe(false);
+      expect(button()?.textContent).toBe("Try again");
+
+      // The retry is refused: the button frees up at once and the host's message shows on the page.
+      act(() => {
+        button()?.click();
+      });
+      expect(button()?.disabled).toBe(true);
+      const refused = opens().at(-1)!;
+      await act(async () => {
+        transport.emit({
+          type: "command_result",
+          reqId: refused.reqId,
+          ok: false,
+          error: {
+            code: "unavailable",
+            reason: "not_available",
+            message: "connected to the remote machine, but its status could not be read",
+            retryable: true,
+          },
+        });
+      });
+      expect(button()?.disabled).toBe(false);
+      expect(button()?.textContent).toBe("Connect");
+      expect(container.querySelector('[data-peer-connect-error="remote-quiet"]')?.textContent).toContain(
+        "its status could not be read",
+      );
+
+      // An accepted open whose live sample arrives in time removes the button; its pending wait never fires.
+      act(() => {
+        button()?.click();
+      });
+      const live = opens().at(-1)!;
+      await act(async () => {
+        transport.emit({ type: "command_result", reqId: live.reqId, ok: true });
+      });
+      emitFleet({ machines: [local, { ...quiet, sample: baseSample }] });
+      expect(button()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(button()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

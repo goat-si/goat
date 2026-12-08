@@ -2547,5 +2547,7 @@
   "a38c25e7b8565f15": "Supervised",
   "cceea5cef0684b31": "Auto-accept edits",
   "fd064d8807f0aaa2": "Auto",
-  "1eed3d794eed6b65": "Full access"
+  "1eed3d794eed6b65": "Full access",
+  "ce2d6fc7e0cc101a": "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
+  "2e091fd9fa3a987f": "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link."
 }

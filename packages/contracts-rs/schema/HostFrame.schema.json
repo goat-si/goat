@@ -2521,6 +2521,10 @@
             "null"
           ]
         },
+        "appearance": {
+          "$ref": "#/$defs/ClientAppearanceSettings",
+          "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
+        },
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
@@ -28937,6 +28941,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "appearanceSync": {
+          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "type": "boolean"
         },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",

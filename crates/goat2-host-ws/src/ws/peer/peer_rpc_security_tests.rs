@@ -1,4 +1,4 @@
-//! Security regression tests for `/mesh/rpc` capability enforcement in `ws/peer.rs` (P0-1).
+//! Security regression tests for `/mesh/rpc` capability enforcement in `ws/peer/rpc.rs` (P0-1).
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};

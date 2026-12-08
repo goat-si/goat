@@ -49,8 +49,8 @@ and nothing renders it (`apps/web/src/v1/seam/goat2/forge/pullRequestPresentatio
 | GitHub Enterprise Cloud ghe.com API routing | packages/source-control-github/src/server/GitHubRequestPolicy.ts:124 | - | packages/source-control-github/src/server/GitHubRequestPolicy.ts:113 | apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts:113; apps/forge-helper/src/drivers/github.ts:152; crates/goat2-host-forge/src/forge/host.rs:2518; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | API host mapping exists separately from the environment credential mismatch below. |
 | ghe.com GH_TOKEN environment selection | packages/source-control-github/src/server/GitHubCredentials.ts:129 | src/main/github/accounts/gh-account-token.ts:9 | packages/source-control-github/src/server/GitHubCredentials.ts:129 | crates/goat2-host-forge/src/forge/cli_credentials.rs:216; crates/goat2-host-forge/src/forge/cli_credentials.rs:330 | small | S | GOAT 2 selection treats every non-github.com host as enterprise env gated by GH_HOST, while its own gh child setup treats *.ghe.com as GH_TOKEN. OTHER LANE: credential lookup order; preserve destination isolation. |
 | Credential-scoped ETag/304 response cache | packages/source-control-github/src/server/GitHubPullRequestApi.ts:1371; packages/source-control-github/src/server/GitHubRest.ts:198 | - | packages/source-control-github/src/server/GitHubPullRequestApi.ts:971 | apps/forge-helper/v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts:971; apps/forge-helper/src/drivers/github.ts:143; crates/goat2-host-forge/src/forge/host.rs:2518; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | small | M | Implementation only wraps particular REST calls (workflow runs and stack at vendor :1744, :1758), not every PR/list request; confirm actual caller per endpoint before broadening. Cache key includes credential fingerprint and host. |
-| Primary quota reserve, interactive/background separation | packages/source-control-github/src/server/GitHubQuota.ts:10 | src/main/github/api/rate-limit.ts:1 | packages/source-control-github/src/server/GitHubRequestPolicy.ts:202 | apps/forge-helper/src/drivers/github.ts:152; apps/forge-helper/src/drivers/github.ts:170; crates/goat2-host-forge/src/forge/helper.rs:778; crates/goat2-host-forge/src/forge/host.rs:2518; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | GOAT 2 pins quota and pause scope to credential digest and exposes recovery state across helper lifecycle. |
-| Secondary rate limits and Retry-After backoff | packages/source-control-github/src/server/GitHubRequestPolicy.ts:151; packages/source-control-github/src/server/GitHubRequestPolicy.ts:384 | src/main/github/client/gh-error-predicates.ts:37 | packages/source-control-github/src/server/GitHubRequestPolicy.ts:144 | apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts:140; apps/forge-helper/src/drivers/github.ts:114; crates/goat2-host-forge/src/forge/helper.rs:1546; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | Distinguish 403 permission denial, 429, GraphQL rate-limited response; carry retry time, avoid replaying writes. |
+| Primary quota reserve, interactive/background separation | packages/source-control-github/src/server/GitHubQuota.ts:10 | src/main/github/api/rate-limit.ts:1 | packages/source-control-github/src/server/GitHubRequestPolicy.ts:202 | apps/forge-helper/src/drivers/github.ts:152; apps/forge-helper/src/drivers/github.ts:170; crates/goat2-host-forge/src/forge/helper.rs:273; crates/goat2-host-forge/src/forge/host.rs:2518; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | GOAT 2 pins quota and pause scope to credential digest and exposes recovery state across helper lifecycle. |
+| Secondary rate limits and Retry-After backoff | packages/source-control-github/src/server/GitHubRequestPolicy.ts:151; packages/source-control-github/src/server/GitHubRequestPolicy.ts:384 | src/main/github/client/gh-error-predicates.ts:37 | packages/source-control-github/src/server/GitHubRequestPolicy.ts:144 | apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts:140; apps/forge-helper/src/drivers/github.ts:114; crates/goat2-host-forge/src/forge/helper/receive.rs:41; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | Distinguish 403 permission denial, 429, GraphQL rate-limited response; carry retry time, avoid replaying writes. |
 | Bound GitHub request concurrency and timeout | packages/source-control-github/src/server/GitHubRequestPolicy.ts:21; packages/source-control-github/src/server/GitHubRequestPolicy.ts:284 | src/main/github/client/fetch/authenticated-viewer.ts:3 | packages/source-control-github/src/server/GitHubRequestPolicy.ts:202 | apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts:16; apps/forge-helper/src/drivers/github.ts:152; crates/goat2-host-forge/src/forge/host.rs:2518; apps/web/src/v1/seam/goat2/forge/forgePort.ts:621 | none | S | Shared eight slots and default timeout protect remote service and local app; scope and cancellation must survive account changes. |
 | CLI account token cache and coalescing | packages/source-control-github/src/server/GitHubCredentials.ts:233 | src/main/github/accounts/gh-account-token.ts:21; src/main/github/accounts/gh-account-token.ts:138 | packages/source-control-github/src/server/GitHubCredentials.ts:123 | crates/goat2-host-forge/src/forge/cli_credentials.rs:142 | small | M | GOAT 2 deliberately rereads CLI token on demand; Orca caches both positive and negative results with bounded TTL and coalescing. Any optimization must preserve switch/revocation checks, particularly before writes. |
 
@@ -275,7 +275,7 @@ Updated by lane GH as slices move. LANDED = squash on goat2; READY = open PR wit
 
 | Slice | PR | State |
 |---|---|---|
-| Parity doc | #4204, #4243 | LANDED a18c97fb3b, 735bd9ef7a |
+| Parity doc | #4204, #4243, #4359 | LANDED a18c97fb3b, 735bd9ef7a, 3d7f270a18 |
 | GH-01 required-check badges | #4207 | LANDED 34f30c4e56 |
 | Label chip descenders (owner report) | #4210 | LANDED 2f5a80f6e1 |
 | GH-02 rebase wake | #4232 | LANDED 5906823444 |
@@ -288,24 +288,42 @@ Updated by lane GH as slices move. LANDED = squash on goat2; READY = open PR wit
 | GH-08 local viewed marks | #4351 | LANDED b54af50f44 |
 | GH-09 delete own comment | #4279 | LANDED ff11bfc10b |
 | GH-10 dismiss review | #4333 | LANDED 80fddd10c9 |
-| GH-11 suggestion blocks, part 1 (replacement) | #4247 | LANDED 0938ae0f24 |
-| GH-11b suggestion original lines | - | in progress (needs diff hunk on review comments) |
+| GH-11 suggestion blocks (replacement) | #4247 | LANDED 0938ae0f24 |
+| GH-11b suggestion original lines | #4372 | LANDED cbb8649199 |
 | GH-12 edit assignees | #4324 | LANDED bbc3b40c7b |
-| GH-13 edit milestone | - | in progress (server-side milestone lookup) |
+| GH-13 edit milestone | #4379 | LANDED fab209eb8b |
 | GH-14 change base branch | #4347 | LANDED 352ddbae88 |
 | GH-15 allow maintainer edits | #4319 | LANDED 9dcf434458 |
-| GH-16 base picker on PR create | - | in progress (review fix: explicit target repository) |
+| GH-16 base picker on PR create | #4385 | LANDED d5c2eec39a |
 | GH-17 labels in list summaries | #4335 | LANDED 10ac3e1364 |
 | GH-18 closing issues | #4253, #4271 | LANDED 021cb60d70, a0578f2592 |
 | GH-19 PR link previews | #4248 | LANDED 222c41b242 |
 | GH-20 server-side author/draft filters | #4341 | LANDED 32ef773ec4 |
-| GH-21 server-side review/checks/label filters | - | in progress |
-| GH-22 assigned / mentions involvement | - | in progress |
-| GH-23 merge queue enqueue/dequeue | - | in progress (review fix: merge hold) |
+| GH-21 server-side review/checks/label filters | #4383 | LANDED b10049bd56 |
+| GH-22 assigned / mentions involvement | #4390 | LANDED 8b1f65be72 |
+| GH-23 merge queue enqueue/dequeue | #4364 | LANDED 1a31a3aaaf |
 | GH-24 workflow runs | #4277 | LANDED 1ea98d0676 |
 | GH-25 cancel workflow run | #4309 | LANDED 69b758f1c2 |
-| GH-32 PR template choice | - | in progress |
-| GH-26 to GH-31, GH-33 to GH-37 | - | not started |
+| GH-26 required contexts from protection/rulesets | #4392, #4410 | LANDED 71ff7ddfb2, 6cc02e8920 |
+| GH-27 run a workflow (workflow_dispatch) | #4393 | LANDED e4e9595cbc |
+| GH-28 deployments and pending reviews | #4430 | LANDED 8489e15004 |
+| GH-29 watch event policy | #4395 | LANDED 2665428583 |
+| GH-30 CI transition accounting | #4382 | LANDED 4692e637ab |
+| GH-31 grouped watch reads | - | Built by lane PRW-QUOTA (lane GH's WIP branch goat2_forge_gh31_grouped_watch_reads was handed over) |
+| GH-32 PR template choice | #4489 | LANDED b4ad334a5e |
+| GH-33 PR from a fork head | #4534 | LANDED 75ade9b03c |
+| GH-34 fork parent metadata | #4505 | LANDED a199bf71e6 |
+| GH-35a/b issue reads + chat preview | #4424 | LANDED 88aba0ba8f |
+| GH-35c issue detail + list | #4463 | LANDED 8b7c015b73 |
+| GH-35d issue writes | #4503 | LANDED 3d5b73bc3f |
+| GH-35e composer # issues | #4479 | LANDED 4440a1830d |
+| GH-36 token scope diagnostics | #4409 | LANDED 5e589ef96d |
+| GH-37 conditional (ETag) reads | #4389 | LANDED ac7deec638 |
+| Review fix-forwards (GH-04, 05, 18, 23, 25) | #4380 | LANDED 5a255201c2 |
+| Rate limits: per-bucket pauses, logged refusals (owner P1) | #4528 | LANDED f6e213dcfa |
+| Rate limits: PR discovery volume (owner P1) | #4535 | LANDED b2b584cad8 |
+
+Access model note (GH-35): issue reads and writes use the same model as PR reads. The caller names host, repository and number, and the request uses the credential that host and repository resolve to. A reviewer asked to bind issue reads to the thread's repository; that would be a forge-wide change (PR previews and cross-repository search rely on the current model) and is left for an owner decision.
 
 ## Owned by other lanes (not built here)
 

@@ -38,6 +38,17 @@ export class PairingQrPayloadEmptyError extends Schema.TaggedError<PairingQrPayl
   }
 }
 
+/**
+ * Address + Code is GOAT 1's hub pairing (an opaque code exchanged at the hub's /oauth/token), which a GOAT 2 computer
+ * does not serve: GOAT 2 pairs a phone by QR or its goat2://pair link through Pen. The six-digit number GOAT 2 shows
+ * confirms that pairing, and Pen's direct listener is on 47021 (47022 for Dev); typed here, either could never pair.
+ */
+export function looksLikeGoat2Pairing(host: string, code: string): boolean {
+  if (/^\d{3} ?\d{3}$/.test(code.trim())) return true;
+  const port = /:(\d+)\/?$/.exec(host.trim().split(/[?#]/, 1)[0] ?? "")?.[1];
+  return port === "47021" || port === "47022";
+}
+
 export function buildPairingUrl(host: string, code: string): string {
   const h = host.trim();
   const c = code.trim();

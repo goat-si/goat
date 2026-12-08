@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerVoiceControl } from "./ComposerVoiceControl.tsx";
 import { transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
 import { FakeSocket, installFakeMicrophone, type FakeMicrophone } from "../../../../voice/voiceTestFakes.ts";
+import { DEFAULT_VOICE_PREFERENCES, writeVoicePreferences } from "../../../../voice/voicePreferences.ts";
 
 vi.mock("../../components/chat/ComposerVoiceButton.tsx", () => ({
   ComposerVoiceButton: ({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) => createElement("button", { onClick, disabled, "data-testid": "mic" }, "Voice"),
@@ -31,8 +32,9 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ticket: "ticket-1" }), { status: 200, headers: { "Content-Type": "application/json" } })));
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.mocked(transcribeSpeechAudio).mockReset();
+  localStorage.clear();
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); delete (window as { goat2Host?: unknown }).goat2Host; });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); delete (window as { goat2Host?: unknown }).goat2Host; localStorage.clear(); });
 
 describe("ComposerVoiceControl live dictation", () => {
   it("shows the words recognized so far while listening and inserts the final transcript", async () => {
@@ -118,5 +120,27 @@ describe("ComposerVoiceControl live dictation", () => {
     expect(request.sampleRateHz).toBe(24000);
     expect(atob(request.audioBase64).length).toBe(48_000);
     expect(insert).toHaveBeenCalledWith("from the full recording");
+  });
+
+  it("starts the live stream in the input language chosen in Settings", async () => {
+    writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, language: "ko" });
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click('[data-testid="mic"]'); await tick();
+    expect(sockets[0]!.controls()[0]).toEqual({ type: "start", sampleRateHz: 16000, locale: "ko-KR" });
+  });
+
+  it("with automatic transcription off, sends nothing to the host until the person asks for the transcript", async () => {
+    writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, language: "ja", transcribeAfterStop: false });
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue({ ok: true, text: "こんにちは", accelerator: "cpu", fallbackActive: false, totalBytes: 8 });
+    const insert = vi.fn();
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
+    click('[data-testid="mic"]'); await tick();
+    mic.speak(1); await tick();
+    click('[aria-label="Confirm voice text"], [aria-label="Stop recording"]'); await tick();
+    expect(sockets).toHaveLength(0);
+    expect(transcribeSpeechAudio).not.toHaveBeenCalled();
+    click('[aria-label="Transcribe recording"]'); await tick();
+    expect(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].locale).toBe("ja-JP");
+    expect(insert).toHaveBeenCalledWith("こんにちは");
   });
 });

@@ -2677,6 +2677,12 @@ export const client_frame__query_usage = {
   "type": "query_usage"
 } satisfies ClientFrame;
 
+export const client_frame__read_appearance = {
+  "clientRequestId": "ap-read-1",
+  "reqId": "req-ap-1",
+  "type": "read_appearance"
+} satisfies ClientFrame;
+
 export const client_frame__read_page = {
   "before": 1,
   "limit": 1,
@@ -3548,6 +3554,33 @@ export const client_frame__unsnooze_thread = {
 export const client_frame__unsubscribe = {
   "subId": "example",
   "type": "unsubscribe"
+} satisfies ClientFrame;
+
+export const client_frame__update_appearance = {
+  "clientRequestId": "ap-update-1",
+  "customThemes": [
+    {
+      "appearance": "dark",
+      "colors": {
+        "accent": "#7aa2f7",
+        "canvas": "#101014",
+        "text": "#f5f5f5"
+      },
+      "id": "custom-dusk",
+      "label": "Dusk",
+      "updatedAt": "2026-12-08T00:00:00.000Z",
+      "variants": {
+        "light": {
+          "canvas": "#ffffff",
+          "text": "#111111"
+        }
+      }
+    }
+  ],
+  "reqId": "req-ap-2",
+  "themeId": "custom-dusk",
+  "themeMode": "dark",
+  "type": "update_appearance"
 } satisfies ClientFrame;
 
 export const client_frame__update_bot = {

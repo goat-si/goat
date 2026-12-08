@@ -1881,6 +1881,42 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 };
                                 send(&tx, reply);
                             }
+                            ClientFrame::ReadAppearance { req_id, .. } => {
+                                let reply = match app.host.watch_appearance() {
+                                    Some(rx) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            appearance: Some(Box::new(rx.borrow().clone())),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        crate::api::command_error(
+                                            crate::api::Reason::NotAvailable,
+                                            "appearance settings are not kept by this host",
+                                        ),
+                                    ),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::UpdateAppearance { req_id, theme_mode, theme_id, custom_themes, .. } => {
+                                // One whole-file write, answered inline and in arrival order like
+                                // keybindings_save; appearance_updated reaches every local window
+                                // through the appearance watch above.
+                                let patch = goat2_contracts::ClientAppearancePatch { theme_mode, theme_id, custom_themes };
+                                let reply = match app.host.update_appearance(patch) {
+                                    Ok(saved) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            appearance: Some(Box::new(saved)),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
                             ClientFrame::SubscribeFleet { sub_id } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {

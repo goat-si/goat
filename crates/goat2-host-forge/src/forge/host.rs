@@ -119,6 +119,7 @@ pub struct ForgeHost {
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
     discovery_cache: Arc<Mutex<DiscoveryCacheState>>,
+    discovery_invalidated: broadcast::Sender<PathBuf>,
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     pr_refresh_tx: watch::Sender<u64>,
     active_surfaces: Arc<AtomicUsize>,
@@ -205,6 +206,7 @@ impl ForgeHost {
         });
         let thread_prs = load_thread_prs(&data_dir);
         let (pr_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
+        let (discovery_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
         let upstream_fetcher = Arc::new(UpstreamFetchCoordinator::new());
         let (automatic_git_fetch_interval_tx, automatic_git_fetch_interval_rx) =
             watch::channel(goat2_contracts::DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS);
@@ -237,6 +239,7 @@ impl ForgeHost {
             thread_prs: Mutex::new(thread_prs),
             thread_prs_save_lock: Mutex::new(()),
             discovery_cache: Arc::new(Mutex::new(DiscoveryCacheState::default())),
+            discovery_invalidated,
             pr_invalidated,
             pr_refresh_tx,
             active_surfaces: Arc::new(AtomicUsize::new(0)),

@@ -14,6 +14,7 @@ import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
+import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
@@ -448,6 +449,12 @@ keybindings?: Array<KeybindingEntry>,
  * shown in Settings > Shortcuts. Absent-only; null is invalid.
  */
 keybindingsConfigPath?: string,
+/**
+ * Result of `read_appearance` and `update_appearance`: this machine's appearance settings
+ * (`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and
+ * `machineColor` included. Absent-only; null is invalid.
+ */
+appearance?: ClientAppearanceSettings,
 /**
  * Result of `list_scheduled_tasks`.
  */
