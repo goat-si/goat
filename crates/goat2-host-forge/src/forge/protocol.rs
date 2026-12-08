@@ -175,6 +175,8 @@ pub struct ForgeProviderStatus {
     pub install_hint: String,
     pub detail: Option<String>,
     pub auth: ProviderAuth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_diagnostics: Option<goat2_contracts::ForgeTokenDiagnostics>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -561,8 +563,34 @@ fn provider(value: &Value) -> bool {
             "installHint",
             "detail",
             "auth",
+            "tokenDiagnostics",
         ],
-    ) && kind.is_some_and(|s| {
+    ) && optional(value, "tokenDiagnostics", |d| {
+        kind == Some("github")
+            && value
+                .get("auth")
+                .and_then(|auth| auth.get("status"))
+                .and_then(Value::as_str)
+                == Some("authenticated")
+            && object(d, &["kind", "missingScopes"])
+            && d.get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|k| ["classic", "fine-grained", "github-app", "unknown"].contains(&k))
+            && optional(d, "missingScopes", |scopes| {
+                d.get("kind").and_then(Value::as_str) == Some("classic")
+                    && scopes.as_array().is_some_and(|items| {
+                        items.len() <= 3
+                            && items.iter().all(|item| {
+                                item.as_str()
+                                    .is_some_and(|s| ["repo", "read:org", "workflow"].contains(&s))
+                            })
+                            && items
+                                .iter()
+                                .enumerate()
+                                .all(|(i, item)| !items[..i].contains(item))
+                    })
+            })
+    }) && kind.is_some_and(|s| {
         !s.is_empty()
             && s.len() <= 512
             && s.bytes()
@@ -703,6 +731,7 @@ impl From<ForgeProviderStatus> for goat2_contracts::ForgeProviderStatus {
             detail: value.detail,
             auth: value.auth.into(),
             publish_auth: None,
+            token_diagnostics: value.token_diagnostics,
         }
     }
 }
@@ -965,6 +994,27 @@ mod public_conversion_tests {
             activity.comments[0].author.as_ref().unwrap().is_bot,
             Some(true)
         );
+    }
+    #[test]
+    fn provider_scope_diagnostics_are_bounded_and_pass_through() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/forge_provider_status/full.json"
+        ))
+        .unwrap();
+        let validated = validate_providers(serde_json::json!([fixture.clone()])).unwrap();
+        let public: goat2_contracts::ForgeProviderStatus =
+            validated.into_iter().next().unwrap().into();
+        assert_eq!(serde_json::to_value(public).unwrap(), fixture);
+        for bad in [
+            serde_json::json!({"kind":"fine-grained","missingScopes":["repo"]}),
+            serde_json::json!({"kind":"classic","missingScopes":["repo","repo"]}),
+            serde_json::json!({"kind":"classic","missingScopes":["untrusted"]}),
+            serde_json::json!({"kind":"classic","extra":"secret"}),
+        ] {
+            let mut invalid = fixture.clone();
+            invalid["tokenDiagnostics"] = bad;
+            assert!(validate_providers(serde_json::json!([invalid])).is_err());
+        }
     }
     #[test]
     fn public_dtos_preserve_private_json_fields() {

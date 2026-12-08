@@ -202,6 +202,7 @@ export interface ForgeProviderStatus {
   readonly version: string | null;
   readonly installHint: string;
   readonly detail: string | null;
+  readonly tokenDiagnostics?: { readonly kind: "classic" | "fine-grained" | "github-app" | "unknown"; readonly missingScopes?: ReadonlyArray<"repo" | "read:org" | "workflow"> };
   readonly auth: {
     readonly status: "authenticated" | "unauthenticated" | "unknown";
     readonly account: string | null;

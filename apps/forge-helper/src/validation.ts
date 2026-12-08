@@ -108,10 +108,14 @@ export function isProviderStatus(value: unknown): value is ForgeProviderStatus {
     hasOnlyKeys(account, ["host", "account", "active", "authenticated", "error", "environmentVariable"]) &&
     trimmed(account.host) && trimmed(account.account) && boolean(account.active) && boolean(account.authenticated) &&
     optional(account, "error", trimmed) && optional(account, "environmentVariable", trimmed);
-  if (!isObject(value) || !hasOnlyKeys(value, ["kind", "label", "executable", "status", "version", "installHint", "detail", "auth"]) ||
+  if (!isObject(value) || !hasOnlyKeys(value, ["kind", "label", "executable", "status", "version", "installHint", "detail", "auth", "tokenDiagnostics"]) ||
       !provider(value.kind) || !trimmed(value.label) || !optional(value, "executable", trimmed) ||
       (value.status !== "available" && value.status !== "missing") || !nullableString(value.version) ||
-      !trimmed(value.installHint) || !nullableString(value.detail) || !isObject(value.auth)) return false;
+      !trimmed(value.installHint) || !nullableString(value.detail) || !isObject(value.auth) ||
+      !optional(value, "tokenDiagnostics", (d) => value.kind === "github" && isObject(value.auth) && value.auth.status === "authenticated" && isObject(d) && hasOnlyKeys(d, ["kind", "missingScopes"]) &&
+        typeof d.kind === "string" && ["classic", "fine-grained", "github-app", "unknown"].includes(d.kind) &&
+        optional(d, "missingScopes", (scopes) => d.kind === "classic" && Array.isArray(scopes) && scopes.length <= 3 &&
+          scopes.every((scope) => ["repo", "read:org", "workflow"].includes(scope)) && new Set(scopes).size === scopes.length))) return false;
   const auth = value.auth;
   return hasOnlyKeys(auth, ["status", "account", "host", "detail", "accounts"]) &&
     (auth.status === "authenticated" || auth.status === "unauthenticated" || auth.status === "unknown") &&

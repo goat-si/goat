@@ -612,6 +612,20 @@ pub struct MergeCapabilities {
     #[ts(optional, rename = "fast-forward")]
     pub fast_forward: Option<bool>,
 }
+/// Scope availability for the authenticated GitHub credential. No secret or header values are exposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForgeTokenDiagnostics {
+    pub kind: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub missing_scopes: Option<Vec<String>>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ForgeProviderStatus {
@@ -642,6 +656,14 @@ pub struct ForgeProviderStatus {
     #[ts(optional)]
     #[schemars(with = "ProviderAuth")]
     pub publish_auth: Option<ProviderAuth>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ForgeTokenDiagnostics")]
+    pub token_diagnostics: Option<ForgeTokenDiagnostics>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

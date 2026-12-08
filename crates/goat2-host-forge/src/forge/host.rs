@@ -2711,6 +2711,7 @@ impl ForgeHost {
                         detail: Some("Other forge provider status is unavailable because no forge credential is configured.".into()),
                         auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: Some(gh_accounts) },
                         publish_auth: Some(auth),
+                        token_diagnostics: None,
                     }]);
                 }
                 Err(error) => return Err(error),

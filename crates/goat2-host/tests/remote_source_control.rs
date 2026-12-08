@@ -126,6 +126,7 @@ impl ForgeBackend for MacBCli {
             version: Some("2.65.0".into()),
             install_hint: "Install gh".into(),
             detail: None,
+            token_diagnostics: None,
             auth: ProtoProviderAuth {
                 status: "authenticated".into(),
                 account: Some("mac-b-octocat".into()),

@@ -261,6 +261,7 @@ export type * from "./ForgeGithubAppResult.ts";
 export type * from "./ForgeGithubAppState.ts";
 export type * from "./ForgeGithubAppStatus.ts";
 export type * from "./ForgeProviderStatus.ts";
+export type * from "./ForgeTokenDiagnostics.ts";
 export type * from "./ForkWorktreeOptions.ts";
 export type * from "./ForkedFrom.ts";
 export type * from "./GitActionProgressEvent.ts";
