@@ -43,7 +43,7 @@ gates, error copy, and test names/counts, and `rust-file-lines-over-1000` lowere
 | `crates/goat2-host-cua/src/cua/permissions/status.rs` | 683 | `HostTcc` attribution, `Permission`, `PermissionStatus`, `WindowsPermissionStatus`, `LinuxPermissionStatus`, not-ready errors, `ScreenRecordingGuideGate`, grant steps |
 | `crates/goat2-host-cua/src/cua/permissions/windows_preflight.rs` | 348 | `WindowsPreflightSnapshot`, `evaluate_windows_preflight`, Win32 desktop/WTS probes, `probe_windows_preflight*` |
 | `crates/goat2-host-cua/src/cua/permissions/linux_preflight.rs` | 678 | `LinuxPreflightSnapshot`, `XDG_RUNTIME_DIR` & GNOME checks, `evaluate_linux_preflight`, `linux_session_gate`, live Linux probes |
-| `crates/goat2-host-cua/src/cua/permissions/tests.rs` | 1,865 | unit tests (moved verbatim from inline `mod tests`, dedented 1 level; excluded from production ratchets) |
+| `crates/goat2-host-cua/src/cua/permissions/tests.rs` | 1,865 | unit tests (moved from inline `mod tests`, dedented 1 level with `use serde_json::json;` added and 7 `rustfmt` line-wrapping reflows; all 37 tests and assertions preserved; excluded from production ratchets) |
 
 - Rename `"crates/goat2-host-cua/src/cua/permissions.rs"` to `"crates/goat2-host-cua/src/cua/permissions/macos_diagnostics.rs"`
   in `scripts/lib/os-side-effect-allowlist.ts`.
@@ -53,7 +53,7 @@ gates, error copy, and test names/counts, and `rust-file-lines-over-1000` lowere
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat2_r8_split_cua_permissions` | R8 split cua/permissions | Pure structural split of `cua/permissions.rs` (release-freeze: pushed to origin, PR held) | pending commit (2026-12-08) |
+| `goat2_r8_split_cua_permissions` | R8 split cua/permissions | Pure structural split of `cua/permissions.rs` (release-freeze: pushed to origin, PR held) | `f522892a394` (code split, Terra APPROVED, 2026-12-08) |
 
 ## Verification Proofs
 
@@ -66,7 +66,8 @@ Observed fresh on macOS (arm64) over baseline `ce998517d2e710a5d75b05a5e8db93159
 - `cargo test -p goat2-host-cua` -> exit 0 (`649 passed; 0 failed; 7 ignored`; all 37 `cua::permissions::tests::*` passed).
 - `cargo check --workspace --all-targets --locked` -> exit 0, 0 warnings.
 - `pnpm run check:ratchets` -> exit 0 (`rust-file-lines-over-1000` 243 / 243, `os-side-effect-apis` 0 / 0, `windows-visible-child` 0 / 0, 67/67 `scripts/lib` tests passed).
-- `node scripts/check-discipline.ts origin/goat2 HEAD` -> pending commit check.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0 (`discipline: 0 finding(s)` on `f522892a394`).
+- Independent review: Codex `gpt-6.1-terra` (`xhigh`, round 1 on `f522892a39456d0102d28fccf309ce942b47637e`) -> **APPROVE** (0 P0/P1 findings; 1 P3 devlog wording note addressed here).
 
 NOT RUN: Native Linux and Windows `cargo check`/`cargo test` builds (host is macOS; all `#[cfg(target_os = "linux")]` and
 `#[cfg(target_os = "windows")]` gates, imports, and `pub(crate)` re-exports were audited to ensure zero unused imports or
