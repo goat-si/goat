@@ -427,6 +427,7 @@ async fn execute_apply(
         public_key: None,
         mldsa65_signature: None,
         mldsa65_public_key: None,
+        mldsa65_policy: None,
         base_url: validated_base,
         version: target_version,
         prefix: prefix.clone(),

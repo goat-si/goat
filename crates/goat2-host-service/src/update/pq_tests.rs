@@ -258,37 +258,132 @@ fn public_keys_are_strict() {
 }
 
 #[test]
-fn trust_policy_follows_the_build_channel() {
+fn trust_follows_the_build_channel_and_the_requested_policy() {
+    use Policy::{Prefer, Require};
     let pem = TestSigner::new(12).public_key_pem();
     let other = TestSigner::new(13).public_key_pem();
     let stable = Some(Channel::Stable);
     let nightly = Some(Channel::Nightly);
 
-    // A built-in key is always required, on every channel.
+    // Defaults: stable requires, nightly and local builds prefer.
+    assert_eq!(policy_for(stable, None).unwrap(), Require);
+    assert_eq!(policy_for(nightly, None).unwrap(), Prefer);
+    assert_eq!(policy_for(None, None).unwrap(), Prefer);
+    // Opt in to require anywhere; stable refuses prefer (no downgrade).
     for channel in [stable, nightly, None] {
-        assert!(required_key(channel, Some(&pem), None).unwrap().is_some());
+        assert_eq!(policy_for(channel, Some(Require)).unwrap(), Require);
     }
-    // Without one: stable refuses, nightly and local builds update on Ed25519 alone.
+    assert_eq!(policy_for(nightly, Some(Prefer)).unwrap(), Prefer);
     assert!(
-        required_key(stable, None, None)
+        policy_for(stable, Some(Prefer))
             .unwrap_err()
             .contains("stable")
     );
-    assert!(required_key(nightly, None, None).unwrap().is_none());
-    assert!(required_key(None, None, None).unwrap().is_none());
+    assert!(resolve_trust(stable, Some(&pem), None, Some(Prefer)).is_err());
+    // Policy values are strict.
+    assert_eq!(Policy::parse(" require\n").unwrap(), Require);
+    for bad in ["", "Require", "off", "required", "prefer,require"] {
+        assert!(Policy::parse(bad).is_err(), "{bad:?}");
+    }
+    for policy in [Prefer, Require] {
+        assert_eq!(Policy::parse(policy.as_str()).unwrap(), policy);
+    }
+
+    // A built-in key is trusted on every channel.
+    for channel in [stable, nightly, None] {
+        assert!(
+            resolve_trust(channel, Some(&pem), None, None)
+                .unwrap()
+                .key
+                .is_some()
+        );
+    }
+    // Without one: stable refuses, require refuses, nightly and local prefer on Ed25519 alone.
+    assert!(
+        resolve_trust(stable, None, None, None)
+            .unwrap_err()
+            .contains("stable")
+    );
+    for channel in [nightly, None] {
+        let trust = resolve_trust(channel, None, None, None).unwrap();
+        assert!(trust.key.is_none() && trust.policy == Prefer);
+        assert!(resolve_trust(channel, None, None, Some(Require)).is_err());
+    }
     // Overrides: local builds only, and they replace the built-in key there.
     for channel in [stable, nightly] {
-        assert!(required_key(channel, Some(&pem), Some(other.as_bytes())).is_err());
-        assert!(required_key(channel, None, Some(other.as_bytes())).is_err());
+        assert!(resolve_trust(channel, Some(&pem), Some(other.as_bytes()), None).is_err());
+        assert!(resolve_trust(channel, None, Some(other.as_bytes()), None).is_err());
     }
-    let local = required_key(None, Some(&pem), Some(other.as_bytes()))
+    let local = resolve_trust(None, Some(&pem), Some(other.as_bytes()), None)
         .unwrap()
+        .key
         .unwrap();
     let signer = TestSigner::new(13);
     verify_sums(SUMS, signer.sign_sums(SUMS).as_bytes(), &local).unwrap();
     // A broken built-in key or override is an error, never "no key".
-    assert!(required_key(nightly, Some("not a key"), None).is_err());
-    assert!(required_key(None, None, Some(b"not a key")).is_err());
+    assert!(resolve_trust(nightly, Some("not a key"), None, None).is_err());
+    assert!(resolve_trust(None, None, Some(b"not a key"), None).is_err());
+}
+
+/// The phase table: Ed25519 has already passed; this is the ML-DSA-65 half for every input.
+#[test]
+fn check_applies_the_two_phase_table() {
+    use Policy::{Prefer, Require};
+    let signer = TestSigner::new(21);
+    let key = || Some(parse_public_key_pem(signer.public_key_pem().as_bytes()).unwrap());
+    let good = signer.sign_sums(SUMS);
+    let mut tampered_sums = SUMS.to_vec();
+    tampered_sums[0] ^= 1;
+    let mut flipped = STANDARD.decode(good.trim_end()).unwrap();
+    flipped[50] ^= 1;
+    let flipped = format!("{}\n", STANDARD.encode(&flipped));
+    let truncated = format!(
+        "{}\n",
+        STANDARD.encode(&STANDARD.decode(good.trim_end()).unwrap()[..SIGNATURE_BYTES - 1])
+    );
+    let wrong_key = TestSigner::new(22).sign_sums(SUMS);
+    let bad: [(&str, &[u8], &[u8]); 6] = [
+        ("tampered SHA256SUMS", &tampered_sums, good.as_bytes()),
+        ("tampered signature", SUMS, flipped.as_bytes()),
+        ("wrong key", SUMS, wrong_key.as_bytes()),
+        ("truncated", SUMS, truncated.as_bytes()),
+        ("malformed", SUMS, b"not base64 at all\n"),
+        ("empty", SUMS, b""),
+    ];
+    for policy in [Prefer, Require] {
+        let trust = Trust { key: key(), policy };
+        assert_eq!(
+            check(&trust, SUMS, Some(good.as_bytes())).unwrap(),
+            Outcome::Verified
+        );
+        for (label, sums, sig) in bad {
+            assert!(
+                check(&trust, sums, Some(sig)).is_err(),
+                "{label} {policy:?}"
+            );
+        }
+    }
+    // Absent signature: prefer accepts on Ed25519 alone, require refuses.
+    let prefer = Trust {
+        key: key(),
+        policy: Prefer,
+    };
+    assert_eq!(check(&prefer, SUMS, None).unwrap(), Outcome::Ed25519Only);
+    let require = Trust {
+        key: key(),
+        policy: Require,
+    };
+    assert!(
+        check(&require, SUMS, None)
+            .unwrap_err()
+            .contains(SIGNATURE_FILE)
+    );
+    // No key (prefer only, by construction): Ed25519 alone.
+    let keyless = Trust {
+        key: None,
+        policy: Prefer,
+    };
+    assert_eq!(check(&keyless, SUMS, None).unwrap(), Outcome::Ed25519Only);
 }
 
 #[test]

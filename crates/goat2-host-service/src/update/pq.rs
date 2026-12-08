@@ -1,19 +1,23 @@
 //! Post-quantum half of release verification (lane R4-PQ-1): FIPS 204 ML-DSA-65 over the exact
 //! `SHA256SUMS` bytes, published as `SHA256SUMS.mldsa65.sig` beside the unchanged Ed25519
 //! `SHA256SUMS.sig`. Hosts released before this slice never ask for the new file, so they keep
-//! updating on Ed25519 alone; a host that trusts an ML-DSA-65 key needs BOTH signatures.
+//! updating on Ed25519 alone. Ed25519 always has to pass; what ML-DSA-65 adds depends on the
+//! [Policy] (lane R4-UPDATE-MLDSA):
+//!
+//! | policy | key + signature present | key present, signature absent | no key |
+//! |---|---|---|---|
+//! | [Policy::Prefer] (phase 1) | ML-DSA-65 must also pass | Ed25519 alone | Ed25519 alone |
+//! | [Policy::Require] (phase 2) | ML-DSA-65 must also pass | refused | refused before any download |
+//!
+//! Stable builds always [Policy::Require] and refuse a request to lower it; nightly and local builds
+//! default to [Policy::Prefer] and opt in to [Policy::Require] with [POLICY_ENV] or
+//! `--mldsa65-policy require` ([policy_for]). A signature that is present but malformed, made for
+//! other bytes or by another key is refused under both policies ([check]).
 //!
 //! Trust anchor: [EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM] is compiled into the binary, so it can
 //! be neither deleted beside the binary nor replaced from the environment. A key given on the command
 //! line or through `GOAT2_RELEASE_MLDSA65_PUBLIC_KEY_PATH` is honoured only by local builds (no
-//! release channel); shipped builds refuse it. Policy ([required_key]):
-//!
-//! | build | embedded key | rule |
-//! |---|---|---|
-//! | any shipped build | present | Ed25519 AND ML-DSA-65 |
-//! | stable | absent | refuse every update |
-//! | nightly | absent | Ed25519 only (nightlies built before the release key exists) |
-//! | local build | override given / embedded present / neither | that key / the embedded key / Ed25519 only |
+//! release channel); shipped builds refuse it ([resolve_trust]).
 //!
 //! Formats are strict: the key is one SPKI PEM block (OID 2.16.840.1.101.3.4.3.18, no parameters,
 //! 1952-byte key), the signature file is the canonical padded base64 of the 3309-byte signature with at
@@ -30,6 +34,8 @@ pub const SIGNATURE_FILE: &str = "SHA256SUMS.mldsa65.sig";
 pub const SHA256SUMS_CONTEXT: &[u8] = b"goat2-release-sha256sums-v1";
 /// `--mldsa65-public-key` / this variable: local builds only.
 pub const PUBLIC_KEY_PATH_ENV: &str = "GOAT2_RELEASE_MLDSA65_PUBLIC_KEY_PATH";
+/// `--mldsa65-policy` / this variable: `prefer` or `require` ([Policy]).
+pub const POLICY_ENV: &str = "GOAT2_RELEASE_MLDSA65_POLICY";
 
 /// The release ML-DSA-65 public key every build of this commit trusts. None until the owner commits
 /// the release key (`release-mldsa65-public-key.pem` here, read with `include_str!`); the release
@@ -130,10 +136,101 @@ pub fn verify_sums(sums: &[u8], signature_file: &[u8], key: &ReleaseKey) -> Resu
     }
 }
 
-/// The ML-DSA-65 key an update must verify with, or None when this build may update on Ed25519 alone.
-/// `channel` is `release_source::channel_of` of the running build; `override_key` is the bytes of a
-/// key given by `--mldsa65-public-key` or [PUBLIC_KEY_PATH_ENV].
-pub fn required_key(
+/// How much an update relies on ML-DSA-65 next to Ed25519 (see the module table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Phase 1: verify ML-DSA-65 whenever the key and the signature are both there.
+    Prefer,
+    /// Phase 2: both signatures must be there and valid.
+    Require,
+}
+
+impl Policy {
+    /// Parses `prefer` or `require`; anything else is an error, never a default.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "prefer" => Ok(Self::Prefer),
+            "require" => Ok(Self::Require),
+            _ => Err(format!(
+                "--mldsa65-policy / {POLICY_ENV} must be prefer or require"
+            )),
+        }
+    }
+
+    /// The value [Policy::parse] reads back (`--mldsa65-policy <this>`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prefer => "prefer",
+            Self::Require => "require",
+        }
+    }
+}
+
+/// The policy [POLICY_ENV] asks for: None when unset or blank, an error for any other value.
+pub fn policy_from_env() -> Result<Option<Policy>, String> {
+    match std::env::var(POLICY_ENV) {
+        Ok(raw) if raw.trim().is_empty() => Ok(None),
+        Ok(raw) => Policy::parse(&raw).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{POLICY_ENV} must be prefer or require"))
+        }
+    }
+}
+
+/// The policy a build of `channel` applies, given an explicit request (`--mldsa65-policy` or
+/// [POLICY_ENV]). Stable always requires and refuses a request to prefer; nightly and local builds
+/// prefer unless asked to require.
+pub fn policy_for(channel: Option<Channel>, requested: Option<Policy>) -> Result<Policy, String> {
+    match (channel, requested) {
+        (Some(Channel::Stable), Some(Policy::Prefer)) => Err(format!(
+            "stable builds always require the ML-DSA-65 release signature: drop --mldsa65-policy prefer / {POLICY_ENV}=prefer"
+        )),
+        (Some(Channel::Stable), _) => Ok(Policy::Require),
+        (_, Some(policy)) => Ok(policy),
+        (_, None) => Ok(Policy::Prefer),
+    }
+}
+
+/// What a host trusts for ML-DSA-65, settled before anything is fetched ([resolve_trust]).
+#[derive(Debug)]
+pub struct Trust {
+    /// The ML-DSA-65 key signatures are checked with; None means this build has none.
+    pub key: Option<ReleaseKey>,
+    /// Always [Policy::Prefer] when `key` is None ([resolve_trust] refuses require without a key).
+    pub policy: Policy,
+}
+
+impl Trust {
+    /// Whether an update should look for `SHA256SUMS.mldsa65.sig` at all.
+    pub fn wants_signature(&self) -> bool {
+        self.key.is_some()
+    }
+}
+
+/// Settles ML-DSA-65 trust for a build of `channel` (`release_source::channel_of` of the running
+/// build) with built-in key `embedded`. `override_key` is the bytes of a key given by
+/// `--mldsa65-public-key` or [PUBLIC_KEY_PATH_ENV] (local builds only); `requested` is an explicit
+/// policy ([policy_for]). Require without any key is refused here, before a download.
+pub fn resolve_trust(
+    channel: Option<Channel>,
+    embedded: Option<&str>,
+    override_key: Option<&[u8]>,
+    requested: Option<Policy>,
+) -> Result<Trust, String> {
+    let policy = policy_for(channel, requested)?;
+    let key = trusted_key(channel, embedded, override_key)?;
+    if key.is_none() && policy == Policy::Require {
+        return Err(match channel {
+            Some(Channel::Stable) => "stable updates need the ML-DSA-65 release key, and this build has none: refusing to update on Ed25519 alone".into(),
+            _ => format!("--mldsa65-policy / {POLICY_ENV} require needs an ML-DSA-65 release key, and this build has none: refusing to update on Ed25519 alone"),
+        });
+    }
+    Ok(Trust { key, policy })
+}
+
+/// The ML-DSA-65 key this build checks signatures with, or None.
+fn trusted_key(
     channel: Option<Channel>,
     embedded: Option<&str>,
     override_key: Option<&[u8]>,
@@ -149,12 +246,31 @@ pub fn required_key(
     if let Some(pem) = embedded {
         return parse_public_key_pem(pem.as_bytes()).map(Some);
     }
-    match channel {
-        Some(Channel::Stable) => Err(
-            "stable updates need the ML-DSA-65 release key, and this build has none: refusing to update on Ed25519 alone"
-                .into(),
-        ),
-        Some(Channel::Nightly) | None => Ok(None),
+    Ok(None)
+}
+
+/// What the ML-DSA-65 half of a verified update rested on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The ML-DSA-65 signature verified over the same SHA256SUMS bytes as Ed25519.
+    Verified,
+    /// Accepted on Ed25519 alone (prefer: no key, or no signature published).
+    Ed25519Only,
+}
+
+/// The ML-DSA-65 decision for one update, run after Ed25519 passed over the same in-memory
+/// `sums`. `signature_file` is None only when the signature is truly absent (HTTP 404, or nothing at
+/// the sibling path); a file that is there is always verified, whatever the policy.
+pub fn check(trust: &Trust, sums: &[u8], signature_file: Option<&[u8]>) -> Result<Outcome, String> {
+    let Some(key) = &trust.key else {
+        return Ok(Outcome::Ed25519Only);
+    };
+    match (signature_file, trust.policy) {
+        (Some(raw), _) => verify_sums(sums, raw, key).map(|()| Outcome::Verified),
+        (None, Policy::Prefer) => Ok(Outcome::Ed25519Only),
+        (None, Policy::Require) => Err(format!(
+            "this host requires the ML-DSA-65 release signature ({SIGNATURE_FILE}) and the release has none"
+        )),
     }
 }
 
