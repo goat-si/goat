@@ -1840,6 +1840,9 @@ fn format_exec_failure(label: &str, out: &SshExecOutput, join_code: Option<&str>
 
 #[path = "host_prepare_windows.rs"]
 mod windows;
+#[cfg(all(test, unix))]
+#[path = "host_prepare_upgrade_tests.rs"]
+mod upgrade_tests;
 
 pub use windows::DEFAULT_WINDOWS_INSTALL_SCRIPT;
 use windows::Platform;
