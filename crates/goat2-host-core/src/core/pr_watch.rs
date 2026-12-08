@@ -593,6 +593,16 @@ pub(crate) async fn watching(
     let _lock = host.inner.pr_watch_lock.lock().await;
     Ok(read(&path(host))?.iter().any(|w| same(w, thread, pr)))
 }
+
+/// A link `pull_request.watch` adds for a pull request the thread has not linked yet. [register]
+/// commits it together with the watch, after the pull request was read and found watchable, so a
+/// watch that fails to start leaves no link behind.
+pub(crate) struct NewLink {
+    pub summary: goat2_contracts::PullRequestSummary,
+    /// Writes the link to the MCP link file; runs under `pr_watch_lock`.
+    pub persist: Box<dyn FnOnce() -> std::io::Result<()> + Send>,
+}
+
 pub(crate) async fn register(
     host: &Host,
     caller: &crate::api::Caller,
@@ -600,32 +610,38 @@ pub(crate) async fn register(
     cwd: PathBuf,
     pr: PullRequestRef,
     url: String,
+    link: Option<NewLink>,
 ) -> Result<bool, String> {
-    {
+    let already_watching = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
             return Err(format!(
                 "Thread {thread} is settled or archived and cannot watch pull requests."
             ));
         }
-        if read(&path(host))
+        read(&path(host))
             .map_err(|e| e.to_string())?
             .iter()
             .any(|w| same(w, &thread, &pr))
-        {
-            return Ok(true);
+    };
+    if already_watching && link.is_none() {
+        return Ok(true);
+    }
+    let prepared = if already_watching {
+        None
+    } else {
+        let (detail, activity, approvals) = snapshot(host, &cwd, &pr).await?;
+        if detail.summary.state != PullRequestState::Open {
+            return Err("Only open pull requests can be watched".to_owned());
         }
-    }
-    let (detail, activity, approvals) = snapshot(host, &cwd, &pr).await?;
-    if detail.summary.state != PullRequestState::Open {
-        return Err("Only open pull requests can be watched".to_owned());
-    }
-    let mut cursor = cursor(&detail, Some(&activity), None)?;
-    cursor.workflow_approvals_required = approvals;
-    if approvals.is_some() {
-        cursor.approval_head = detail.head_sha.clone();
-        cursor.approval_checks = approval_check_states(&detail);
-    }
+        let mut cursor = cursor(&detail, Some(&activity), None)?;
+        cursor.workflow_approvals_required = approvals;
+        if approvals.is_some() {
+            cursor.approval_head = detail.head_sha.clone();
+            cursor.approval_checks = approval_check_states(&detail);
+        }
+        Some((detail, cursor))
+    };
     // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
     // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
     // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
@@ -639,9 +655,11 @@ pub(crate) async fn register(
             "Thread {thread} is settled or archived and cannot watch pull requests."
         ));
     }
-    if host
-        .forge()
-        .is_pr_dismissed(&thread, &pr.host, &pr.repository, pr.number)
+    // A new link clears an unlink tombstone, as pull_request.link does.
+    if link.is_none()
+        && host
+            .forge()
+            .is_pr_dismissed(&thread, &pr.host, &pr.repository, pr.number)
     {
         return Err(
             "Pull request was unlinked from this thread; link it again before watching.".to_owned(),
@@ -654,9 +672,34 @@ pub(crate) async fn register(
         return Err("calling run is stopping; the watch was not started".to_owned());
     }
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
-    if watches.iter().any(|w| same(w, &thread, &pr)) {
-        return Ok(true);
+    let prepared = if watches.iter().any(|w| same(w, &thread, &pr)) {
+        None
+    } else {
+        match prepared {
+            Some(prepared) => Some(prepared),
+            None => {
+                return Err(
+                    "The watch on this pull request ended while it was being started; try again."
+                        .to_owned(),
+                );
+            }
+        }
+    };
+    let linked = link.is_some();
+    if let Some(link) = link {
+        host.forge()
+            .try_link_thread_pr(thread.clone(), cwd.clone(), link.summary)
+            .map_err(|e| format!("Failed to persist pull request link: {e}"))?;
+        (link.persist)().map_err(|e| format!("Failed to persist pull request link: {e}"))?;
     }
+    let Some((detail, cursor)) = prepared else {
+        drop(_lock);
+        drop(_fence);
+        if linked {
+            host.refresh_pr_card(&thread);
+        }
+        return Ok(true);
+    };
     let checks_waiting_since_ms = detail
         .checks
         .as_ref()
@@ -2591,6 +2634,7 @@ mod tests {
                 mcp_cwd,
                 mcp_pr,
                 "https://github.com/acme/repo/pull/7".into(),
+                None,
             )
             .await
         });

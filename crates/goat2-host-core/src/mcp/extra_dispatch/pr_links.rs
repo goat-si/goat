@@ -262,7 +262,7 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
     if let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await {
         return res;
     }
-    let cwd = match crate::worktree::wiring::resolve_thread_cwd(&card).await {
+    let thread_cwd = match crate::worktree::wiring::resolve_thread_cwd(&card).await {
         Ok(path) => PathBuf::from(path),
         Err(err) => {
             return SurfaceResult::err(
@@ -273,6 +273,9 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
             );
         }
     };
+    // A link stores only a folder on this host: a thread folder from another machine (empty,
+    // relative or another OS's form) is replaced by the host's own credential context.
+    let cwd = host.forge().credential_context_cwd(&thread_cwd);
     let data_dir = host.options().data_dir.clone();
 
     // Check run liveness before any forge network I/O, then release the fence across the
@@ -288,7 +291,7 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
             repository: parsed.repository.clone(),
             number: parsed.number,
         };
-        let fetched = if cwd.is_absolute() && host.forge().serves_forge() {
+        let fetched = if host.forge().serves_forge() {
             host.forge()
                 .pull_request_get(cwd.clone(), pr_ref, false, false)
                 .await
@@ -299,9 +302,11 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
         };
         fetched.unwrap_or_else(|| fallback_pr_summary(&parsed))
     } else {
+        // Branch discovery needs the thread's own checkout.
+        let checkout = crate::forge::host::is_local_folder(&thread_cwd).then_some(thread_cwd);
         match host
             .forge()
-            .thread_pull_request(&card.id, Some(cwd.clone()), true)
+            .thread_pull_request(&card.id, checkout, true)
             .await
         {
             Ok(status) => match status.pull_request {
@@ -616,6 +621,8 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
             }
         },
     };
+    // The watch polls from a folder on this host (see handle_pr_link).
+    let cwd = host.forge().credential_context_cwd(&cwd);
     let pr = goat2_contracts::PullRequestRef {
         host: summary.host.clone(),
         repository: summary.repository.clone(),
@@ -659,31 +666,18 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
             }
         }
     };
-    if !known_in_memory
-        && !known_persisted
+    let new_link = !known_in_memory && !known_persisted;
+    if new_link
         && let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await
     {
         return res;
     }
-    let fenced = match host.fence(caller).await {
-        Ok(guard) => guard,
-        Err(e) => return *e,
-    };
-    if !known_in_memory && !known_persisted {
-        {
-            let _watch_lock = host.inner.pr_watch_lock.lock().await;
-            if let Err(err) =
-                host.forge()
-                    .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
-            {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "storage_failed",
-                    err.to_string(),
-                    true,
-                );
-            }
-        }
+    if let Err(e) = host.fence(caller).await {
+        return *e;
+    }
+    // A new link is committed by the watch registration itself, after the pull request was read
+    // and found watchable, so a watch that fails to start leaves no link behind.
+    let link = new_link.then(|| {
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),
             cwd: cwd.clone(),
@@ -691,19 +685,11 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
             linked_at: crate::util::now_rfc3339(),
         };
         let data_dir = host.options().data_dir.clone();
-        if let Err(err) = tokio::task::spawn_blocking(move || save_pr_link(&data_dir, persisted))
-            .await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-        {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                err.to_string(),
-                true,
-            );
+        crate::core::pr_watch::NewLink {
+            summary: summary.clone(),
+            persist: Box::new(move || save_pr_link(&data_dir, persisted)),
         }
-    }
-    drop(fenced);
+    });
     let was_watching = match crate::core::pr_watch::register(
         host,
         caller,
@@ -711,6 +697,7 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         cwd,
         pr,
         summary.url.clone(),
+        link,
     )
     .await
     {

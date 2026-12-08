@@ -39,6 +39,9 @@ pub(super) async fn handle_pr_detail(
         Ok(found) => found,
         Err(res) => return *res,
     };
+    // A read names its pull request, so a thread folder that is not on this host (another
+    // machine's or OS's path) reads through the host's own credential context instead.
+    let cwd = host.forge().credential_context_cwd(&cwd);
 
     let activity = if matches!(mode, PrDetailMode::Activity) {
         match host
@@ -125,7 +128,12 @@ pub(super) async fn resolve_pr_target(
             )));
         }
     };
-    let cwd = match linked.as_ref().map(|(c, _)| c.clone()) {
+    // A link stored before links checked their folder may hold a path that is not on this host.
+    let cwd = match linked
+        .as_ref()
+        .map(|(c, _)| c.clone())
+        .filter(|c| crate::forge::host::is_local_folder(c))
+    {
         Some(c) => c,
         None => match crate::worktree::wiring::resolve_thread_cwd(card).await {
             Ok(path) => PathBuf::from(path),

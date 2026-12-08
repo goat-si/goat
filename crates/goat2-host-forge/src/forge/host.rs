@@ -830,6 +830,13 @@ pub struct ForgeHost {
     linked_seen: Mutex<linked_refresh::LinkedSeen>,
 }
 
+/// Whether `cwd` names a folder on this host: an absolute path in this OS's own form. An empty or
+/// relative path, or one written on another OS (a drive path read on Unix, a rooted Unix path read
+/// on Windows), does not; a thread started on another machine can carry such a folder.
+pub fn is_local_folder(cwd: &Path) -> bool {
+    cwd.is_absolute()
+}
+
 impl ForgeHost {
     /// Open the host forge coordinator. Performs zero network I/O and spawns no helper process.
     ///
@@ -1098,6 +1105,17 @@ impl ForgeHost {
     /// PART1.md split-feature capability switch).
     pub fn serves_forge(&self) -> bool {
         self.service.is_some()
+    }
+
+    /// The folder a call that names its pull request runs from: `cwd` when it is a folder on this
+    /// host, else the host's data folder. The host's own forge logins and stored credentials resolve
+    /// there without a checkout, as they do for provider status and the glab login.
+    pub fn credential_context_cwd(&self, cwd: &Path) -> PathBuf {
+        if is_local_folder(cwd) {
+            cwd.to_path_buf()
+        } else {
+            self.data_dir.clone()
+        }
     }
 
     /// True when headless PR discovery may call `pr_driver` (true whenever a forge service is
