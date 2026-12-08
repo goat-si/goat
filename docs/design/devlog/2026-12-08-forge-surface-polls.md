@@ -52,6 +52,23 @@ owner's 11 hosts share one GitHub account and exhaust 5,000 points an hour in ab
 - Item 4 (an action result updates subscribers without a confirming reread) is not done: the helper's
   action result is a summary, and subscribers need a full detail. Patching held detail from a summary is not small.
   Follow-up below. After a write, the hub still reads once through the existing invalidation, the same count as before.
+- Round 1 review (2026-12-08), fixed:
+  - P1-a credential pinning. A group was keyed by the credential scope read when the first surface
+    opened, but its lease reads under whatever the credential is at read time. A read now returns the
+    identity it was admitted and verified under (`ReadStamp`, `crates/goat2-host-forge/src/forge/mod.rs`).
+    A detail read under another scope rekeys the group to that scope before it is published (`rekey`
+    in `surface_polls.rs`): a later subscriber of the old scope no longer finds the group, and the
+    held detail records the scope it was read under, so a joiner is painted only from its own scope.
+    A read fenced by a rotation mid-read (`ForgeError::Invalidated`) is read again once on the next
+    pass instead of being shown as an error.
+  - P1-b stale baseline. A read now also returns when the network read behind it began (cache
+    entries and shared flights keep that time). A fingerprint becomes the baseline only when the
+    detail read began at or after the fingerprint request; a detail served from an older cache entry
+    or an older shared flight leaves the baseline empty, so the next fingerprint reads once. Cost: one
+    extra read after a surface opens on a client's own cached read, and one after a credential rotation.
+  - P2. Detail reads run as their own tasks and publish when they end; a group with a read in flight
+    sits out passes (still at most one read per group). A slow read no longer holds up other groups.
+    A pass stops waiting on its fingerprint batch once every surface it covered closed.
 - `ws.rs` now forwards hub updates (deduped by the last sent detail, every error forwarded) instead of
   polling itself.
 
@@ -118,6 +135,32 @@ in fakes, not points.
 NOT RUN: web/phone client tests (no client code changed). Helper TS suite and `scripts/v1-lift.py --check`
 (no helper change). Contracts bless (no contract change).
 
+### Round 1 review fixes (2026-12-08)
+
+Red first, observed now: the tests below were added before each fix and run against the unfixed code
+(`RUST_TEST_THREADS=4 cargo test -p goat2-host-forge --lib surface_polls`).
+P1-a and P1-b, the four new tests on 5e8cbdca47's code: 9 passed, 4 failed:
+
+```
+a_rotation_a_b_a_never_paints_one_identity_with_the_other_ones_held_detail:
+  a subscriber joining as a is never painted with b's held detail  left: "b" right: "a"
+a_rotation_before_the_first_read_never_leaves_the_other_identity_in_the_group:
+  a subscriber joining as a is never painted with b's detail  left: "b" right: "a"
+a_rotation_during_a_read_is_retried_under_the_new_identity_and_never_shared:
+  a rotation mid-read is retried, never shown as an error: Failed("pull request read invalidated")
+a_change_after_a_cached_read_is_never_hidden_behind_a_newer_baseline:
+  a detail within 5 s: Elapsed(())   (the change stayed hidden behind the newer baseline)
+```
+
+P2, the two further tests on commit 53d25869dc (P1 fixed, reads still in one joined pass): 13 passed, 2 failed:
+
+```
+a_slow_read_never_holds_up_other_pull_requests: a detail within 5 s: Elapsed(())
+the_last_unsubscribe_stops_waiting_on_a_fingerprint_request: a detail within 5 s: Elapsed(())
+```
+
+Green after the fixes: 15 passed; repeated 30 times, 0 failures (paused clock, deterministic).
+
 ## Open Gaps
 
 1. Action results (`e1494ae25b` equivalent): publish a verified post-write detail to subscribers and skip the
@@ -126,5 +169,5 @@ NOT RUN: web/phone client tests (no client code changed). Helper TS suite and `s
    then retune the pending-check cadence (15 s fingerprint) if the batch costs more than expected.
 3. Surface groups and the watch sweep / linked refresh (RL-C4) each fingerprint on their own schedules. A
    shared host fingerprint cache per credential identity could fold them into one request.
-4. A change that lands in the 10 s before a surface opens can be served from the read cache and catch up at
-   the next fingerprint change or the 10-min reconcile.
+4. (Fixed in round 1, P1-b.) A change that lands in the 10 s before a surface opens is painted from the
+   read cache first and read at the next fingerprint.
