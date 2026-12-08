@@ -2549,5 +2549,12 @@
   "fd064d8807f0aaa2": "Automático",
   "1eed3d794eed6b65": "Acesso total",
   "ce2d6fc7e0cc101a": "Parece um computador com GOAT 2. Endereço e código são para hubs do GOAT 1. Para parear o GOAT 2, abra Configurações › Máquinas › Parear um dispositivo no computador e escaneie o código QR ou cole o link de pareamento abaixo.",
-  "2e091fd9fa3a987f": "Endereço e código pareiam um hub do GOAT 1. Um computador com GOAT 2 pareia com o código QR ou o link de pareamento."
+  "2e091fd9fa3a987f": "Endereço e código pareiam um hub do GOAT 1. Um computador com GOAT 2 pareia com o código QR ou o link de pareamento.",
+  "98acb327d53161f3": "Toque e segure o botão de enviar para usar a outra opção em uma única mensagem. Com teclado físico, segure Control ao enviar.",
+  "7343207bee4d2cda": "1 ambiente",
+  "b62974d86f0e5cc4": "{count} ambientes",
+  "ac85323f00540ab7": "Todos os ambientes conectados",
+  "71dc8ae2235b2f0f": "Escopo das configurações",
+  "6f1cc319063e30f9": "Filtrar ambientes e projetos das configurações",
+  "3b2a55bde2b2d624": "Abrir documentos jurídicos em um navegador externo"
 }

@@ -2549,5 +2549,12 @@
   "fd064d8807f0aaa2": "Auto",
   "1eed3d794eed6b65": "Full access",
   "ce2d6fc7e0cc101a": "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
-  "2e091fd9fa3a987f": "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link."
+  "2e091fd9fa3a987f": "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.",
+  "98acb327d53161f3": "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Control while sending.",
+  "7343207bee4d2cda": "1 environment",
+  "b62974d86f0e5cc4": "{count} environments",
+  "ac85323f00540ab7": "All connected environments",
+  "71dc8ae2235b2f0f": "Settings scope",
+  "6f1cc319063e30f9": "Filter settings environments and projects",
+  "3b2a55bde2b2d624": "Open legal documents in external browser"
 }
