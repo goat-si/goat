@@ -3,8 +3,13 @@
 // (readOlder prepending a page, a streamed chunk), so the event alone reads as an upward user scroll.
 // Real Chromium layout reproduces that ordering here: the clamp is applied by a forced layout read,
 // the growth lands before the event, and only then does the scroll event arrive.
+import { createElement, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import type { LegendListRef } from '@legendapp/list/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { attachTimelineViewport, type TimelineNavigation } from '../../../components/chat/timelineViewport'
+import { useTimelineEndPin } from '../../../components/chat/useTimelineEndPin'
 
 const VIEWPORT = 721
 const frames = async (count: number) => {
@@ -79,5 +84,34 @@ describe('timeline scroll clamp reported after later growth', () => {
     await frames(3)
 
     expect(navigations).toEqual([{ source: 'scroll' }])
+  })
+
+  it('keeps the end pin following the growth', async () => {
+    const { scroller, content } = await mountScroller(5600)
+    await settleAtEnd(scroller)
+    const listRef: RefObject<LegendListRef | null> = {
+      current: { getScrollableNode: () => scroller, getState: () => ({}) } as unknown as LegendListRef,
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      root.unmount()
+      host.remove()
+    })
+    function Pin() {
+      useTimelineEndPin({ listRef, scrollNode: scroller, viewport: null, enabled: true, smooth: false })
+      return null
+    }
+    flushSync(() => root.render(createElement(Pin)))
+    await frames(2)
+
+    await shrinkThenGrowBeforeTheClampEvent(scroller, content)
+    await frames(3)
+    // Later growth must still be pinned, so the pin cannot have read the clamp as a scroll-up.
+    content.style.height = '68000px'
+    await frames(3)
+
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(1)
   })
 })
