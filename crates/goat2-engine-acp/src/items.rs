@@ -2170,7 +2170,13 @@ impl TurnProjector {
         // Images the flavor read for this result join the output after redaction, so the
         // credential rules never rewrite image bytes (the host stores them as thread blobs).
         if state.is_terminal()
-            && matches!(body, TurnItemBody::DynamicTool { .. })
+            && matches!(
+                body,
+                TurnItemBody::DynamicTool {
+                    output_omitted: None | Some(false),
+                    ..
+                }
+            )
             && let Some(hooks) = &self.hooks
         {
             let images = hooks.0.tool_result_images(&self.session_id, &state);

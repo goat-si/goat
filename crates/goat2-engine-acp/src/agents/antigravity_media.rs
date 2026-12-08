@@ -27,6 +27,10 @@
 //! - the bytes must sniff as the PNG, JPEG, GIF or WebP their extension names; at most [MAX_IMAGES]
 //!   images and [MAX_TOTAL_BYTES] are kept per tool row.
 //!
+//! The scan is linear in the result text: at most [MAX_SCAN_BYTES] of it, [MAX_ATTEMPTS] prefix
+//! matches and [MAX_LOCATION_BYTES] after each. The reads run where the row is written, in update
+//! order; a file past the row's bytes left is not read, so one row reads at most [MAX_TOTAL_BYTES].
+//!
 //! Windows has no `openat`, so nothing is read there (as the host's thread media, which refuses
 //! these files on Windows for the same reason).
 
@@ -44,9 +48,14 @@ pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_BYTES: usize = 512 * 1024;
 const MAX_SCAN_STRINGS: usize = 256;
 const MAX_LOCATIONS: usize = 16;
+/// Most folder prefixes looked at per tool row, found or not, so text repeating the prefix costs
+/// linear work (review R1 P1).
+const MAX_ATTEMPTS: usize = 64;
 /// Most names in a location below the brain folder, and the longest name.
 const MAX_PARTS: usize = 16;
 const MAX_NAME_BYTES: usize = 255;
+/// Longest location below the brain folder looked at.
+const MAX_LOCATION_BYTES: usize = MAX_PARTS * (MAX_NAME_BYTES + 1);
 const MAX_DEPTH: usize = 12;
 
 /// Image blocks for the media files this session's agent saved in its own brain folder and named
@@ -70,7 +79,8 @@ pub fn tool_result_images(
         if images.len() >= MAX_IMAGES {
             break;
         }
-        let Some((mime, bytes)) = brain.read_image(&location) else {
+        // A file past the bytes left is not read at all.
+        let Some((mime, bytes)) = brain.read_image(&location, MAX_TOTAL_BYTES - total) else {
             continue;
         };
         let len = bytes.len() as u64;
@@ -164,6 +174,7 @@ impl BrainFolder {
     /// The locations in this folder the texts name, first seen first, each once.
     fn locations(&self, texts: &[&str]) -> Vec<Location> {
         let mut found: Vec<Location> = Vec::new();
+        let mut attempts = 0;
         for text in texts {
             for (candidate, whole) in candidates(text) {
                 let lower = candidate.to_ascii_lowercase();
@@ -172,7 +183,8 @@ impl BrainFolder {
                     while let Some(at) = lower[from..].find(prefix.as_str()) {
                         let start = from + at + prefix.len();
                         from = start;
-                        if found.len() >= MAX_LOCATIONS {
+                        attempts += 1;
+                        if found.len() >= MAX_LOCATIONS || attempts > MAX_ATTEMPTS {
                             return found;
                         }
                         if let Some(location) = location(&candidate[start..], whole)
@@ -188,15 +200,16 @@ impl BrainFolder {
     }
 
     #[cfg(not(unix))]
-    fn read_image(&self, _location: &Location) -> Option<(&'static str, Vec<u8>)> {
+    fn read_image(&self, _location: &Location, _left: u64) -> Option<(&'static str, Vec<u8>)> {
         None
     }
 
     #[cfg(unix)]
-    fn read_image(&self, location: &Location) -> Option<(&'static str, Vec<u8>)> {
+    fn read_image(&self, location: &Location, left: u64) -> Option<(&'static str, Vec<u8>)> {
         use std::io::Read as _;
         use std::os::unix::fs::MetadataExt as _;
 
+        let limit = left.min(MAX_IMAGE_BYTES);
         let (name, folders) = location.parts.split_last()?;
         let mut dir = anchored::open_root(&self.profile).ok()?;
         for segment in ["antigravity-acp", "brain", self.session.as_str()]
@@ -209,7 +222,7 @@ impl BrainFolder {
         if (before.st_mode & libc::S_IFMT) != libc::S_IFREG
             || before.st_nlink != 1
             || before.st_size <= 0
-            || before.st_size as u64 > MAX_IMAGE_BYTES
+            || before.st_size as u64 > limit
         {
             return None;
         }
@@ -218,17 +231,15 @@ impl BrainFolder {
         if !meta.is_file()
             || meta.nlink() != 1
             || meta.len() == 0
-            || meta.len() > MAX_IMAGE_BYTES
+            || meta.len() > limit
             || meta.dev() != before.st_dev as u64
             || meta.ino() != before.st_ino as u64
         {
             return None;
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_IMAGE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.is_empty() || bytes.len() as u64 > limit {
             return None;
         }
         (sniff_image(&bytes)? == location.mime).then_some((location.mime, bytes))
@@ -358,13 +369,22 @@ fn hex(b: u8) -> Option<u8> {
 /// The location `rest` (the text after the brain folder) names, when it is one this module reads;
 /// `whole`: `rest` is the end of a decoded link and ends where the link ends.
 fn location(rest: &str, whole: bool) -> Option<Location> {
+    // Only the first MAX_LOCATION_BYTES (+1, to tell a longer one) are looked at.
+    let mut window = rest.len().min(MAX_LOCATION_BYTES + 1);
+    while !rest.is_char_boundary(window) {
+        window -= 1;
+    }
+    let rest = &rest[..window];
     let end = if whole {
         rest.len()
     } else {
         rest.find(is_terminator).unwrap_or(rest.len())
     };
+    if end > MAX_LOCATION_BYTES {
+        return None;
+    }
     let written = rest[..end].trim_end_matches(['.', ':', '!', '?']);
-    let parts: Vec<&str> = written.split('/').collect();
+    let parts: Vec<&str> = written.splitn(MAX_PARTS + 1, '/').collect();
     if parts.is_empty() || parts.len() > MAX_PARTS {
         return None;
     }
@@ -646,6 +666,31 @@ mod tests {
         ] {
             assert!(names(&unix, &text).is_empty(), "{text}");
         }
+    }
+
+    /// Review R1 P1: text repeating the folder prefix with no end costs bounded work, and a
+    /// location past the attempt bound is not looked for.
+    #[test]
+    fn repeated_prefixes_cost_bounded_work() {
+        let unix = folder("/p");
+        let base = format!("/p/antigravity-acp/brain/{SESSION}/");
+        let flood = base.repeat(MAX_SCAN_BYTES / base.len());
+        let started = std::time::Instant::now();
+        assert!(names(&unix, &flood).is_empty());
+        let link = format!("file://{flood}");
+        assert!(names(&unix, &link).is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let late = format!("{} {base}x.png", format!("{base}a ").repeat(MAX_ATTEMPTS));
+        assert!(names(&unix, &late).is_empty());
+        let early = format!(
+            "{} {base}x.png",
+            format!("{base}a ").repeat(MAX_ATTEMPTS - 1)
+        );
+        assert_eq!(names(&unix, &early), ["x.png"]);
     }
 
     #[test]
