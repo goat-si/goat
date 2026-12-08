@@ -1931,8 +1931,8 @@ pub async fn run_stacked_action_with_text_options(
                 &pr_step,
             ));
         }
-        if !details.has_upstream
-            && !(input.validated_fork_target.is_some()
+        if !(details.has_upstream
+            || input.validated_fork_target.is_some()
                 && push_step.status == GitPushStepStatus::Pushed)
         {
             return Err(fail(
