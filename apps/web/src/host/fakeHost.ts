@@ -623,6 +623,8 @@ export class FakeHost implements Transport {
   /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
    * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */
   private artifacts: FakeArtifacts | null = null;
+  /** E2E (ART-UX): the demo artifact store, to make a machine answer late or not at all. */
+  get artifactsStore(): FakeArtifacts | null { return this.artifacts; }
   enableArtifacts(): FakeArtifacts {
     this.artifacts = new FakeArtifacts((frame) => this.emit(frame), () => Date.parse(this.opts.now()));
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -1363,6 +1365,8 @@ export class FakeHost implements Transport {
       case "subscribe_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) { this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: "thread_missing", epoch: this.world.epoch }); return; }
+        // A thread on another machine (ART-UX): the connected host relays its frames naming that machine (store.ts keys them).
+        const relayed = frame.machine ? { machine: frame.machine } : {};
         this.threadSubs.set(frame.subId, frame.threadId);
         const last = t.lines.at(-1)?.seq ?? 0;
         const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
@@ -1371,11 +1375,11 @@ export class FakeHost implements Transport {
         const after = fresh ? 0 : frame.after?.seq ?? 0;
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
-        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
+        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
         const inherited = frame.includeInherited && fresh
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
           : undefined;
-        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...relayed } as HostFrame);
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
         this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {

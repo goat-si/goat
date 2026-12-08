@@ -277,6 +277,25 @@ export function useThreadRightPanel(threadId: string | null) {
   return { ref, open, maximized, sheet, close, toggle, toggleMaximized, openAgents };
 }
 
+/** ART-UX: opens an artifact's tab (that version, else the latest) in this thread's right panel, or in the Artifacts
+ * page's own panel (its page key), and shows the panel. */
+export function openArtifactInThreadPanel(
+  threadId: string,
+  tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
+): void {
+  useRightPanelStore.getState().openArtifact(rightPanelThreadRef(threadId), tab);
+}
+
+/** ART-UX: the artifact the thread's right panel has selected ("<nodeId or local>\u0000<artifactId>"), else null. */
+export function useThreadPanelArtifact(threadId: string): string | null {
+  const ref = rightPanelThreadRef(threadId);
+  return useRightPanelStore((s) => {
+    const state = selectThreadRightPanelState(s.byThreadKey, ref);
+    const surface = state.surfaces.find((entry) => entry.id === state.activeSurfaceId);
+    return surface?.kind === "artifact" ? (surface.machine?.nodeId ?? "local") + "\u0000" + surface.artifactId : null;
+  });
+}
+
 /** Imperative right-panel toggles for app-level daily keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */
 export function toggleThreadRightPanel(threadId: string | null): void {
   const ref = rightPanelThreadRef(threadId);
@@ -694,7 +713,7 @@ function PresentRightPanel(
         </div>
       )
       : null
-  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} />
+  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||

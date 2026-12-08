@@ -119,6 +119,21 @@ fn written(outcome: WriteOutcome) -> SurfaceResult {
     }))
 }
 
+/// The project a new artifact belongs to: the one the call names, else the project of the thread that
+/// makes it (owner 2026-12-08: an agent's artifact.create without projectId saved none, so the artifact
+/// never showed under its project's "Artifacts (N)" row). A thread with no project leaves it unset.
+fn project_or_thread_project(
+    host: &Host,
+    explicit: Option<String>,
+    thread_id: &ThreadId,
+) -> Option<String> {
+    explicit.or_else(|| {
+        host.store()
+            .card(thread_id)
+            .and_then(|card| card.project_id.map(|p| p.as_str().to_owned()))
+    })
+}
+
 /// `McpHost::dispatch_extra` for the artifact paths; `None` for every other path.
 pub(crate) async fn handle_host(
     host: &Host,
@@ -198,7 +213,7 @@ async fn create(
         request: Some(request_key(store, caller, a.client_request_id)),
         title: a.title,
         kind: a.kind,
-        project_id: a.project_id,
+        project_id: project_or_thread_project(host, a.project_id, &caller.thread_id),
         thread_id: Some(caller.thread_id.clone()),
         origin: ArtifactOrigin::Local,
         capabilities: a.capabilities.unwrap_or_default(),
@@ -591,6 +606,10 @@ pub(crate) async fn ui_command(
             thread_id,
             ..
         } => {
+            let project_id = match &thread_id {
+                Some(thread) => project_or_thread_project(host, project_id, thread),
+                None => project_id,
+            };
             let request = CreateArtifact {
                 request: Some(key(client_request_id)),
                 title,
@@ -793,7 +812,7 @@ async fn promote_with_key(
         request: Some(key),
         title,
         kind: a.kind.unwrap_or_else(|| kind_for_file(&name)),
-        project_id: a.project_id,
+        project_id: project_or_thread_project(host, a.project_id, thread_id),
         thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
         capabilities: Default::default(),

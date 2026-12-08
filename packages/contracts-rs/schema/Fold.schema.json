@@ -440,6 +440,31 @@
         }
       ]
     },
+    "CompactArtifactRef": {
+      "additionalProperties": true,
+      "description": "GOAT 2 (owner 2026-12-08): the artifact an `artifact.create` / `update` / `promote` (or another\nartifact path) answered with, so the timeline's artifact chip and its click survive a reload\nwithout reading the call's kept output. Ids, the version number, the kind and the title only;\nnever the text.",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The version the call answered with (`version.version`, else the artifact's latest).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version"
+      ],
+      "type": "object"
+    },
     "CompactThreadEntry": {
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
@@ -478,6 +503,10 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of\n`compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.",
       "properties": {
+        "artifact": {
+          "$ref": "#/$defs/CompactArtifactRef",
+          "description": "GOAT 2: the artifact an artifact path answered with ([CompactArtifactRef])."
+        },
         "goatMcpApp": {
           "$ref": "#/$defs/McpAppReference",
           "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."

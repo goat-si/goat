@@ -55,6 +55,13 @@ function newestFirst(a: ArtifactRecord, b: ArtifactRecord): number {
   return b.createdAtMs - a.createdAtMs || (a.artifactId < b.artifactId ? 1 : a.artifactId > b.artifactId ? -1 : 0);
 }
 
+/** The same artifact as a view shows it (a re-list returns new objects for unchanged records). */
+function sameRecord(a: ArtifactRecord, b: ArtifactRecord | undefined): boolean {
+  return b !== undefined && (a === b || (a.artifactId === b.artifactId && a.updatedAtMs === b.updatedAtMs &&
+    a.latestVersion === b.latestVersion && a.title === b.title && a.kind === b.kind && a.status === b.status &&
+    (a.projectId ?? null) === (b.projectId ?? null) && (a.threadId ?? null) === (b.threadId ?? null)));
+}
+
 interface ScopeState {
   readonly key: string;
   readonly machine: MachineRef | null;
@@ -69,6 +76,10 @@ interface ScopeState {
   deleted: Set<string>;
   status: ArtifactsScopeStatus;
   message: string | null;
+  /** Bumped by every change a view can see; the published list is reused while it stays (ART-UX: one machine's
+   * answer re-renders only that machine's section, never the others). */
+  revision: number;
+  published: { readonly revision: number; readonly list: ArtifactsScopeList } | null;
 }
 
 export class ArtifactsFeedController {
@@ -111,7 +122,7 @@ export class ArtifactsFeedController {
     const key = artifactsScopeKey(machine);
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { key, machine: machine ?? null, users: 0, subId: null, epoch: 0, byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), status: "loading", message: null };
+      scope = { key, machine: machine ?? null, users: 0, subId: null, epoch: 0, byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), status: "loading", message: null, revision: 0, published: null };
       this.scopes.set(key, scope);
     }
     scope.users += 1;
@@ -159,7 +170,7 @@ export class ArtifactsFeedController {
         if (!known || known.updatedAtMs <= frame.artifact.updatedAtMs) scope.byId.set(id, frame.artifact);
         if (scope.listing) { scope.fresh.add(id); scope.deleted.delete(id); }
       }
-      this.publishScopes();
+      this.changed(scope);
     } else if (frame.type === "error") {
       scope.subId = null;
       if (frame.code === "artifacts_resync") this.start(scope);
@@ -168,7 +179,7 @@ export class ArtifactsFeedController {
         scope.listing = false;
         scope.status = "unavailable";
         scope.message = frame.message || frame.code;
-        this.publishScopes();
+        this.changed(scope);
       }
     }
     return true;
@@ -187,7 +198,7 @@ export class ArtifactsFeedController {
       scope.listing = false;
       scope.status = "unavailable";
       scope.message = null;
-      this.publishScopes();
+      this.changed(scope);
       return;
     }
     scope.subId = this.nextSubId("artifacts");
@@ -196,7 +207,7 @@ export class ArtifactsFeedController {
       ? { type: "subscribe_artifacts", subId: scope.subId, machine: scope.machine }
       : { type: "subscribe_artifacts", subId: scope.subId };
     this.send(subscribe);
-    this.publishScopes();
+    this.changed(scope);
     void this.readAll(scope, scope.epoch);
   }
 
@@ -219,7 +230,7 @@ export class ArtifactsFeedController {
         scope.listing = false;
         scope.status = "unavailable";
         scope.message = result.error?.message ?? null;
-        this.publishScopes();
+        this.changed(scope);
         return;
       }
       const value = result.value as { readonly artifactList?: { readonly artifacts?: readonly ArtifactRecord[]; readonly nextCursor?: string | null } } | undefined;
@@ -240,7 +251,7 @@ export class ArtifactsFeedController {
     scope.deleted.clear();
     scope.status = "ready";
     scope.message = null;
-    this.publishScopes();
+    this.changed(scope);
   }
 
   private ensureStatus() {
@@ -263,10 +274,24 @@ export class ArtifactsFeedController {
     this.feed = EMPTY_ARTIFACTS_FEED;
   }
 
+  private changed(scope: ScopeState) {
+    scope.revision += 1;
+    this.publishScopes();
+  }
+
+  /** Publishes the scopes; a scope whose revision did not move keeps its published list object. */
   private publishScopes() {
     const scopes: Record<string, ArtifactsScopeList> = {};
     for (const scope of this.scopes.values()) {
-      scopes[scope.key] = { status: scope.status, artifacts: [...scope.byId.values()].sort(newestFirst), message: scope.message, machine: scope.machine };
+      if (scope.published === null || scope.published.revision !== scope.revision) {
+        const list = { status: scope.status, artifacts: [...scope.byId.values()].sort(newestFirst), message: scope.message, machine: scope.machine };
+        const previous = scope.published?.list;
+        // Same status, message and records (a resubscribe that read the same list): keep the old object.
+        const same = previous !== undefined && previous.status === list.status && previous.message === list.message &&
+          previous.artifacts.length === list.artifacts.length && previous.artifacts.every((a, i) => sameRecord(a, list.artifacts[i]));
+        scope.published = { revision: scope.revision, list: same ? previous : list };
+      }
+      scopes[scope.key] = scope.published.list;
     }
     this.publish({ ...this.feed, scopes });
   }

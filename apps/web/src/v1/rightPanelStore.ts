@@ -99,6 +99,8 @@ export type RightPanelSurface =
       artifactId: string;
       machine: { nodeId: string; name: string } | null;
       title: string;
+      /** The version to show (a timeline chip's); absent shows the latest. */
+      version?: number;
     };
 
 /** GOAT 2 (Artifacts P1-D): an artifact's tab, as openArtifact takes it. */
@@ -106,6 +108,8 @@ export interface ArtifactTab {
   readonly artifactId: string;
   readonly machine: { readonly nodeId: string; readonly name: string } | null;
   readonly title: string;
+  /** The version to show; absent shows the latest. */
+  readonly version?: number | null;
 }
 
 export const artifactSurfaceId = (artifactId: string, machineNodeId: string | null) =>
@@ -494,12 +498,17 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                           ? { nodeId: machine.nodeId, name: machine.name }
                           : null;
                       if (machine && !validMachine) return [];
+                      const version =
+                        typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 0
+                          ? raw.version
+                          : null;
                       return [{
                         id: artifactSurfaceId(raw.artifactId, validMachine?.nodeId ?? null),
                         kind: "artifact",
                         artifactId: raw.artifactId,
                         machine: validMachine,
                         title: raw.title,
+                        ...(version !== null ? { version } : {}),
                       }];
                     }
                     if (kind === "agents") {
@@ -1096,6 +1105,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               artifactId: tab.artifactId,
               machine: tab.machine ? { nodeId: tab.machine.nodeId, name: tab.machine.name } : null,
               title: tab.title,
+              ...(tab.version != null ? { version: tab.version } : {}),
             };
             if (current.surfaces.some((entry) => entry.id === id)) {
               return {

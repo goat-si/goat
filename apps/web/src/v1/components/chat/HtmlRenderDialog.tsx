@@ -230,6 +230,7 @@ export function HtmlRenderDialog(props: {
                 </Button>
                 <SaveAsArtifactButton
                   threadRef={props.threadRef}
+                  sourceKey={props.htmlRender.attachmentId}
                   title={props.htmlRender.title}
                   size="icon-sm"
                   load={() => (props.liveHtml !== undefined

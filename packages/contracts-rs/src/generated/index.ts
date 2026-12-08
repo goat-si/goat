@@ -129,6 +129,7 @@ export type * from "./CodeRunRequest.ts";
 export type * from "./CommandAction.ts";
 export type * from "./CommandError.ts";
 export type * from "./CommandValue.ts";
+export type * from "./CompactArtifactRef.ts";
 export type * from "./CompactThreadEntry.ts";
 export type * from "./CompactThreadRef.ts";
 export type * from "./CompactToolOutput.ts";

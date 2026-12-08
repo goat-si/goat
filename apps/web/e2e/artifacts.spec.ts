@@ -1,6 +1,7 @@
 // GOAT Artifacts P1-D (docs/design/artifacts-p1d.md): the Artifacts surface end to end on the demo host's "artifacts"
-// scene: rail -> list -> open -> version switch -> diff -> restore as a new version -> another machine's artifact ->
-// save a live visual as an artifact, with no CSP violation anywhere and the frame refusing to be embedded elsewhere.
+// scene: rail -> list -> open (in the page's right side panel, ART-UX) -> version switch -> diff -> restore as a new
+// version -> another machine's artifact -> save a live visual as an artifact, with no CSP violation anywhere and the frame
+// refusing to be embedded elsewhere; ART-UX adds the timeline's artifact chips and the steady machine list.
 // The demo render route (vite.config.ts) sends the same frame headers as goat2-host's /api/artifacts/render route.
 import { expect, test, type Page } from "@playwright/test";
 
@@ -17,6 +18,22 @@ function trackCsp(page: Page): string[] {
     if (/artifact-render/.test(where) || /artifact-render/.test(text)) violations.push(text + " @ " + where);
   });
   return violations;
+}
+
+/** The timeline is virtualized: scroll it up from the end until the locator's row is drawn. */
+async function scrollTimelineTo(page: Page, selector: string) {
+  const timeline = page.locator("[data-timeline]").first();
+  await timeline.hover();
+  for (let i = 0; i < 40 && (await page.locator(selector).count()) === 0; i += 1) {
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(80);
+  }
+}
+
+/** Opens a finished thread from the sidebar's settled shelf. */
+async function openSettledThread(page: Page, key: string) {
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-thread-item="' + key + '"]').first().click();
 }
 
 async function open(page: Page) {
@@ -92,7 +109,7 @@ test("rail, list, open, versions, diff, restore and another machine's artifact",
   expect(violations).toEqual([]);
 });
 
-test("a live visual is saved as an artifact in one click and opens in Artifacts", async ({ page }) => {
+test("a live visual is saved as an artifact in one click and opens in the side panel", async ({ page }) => {
   const violations = trackCsp(page);
   await open(page);
   const visual = page.locator('[data-timeline] [data-live-visual="true"]').first();
@@ -103,11 +120,13 @@ test("a live visual is saved as an artifact in one click and opens in Artifacts"
   await save.click();
   await expect(save).toHaveAttribute("data-save-artifact", "saved");
   await page.screenshot({ path: SHOTS + "-saved-light.png" });
-  await page.getByRole("button", { name: "Open in Artifacts" }).click();
-  const viewer = page.locator("[data-artifact-viewer]");
+  // ART-UX: the saved visual gets a chip under it, and the toast's Open shows it in the thread's right panel.
+  const savedChip = visual.locator("[data-saved-artifact-chip] [data-artifact-chip]");
+  await expect(savedChip.locator("[data-artifact-chip-status]")).toHaveText("Saved");
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  const viewer = page.locator('[data-right-panel="artifact"] [data-artifact-viewer]');
   await expect(viewer.locator("[data-artifact-title]")).toHaveText(/./);
   await expect(viewer.locator('iframe[data-artifact-frame][data-shown="true"]').contentFrame().locator(".card h3")).toHaveText("Sidebar rows");
-  await expect(page.locator("[data-artifacts-sidebar] [data-artifact-project='api-server']")).toContainText("Sidebar flicker report");
   expect(violations).toEqual([]);
 });
 
@@ -148,4 +167,136 @@ test("a project's Artifacts (N) row in the thread sidebar opens an artifact in t
   await page.waitForTimeout(300);
   await page.screenshot({ path: SHOTS + "-panel-light.png" });
   expect(violations).toEqual([]);
+});
+
+// ART-UX (owner 2026-12-08): a turn that created and then updated an artifact shows one chip under its answer; the chip
+// opens that version in the thread's right panel. A chip in a thread on another machine opens that machine's artifact
+// through the connected host, and a machine that cannot be reached shows "offline" in the tab, never a blank panel.
+test("an artifact chip under a turn opens that version in the thread's right panel", async ({ page }) => {
+  const violations = trackCsp(page);
+  await open(page);
+  await openSettledThread(page, "goat2-local:t-art-report");
+  await scrollTimelineTo(page, "[data-turn-artifact-cards]");
+  const chips = page.locator("[data-turn-artifact-cards] [data-artifact-chip]");
+  await expect(chips).toHaveCount(1);
+  const chip = chips.first();
+  await chip.scrollIntoViewIfNeeded();
+  await expect(chip.locator("[data-artifact-chip-title]")).toHaveText("Sidebar flicker report");
+  await expect(chip.locator("[data-artifact-chip-detail]")).toHaveText("HTML page · v2 · now v3");
+  await expect(chip.locator("[data-artifact-chip-status]")).toHaveText("Created");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.screenshot({ path: SHOTS + "-chip-light.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: SHOTS + "-chip-dark.png" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await chip.click();
+  const panel = page.locator('[data-right-panel="artifact"]');
+  await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
+  await expect(panel.locator("[data-artifact-version-picker]")).toHaveValue("2");
+  await expect(panel.locator('iframe[data-artifact-frame][data-shown="true"][data-artifact-version="2"]').contentFrame().locator("#t")).toHaveText("Sidebar flicker report");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: SHOTS + "-chip-panel-light.png" });
+  expect(violations).toEqual([]);
+});
+
+test("a chip in another machine's thread opens its artifact through the host, and says when that machine is offline", async ({ page }) => {
+  const violations = trackCsp(page);
+  await open(page);
+  await openSettledThread(page, "studio-node:t-studio-dash");
+  await scrollTimelineTo(page, "[data-turn-artifact-cards]");
+  const chip = page.locator("[data-turn-artifact-cards] [data-artifact-chip]").first();
+  await expect(chip.locator("[data-artifact-chip-title]")).toHaveText("Fleet load dashboard");
+  await expect(chip.locator("[data-artifact-chip-detail]")).toHaveText("HTML page · v1 · Mac Studio");
+  await chip.click();
+  const panel = page.locator('[data-right-panel="artifact"]');
+  await expect(panel.locator("[data-artifact-machine]")).toHaveText("Mac Studio");
+  await expect(panel.locator('iframe[data-artifact-frame][data-shown="true"]').contentFrame().locator("#t")).toHaveText("Fleet load dashboard");
+
+  // Mac Studio goes away: the host answers remote_unreachable and the fleet lists it offline.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { artifactsStore: { setMachineAnswer(nodeId: string, a: { unreachable: boolean }): void }; showFleetSnapshot(s: unknown): void } }).__goat2Fake;
+    fake.artifactsStore.setMachineAnswer("studio-node", { unreachable: true });
+    fake.showFleetSnapshot({ machines: [
+      { status: { machine: { nodeId: "demo-local", name: "This Mac" }, state: "online" }, cached: false },
+      { status: { machine: { nodeId: "studio-node", name: "Mac Studio" }, state: "offline", path: "relay", lastSeenAt: "2026-11-28T15:00:00Z" }, cached: true },
+    ] });
+  });
+  await expect(chip.locator("[data-artifact-chip-status]")).toHaveText("Offline");
+  await panel.locator('[data-artifact-tab="code"]').click();
+  await expect(panel.locator("[data-artifact-offline]")).toContainText("Mac Studio is offline");
+  await page.screenshot({ path: SHOTS + "-offline-light.png" });
+  expect(violations).toEqual([]);
+});
+
+test("the Artifacts page opens an artifact in its own right side panel", async ({ page }) => {
+  await open(page);
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click();
+  const panel = page.locator('[data-artifacts-page-panel] [data-right-panel="artifact"]');
+  await expect(panel.locator("[data-artifact-title]")).toHaveText("Release checklist");
+  await expect(page.locator("[data-artifacts-sidebar] [data-artifact-row][aria-current='true']")).toContainText("Release checklist");
+  // The page keeps its list; the panel is beside the well's hint, as a thread's panel is beside its chat.
+  await expect(page.locator("[data-artifacts-well-empty]")).toBeVisible();
+  await page.screenshot({ path: SHOTS + "-page-panel-light.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: SHOTS + "-page-panel-dark.png" });
+});
+
+// ART-UX item 5: machines answer at different times (one never) while the fleet flips two of them offline and back.
+// The list keeps one order, never removes a machine it showed, never re-renders a machine whose list did not change,
+// and the footer counts the machines that answered.
+test("the Artifacts page's machine list stays steady while machines answer", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=artifacts-fleet");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await expect(page.locator("[data-artifacts-sidebar]")).toBeVisible();
+  await page.evaluate(() => {
+    const scroll = document.querySelector("[data-artifacts-sidebar] .artifact-list-scroll")!;
+    const log = { orders: [] as string[][], removed: [] as string[], innerMutations: {} as Record<string, number> };
+    (window as unknown as { __flicker: typeof log }).__flicker = log;
+    const order = () => [...scroll.querySelectorAll("[data-artifact-machine-group]")].map((el) => el.getAttribute("data-artifact-machine-group")!);
+    log.orders.push(order());
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node instanceof Element && node.hasAttribute("data-artifact-machine-group")) log.removed.push(node.getAttribute("data-artifact-machine-group")!);
+        }
+        const section = (record.target instanceof Element ? record.target : record.target.parentElement)?.closest("[data-artifact-machine-group]");
+        if (section && section.getAttribute("data-artifact-machine-status") === "ready" && record.target !== section) {
+          const key = section.getAttribute("data-artifact-machine-group")!;
+          log.innerMutations[key] = (log.innerMutations[key] ?? 0) + 1;
+        }
+      }
+      log.orders.push(order());
+    }).observe(scroll, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-artifact-machine-status"] });
+  });
+  const flip = (offline: string[]) => page.evaluate((ids) => {
+    const fake = (window as unknown as { __goat2Fake: { showFleetSnapshot(s: unknown): void } }).__goat2Fake;
+    const names: Array<[string, string]> = [["fleet-a", "Atlas"], ["fleet-b", "Birch"], ["fleet-c", "Cedar"], ["fleet-d", "Dune"], ["fleet-e", "Elm"], ["fleet-f", "Fjord"], ["fleet-g", "Grove"]];
+    fake.showFleetSnapshot({ machines: [
+      { status: { machine: { nodeId: "demo-local", name: "This Mac" }, state: "online" }, cached: false },
+      ...names.map(([nodeId, name]) => ({ status: { machine: { nodeId, name }, state: ids.includes(nodeId) ? "offline" : "online", path: "relay" }, cached: ids.includes(nodeId) })),
+    ] });
+  }, offline);
+  await page.waitForTimeout(250);
+  await flip(["fleet-b", "fleet-e"]);
+  await page.waitForTimeout(500);
+  await flip([]);
+  await page.waitForTimeout(400);
+  await flip(["fleet-c"]);
+  const footer = page.locator("[data-artifacts-machines-footer] [data-connect-hub-status]");
+  await expect(footer).toHaveText("7/8", { timeout: 10_000 });
+  await flip([]);
+  await page.waitForTimeout(300);
+  const log = await page.evaluate(() => (window as unknown as { __flicker: { orders: string[][]; removed: string[]; innerMutations: Record<string, number> } }).__flicker);
+  const fixed = ["local", "fleet-a", "fleet-b", "fleet-c", "fleet-d", "fleet-e", "fleet-f", "fleet-g"];
+  // Machines with artifacts, in the fixed order; empty and unreachable ones stay out of the list (the footer counts them).
+  expect(log.orders.at(-1)).toEqual(["local", "fleet-a", "fleet-b", "fleet-d", "fleet-f"]);
+  for (const order of log.orders) expect(order).toEqual(fixed.filter((key) => order.includes(key)));
+  expect(log.removed).toEqual([]);
+  expect(log.innerMutations).toEqual({});
+  await page.screenshot({ path: SHOTS + "-fleet-light.png" });
 });

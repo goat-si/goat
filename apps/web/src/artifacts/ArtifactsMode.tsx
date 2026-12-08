@@ -1,85 +1,122 @@
 // GOAT Artifacts P1-D: the rail's Artifacts destination (mode "artifacts"). The sidebar lists every artifact by
-// machine (this one, then the other machines the host reaches) and project, newest first, live from the feed; the
-// well shows the chosen one in the viewer. Another machine's artifacts are listed and opened through the connected
-// host (P1-C owner serving), never fetched from anywhere else.
-import { useState, type ReactNode } from "react";
-import type { MachineRef } from "@goat2/contracts-rs";
-import { SidebarResizeHandle, useThreadSidebarWidth, V1BotMarkdown, V1Boundary } from "@v1/surfaces";
+// machine (this one, then the other machines the host reaches) and project, newest first, live from the feed. Another
+// machine's artifacts are listed and opened through the connected host (P1-C owner serving), never fetched from
+// anywhere else.
+// ART-UX (owner 2026-12-08): a click opens the artifact in the page's own right side panel (the thread panel's tabs,
+// width and resize; artifacts/navigation.ts). The machine list is steady: a fixed order (this machine, then by name),
+// each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
+// list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
+// as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
+import { memo, useRef, useState, type ReactNode } from "react";
+import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
+import { openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient } from "../host/HostProvider.tsx";
+import { artifactsScopeKey, type ArtifactsScopeList } from "../host/artifacts.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
-import { useFleetFeed } from "../fleet/useFleetFeed.ts";
-import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { ArtifactViewer } from "./ArtifactViewer.tsx";
+import { HubCard } from "../bot-home/ConnectHub.tsx";
+import { ServerChromeIcon } from "../bot-home/BotChromeChips.tsx";
 import { ArtifactKindIcon, ArtifactsIcon } from "./ArtifactIcons.tsx";
-import { findArtifact, groupArtifacts, relativeTime, type ArtifactMachineGroup } from "./artifactGroups.ts";
+import { matchesArtifactQuery, relativeTime } from "./artifactGroups.ts";
+import { useArtifactMachines } from "./artifactMachines.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } from "./navigation.ts";
 import { useArtifactScopes } from "./useArtifacts.ts";
 import "./artifacts.css";
 
-export interface ArtifactSelection {
-  readonly artifactId: string;
-  readonly machine: MachineRef | null;
-}
 
 export interface ArtifactsModeProps {
   readonly top: ReactNode;
   readonly rail: ReactNode;
   readonly wrapSidebar?: ((content: ReactNode) => ReactNode) | null | undefined;
-  readonly selected: ArtifactSelection | null;
-  readonly onSelect: (selection: ArtifactSelection | null) => void;
   readonly projectTitle: (machine: MachineRef | null, projectId: string) => string | null;
   readonly now: () => Date;
 }
 
-/** This machine, then every other online machine the fleet lists (the host forwards to them when it can). */
-export function useArtifactMachines(): readonly (MachineRef | null)[] {
-  const fleet = useFleetFeed();
-  const local = findLocalFleetMachine(fleet.snapshot)?.status.machine.nodeId ?? null;
-  const remote = (fleet.snapshot?.machines ?? [])
-    .filter((m) => m.status.machine.nodeId !== local && m.status.state === "online" && m.cached !== true)
-    .map((m) => m.status.machine)
-    .sort((a, b) => a.name.localeCompare(b.name));
-  return [null, ...remote];
+const LOCAL_ONLY: readonly (MachineRef | null)[] = [null];
+
+interface ProjectRows {
+  readonly projectId: string | null;
+  readonly artifacts: readonly ArtifactRecord[];
 }
 
-function ArtifactRows(props: {
-  readonly group: ArtifactMachineGroup;
-  readonly selected: ArtifactSelection | null;
-  readonly onSelect: (selection: ArtifactSelection) => void;
-  readonly now: number;
-}) {
+function byProject(artifacts: readonly ArtifactRecord[], query: string): ProjectRows[] {
+  const groups = new Map<string | null, ArtifactRecord[]>();
+  for (const artifact of artifacts) {
+    if (!matchesArtifactQuery(artifact, query)) continue;
+    const key = artifact.projectId ?? null;
+    const list = groups.get(key);
+    if (list) list.push(artifact); else groups.set(key, [artifact]);
+  }
+  return [...groups.entries()].map(([projectId, list]) => ({ projectId, artifacts: list }));
+}
+
+interface MachineSectionProps {
+  readonly machine: MachineRef | null;
+  /** The machine's list as the feed published it; the same object while it does not change. */
+  readonly scope: ArtifactsScopeList | undefined;
+  readonly showLabel: boolean;
+  readonly query: string;
+  /** Minutes since the epoch, for "3 min ago": a section re-renders at most once a minute for it. */
+  readonly minute: number;
+  /** The artifact open in the page's panel when it is on this machine. */
+  readonly activeId: string | null;
+  readonly onOpen: (target: ArtifactDestination) => void;
+  readonly projectTitle: (machine: MachineRef | null, projectId: string) => string | null;
+}
+
+/** One machine's artifacts. Another machine with nothing to show renders nothing (the footer counts it). */
+const MachineSection = memo(function MachineSection(props: MachineSectionProps) {
   const webT = useWebT();
   const locale = useWebLocale();
-  const { group } = props;
+  const { machine, scope } = props;
+  const projects = byProject(scope?.artifacts ?? [], props.query)
+    .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }))
+    .sort((a, b) => (a.projectId === null ? 1 : b.projectId === null ? -1 : (a.title ?? a.projectId).localeCompare(b.title ?? b.projectId)));
+  const count = projects.reduce((n, p) => n + p.artifacts.length, 0);
+  if (machine !== null && count === 0) return null;
+  const status = scope?.status ?? "loading";
+  const now = props.minute * 60_000;
+  const name = machine ? machine.name || machine.nodeId : webT("artifacts.list.thisMachine");
+  const label = machine !== null && status === "unavailable" ? webT("artifacts.list.machineOffline", { machine: name }) : name;
   return (
-    <>
-      {group.projects.map((project) => (
+    <section className="artifact-list-machine" data-artifact-machine-group={machine?.nodeId ?? "local"} data-artifact-machine-status={status}>
+      {props.showLabel ? <div className="artifact-list-machine-label">{label}</div> : null}
+      {count === 0 ? (
+        status === "loading" ? <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>
+          : status === "unavailable" ? <div className="artifact-list-state" role="status">{scope?.message ?? webT("artifacts.list.unavailable")}</div>
+          : <div className="artifact-list-state">{props.query ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
+      ) : projects.map((project) => (
         <div key={project.projectId ?? ""} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           <div className="artifact-list-project-label">{project.projectId === null ? webT("artifacts.list.noProject") : (project.title ?? project.projectId)}</div>
-          {project.artifacts.map((artifact) => {
-            const active = props.selected?.artifactId === artifact.artifactId && (props.selected.machine?.nodeId ?? null) === (group.machine?.nodeId ?? null);
-            return (
-              <button
-                key={artifact.artifactId}
-                type="button"
-                className="artifact-list-row"
-                data-artifact-row={artifact.artifactId}
-                aria-current={active ? "true" : undefined}
-                onClick={() => props.onSelect({ artifactId: artifact.artifactId, machine: group.machine })}
-              >
-                <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
-                <span className="artifact-list-row-text">
-                  <span className="artifact-list-row-title">{artifact.title}</span>
-                  <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, props.now, locale) })}</span>
-                </span>
-              </button>
-            );
-          })}
+          {project.artifacts.map((artifact) => (
+            <button
+              key={artifact.artifactId}
+              type="button"
+              className="artifact-list-row"
+              data-artifact-row={artifact.artifactId}
+              aria-current={props.activeId === artifact.artifactId ? "true" : undefined}
+              onClick={() => props.onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}
+            >
+              <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
+              <span className="artifact-list-row-text">
+                <span className="artifact-list-row-title">{artifact.title}</span>
+                <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, now, locale) })}</span>
+              </span>
+            </button>
+          ))}
         </div>
       ))}
-    </>
+    </section>
   );
+});
+
+/** A function that keeps its identity while always calling the latest one (memoized sections keep their props). */
+function useLatest<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  const stable = useRef((...args: A) => ref.current(...args));
+  return stable.current;
 }
 
 export function ArtifactsMode(props: ArtifactsModeProps) {
@@ -88,28 +125,53 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const machines = useArtifactMachines();
   const feed = useArtifactScopes(client, machines);
   const [query, setQuery] = useState("");
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
-  const groups = groupArtifacts(feed, feed.remote ? machines : [null], props.projectTitle, query);
-  const now = props.now().getTime();
-  const total = groups.reduce((n, g) => n + g.count, 0);
+  const panel = useThreadRightPanel(ARTIFACTS_PAGE_PANEL_ID);
+  const active = useThreadPanelArtifact(ARTIFACTS_PAGE_PANEL_ID);
+  const projectTitle = useLatest(props.projectTitle);
+  const onOpen = useLatest((target: ArtifactDestination) => openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));
+  const shown = feed.remote ? machines : LOCAL_ONLY;
+  const minute = Math.floor(props.now().getTime() / 60_000);
+  const scopeOf = (machine: MachineRef | null) => feed.scopes[artifactsScopeKey(machine)];
+  const total = shown.reduce((n, m) => n + (scopeOf(m)?.artifacts.filter((a) => matchesArtifactQuery(a, query)).length ?? 0), 0);
+  const answered = shown.filter((m) => scopeOf(m)?.status === "ready").length;
+  const [activeNode, activeId] = active === null ? [null, null] : (active.split("\u0000") as [string, string]);
 
   let list: ReactNode;
   if (!feed.known) list = <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>;
   else if (!feed.available) list = <div className="artifact-list-state" role="status" data-artifacts-off="">{webT("artifacts.list.off")}</div>;
   else {
-    // Other machines with nothing to show stay out of the list; this machine always has its section.
-    list = groups.filter((group) => group.machine === null || group.count > 0 || group.status === "unavailable").map((group) => (
-      <section key={group.machine?.nodeId ?? "local"} className="artifact-list-machine" data-artifact-machine-group={group.machine?.nodeId ?? "local"}>
-        {feed.remote && machines.length > 1 ? (
-          <div className="artifact-list-machine-label">{group.machine ? group.machine.name || group.machine.nodeId : webT("artifacts.list.thisMachine")}</div>
-        ) : null}
-        {group.status === "loading" && group.count === 0 ? <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>
-          : group.status === "unavailable" ? <div className="artifact-list-state" role="status">{group.message ?? webT("artifacts.list.unavailable")}</div>
-          : group.count === 0 ? <div className="artifact-list-state">{query ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
-          : <ArtifactRows group={group} selected={props.selected} onSelect={props.onSelect} now={now} />}
-      </section>
+    const showLabel = feed.remote && machines.length > 1;
+    list = shown.map((machine) => (
+      <MachineSection
+        key={machine?.nodeId ?? "local"}
+        machine={machine}
+        scope={scopeOf(machine)}
+        showLabel={showLabel}
+        query={query}
+        minute={minute}
+        activeId={(machine?.nodeId ?? "local") === activeNode ? activeId : null}
+        onOpen={onOpen}
+        projectTitle={projectTitle}
+      />
     ));
   }
+
+  const footer = feed.available && shown.length > 1 ? (
+    <HubCard
+      label={webT("artifacts.list.machinesAria")}
+      dataAttr="data-artifacts-machines-footer"
+      lines={[{
+        id: "machines",
+        iconKind: "computer",
+        icon: <ServerChromeIcon size={15} />,
+        label: webT("artifacts.list.machines"),
+        status: { text: webT("artifacts.list.machinesAnswered", { answered, total: shown.length }), dot: answered > 0 ? "on" : "unknown" },
+        a11y: webT("artifacts.list.machinesStatus"),
+      }]}
+    />
+  ) : null;
 
   const sidebarContent = (
     <P.Sidebar>
@@ -130,6 +192,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
           {feed.available ? <span className="artifact-list-count" data-artifacts-count="">{total}</span> : null}
         </div>
         <div className="artifact-list-scroll">{list}</div>
+        {footer ? <div className="artifact-list-footer">{footer}</div> : null}
       </nav>
     </P.Sidebar>
   );
@@ -140,25 +203,18 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     </div>
   );
 
-  const selection = props.selected;
-  const record = selection ? findArtifact(feed, selection.machine, selection.artifactId) : null;
-  const main = selection ? (
-    <V1Boundary className="artifact-well" data-artifacts-well="">
-      <ArtifactViewer
-        key={(selection.machine?.nodeId ?? "") + ":" + selection.artifactId}
-        client={client}
-        artifact={selection}
-        record={record}
-        machineLabel={selection.machine ? selection.machine.name || selection.machine.nodeId : null}
-        placement="well"
-        renderMarkdown={(text) => <V1BotMarkdown text={text} />}
-      />
-    </V1Boundary>
-  ) : (
-    <div className="artifact-well-empty" data-artifacts-well-empty="">
-      <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-      <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>
-      <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
+  const panelInline = panel.open && !panel.sheet;
+  const chatAway = panelInline && panel.maximized;
+  const main = (
+    <div data-workspace-row="" data-artifacts-page-row="" ref={setRow} className="artifact-page-row">
+      <div className="artifact-well-empty" data-artifacts-well-empty="" style={chatAway ? { display: "none" } : undefined}>
+        <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
+        {panel.open ? null : <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>}
+        <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
+      </div>
+      <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: chatAway ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        <V1ThreadRightPanel threadId={ARTIFACTS_PAGE_PANEL_ID} cwd={null} container={row} />
+      </V1Boundary>
     </div>
   );
 

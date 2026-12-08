@@ -1,0 +1,219 @@
+// GOAT 2 (owner 2026-12-08, lane ART-UX): the artifacts a turn created or updated, one chip each after its answer, drawn
+// like the launched-thread cards (TurnThreadCards.tsx: icon tile, title, a one-line subtitle, a status at the right).
+// A click opens that artifact at that version in the thread's right panel (the Artifacts page's panel when no thread
+// view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
+// machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
+import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+import { use, useId, useState, useSyncExternalStore } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
+
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import type { HostClient } from "../../../../host/client.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+import { ArtifactKindIcon } from "../../../../artifacts/ArtifactIcons.tsx";
+import { findArtifact } from "../../../../artifacts/artifactGroups.ts";
+import { internMachine, useArtifactMachineOffline } from "../../../../artifacts/artifactMachines.ts";
+import { openInArtifacts } from "../../../../artifacts/navigation.ts";
+import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
+import { useSavedArtifact } from "../../../../artifacts/savedArtifacts.ts";
+import { cn } from "../../../lib/utils";
+import { Button } from "../../../components/ui/button";
+import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
+import { TimelineRowCtx } from "../../../components/chat/timelineRowContext";
+import { useTurnItemDetail } from "../../state/queries.ts";
+import { openArtifactInThreadPanel } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
+import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
+
+const VISIBLE_CARDS = 3;
+const KINDS = new Set(["html", "markdown", "svg", "mermaid", "chart_json", "code"]);
+
+const NOOP_SUBSCRIBE = () => () => {};
+
+/** The machine that runs the timeline's thread (null: this machine), as the sidebar's card names it. */
+export function useThreadMachine(client: HostClient | null, threadId: string | null): MachineRef | null {
+  const read = () => {
+    if (!client || threadId === null) return null;
+    const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
+    return machine ? machine.nodeId + "\u0000" + machine.name : null;
+  };
+  const key = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read, () => null);
+  if (key === null) return null;
+  const [nodeId, name] = key.split("\u0000") as [string, string];
+  return internMachine({ nodeId, name });
+}
+
+export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTimelineRow, { kind: "artifact-cards" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const webT = useWebT();
+  const [showAll, setShowAll] = useState(false);
+  const client = useOptionalHostClient();
+  const threadId = ctx.threadRef ? String(ctx.threadRef.threadId) : null;
+  const machine = useThreadMachine(client, threadId);
+  const known = new Map(row.targets.flatMap((t) => (t.artifactId === null ? [] : [[t.artifactId, t.version ?? 0] as const])));
+  const shown = showAll ? row.targets : row.targets.slice(0, VISIBLE_CARDS);
+  const hidden = row.targets.length - shown.length;
+  return (
+    <div className="chat-content-lane flex flex-col gap-1.5" data-turn-artifact-cards="">
+      {shown.map((target) => (
+        <TurnArtifactCard key={target.key} target={target} machine={machine} threadId={threadId} known={known} />
+      ))}
+      {hidden > 0 ? (
+        <div>
+          <Button size="xs" variant="ghost" onClick={() => setShowAll(true)}>
+            {webT("artifacts.chip.more", { count: hidden })}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TurnArtifactCard(props: {
+  readonly target: TurnArtifactTarget;
+  readonly machine: MachineRef | null;
+  readonly threadId: string | null;
+  /** The artifacts other chips of this turn already name, with their versions. */
+  readonly known: ReadonlyMap<string, number>;
+}) {
+  const { target, machine } = props;
+  const ctx = use(TimelineRowCtx);
+  // A create or promote logged before the host kept the artifact on the row: its kept output names it.
+  const result = target.result ?? null;
+  const kept = useTurnItemDetail(
+    result === null
+      ? null
+      : {
+          environmentId: ctx.activeThreadEnvironmentId,
+          threadId: result.sourceThreadId,
+          itemId: result.sourceItemId,
+          revision: turnItemDetailRevision(result.item),
+        },
+    ctx.turnItemSource?.detail,
+  );
+  const fromKept = result === null ? null : artifactOfResult(kept.data?.item?.type === "dynamic_tool" ? kept.data.item.output : null);
+  const artifactId = target.artifactId ?? fromKept?.artifactId ?? null;
+  const version = target.version ?? fromKept?.version ?? null;
+  // The kept output named an artifact another chip of this turn shows at the same or a newer version: one chip.
+  if (result !== null && artifactId !== null && (props.known.get(artifactId) ?? -1) >= (version ?? 0)) return null;
+  return (
+    <ArtifactChip
+      artifactId={artifactId}
+      version={version}
+      title={target.title ?? fromKept?.title ?? null}
+      kind={target.kind ?? fromKept?.kind ?? null}
+      change={target.change}
+      machine={machine}
+      threadId={props.threadId}
+      pending={result !== null && kept.isPending}
+    />
+  );
+}
+
+/**
+ * One artifact chip: the artifact's live record (title, kind, newest version) from the feed when it is known, what the
+ * turn named otherwise. Also drawn under a live visual or page the person saved as an artifact (SavedArtifactChip).
+ */
+export function ArtifactChip(props: {
+  /** null while the turn names no artifact yet (its kept output is being read, or names none). */
+  readonly artifactId: string | null;
+  readonly version: number | null;
+  readonly title: string | null;
+  readonly kind: string | null;
+  readonly change: "created" | "updated" | "saved";
+  readonly machine: MachineRef | null;
+  readonly threadId: string | null;
+  readonly pending?: boolean;
+}) {
+  const { artifactId, version, machine } = props;
+  const webT = useWebT();
+  const client = useOptionalHostClient();
+  const detailId = useId();
+  const feed = useArtifactScopes(client, [machine]);
+  const offline = useArtifactMachineOffline(machine);
+  const record = artifactId === null ? null : findArtifact(feed, machine, artifactId);
+  const title = record?.title ?? props.title ?? webT("artifacts.chip.untitled");
+  const kind = record?.kind ?? props.kind ?? null;
+  const kindLabel = kind !== null && KINDS.has(kind) ? webT(("artifacts.kind." + kind) as "artifacts.kind.html") : webT("artifacts.kind.code");
+  const machineName = machine ? machine.name || machine.nodeId : null;
+  const latest = record?.latestVersion ?? null;
+  const detail =
+    artifactId === null
+      ? props.pending === true
+        ? webT("artifacts.chip.finding")
+        : webT("artifacts.chip.unknown")
+      : [
+          kindLabel,
+          version !== null ? webT("artifacts.viewer.version", { version }) : null,
+          latest !== null && version !== null && latest > version ? webT("artifacts.chip.newer", { version: latest }) : null,
+          machineName,
+        ].filter((part): part is string => part !== null).join(" · ");
+  const status = offline
+    ? { label: webT("artifacts.chip.offline"), dot: "bg-muted-foreground/50" }
+    : props.change === "updated"
+      ? { label: webT("artifacts.chip.updated"), dot: "bg-info" }
+      : { label: webT(props.change === "saved" ? "artifacts.chip.saved" : "artifacts.chip.created"), dot: "bg-success" };
+  const content = (
+    <>
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-secondary-label">
+        <ArtifactKindIcon kind={kind ?? "code"} size={16} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-sm font-medium text-foreground" data-artifact-chip-title="">{title}</span>
+        <span id={detailId} className="truncate text-xs text-muted-foreground" data-artifact-chip-detail="">
+          {detail}
+        </span>
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-artifact-chip-status="">
+        <span aria-hidden className={cn("size-1.5 rounded-full", status.dot)} />
+        {status.label}
+      </span>
+    </>
+  );
+  const className = "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border/60 px-3 py-2 text-left";
+  if (artifactId === null) {
+    return <div className={className} data-artifact-chip="" data-artifact-chip-pending="">{content}</div>;
+  }
+  const open = () => openArtifactWhereThePersonIs({ artifactId, machine, title, version }, props.threadId);
+  return (
+    <button
+      type="button"
+      data-artifact-chip={artifactId}
+      data-artifact-chip-version={version ?? undefined}
+      aria-label={webT("artifacts.chip.open", { title, status: status.label })}
+      aria-describedby={detailId}
+      onClick={open}
+      className={cn(className, "cursor-pointer hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring")}
+    >
+      {content}
+    </button>
+  );
+}
+
+/** The thread's right panel (that version) when a thread view holds it, else the Artifacts page's panel. */
+export function openArtifactWhereThePersonIs(
+  tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
+  threadId: string | null,
+) {
+  if (threadId !== null) openArtifactInThreadPanel(threadId, tab);
+  else openInArtifacts(tab);
+}
+
+/** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */
+export function SavedArtifactChip(props: { readonly threadId: string | null; readonly sourceKey: string }) {
+  const saved = useSavedArtifact(props.threadId, props.sourceKey);
+  if (saved === null) return null;
+  return (
+    <div className="mt-1.5 flex flex-col" data-saved-artifact-chip="">
+      <ArtifactChip
+        artifactId={saved.artifactId}
+        version={saved.version}
+        title={saved.title}
+        kind={saved.kind}
+        change="saved"
+        machine={saved.machine}
+        threadId={props.threadId}
+      />
+    </div>
+  );
+}
