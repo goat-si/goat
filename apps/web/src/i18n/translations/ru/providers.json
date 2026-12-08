@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "Открыть страницу входа",
   "providers.auth.otherWay": "Войти другим способом",
   "providers.auth.pageOpened": "Мы открыли страницу входа. Когда вы подтвердите вход там, всё обновится само.",
+  "providers.auth.pasteCode": "Если страница показала код вместо завершения или это окно открыто на другом устройстве, откройте ссылку ниже и вставьте код сюда.",
   "providers.auth.routedNoSignIn": "Через {endpoint} · вход не нужен",
   "providers.auth.send": "Отправить",
   "providers.auth.signIn": "Войти",

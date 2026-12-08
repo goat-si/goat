@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "打开登录页面",
   "providers.auth.otherWay": "使用其他方式登录",
   "providers.auth.pageOpened": "我们已打开登录页面。你在页面上批准后，这里会自动更新。",
+  "providers.auth.pasteCode": "如果页面没有完成而是显示了代码，或者此窗口在另一台设备上，请打开下面的链接，并将代码粘贴到这里。",
   "providers.auth.routedNoSignIn": "经由 {endpoint} 转发 · 无需登录",
   "providers.auth.send": "发送",
   "providers.auth.signIn": "登录",

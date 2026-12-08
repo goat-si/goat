@@ -13,9 +13,21 @@ use goat2_engine_api::{EngineFactory, ProviderTarget};
 use goat2_engine_claude::{ClaudeEngineFactory, ClaudeEngineOptions};
 use tokio::sync::mpsc;
 
+/// What the fake CLI hands `BROWSER` and what it prints (`src/bin/fake_claude.rs`).
+const BROWSER_URL: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=fake-client&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&code_challenge=fake-challenge&code_challenge_method=S256&state=fake-state";
+const PRINTED_URL: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=fake-client&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&code_challenge=fake-challenge&code_challenge_method=S256&state=fake-state";
+
 fn factory() -> ClaudeEngineFactory {
+    factory_with_env(&[])
+}
+
+fn factory_with_env(env: &[(&str, &str)]) -> ClaudeEngineFactory {
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-fake-claude"));
+    options
+        .launch
+        .env
+        .extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     ClaudeEngineFactory::new(options)
 }
 
@@ -105,11 +117,7 @@ async fn sign_in_through_the_terminal_then_sign_out() {
         output(s).is_some_and(|o| o.contains("Paste code"))
     })
     .await;
-    assert!(
-        output(seen.last().unwrap())
-            .unwrap()
-            .contains("https://claude.example.test/oauth")
-    );
+    assert!(output(seen.last().unwrap()).unwrap().contains(PRINTED_URL));
     factory
         .auth_respond(&target, &flow, "terminal", terminal("", Some((120, 40))))
         .await
@@ -322,4 +330,117 @@ fn an_open_sign_in_does_not_hold_up_shutdown() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the runtime and factory went away within 10 s");
     assert_eq!(last, Some(ProviderAuthPhase::Cancelled));
+}
+
+/// The sign-in page the person opens is the one-click page the CLI asked its browser to open
+/// (its `localhost` callback finishes the login), published as `authorization_url` while the
+/// terminal stays available for a pasted code. It never carries the terminal's raw escapes.
+#[tokio::test]
+async fn the_one_click_page_the_cli_opens_is_the_sign_in_link() {
+    let factory = factory();
+    let (target, home) = target("link");
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let start = factory.auth_start(&target, None, tx).await.unwrap();
+    let flow = start.flow_id.clone().unwrap();
+    let mut seen = vec![start];
+    until(&mut updates, &mut seen, |s| s.authorization_url.is_some()).await;
+    let linked = seen.last().unwrap();
+    assert_eq!(linked.phase, ProviderAuthPhase::Waiting);
+    assert_eq!(linked.authorization_url.as_deref(), Some(BROWSER_URL));
+    assert!(
+        matches!(
+            linked.interaction,
+            Some(Some(ProviderAuthInteraction::Terminal { .. }))
+        ),
+        "the terminal stays for a pasted code: {linked:?}"
+    );
+    // The printed link never replaces the one-click link (the prompt may already be in).
+    if !seen
+        .iter()
+        .any(|s| output(s).is_some_and(|o| o.contains("Paste code")))
+    {
+        until(&mut updates, &mut seen, |s| {
+            output(s).is_some_and(|o| o.contains("Paste code"))
+        })
+        .await;
+    }
+    factory
+        .auth_respond(&target, &flow, "terminal", terminal("good-code\r", None))
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |s| {
+        s.phase == ProviderAuthPhase::Succeeded
+    })
+    .await;
+    for state in seen
+        .iter()
+        .filter(|s| s.phase == ProviderAuthPhase::Waiting)
+    {
+        if let Some(url) = state.authorization_url.as_deref() {
+            assert_eq!(url, BROWSER_URL);
+        }
+    }
+    assert_eq!(seen.last().unwrap().authorization_url, None);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// A CLI that never runs `BROWSER` still gives the person a link: the one it prints (inside an
+/// OSC 8 hyperlink), once the browser hand-off had its chance.
+#[tokio::test]
+async fn without_a_browser_hand_off_the_printed_link_is_offered() {
+    let factory = factory_with_env(&[("GOAT2_FAKE_CLAUDE_NO_BROWSER", "1")]);
+    let (target, home) = target("printed");
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let start = factory.auth_start(&target, None, tx).await.unwrap();
+    let flow = start.flow_id.clone().unwrap();
+    let mut seen = vec![start];
+    until(&mut updates, &mut seen, |s| s.authorization_url.is_some()).await;
+    assert_eq!(
+        seen.last().unwrap().authorization_url.as_deref(),
+        Some(PRINTED_URL)
+    );
+    factory.auth_cancel(&target, &flow).await.unwrap();
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// Review P1: a pasted callback URL echoed by the terminal is neither offered as the sign-in link
+/// nor shown in any state, from its first echoed character on.
+#[tokio::test]
+async fn an_echoed_paste_is_masked_and_never_becomes_the_link() {
+    let factory = factory_with_env(&[("GOAT2_FAKE_CLAUDE_ECHO", "1")]);
+    let (target, home) = target("echo");
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let start = factory.auth_start(&target, None, tx).await.unwrap();
+    let flow = start.flow_id.clone().unwrap();
+    let mut seen = vec![start];
+    until(&mut updates, &mut seen, |s| {
+        output(s).is_some_and(|o| o.contains("Paste code"))
+    })
+    .await;
+    let pasted = "https://claude.com/oauth/code/callback?code=pasted-secret-code";
+    factory
+        .auth_respond(
+            &target,
+            &flow,
+            "terminal",
+            terminal(&format!("{pasted}\r"), None),
+        )
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |s| {
+        s.phase == ProviderAuthPhase::Failed
+    })
+    .await;
+    assert!(
+        seen.iter()
+            .any(|s| output(s).is_some_and(|o| o.contains("cols="))),
+        "the echo was read"
+    );
+    for state in &seen {
+        assert_eq!(state.authorization_url, None, "{state:?}");
+        let text = format!("{state:?}");
+        assert!(!text.contains("pasted-secret-code"), "{text}");
+        assert!(!text.contains("https://claude.com/oauth/code"), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(home);
 }

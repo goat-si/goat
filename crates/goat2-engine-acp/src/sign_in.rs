@@ -64,9 +64,9 @@ const EXPIRED: &str = "Sign-in expired. Start again.";
 const START_FAILED: &str = "Could not start the selected ACP agent.";
 const UNSETTABLE_NAME: &str =
     "This sign-in method asks for an environment variable GOAT 2 cannot set.";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const TERMINAL_INTERACTION_ID: &str = "terminal";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const TRANSCRIPT_CHARS: usize = 16_384;
 
 /// What one agent process does right after `initialize`.
@@ -539,12 +539,15 @@ pub fn failure_detail(detail: &str, message: Option<&str>) -> String {
 }
 
 /// v1 auth.ts:166-176: the advertised methods as sign-in methods: ids of at most 128
-/// characters, terminal methods included on Unix (where a PTY login terminal is available) and
-/// omitted elsewhere, at most 32, env_var as credentials.
+/// characters, terminal methods included on Unix and Windows (a Unix pseudo-terminal or a Windows
+/// pseudo console runs the login command) and omitted elsewhere, at most 32, env_var as
+/// credentials.
 pub fn provider_auth_methods(methods: &[ProbeAuthMethod]) -> Vec<ProviderAuthMethod> {
     methods
         .iter()
-        .filter(|m| m.id.chars().count() <= 128 && (cfg!(unix) || m.kind != "terminal"))
+        .filter(|m| {
+            m.id.chars().count() <= 128 && (cfg!(any(unix, windows)) || m.kind != "terminal")
+        })
         .take(32)
         .map(|m| ProviderAuthMethod {
             id: m.id.clone(),
@@ -710,12 +713,12 @@ pub async fn sign_in(
     flow: &FlowHandle,
 ) -> Result<BTreeMap<String, String>, String> {
     if method.kind == "terminal" {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             run_terminal_sign_in(factory, target, cwd, method, flow).await?;
             return Ok(BTreeMap::new());
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             return Err(
                 "Interactive provider login is unavailable on this environment.".to_owned(),
@@ -750,7 +753,7 @@ pub async fn sign_in(
 /// ACP process), run the agent's command + `method.args` + `method.env` inside a Unix PTY, stream
 /// output and surface any login URL, retain terminal output if the login command exits non-zero,
 /// and reconnect on exit 0 to verify a session opens with the persisted credentials.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn run_terminal_sign_in(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -808,6 +811,7 @@ async fn run_terminal_sign_in(
 
     let reader = terminal.reader();
     let output_flow = flow.clone();
+    let output_terminal = Arc::clone(&terminal);
     let url_secrets = Arc::clone(&secrets);
     let (output_done, output_closed) = oneshot::channel::<(String, u64)>();
     std::thread::spawn(move || {
@@ -833,7 +837,9 @@ async fn run_terminal_sign_in(
                 continue;
             }
             offset += append_terminal_output(&mut transcript, &chunk);
-            if seen_url.is_none() {
+            // Once the person typed, an echoed paste (a callback URL with its code) is never taken
+            // for the sign-in link.
+            if seen_url.is_none() && output_terminal.nothing_typed() {
                 line_buf.push_str(&chunk);
                 while let Some(pos) = line_buf.find(['\n', '\r']) {
                     let line = line_buf[..pos].to_owned();
@@ -849,16 +855,25 @@ async fn run_terminal_sign_in(
                     line_buf.drain(..cut);
                 }
             }
-            output_flow.update_terminal_output(transcript.clone(), offset, seen_url.clone());
+            output_flow.update_terminal_output(
+                output_terminal.masked(&transcript, offset),
+                offset,
+                seen_url.clone(),
+            );
         }
         if seen_url.is_none()
+            && output_terminal.nothing_typed()
             && !line_buf.is_empty()
             && let Some(url) = pty_sign_in_url(&line_buf, &url_secrets)
         {
             seen_url = Some(url);
-            output_flow.update_terminal_output(transcript.clone(), offset, seen_url);
+            output_flow.update_terminal_output(
+                output_terminal.masked(&transcript, offset),
+                offset,
+                seen_url,
+            );
         }
-        let _ = output_done.send((transcript, offset));
+        let _ = output_done.send((output_terminal.masked(&transcript, offset), offset));
     });
 
     let code = loop {
@@ -891,57 +906,17 @@ async fn run_terminal_sign_in(
     Ok(())
 }
 
-/// Strip ANSI CSI and OSC escape sequences from a terminal line before scanning for a login URL.
-#[cfg(unix)]
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek().copied() {
-            Some('[') => {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ('@'..='~').contains(&ch) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                chars.next();
-                while let Some(ch) = chars.next() {
-                    if ch == '\x07' {
-                        break;
-                    }
-                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            Some(_) => {
-                chars.next();
-            }
-            None => {}
-        }
-    }
-    out
-}
-
 /// Extract a usable https login URL from one terminal output line, never leaking secrets.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn pty_sign_in_url(raw_line: &str, secrets: &Secrets) -> Option<String> {
-    let line = strip_ansi(raw_line);
+    let line = goat2_engine_api::terminal_text::strip_ansi(raw_line);
     let url = stderr_sign_in_url(&line)?;
     (!secrets.found_in(&url)).then_some(url)
 }
 
 /// Append terminal output and keep the last [TRANSCRIPT_CHARS] UTF-16 code units (matching v1
 /// `providerLoginTerminal.ts` and `goat2-engine-claude/src/auth.rs`).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn append_terminal_output(transcript: &mut String, chunk: &str) -> u64 {
     transcript.push_str(chunk);
     let excess = transcript
@@ -974,7 +949,7 @@ enum Waiting {
         fields: Vec<String>,
         answer: oneshot::Sender<BTreeMap<String, String>>,
     },
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Terminal {
         id: String,
         terminal: Arc<pty::Terminal>,
@@ -1147,7 +1122,7 @@ impl SignInFlows {
                 let _ = flow.updates.send(flow.state.clone());
                 Ok(flow.state.clone())
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             (
                 Some(Waiting::Terminal { id, terminal }),
                 ProviderAuthResponse::Terminal { data, size },
@@ -1169,6 +1144,13 @@ impl SignInFlows {
                         .map_err(|_| unavailable())?;
                 }
                 if !data.is_empty() {
+                    let at = match &state.interaction {
+                        Some(Some(ProviderAuthInteraction::Terminal { output_offset, .. })) => {
+                            output_offset.unwrap_or(0)
+                        }
+                        _ => 0,
+                    };
+                    handle.remember_typed(&data, at);
                     handle.write(data.as_bytes()).map_err(|_| unavailable())?;
                 }
                 Ok(state)
@@ -1201,7 +1183,7 @@ impl SignInFlows {
         if let Some(task) = flow.task {
             task.abort();
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(Waiting::Terminal { terminal, .. }) = flow.waiting {
             terminal.kill();
         }
@@ -1217,7 +1199,7 @@ impl SignInFlows {
             if let Some(task) = flow.task {
                 task.abort();
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(Waiting::Terminal { terminal, .. }) = flow.waiting {
                 terminal.kill();
             }
@@ -1400,7 +1382,7 @@ impl FlowHandle {
     }
 
     /// Enter `waiting` with a live Unix PTY terminal interaction (`providerLoginTerminal.ts`).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn set_terminal_waiting(&self, terminal: Arc<pty::Terminal>) -> bool {
         self.publish(|flow| {
             flow.waiting = Some(Waiting::Terminal {
@@ -1422,7 +1404,7 @@ impl FlowHandle {
     }
 
     /// Publish updated terminal output and optional login URL while waiting on the PTY.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn update_terminal_output(&self, output: String, offset: u64, auth_url: Option<String>) {
         let mut flows = self.flows.lock();
         let Some(flow) = flows
@@ -1442,7 +1424,7 @@ impl FlowHandle {
         let _ = flow.updates.send(flow.state.clone());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn clear_terminal_waiting(&self) {
         let mut flows = self.flows.lock();
         if let Some(flow) = flows
@@ -1453,7 +1435,7 @@ impl FlowHandle {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn retain_terminal_output(&self, output: String, offset: u64) {
         let mut flows = self.flows.lock();
         if let Some(flow) = flows
@@ -1468,7 +1450,7 @@ impl FlowHandle {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn retain_current_terminal_output(&self) {
         let mut flows = self.flows.lock();
         if let Some(flow) = flows
@@ -1576,6 +1558,133 @@ impl FlowHandle {
     }
 }
 
+/// What the person typed into a sign-in terminal, masked wherever it shows up in the terminal's
+/// output ([goat2_engine_api::terminal_text::TypedInput]): the Windows console echoes a line a
+/// command reads in cooked mode, and a command may print a pasted value itself.
+#[cfg(any(unix, windows))]
+#[derive(Default)]
+struct Typed(Mutex<goat2_engine_api::terminal_text::TypedInput>);
+
+#[cfg(any(unix, windows))]
+impl Typed {
+    fn remember(&self, data: &str, at: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(data, at);
+    }
+
+    fn mask(&self, transcript: &str, end: u64) -> String {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mask(transcript, end)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+}
+
+#[cfg(windows)]
+mod pty {
+    //! The Windows pseudo console ([goat2_engine_api::conpty]) running one ACP login command in
+    //! its own job. The program resolves as the driver's other spawns resolve it (an npm shim to its
+    //! native `.exe` or `node.exe` with its script, never `cmd.exe`); a program that is still a
+    //! `.cmd`/`.bat` file is refused, so no shell reads the agent's arguments. The environment is
+    //! the one the Unix spawn's `Command` would give the child.
+
+    use std::ffi::OsString;
+
+    use goat2_engine_api::conpty;
+
+    use crate::process::{Launch, resolve_launch};
+
+    pub use conpty::Reader;
+
+    pub struct Terminal {
+        inner: conpty::Terminal,
+        typed: super::Typed,
+    }
+
+    impl Terminal {
+        pub fn spawn(launch: &Launch) -> std::io::Result<Self> {
+            let child_env = launch.child_environment();
+            let var = |name: &str| {
+                child_env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| OsString::from(v))
+            };
+            let (program, lead) = resolve_launch(
+                &launch.program,
+                var("PATH").as_deref(),
+                var("PATHEXT").as_deref(),
+                launch.cwd.as_deref(),
+            )?;
+            let all: Vec<OsString> = lead
+                .into_iter()
+                .chain(launch.args.iter().cloned())
+                .collect();
+            let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+                program.as_os_str(),
+                &all,
+                &launch.env_set,
+                false,
+                launch.cwd.as_deref(),
+            );
+            let mut env = child_env;
+            conpty::drop_inspector_node_options(&mut env);
+            let inner = conpty::Terminal::spawn(&conpty::Spawn {
+                program: &program,
+                args: &args,
+                env: &env,
+                cwd: launch.cwd.as_deref(),
+                cols: 80,
+                rows: 24,
+            })?;
+            Ok(Self {
+                inner,
+                typed: super::Typed::default(),
+            })
+        }
+
+        pub fn remember_typed(&self, data: &str, at: u64) {
+            self.typed.remember(data, at);
+        }
+
+        pub fn masked(&self, transcript: &str, end: u64) -> String {
+            self.typed.mask(transcript, end)
+        }
+
+        /// Nothing typed yet (output is scanned for a sign-in link only until then).
+        pub fn nothing_typed(&self) -> bool {
+            self.typed.is_empty()
+        }
+
+        pub fn reader(&self) -> Reader {
+            self.inner.reader()
+        }
+
+        pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
+            self.inner.write(data)
+        }
+
+        pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
+            self.inner.resize(cols, rows)
+        }
+
+        pub fn try_wait(&self) -> Option<Option<i32>> {
+            self.inner.try_wait()
+        }
+
+        pub fn kill(&self) {
+            self.inner.kill();
+        }
+    }
+}
+
 #[cfg(unix)]
 mod pty {
     //! A pseudo-terminal running one ACP login command as its own session leader (so kill reaches
@@ -1598,6 +1707,7 @@ mod pty {
         pid: i32,
         cancelled: AtomicBool,
         reaped: Arc<Mutex<bool>>,
+        typed: super::Typed,
     }
 
     pub struct Reader(Arc<File>);
@@ -1713,7 +1823,21 @@ mod pty {
                 pid,
                 cancelled: AtomicBool::new(false),
                 reaped: Arc::new(Mutex::new(false)),
+                typed: super::Typed::default(),
             })
+        }
+
+        pub fn remember_typed(&self, data: &str, at: u64) {
+            self.typed.remember(data, at);
+        }
+
+        pub fn masked(&self, transcript: &str, end: u64) -> String {
+            self.typed.mask(transcript, end)
+        }
+
+        /// Nothing typed yet (output is scanned for a sign-in link only until then).
+        pub fn nothing_typed(&self) -> bool {
+            self.typed.is_empty()
         }
 
         pub fn reader(&self) -> Reader {
@@ -1853,7 +1977,7 @@ mod tests {
             .iter()
             .map(|m| (m.id.as_str(), m.r#type.clone()))
             .collect();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         assert_eq!(
             ids,
             [
@@ -1862,7 +1986,7 @@ mod tests {
                 ("t", ProviderAuthMethodType::Terminal),
             ]
         );
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         assert_eq!(
             ids,
             [
