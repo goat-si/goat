@@ -27,6 +27,12 @@ Baseline `origin/goat2` at `324369849ad`. Observed by reading the tree at that c
 - `RUST_FREE` lists `\.agents/skills/` in place of `goat2-skill/`, so a skill-only change keeps a Rust gate pass.
 - `apps/web/README.md` gets its one link updated: it is a document pointing at the skill path, and leaving it would
   leave a dead link.
+- Review round 1 (Codex gpt-6.1-terra xhigh, 2026-12-09): FAIL on one P1, `landing.md` still taught batch trains
+  against the 2026-12-07 rule; fixed, and the desk routing it listed as dropped (host-core actor/commands/mcp_ops,
+  stacked branches, plain push with re-squash) was restored. Round 2: that P1 resolved; new P1, `landing.md` called
+  `scripts/lane-merge.sh` a local gate although it pushes `goat2` and force-with-lease replants the lane branch
+  (`scripts/lane-merge.sh` `push_goat2` and the replant step). Fixed after round 2: the module now names it a
+  landing tool that is never run on a PR branch. Coordinator-verified, not re-reviewed (two-round cap).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
