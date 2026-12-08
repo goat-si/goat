@@ -13,13 +13,12 @@ import {
   WrenchIcon,
   XIcon,
 } from "~/components/solar";
-import { memo, useEffect, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
-import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useAssetHostConnectionOpen, useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { observeResize } from "~/lib/observeResize";
 
-import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
@@ -29,7 +28,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
-const noSubscribe = () => () => {};
 
 /**
  * The URL the frame shows. `stale` marks a URL that may be dead (the host restarted, or it expired while the page was
@@ -72,11 +70,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
   );
   const [runtimeError, setRuntimeError] = useState<GoatVizErrorMessage | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
-  const client = useOptionalHostClient();
-  const connectionOpen = useSyncExternalStore(
-    client?.subscribe ?? noSubscribe,
-    () => client?.getSnapshot().connection === "open",
-  );
+  const connectionOpen = useAssetHostConnectionOpen();
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes saved HTML frame to shared MAX_ACTIVE_WEB_WIDGETS=4 Viewport LRU.
   useEffect(() => {

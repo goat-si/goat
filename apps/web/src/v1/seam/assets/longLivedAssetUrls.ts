@@ -22,6 +22,12 @@ const clientIds = new WeakMap<object, number>();
 let nextClientId = 0;
 const noSubscribe = () => () => {};
 
+/** Whether the host connection that minted asset URLs is open: URLs from before a drop may be dead (a restart). */
+export function useAssetHostConnectionOpen(): boolean {
+  const client = useOptionalHostClient();
+  return useSyncExternalStore(client?.subscribe ?? noSubscribe, () => client?.getSnapshot().connection === "open");
+}
+
 function clientId(client: object): number {
   let id = clientIds.get(client);
   if (id === undefined) {
