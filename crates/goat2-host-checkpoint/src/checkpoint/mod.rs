@@ -2139,7 +2139,12 @@ impl CheckpointService {
                     .and_then(Result::ok);
         }
         list.totals = totals(&list.files);
-        self.issue(thread, &list);
+        // The pr scope's range is two ordinary commits: its patches read it exactly, as a commit's.
+        if *scope == DiffScope::Pr {
+            self.issue_range(thread, &list, true, false);
+        } else {
+            self.issue(thread, &list);
+        }
         list
     }
 

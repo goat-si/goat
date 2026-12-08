@@ -23,6 +23,15 @@ epochs (`HostFrame::PullRequestRefreshes`), which had no web subscriber.
 - `pr` scope = `merge-base(base, head)..head`, refs from this clone only (no fetch): base prefers
   `<primary remote>/<base>` then the local branch; head prefers the local branch (the thread's work) then the remote one.
   With several linked PRs: the one whose head is the checked-out branch, else the newest open, else the newest.
+- Review r1 P1 (fixed): the list and its issued patch range are an exact commit range (`diff_range` exact,
+  `issue_range(commit_range = true)`); the checkpoint turn-start rewrite of `from` dropped files when the PR head
+  merged a branch whose own merge had the merge base as second parent. Red: the merge test listed only
+  `feature.txt`; green after the fix. An oversized list errors (raw numstat overflow is an error) and reads
+  unavailable, never a silent prefix.
+- Review r1 P1 (not taken in this lane): the Changes tab's scope table
+  (`apps/web/src/v1/seam/packages/client-runtime/src/state/review.ts`) has no `pr` entry, so the packaged UI cannot
+  ask for the scope yet. That file is v1 seam UI outside this lane's files and needs the UI screenshot gate; it is the
+  first open gap below.
 - Unavailable reasons are sentences in `DiffList.message` (no linked PR; base or head branch missing from the clone,
   naming branch and PR number; no common commit; branch names git cannot read). A typed reason code would change
   `goat2-contracts`, which is outside this lane.
@@ -37,14 +46,18 @@ epochs (`HostFrame::PullRequestRefreshes`), which had no web subscriber.
 
 ## Verification Proofs
 - Red first: `cargo test -p goat2-host-checkpoint --lib -- pr_scope` with the old arm: 5/5 failed ("The pr scope is
-  not available yet."); after the change `cargo test -p goat2-host-checkpoint --lib`: 101 passed.
+  not available yet."); after the change `cargo test -p goat2-host-checkpoint --lib`: 102 passed (6 pr_scope tests, incl. the merge-topology regression).
 - `cargo clippy -p goat2-host-checkpoint -p goat2-host-core --all-targets -- -D warnings`: clean.
 - `cargo fmt --check`: clean.
 - `vitest run src/host/pullRequestRefreshes.test.ts`: 6 passed.
 - `pnpm --filter @goat2/web typecheck`: exit 0. `pnpm check:ratchets`: exit 0.
 
 ## Open Gaps
-1. No UI consumer reads `watchPullRequestRefreshes` yet: the v1 seam's pull request state
+1. The Changes tab cannot select `pr`: add it to `GIT_REVIEW_SCOPES` (v1 seam state/review.ts) with an e2e test
+   and a screenshot (separate UI lane).
+2. No UI consumer reads `watchPullRequestRefreshes` yet: the v1 seam's pull request state
    (`apps/web/src/v1/seam/state/pullRequests.ts`) is outside this lane; next step is to re-read PR data there when
    `revision` moves.
-2. The `pr` scope does not fetch; a PR whose branches are not in the clone reads unavailable until a fetch.
+3. The `pr` scope does not fetch; a PR whose branches are not in the clone reads unavailable until a fetch. GOAT 1
+   could read the forge's own PR diff (`packages/v1/source-control-github/src/server/gitHubPullRequestDiff.ts`); a
+   forge-backed fallback would also cover fork heads.

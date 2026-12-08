@@ -9,9 +9,7 @@ use std::path::Path;
 use goat2_contracts::{DiffList, DiffListState, ThreadId};
 
 use super::branch_base;
-use super::diff::{
-    CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, diff_checkpoints, parse_raw_numstat,
-};
+use super::diff::{CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, diff_range, parse_raw_numstat};
 use super::git::{Git, GitError};
 
 /// A pull request linked to a thread, as the `pr` scope reads it.
@@ -160,7 +158,10 @@ pub(super) async fn pr_list(
             format!("Could not find a common commit between '{base_ref}' and '{head_ref}'."),
         );
     }
-    let (diff, _) = diff_checkpoints(
+    // An exact range: ordinary commits, never the checkpoint turn-start rewrite of `from`, which a
+    // merge whose second parent merged the merge base would trigger (review r1). The list overflows
+    // with an error (raw numstat), never a silent prefix.
+    let (diff, _) = diff_range(
         cwd,
         &merge_base,
         &head_sha,
@@ -168,6 +169,8 @@ pub(super) async fn pr_list(
         DiffFormat::RawNumstat,
         CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
         None,
+        true,
+        false,
     )
     .await?;
     list.files = parse_raw_numstat(&diff);
@@ -381,6 +384,57 @@ mod tests {
         let list = fx.list().await;
         assert_eq!(list.state, DiffListState::Unavailable);
         assert!(list.message.unwrap().contains("#13"));
+    }
+
+    /// A PR head that merges a branch whose own merge has the merge base as its second parent: the
+    /// checkpoint turn-start rewrite would diff from that merge and drop side.txt (review r1 P1).
+    #[tokio::test]
+    async fn pr_scope_diffs_exactly_from_the_merge_base_through_merges() {
+        let fx = Fx::new();
+        let merge_base = git(&fx.repo, &["merge-base", "main", "feature"]);
+        git(&fx.repo, &["checkout", "-q", "-b", "side", &merge_base]);
+        commit(&fx.repo, "side.txt", "side\n", "side");
+        let side_tree = git(&fx.repo, &["rev-parse", "HEAD^{tree}"]);
+        let m2 = git(
+            &fx.repo,
+            &[
+                "commit-tree",
+                &side_tree,
+                "-p",
+                "HEAD",
+                "-p",
+                &merge_base,
+                "-m",
+                "m2",
+            ],
+        );
+        git(&fx.repo, &["checkout", "-q", "feature"]);
+        git(
+            &fx.repo,
+            &["merge", "-q", "--no-ff", "-m", "merge side", &m2],
+        );
+        fx.link(pr(21, "feature", "main", true));
+        let list = fx.list().await;
+        assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+        assert_eq!(list.from.as_deref(), Some(merge_base.as_str()));
+        assert_eq!(
+            paths(&list),
+            vec!["feature.txt".to_owned(), "side.txt".to_owned()]
+        );
+        // The patch reads the same exact range.
+        let patch = fx
+            .svc
+            .patch(
+                &fx.thread,
+                fx.repo.to_str().unwrap(),
+                list.from.as_deref().unwrap(),
+                list.to.as_deref().unwrap(),
+                &["side.txt".to_owned()],
+                false,
+            )
+            .await
+            .expect("patch of an issued pr range");
+        assert!(patch.patch.contains("+side"), "{}", patch.patch);
     }
 
     #[tokio::test]
