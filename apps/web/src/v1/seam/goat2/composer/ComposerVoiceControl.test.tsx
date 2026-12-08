@@ -290,5 +290,19 @@ describe("ComposerVoiceControl dictation preferences", () => {
       expect(transcribeSpeechAudio).not.toHaveBeenCalled();
       expect(host.textContent).toBe("Voice");
     });
+
+    it("stops a held recording on release even after push-to-talk was turned off while it was held", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+      vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
+      composer();
+      altSpace("keydown", editor); await tick();
+      expect(host.textContent).toContain("Listening");
+      act(() => mic.speak(0.1));
+      // Settings › Voice in another window turns push-to-talk off while the shortcut is held here.
+      act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: false }));
+      altSpace("keyup", editor); await tick();
+      expect(mic.stopped).toHaveBeenCalledOnce();
+      expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    });
   });
 });

@@ -131,7 +131,24 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   }, [disabled, phase]);
   // ratchet-allow react-effect-hooks -- Subscribe to the push-to-talk shortcut while Settings › Voice turns it on.
   useEffect(() => {
-    if (!pushToTalkEnabled || disabled) return;
+    // A held shortcut is always released by its key-up or by leaving the window, even when push-to-talk was turned
+    // off (in another window) or the composer was disabled while it was held.
+    const handleRelease = () => {
+      if (!pushToTalkHeld.current) return;
+      pushToTalkHeld.current = false;
+      if (capture.current) void confirm();
+      else if (phase === "starting") cancel();
+    };
+    const handleUp = (event: KeyboardEvent) => {
+      if (event.code === "Space" || event.key === "Alt") handleRelease();
+    };
+    document.addEventListener("keyup", handleUp, true);
+    window.addEventListener("blur", handleRelease);
+    const stopRelease = () => {
+      document.removeEventListener("keyup", handleUp, true);
+      window.removeEventListener("blur", handleRelease);
+    };
+    if (!pushToTalkEnabled || disabled) return stopRelease;
     const inThisComposer = (target: EventTarget | null) => {
       const composer = rootRef.current?.closest(PUSH_TO_TALK_SCOPE);
       return composer != null && target instanceof Node && composer.contains(target);
@@ -147,22 +164,10 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       pushToTalkHeld.current = true;
       void start();
     };
-    const handleRelease = () => {
-      if (!pushToTalkHeld.current) return;
-      pushToTalkHeld.current = false;
-      if (capture.current) void confirm();
-      else if (phase === "starting") cancel();
-    };
-    const handleUp = (event: KeyboardEvent) => {
-      if (event.code === "Space" || event.key === "Alt") handleRelease();
-    };
     document.addEventListener("keydown", handleDown, true);
-    document.addEventListener("keyup", handleUp, true);
-    window.addEventListener("blur", handleRelease);
     return () => {
       document.removeEventListener("keydown", handleDown, true);
-      document.removeEventListener("keyup", handleUp, true);
-      window.removeEventListener("blur", handleRelease);
+      stopRelease();
     };
   }, [pushToTalkEnabled, disabled, phase]);
 
