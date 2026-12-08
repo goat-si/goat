@@ -350,5 +350,14 @@
   "fleet.tabs.devices": "Dispositivos",
   "fleet.tabs.routing": "Roteamento",
   "fleet.tabs.table": "Tabela",
-  "fleet.title": "Frota"
+  "fleet.title": "Frota",
+  "fleet.visibility.hidden": "Oculta",
+  "fleet.visibility.hide": "Ocultar máquina",
+  "fleet.visibility.hideHidden": "Ocultar ocultas ({count})",
+  "fleet.visibility.localKept": "{name} mudou para todas as máquinas, mas esta máquina não conseguiu remover sua exclusão anterior e ainda a ignora; retome-a aqui novamente",
+  "fleet.visibility.localResume": "Só esta máquina volta a enviar trabalho para lá: {name} não foi alcançada, então outras máquinas podem continuar a ignorá-la",
+  "fleet.visibility.older": "Apenas esta máquina deixa de atribuir trabalho lá: {name} usa uma versão antiga do GOAT 2",
+  "fleet.visibility.show": "Mostrar máquina",
+  "fleet.visibility.showHidden": "Mostrar ocultas ({count})",
+  "fleet.visibility.unreachable": "Apenas esta máquina deixa de atribuir trabalho lá: não foi possível acessar {name}"
 }

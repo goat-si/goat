@@ -269,6 +269,13 @@ pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
 /// `liveHeads` and serves its whole [goat2_mesh::live_heads::LiveHeadDigest] on [PEER_LIVE_HEADS_PATH] and as the
 /// [PeerMuxOp::LiveHeads] mux op. A hub pulls only when the announced `contentHash` differs from what it holds.
 pub const MESH_CAP_LIVE_HEADS: &str = "live_heads/1";
+/// The peer sets its own cordon/drain state for a person or an agent on another machine of the fleet
+/// ([crate::rpc::PeerRpcBody::MachineDrain], #4438): cordon, uncordon, drain and complete drain run on the
+/// target's own drain registry, which it then reports to every hub as `drainState` on `/mesh/host_status`, so
+/// every hub stops (or resumes) placing work there. Needs [PeerCapability::ManageSettings] (owner-trusted full
+/// peers only). Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so a hub sends it only to a peer
+/// that advertises this and otherwise keeps its own outbound-only exclusion.
+pub const MESH_CAP_MACHINE_DRAIN: &str = "fleet.machine_drain/1";
 // A slice, not a fixed-length array: two PRs that each add a capability no longer break the build
 // by both bumping the same length.
 pub const MESH_CAPABILITIES: &[&str] = &[
@@ -356,6 +363,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ISSUE_COMMENTS,
     MESH_CAP_UI_ISSUE_SEARCH,
     MESH_CAP_LIVE_HEADS,
+    MESH_CAP_MACHINE_DRAIN,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

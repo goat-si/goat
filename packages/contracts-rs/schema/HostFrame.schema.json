@@ -10843,6 +10843,10 @@
           "description": "Present when the host supports switching this machine on or off.",
           "type": "boolean"
         },
+        "hidden": {
+          "description": "True when this hub hides the machine from its fleet views (#4438): it is left out of thread lists across\nhosts, host status, placement and machine pickers until it is shown again. Omitted when not hidden.",
+          "type": "boolean"
+        },
         "lastSeenAt": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
           "type": [

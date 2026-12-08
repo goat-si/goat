@@ -1169,34 +1169,59 @@ pub struct MachineForgetArgs {
     pub client_request_id: String,
 }
 
-/// `machine.cordon` (`goat_machine_cordon`) arguments.
+/// `machine.cordon` (`goat_machine_cordon`) arguments. Pass `host` (a device id, Pen node id or unique
+/// name) or `nodeId`; a bound remote machine cordons itself and reports it to every hub (#4438).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MachineCordonArgs {
-    pub node_id: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
     pub client_request_id: String,
 }
 
-/// `machine.uncordon` (`goat_machine_uncordon`) arguments.
+/// `machine.uncordon` (`goat_machine_uncordon`) arguments. Pass `host` (a device id, Pen node id or unique
+/// name) or `nodeId`; a bound remote machine returns to active itself and reports it to every hub (#4438).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MachineUncordonArgs {
-    pub node_id: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
     pub client_request_id: String,
 }
 
-/// `machine.drain` (`goat_machine_drain`) arguments.
+/// `machine.drain` (`goat_machine_drain`) arguments. Pass `host` (a device id, Pen node id or unique
+/// name) or `nodeId`; a bound remote machine drains itself and reports it to every hub (#4438).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MachineDrainArgs {
-    pub node_id: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
     pub client_request_id: String,
 }
 
-/// `machine.complete_drain` (`goat_machine_complete_drain`) arguments.
+/// `machine.complete_drain` (`goat_machine_complete_drain`) arguments. Pass `host` (a device id, Pen node id or unique
+/// name) or `nodeId`; a bound remote machine finishes draining itself and reports it to every hub (#4438).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MachineCompleteDrainArgs {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `machine.hide` / `machine.unhide` (`goat_machine_hide`, `goat_machine_unhide`) arguments: a bound
+/// machine's device id (#4438).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineHideArgs {
     pub node_id: String,
     pub client_request_id: String,
 }

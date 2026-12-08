@@ -205,6 +205,16 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "machine_drain",
+            PeerRpcRequest::new(
+                "req-machine-drain",
+                PeerRpcBody::MachineDrain {
+                    action: goat2_host_peer::rpc::MachineDrainAction::Cordon,
+                    if_fence: None,
+                },
+            ),
+        ),
+        (
             "fleet_update_apply",
             PeerRpcRequest::new(
                 "req-fleet-apply",
@@ -359,6 +369,12 @@ async fn privileged_peer_rpcs_fail_closed_when_access_is_none_or_worker() {
 
     // Zero threads were created by any denied UiStartThread attempt.
     assert_eq!(host.store().cards().len(), before_cards);
+    // A denied machine_drain (#4438) changed no drain state on this machine.
+    assert!(
+        crate::control::machine::drain_registry_for_host(&host)
+            .snapshot()
+            .is_empty()
+    );
     // No project and no folder were created by any denied UiProjects attempt (lane RP).
     assert_eq!(host.watch_projects().unwrap().borrow().len(), 1);
     assert!(!std::path::Path::new(&format!("{cwd}-denied")).exists());

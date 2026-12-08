@@ -590,6 +590,93 @@ pub(crate) async fn fleet_update_report_rpc(
         .unwrap_or(MemberReport::NoAnswer { relayed })
 }
 
+/// What a member answered when this hub asked it to set its own drain state (#4438).
+#[derive(Debug)]
+pub(crate) enum MachineDrainAnswer {
+    /// The member ran the transition on itself: its result, or its own refusal (`not_draining`, ...).
+    Answered(Box<SurfaceResult>),
+    /// The member runs a GOAT 2 without [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN]; nothing was sent.
+    Outdated,
+    /// The member was not reached (dial, handshake or identity); nothing was sent.
+    Unreachable(String),
+    /// The request left but no answer came back: the member may or may not have applied it.
+    Unknown(String),
+}
+
+/// Asks one Pen member (by its device id) to apply `action` to its own drain registry (#4438). It first reads the
+/// member's drain fence, then sends the change naming that fence on the same stream: the member refuses it
+/// (`drain_changed`) if anything changed in between, so a request that arrives late never undoes a later one.
+pub(crate) async fn machine_drain_rpc(
+    host: &Host,
+    device_id: &str,
+    action: goat2_host_peer::rpc::MachineDrainAction,
+) -> MachineDrainAnswer {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
+    {
+        Ok(client) => client,
+        Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
+            return MachineDrainAnswer::Outdated;
+        }
+        Err(SurfaceResult::Error { error }) => {
+            return MachineDrainAnswer::Unreachable(error.message);
+        }
+        Err(_) => {
+            return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
+        }
+    };
+    if client.peer_device_id != device_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Unreachable("the machine's identity changed".to_owned());
+    }
+    if !client.supports_machine_drain {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Outdated;
+    }
+    let deadline = client.deadline;
+    let read = rpc_round_trip(
+        &mut client,
+        PeerRpcBody::MachineDrain {
+            action: goat2_host_peer::rpc::MachineDrainAction::Read,
+            if_fence: None,
+        },
+        deadline,
+    )
+    .await;
+    let fence = match read {
+        Ok(response) => match response.into_surface() {
+            SurfaceResult::Ok { value, .. } => value
+                .get("fence")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            refusal => {
+                let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None))
+                    .await;
+                return MachineDrainAnswer::Answered(Box::new(refusal));
+            }
+        },
+        // Nothing changed yet: the read failed before any change left.
+        Err(SurfaceResult::Error { error }) => {
+            return MachineDrainAnswer::Unreachable(error.message);
+        }
+        Err(_) => return MachineDrainAnswer::Unreachable("no answer to the read".to_owned()),
+    };
+    let Some(fence) = fence else {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Unreachable(
+            "the machine answered without a drain fence".to_owned(),
+        );
+    };
+    let body = PeerRpcBody::MachineDrain {
+        action,
+        if_fence: Some(fence),
+    };
+    match send_peer_rpc(client, body).await {
+        Ok((response, _, _)) => MachineDrainAnswer::Answered(Box::new(response.into_surface())),
+        Err(SurfaceResult::Error { error }) => MachineDrainAnswer::Unknown(error.message),
+        Err(_) => MachineDrainAnswer::Unknown("the answer was lost".to_owned()),
+    }
+}
+
 /// Asks one Pen member (by its device id) to apply its own rows `server_ids` and `runtime_ids` (keyed `local:...`),
 /// waiting at most `wait` from dial to answer. Anything after the request went out without an answer, including an
 /// answer this build cannot read, is an unknown outcome: the updates may have run there.

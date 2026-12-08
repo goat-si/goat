@@ -239,6 +239,11 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
+        supports_machine_drain: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,

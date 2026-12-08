@@ -151,6 +151,23 @@ it("lists fleet peers even without cards and uses their own online states", () =
   ]);
 });
 
+// #4438: a machine its hub hides leaves the phone's machine list, also when the phone remembered it before.
+it("leaves out a machine its hub hides", () => {
+  const environmentId = EnvironmentId.make("paired");
+  const machines = buildFleetMachineSummaries(fleetSnapshotEnvironments(
+    [
+      { environmentId, label: "Paired", connectionState: "connected" },
+      { environmentId: remoteMachineKey(environmentId, "b"), label: "Retired", connectionState: "connected" },
+    ],
+    [{ environmentId, localNodeId: "paired", machines: [
+      { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+      { status: { machine: { nodeId: "a", name: "Alpha" }, state: "online" } },
+      { status: { machine: { nodeId: "b", name: "Retired" }, state: "offline", hidden: true } },
+    ] }],
+  ));
+  expect(machines.map((m) => m.label).sort()).toEqual(["Alpha", "Paired"]);
+});
+
 // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md M1): a remote machine whose threads are not loaded
 // on the phone still shows the running and waiting counts its host maintains (FleetMachineWork), and loaded threads
 // never lower them.

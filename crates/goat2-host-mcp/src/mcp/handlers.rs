@@ -647,6 +647,14 @@ async fn run_handler(
             host.machine_complete_drain(caller, decode!(args, e, api::MachineCompleteDrainArgs))
                 .await
         }
+        "machine.hide" => {
+            host.machine_hide(caller, decode!(args, e, api::MachineHideArgs))
+                .await
+        }
+        "machine.unhide" => {
+            host.machine_unhide(caller, decode!(args, e, api::MachineHideArgs))
+                .await
+        }
         "machine.placement" => {
             host.machine_placement(caller, decode!(args, e, api::MachinePlacementArgs))
                 .await

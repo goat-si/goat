@@ -350,5 +350,14 @@
   "fleet.tabs.devices": "Appareils",
   "fleet.tabs.routing": "Routage",
   "fleet.tabs.table": "Tableau",
-  "fleet.title": "Parc de machines"
+  "fleet.title": "Parc de machines",
+  "fleet.visibility.hidden": "Masquée",
+  "fleet.visibility.hide": "Masquer la machine",
+  "fleet.visibility.hideHidden": "Masquer les machines masquées ({count})",
+  "fleet.visibility.localKept": "{name} a changé pour toutes les machines, mais cette machine n'a pas pu retirer sa propre exclusion antérieure et l'ignore encore ; reprenez-la ici",
+  "fleet.visibility.localResume": "Seule cette machine lui confie de nouveau du travail : {name} n'a pas été joint, les autres machines peuvent encore l'ignorer",
+  "fleet.visibility.older": "Seule cette machine cesse d’y affecter du travail : {name} utilise une ancienne version de GOAT 2",
+  "fleet.visibility.show": "Afficher la machine",
+  "fleet.visibility.showHidden": "Afficher les machines masquées ({count})",
+  "fleet.visibility.unreachable": "Seule cette machine cesse d’y affecter du travail : {name} est inaccessible"
 }
