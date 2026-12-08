@@ -511,6 +511,12 @@ impl HcClient {
         }
     }
 
+    /// How many handles of this connection exist, this one included ([WeakHcClient]s do not
+    /// count). One means nobody else is using the connection.
+    pub fn handles(&self) -> usize {
+        Arc::strong_count(&self._tasks)
+    }
+
     /// One JSON-RPC call on channel 0.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, HcError> {
         self.call_bounded(method, params, None).await

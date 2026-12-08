@@ -1840,7 +1840,8 @@ async fn an_older_core_whose_count_is_malformed_is_kept() {
 }
 
 /// The close and reap paths never start a core, so they never restart one either: an idle older
-/// core is left to the next caller that may start a core.
+/// core they connected to is checked by the next caller that may start a core, on the same cached
+/// connection, once.
 #[tokio::test]
 async fn paths_that_never_start_a_core_never_restart_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -1858,11 +1859,33 @@ async fn paths_that_never_start_a_core_never_restart_one() {
     assert!(!core.log().iter().any(|l| l == "status"));
     assert!(terminals.daemon_diagnostics().stale);
 
-    // The connection those paths made is reused; once it ends, a caller that may start a core
-    // moves it.
-    core.drop_clients();
-    until_disconnected(&terminals).await;
     terminals.list("thr_1").await.unwrap();
     assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
     assert!(!terminals.daemon_diagnostics().stale);
+    terminals.list("thr_1").await.unwrap();
+    terminals.close_thread("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    assert_eq!(
+        core.hellos(),
+        vec![
+            Some("0.1.21".to_owned()),
+            Some(HC_PINNED_VERSION.to_owned())
+        ]
+    );
+
+    // A terminal running in the older core keeps it on that check too, and the check is not
+    // repeated on the same connection.
+    let dir = tempfile::tempdir().unwrap();
+    let theirs = fake_core::record("t1", json!({}), "live");
+    let core = FakeCore::start_with_version(vec![theirs], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+    terminals.close_thread("thr_1").await.unwrap();
+    terminals.list("thr_1").await.unwrap();
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+    assert_eq!(core.log().iter().filter(|l| *l == "status").count(), 1);
+    assert_eq!(core.hellos().len(), 1);
+    assert!(terminals.daemon_diagnostics().stale);
 }

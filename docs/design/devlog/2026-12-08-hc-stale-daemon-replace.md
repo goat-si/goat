@@ -30,7 +30,10 @@ that older core, the host moves it to its own `hc` once per host start, and keep
   call), and a failed, timed-out or malformed count keeps the core and uses up the attempt.
 - Only callers that may start a core (`connect_client(true)`) may restart one. The close and reap paths
   (`try_existing_client`) run under 5 s timeouts and must never start a core, so they adopt any core as it is
-  (review round 1, P1).
+  (review round 1, P1). A connection they make to an older core is marked pending: the first caller that may start
+  a core checks it on that cached connection, once, and only while the cache is its only handle
+  (`HcClient::handles`), so a restart never cuts off a cleanup in flight (review round 2, P1: startup reap
+  usually connects first, so without this the check never ran).
 - Bounded: the attempt flag is set before the restart and never cleared for the life of the service, so a failed
   restart, or an older core that wins the start, is reported and kept.
 - The restart runs the same `hc` the host would start a stopped core from (`program_to_start`: the stable copy in
@@ -52,6 +55,9 @@ that older core, the host moves it to its own `hc` once per host start, and keep
   from the never-start close/reap paths. Their tests (`an_older_core_that_hangs_on_the_count_is_kept_and_asked_once`,
   `paths_that_never_start_a_core_never_restart_one`, plus P2 `an_older_core_whose_count_is_malformed_is_kept`)
   failed on the round-1 commit and pass after the fix.
+- Review round 2 blocked on one new P1 (the cached never-start connection skipped the check for the life of the
+  connection). `paths_that_never_start_a_core_never_restart_one` now checks cleanup first, then `list` on the same
+  connection: it failed on `866dda4576` and passes after the fix. Two review rounds is the lane maximum.
 - `GOAT2_HC_SMOKE_BIN=<hc 0.1.22> GOAT2_HC_SMOKE_OLD_BIN=<hc 0.1.21> cargo test -p goat2-host-terminal --lib
   terminal::tests::real_hc -- --ignored` -> 2 passed (Linux x86_64).
 - NOT RUN: the real-hc test on macOS (TCC stable copy path) and Windows (named pipe).

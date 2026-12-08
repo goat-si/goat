@@ -689,6 +689,10 @@ pub struct TerminalService {
     /// Set when this host tried to move an older core to its own `hc` ([Self::adopt_core]): at
     /// most one restart per host start, whatever it led to.
     older_core_restart_tried: AtomicBool,
+    /// The cached connection was made by a caller that never starts a core (close, reap) and has
+    /// not been through [Self::adopt_core] yet: the next caller that may start a core does that,
+    /// once, while nobody else holds the connection. Read and written under [Self::connection].
+    adoption_pending: AtomicBool,
 }
 
 /// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
@@ -751,6 +755,7 @@ impl TerminalService {
             open_guard: std::sync::OnceLock::new(),
             thread_gate: std::sync::OnceLock::new(),
             older_core_restart_tried: AtomicBool::new(false),
+            adoption_pending: AtomicBool::new(false),
         }
     }
 
@@ -843,28 +848,34 @@ impl TerminalService {
 
     async fn connect_client(&self, spawn_if_missing: bool) -> Result<Option<HcClient>, HcError> {
         let mut connection = self.connection.lock().await;
+        let mut restarted = None;
         if let Some(client) = connection.as_ref().filter(|c| !c.is_closed()) {
-            return Ok(Some(client.clone()));
-        }
-        let client = match HcClient::connect(&self.config.socket).await {
-            // Only a caller that may start a core may restart one: the close and reap paths
-            // (`try_existing_client`) run under short timeouts and must never start the core.
-            Ok((client, _)) if spawn_if_missing => self.adopt_core(client).await?,
-            Ok((client, _)) => client,
-            Err(HcError::Unavailable(first)) => {
-                if !spawn_if_missing {
-                    return Ok(None);
-                }
-                let Some(program) = &self.config.hc_program else {
-                    return Err(HcError::Unavailable(format!(
-                        "{first}; no hc program to start it"
-                    )));
-                };
-                let program = self.program_to_start(program).await;
-                start_core(&program).await?;
-                connect_after_start(&self.config.socket).await?
+            // A connection a never-start caller made is checked by the first caller that may
+            // start a core, once; a restart ends the connection, so it waits until only the cache
+            // holds it.
+            if !spawn_if_missing
+                || !self.adoption_pending.load(Ordering::SeqCst)
+                || client.handles() > 1
+            {
+                return Ok(Some(client.clone()));
             }
-            Err(e) => return Err(e),
+            self.adoption_pending.store(false, Ordering::SeqCst);
+            let cached = connection.take().expect("an open cached connection");
+            match self.adopt_core(cached).await? {
+                (client, false) => {
+                    *connection = Some(client.clone());
+                    return Ok(Some(client));
+                }
+                (client, true) => restarted = Some(client),
+            }
+        }
+        let client = match restarted {
+            // The core restarted onto this host's hc: a new connection, set up below.
+            Some(client) => client,
+            None => match self.connect_or_start(spawn_if_missing).await? {
+                Some(client) => client,
+                None => return Ok(None),
+            },
         };
         self.record_daemon_diagnostics(&client);
         // Follow label changes before anything is attached on this connection.
@@ -893,11 +904,47 @@ impl TerminalService {
         Ok(Some(client))
     }
 
+    /// A new connection to the core: the one that answers (checked by [Self::adopt_core] for a
+    /// caller that may start a core), or, when none answers and `spawn_if_missing`, one started
+    /// from this host's hc. Called under [Self::connection].
+    async fn connect_or_start(&self, spawn_if_missing: bool) -> Result<Option<HcClient>, HcError> {
+        match HcClient::connect(&self.config.socket).await {
+            Ok((client, _)) if spawn_if_missing => {
+                self.adoption_pending.store(false, Ordering::SeqCst);
+                Ok(Some(self.adopt_core(client).await?.0))
+            }
+            // Only a caller that may start a core may restart one: the close and reap paths
+            // (`try_existing_client`) run under short timeouts and must never start the core.
+            // The next caller that may start one checks this connection.
+            Ok((client, _)) => {
+                self.adoption_pending
+                    .store(client.version_status().is_older(), Ordering::SeqCst);
+                Ok(Some(client))
+            }
+            Err(HcError::Unavailable(first)) => {
+                if !spawn_if_missing {
+                    return Ok(None);
+                }
+                let Some(program) = &self.config.hc_program else {
+                    return Err(HcError::Unavailable(format!(
+                        "{first}; no hc program to start it"
+                    )));
+                };
+                let program = self.program_to_start(program).await;
+                start_core(&program).await?;
+                self.adoption_pending.store(false, Ordering::SeqCst);
+                Ok(Some(connect_after_start(&self.config.socket).await?))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// A core that answered on the socket, for a caller that may start a core. When it runs an
     /// older `hc` than this host's (an app update left the previous release's core running), no
     /// terminal runs in it, and this host has not tried yet since it started, the core moves to
-    /// this host's `hc` with `hc server restart` and the new core's client is returned. Otherwise,
-    /// or when the restart fails, the core is kept and its version drift stays in
+    /// this host's `hc` with `hc server restart`, and a new connection is returned (`true`: set it
+    /// up again). Otherwise the same connection is returned (`false`); when the restart fails
+    /// the core is kept (a new connection to it) and its version drift stays in
     /// [Self::daemon_diagnostics]. A count that fails or times out keeps the core and uses up the
     /// attempt, so a core that hangs on it is asked once per host start.
     ///
@@ -905,13 +952,13 @@ impl TerminalService {
     /// holder and finished terminals in the core, so a terminal opened by another client between
     /// the count below and the restart keeps running; the count only narrows the restart to a
     /// core nobody is using. `server.stop` would end such a terminal, so it is never used.
-    async fn adopt_core(&self, client: HcClient) -> Result<HcClient, HcError> {
+    async fn adopt_core(&self, client: HcClient) -> Result<(HcClient, bool), HcError> {
         let status = client.version_status().clone();
         let Some(program) = self.config.hc_program.as_deref() else {
-            return Ok(client);
+            return Ok((client, false));
         };
         if !status.is_older() || self.older_core_restart_tried.load(Ordering::SeqCst) {
-            return Ok(client);
+            return Ok((client, false));
         }
         let running = status.running_version().unwrap_or("unknown").to_owned();
         match running_terminals(&client).await {
@@ -923,7 +970,7 @@ impl TerminalService {
                     running_terminals,
                     "keeping the older herdr-core (hc) while terminals run in it"
                 );
-                return Ok(client);
+                return Ok((client, false));
             }
             Err(error) => {
                 self.older_core_restart_tried.store(true, Ordering::SeqCst);
@@ -932,7 +979,7 @@ impl TerminalService {
                     %error,
                     "keeping the older herdr-core (hc): could not count its running terminals"
                 );
-                return Ok(client);
+                return Ok((client, false));
             }
         }
         self.older_core_restart_tried.store(true, Ordering::SeqCst);
@@ -943,7 +990,8 @@ impl TerminalService {
             program = %program.display(),
             "restarting the older herdr-core (hc) on this host's hc: no terminal runs in it"
         );
-        // The restart ends this connection; nothing is attached on it yet.
+        // The restart ends this connection; only this call holds it (a fresh connection, or the
+        // cached one once nobody else held it).
         drop(client);
         if let Err(error) = run_core_command(&program, "restart").await {
             tracing::warn!(%error, "herdr-core (hc) restart failed; keeping the running core");
@@ -961,7 +1009,7 @@ impl TerminalService {
         if let Some(warning) = client.version_status().warning_message() {
             tracing::warn!(%warning, "herdr-core (hc) is still not this host's version after one restart; keeping it");
         }
-        Ok(client)
+        Ok((client, true))
     }
 
     /// The `hc` that starts a stopped core: the data dir's stable copy when [Self::stable_hc]
