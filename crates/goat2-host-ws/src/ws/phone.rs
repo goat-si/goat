@@ -1505,6 +1505,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
         | ClientFrame::SearchAcpRegistry { .. }
         | ClientFrame::PrepareAcpRegistryAgent { .. }
+        | ClientFrame::ListAcpRegistrySessions { .. }
         | ClientFrame::SetProviderInstance { .. }
         | ClientFrame::DeleteProviderInstance { .. }
         // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)

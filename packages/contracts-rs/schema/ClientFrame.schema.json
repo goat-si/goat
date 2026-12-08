@@ -9442,6 +9442,51 @@
       "type": "object"
     },
     {
+      "description": "v1 `server.listAcpRegistrySessions`: one page (at most 256) of the sessions the agent of\n`acpRegistry` instance `instanceId` keeps for project `projectId`'s folder. Answered by\ncommand_result with `acpSessions`; ask again with its `nextCursor` for the next page. An\nagent that does not advertise `sessionCapabilities.list` is never asked: `not_available`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "description": "A `nextCursor` an earlier page of the same instance and project returned (v1's 2,048 bound).",
+          "maxLength": 2048,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "List on another Pen-linked machine (only sent when `host_status.remoteProviderFlows` is\ntrue): that machine resolves its own project and asks its own agent."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_acp_registry_sessions",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "acpAgentId": {
           "type": [

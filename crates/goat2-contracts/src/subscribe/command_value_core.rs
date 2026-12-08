@@ -174,6 +174,10 @@ macro_rules! command_value_core {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub registry_prepare: Option<AcpRegistryPrepareResult>,
+            /// Result of `list_acp_registry_sessions`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub acp_sessions: Option<crate::AcpRegistryListSessionsResult>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub notes: Option<ChannelListBotNotesResult>,

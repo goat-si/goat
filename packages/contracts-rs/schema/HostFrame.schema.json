@@ -17,6 +17,41 @@
       ],
       "type": "string"
     },
+    "AcpRegistryListSessionsResult": {
+      "description": "v1 `AcpRegistryListSessionsResult` (`acpRegistry.ts:171-179`, `list_acp_registry_sessions`): at\nmost 256 sessions; `nextCursor` (an agent cursor or a host continuation token, `\"\"` included)\nasks for the next page, null when there is none.",
+      "properties": {
+        "canDelete": {
+          "type": "boolean"
+        },
+        "canLoad": {
+          "type": "boolean"
+        },
+        "canResume": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/AcpRegistrySession"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "nextCursor",
+        "canLoad",
+        "canResume",
+        "canDelete"
+      ],
+      "type": "object"
+    },
     "AcpRegistryPrepareResult": {
       "description": "v1 `AcpRegistryPrepareResult` (`prepare_acp_registry_agent`); `prepared` is always `true`.",
       "properties": {
@@ -120,6 +155,62 @@
       },
       "required": [
         "agents"
+      ],
+      "type": "object"
+    },
+    "AcpRegistrySession": {
+      "description": "v1 `AcpRegistrySession` (`acpRegistry.ts:146-154`): one session an ACP agent keeps, as\n`list_acp_registry_sessions` lists it.",
+      "properties": {
+        "additionalDirectories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "cwd": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "importedThreadId": {
+          "description": "The GOAT thread this session was imported into (v1); GOAT 2 does not import yet: null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nativeHistoryPending": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "cwd",
+        "additionalDirectories",
+        "title",
+        "updatedAt",
+        "importedThreadId"
       ],
       "type": "object"
     },
@@ -2500,6 +2591,17 @@
             "boolean",
             "null"
           ]
+        },
+        "acpSessions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcpRegistryListSessionsResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `list_acp_registry_sessions`."
         },
         "appearance": {
           "$ref": "#/$defs/ClientAppearanceSettings",

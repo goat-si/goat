@@ -1620,6 +1620,15 @@ export const client_frame__link_thread_pull_request = {
   "url": "https://github.com/owner/repo/pull/42"
 } satisfies ClientFrame;
 
+export const client_frame__list_acp_registry_sessions = {
+  "clientRequestId": "c",
+  "cursor": "",
+  "instanceId": "acp-example-agent",
+  "projectId": "p",
+  "reqId": "r",
+  "type": "list_acp_registry_sessions"
+} satisfies ClientFrame;
+
 export const client_frame__list_bot_notes = {
   "botId": "b",
   "clientRequestId": "c",
@@ -5495,6 +5504,41 @@ export const host_frame__command_result = {
   "ok": true,
   "reqId": "example",
   "type": "command_result"
+} satisfies HostFrame;
+
+export const host_frame__command_result_acp_sessions = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "acpSessions": {
+      "canDelete": false,
+      "canLoad": true,
+      "canResume": false,
+      "nextCursor": "goat-sessions-abc-0000000000000001",
+      "sessions": [
+        {
+          "additionalDirectories": [
+            "/extra"
+          ],
+          "cwd": " /work/ padded ",
+          "importedThreadId": null,
+          "sessionId": "s-1",
+          "title": "Fix the build",
+          "updatedAt": "2026-12-09T00:00:00Z"
+        },
+        {
+          "additionalDirectories": [],
+          "cwd": "/work",
+          "importedThreadId": null,
+          "nativeHistoryPending": true,
+          "sessionId": "s-2",
+          "title": null,
+          "updatedAt": null
+        }
+      ]
+    }
+  }
 } satisfies HostFrame;
 
 export const host_frame__command_result_artifact_render = {

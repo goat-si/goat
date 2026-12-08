@@ -558,6 +558,9 @@ impl ClientFrame {
             | Self::PrepareAcpRegistryAgent {
                 client_request_id, ..
             }
+            | Self::ListAcpRegistrySessions {
+                client_request_id, ..
+            }
             | Self::SetProviderInstance {
                 client_request_id, ..
             }
