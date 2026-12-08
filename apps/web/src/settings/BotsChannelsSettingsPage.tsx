@@ -18,6 +18,8 @@ import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "./bot/b
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
+import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
+import { useSettingsMachineScope } from "./settingsScope.tsx";
 import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
@@ -83,11 +85,26 @@ export interface BotsChannelsSettingsMainProps {
 }
 
 export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): ReactNode {
-  return (
+  const tr = useWebT();
+  // Another machine: its bots and channels, read and changed there (host_status remoteBots).
+  const scoped = useBotsScopeMachine(useSettingsMachineScope());
+  const page = (
     <CardCommandsProvider>
       <BotsChannelsInner {...props} />
     </CardCommandsProvider>
   );
+  if (!scoped) return page;
+  const machine = scoped.machine.name.trim() || scoped.machine.nodeId;
+  if (!scoped.openable) {
+    return (
+      <SettingsPageShell dataPage="bots-channels">
+        <div role="status" data-bots-remote-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          {tr("settings.bot.remoteUnavailable", { machine })}
+        </div>
+      </SettingsPageShell>
+    );
+  }
+  return <RemoteBotsScope key={scoped.machine.nodeId} machine={scoped.machine}>{page}</RemoteBotsScope>;
 }
 
 function BotsChannelsInner({
@@ -100,8 +117,15 @@ function BotsChannelsInner({
   onBotDeleted,
 }: BotsChannelsSettingsMainProps) {
   const tr = useWebT();
-  const bots = useHostSelector((s) => s.state.bots, Object.is);
-  const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const remote = useRemoteBots();
+  const localBots = useHostSelector((s) => s.state.bots, Object.is);
+  const localCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const bots = remote ? remote.bots : localBots;
+  const caughtUp = remote ? remote.loaded : localCaughtUp;
+  const remoteLabel = remote ? remote.machine.name.trim() || remote.machine.nodeId : null;
+  const slackBots = remote
+    ? Object.values(remote.bots).filter((b) => !b.archivedAt).map((b) => ({ id: b.botId, name: b.name }))
+    : availableBots;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const [creating, setCreating] = useState(false);
   const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
@@ -135,7 +159,7 @@ function BotsChannelsInner({
         <ChannelsSettingsMain
           channel="slack"
           onOpenChannel={onOpenChannel}
-          availableBots={availableBots}
+          availableBots={slackBots}
         />
       </div>
     );
@@ -221,6 +245,12 @@ function BotsChannelsInner({
           {tr("settings.bot.offline")}
         </div>
       )}
+      {remoteLabel ? (
+        <div data-bots-remote-on="" style={text(13, MUTED)}>
+          {tr("settings.bot.remoteOn", { machine: remoteLabel })}
+          {remote?.error ? " " + remote.error : null}
+        </div>
+      ) : null}
 
       <section aria-label={tr("settings.section.bots")} data-bots-section="" style={CARD_STYLE}>
         <CardHeader title={tr("settings.bot.title")} description={tr("settings.bot.subtitle")} />
@@ -272,7 +302,7 @@ function BotsChannelsInner({
           embedded
           channel={null}
           onOpenChannel={onOpenChannel}
-          availableBots={availableBots}
+          availableBots={slackBots}
         />
       </section>
 

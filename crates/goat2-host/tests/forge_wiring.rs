@@ -25,7 +25,9 @@ use goat2_host::forge::credentials::{
 };
 use goat2_host::forge::git_actions::PublishRepositoryLookup;
 use goat2_host::forge::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
-use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence, GhCliPrDriver};
+#[cfg(unix)]
+use goat2_host::forge::host::GhCliPrDriver;
+use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
 use goat2_host::forge::protocol::{
     ForgeProviderStatus as ProtoProviderStatus, ProviderAuth as ProtoProviderAuth,
     PullRequestCheck as ProtoCheck, PullRequestDetail as ProtoDetail,
@@ -791,6 +793,63 @@ esac
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn git_status_reads_pr_templates_only_on_request() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+    std::fs::write(work.join(".github/PULL_REQUEST_TEMPLATE/bug.md"), "## Bug").unwrap();
+    run_git(&work, &["add", ".github"]);
+    run_git(&work, &["commit", "-m", "add template"]);
+    run_git(&work, &["push"]);
+    run_git(&work, &["checkout", "-b", "feature/templates"]);
+    run_git(&work, &["push", "-u", "origin", "feature/templates"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let driver = MockPrDriver::new();
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let thread = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy();
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_host_status", "subId":"templates-capability"}),
+    )
+    .await;
+    let capabilities = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "templates-capability"
+    })
+    .await;
+    assert!(
+        capabilities["pullRequestMethods"]
+            .as_array()
+            .is_some_and(|methods| methods
+                .iter()
+                .any(|method| method == "git_create_pr_templates")),
+        "{capabilities}"
+    );
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread})).await;
+    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain").await;
+    assert!(plain["value"]["gitStatus"].get("prTemplates").is_none());
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"templates", "clientRequestId":"templates", "cwd":cwd, "threadId":thread, "prTemplatesBase":"main"})).await;
+    let templates = recv_until(&mut ws, |v| v["reqId"] == "templates").await;
+    assert_eq!(
+        templates["value"]["gitStatus"]["prTemplates"],
+        json!([[".github/PULL_REQUEST_TEMPLATE/bug.md", "## Bug"]]),
+        "{templates}"
+    );
+    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"create-template", "clientRequestId":"create-template", "cwd":cwd, "threadId":thread, "action":"create_pr", "prTitle":"Template PR", "prBaseBranch":"main", "prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"})).await;
+    let created = recv_until(&mut ws, |v| {
+        v["reqId"] == "create-template" && v["type"] == "command_result"
+    })
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(
+        driver.last_create.lock().unwrap().as_ref().unwrap().body,
+        "## Bug"
+    );
+    server.abort();
 }
 
 #[tokio::test]
@@ -3272,6 +3331,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     assert_eq!(no_origin["error"]["reason"], "no_repository", "{no_origin}");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, work_a.join("escape")).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut list_paths = vec![out_cwd.clone()];
     #[cfg(unix)]
     list_paths.push(work_a.join("escape").to_string_lossy().into_owned());
@@ -4268,6 +4328,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
     for method in [
+        "git_create_pr_templates",
         "git_prepare_pull_request_thread",
         "pull_request_capabilities",
         "pull_request_run_action",

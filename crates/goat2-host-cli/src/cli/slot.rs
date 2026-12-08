@@ -294,7 +294,7 @@ fn try_acquire_one(
 }
 
 /// Checks whether a PID appears alive on Unix (used by tests verifying child reaping).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;

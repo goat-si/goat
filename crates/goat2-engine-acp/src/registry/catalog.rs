@@ -274,7 +274,7 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
         reservations.retain(|_, expires| *expires > now);
         reservations.insert(agent_id.to_owned(), now + PREPARED_BINARY_RESERVATION);
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn reserve_for_test(&self, agent_id: &str) {
         self.reserve_prepared_binary(agent_id);
     }

@@ -1,7 +1,27 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { bindUiHistory, canGoBackInUiHistory } from "./history.ts";
+import { bindUiHistory, canGoBackInUiHistory, replaceNextThreadRedirect } from "./history.ts";
 import { UiStore } from "./uiState.ts";
+
+describe("thread redirect history", () => {
+  it("an open thread found to run elsewhere replaces its entry, so Back skips the place that redirects", () => {
+    window.history.replaceState(null, "");
+    const store = new UiStore({ mode: "threads", threadId: "list" }, null);
+    const unbind = bindUiHistory(store);
+    store.set({ threadId: ":remote:[\"peer-a\",\"t-child\"]" });
+    expect(canGoBackInUiHistory()).toBe(true);
+    const pendingIndex = (window.history.state as { goat2HistoryIndex: number }).goat2HistoryIndex;
+    replaceNextThreadRedirect();
+    store.set({ threadId: ":remote:[\"peer-b\",\"t-child\"]" });
+    const redirected = window.history.state as { goat2Place: { threadId: string }; goat2HistoryIndex: number };
+    expect(redirected.goat2Place.threadId).toBe(":remote:[\"peer-b\",\"t-child\"]");
+    expect(redirected.goat2HistoryIndex).toBe(pendingIndex);
+    // The next ordinary move adds an entry again.
+    store.set({ threadId: "t-other" });
+    expect((window.history.state as { goat2HistoryIndex: number }).goat2HistoryIndex).toBe(pendingIndex + 1);
+    unbind();
+  });
+});
 
 describe("split thread history", () => {
   it("restores the selected split on back and forward and tracks in-app back depth", () => {

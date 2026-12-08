@@ -8,7 +8,7 @@ import {
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeDefinition,
-} from "../../packages/shared/src/themePalettes";
+} from "@goat/shared/themePalettes";
 import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "../../vscodeThemeImport.ts";
 import { THEME_FILE_VERSION } from "../themePalette.ts";
 

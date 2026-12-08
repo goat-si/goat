@@ -371,9 +371,10 @@ impl Host {
         self.inner.providers.publish(self);
     }
 
-    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
-    /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
-    /// a count changes.
+    /// Keep the fleet's work counters (R-E slice F) and the authoritative thread counters (P1): seeded from the
+    /// stored cards under the store's index epoch, then updated per card change; a lagged or reset card feed, and a
+    /// periodic reconcile ([FLEET_COUNTERS_RECONCILE]), rebuild from the store (counterSeq steps only on drift).
+    /// Cards are counted as served (fence and `unread` overlaid). Fleet subscribers wake only when a count changes.
     pub(super) fn spawn_fleet_work(&self) {
         let weak = Arc::downgrade(&self.inner);
         let task = tokio::spawn(async move {
@@ -381,28 +382,60 @@ impl Host {
                 let Some(inner) = weak.upgrade() else { return };
                 // Subscribe before reading the index: no change falls between the two.
                 let rx = inner.cards_tx.subscribe();
-                let mut counter = goat2_fleet::work::WorkCounter::default();
-                counter.reset(inner.cards_with_fence().iter());
+                let mut counter =
+                    goat2_fleet::work::WorkCounter::with_store_epoch(inner.store.index_epoch());
+                counter.reset(served_store_cards(inner).await.iter());
+                let Some(inner) = weak.upgrade() else { return };
                 *inner.fleet_work.lock().expect("fleet work") = Some(counter);
                 inner.sched.touch();
                 rx
             };
+            let mut reconcile = tokio::time::interval_at(
+                tokio::time::Instant::now() + FLEET_COUNTERS_RECONCILE,
+                FLEET_COUNTERS_RECONCILE,
+            );
+            reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                let msg = rx.recv().await;
+                let msg = tokio::select! {
+                    msg = rx.recv() => Some(msg),
+                    _ = reconcile.tick() => None,
+                };
                 let Some(inner) = weak.upgrade() else { return };
+                let Some(msg) = msg else {
+                    // Periodic reconcile: counters can never drift from the store for long.
+                    let cards = served_store_cards(inner.clone()).await;
+                    let epoch = inner.store.index_epoch();
+                    let changed = {
+                        let mut guard = inner.fleet_work.lock().expect("fleet work");
+                        let Some(counter) = guard.as_mut() else {
+                            return;
+                        };
+                        let epoch_changed = counter.set_store_epoch(epoch);
+                        counter.reset(cards.iter()) || epoch_changed
+                    };
+                    if changed {
+                        tracing::warn!(target: "goat2_host_core::core", "fleet thread counters drifted from the store: rebuilt");
+                        inner.sched.touch();
+                    }
+                    continue;
+                };
                 // Cards are counted as clients see them, so a fenced thread (C5-3) counts as
-                // stopped. The fence is read before the counter's lock, never under it.
+                // stopped and an unread finished one as unread. Both are read before the counter's
+                // lock, never under it.
                 let served = match &msg {
                     Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
-                        Some(inner.with_fence((**card).clone()))
+                        Some(serve_counted(inner.clone(), (**card).clone()).await)
                     }
                     _ => None,
                 };
-                let reread = matches!(
+                let reread = if matches!(
                     msg,
                     Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_))
-                )
-                .then(|| inner.cards_with_fence());
+                ) {
+                    Some(served_store_cards(inner.clone()).await)
+                } else {
+                    None
+                };
                 let changed = {
                     let mut guard = inner.fleet_work.lock().expect("fleet work");
                     let Some(counter) = guard.as_mut() else {
@@ -419,8 +452,7 @@ impl Host {
                         // Cards were missed (this receiver or the host's card relay fell
                         // behind): count again from the store.
                         Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                            counter.reset(reread.iter().flatten());
-                            true
+                            counter.reset(reread.iter().flatten())
                         }
                         Ok(_) => false,
                         Err(broadcast::error::RecvError::Closed) => return,
@@ -562,5 +594,56 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+}
+
+/// How often the fleet's thread counters are rebuilt from the store to repair any drift (P1); a rebuild that finds
+/// none sends nothing.
+const FLEET_COUNTERS_RECONCILE: Duration = Duration::from_secs(300);
+
+/// A card as the fleet counters count it: fence overlaid and `unread` served. A finished thread whose newest
+/// news is not cached yet is served with its log read (bounded, off the runtime, then cached); any other from memory.
+fn serve_counted_blocking(
+    host: &Host,
+    card: goat2_contracts::ThreadCard,
+) -> goat2_contracts::ThreadCard {
+    let card = host.inner.with_fence(card);
+    let (served, unknown) = crate::bot::attention::serve_snapshot(host, card.clone());
+    if unknown && goat2_fleet::work::thread_tally(&served).completed {
+        crate::bot::attention::serve(host, card)
+    } else {
+        served
+    }
+}
+
+async fn serve_counted(
+    inner: Arc<Inner>,
+    card: goat2_contracts::ThreadCard,
+) -> goat2_contracts::ThreadCard {
+    let id = card.id.clone();
+    match tokio::task::spawn_blocking(move || serve_counted_blocking(&Host { inner }, card)).await {
+        Ok(card) => card,
+        Err(err) => {
+            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "serving a card for the fleet counters failed");
+            std::panic::resume_unwind(err.into_panic())
+        }
+    }
+}
+
+/// Every stored card as [serve_counted] serves it (startup, a missed card, the periodic reconcile).
+async fn served_store_cards(inner: Arc<Inner>) -> Vec<goat2_contracts::ThreadCard> {
+    let read = tokio::task::spawn_blocking(move || {
+        let host = Host { inner };
+        host.inner
+            .store
+            .cards()
+            .into_iter()
+            .map(|card| serve_counted_blocking(&host, card))
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match read {
+        Ok(cards) => cards,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
     }
 }

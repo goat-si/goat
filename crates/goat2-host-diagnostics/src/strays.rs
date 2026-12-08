@@ -993,6 +993,7 @@ impl StrayProcessMonitor {
         let raw_roots: Vec<PathBuf> = if let Some(ref custom) = self.inner.temp_roots_override {
             custom.clone()
         } else {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut roots = vec![std::env::temp_dir()];
             #[cfg(unix)]
             {

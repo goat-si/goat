@@ -63,6 +63,15 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "memory_remove_file",
     "memory_semantic_action",
     "memory_effective_prompt",
+    // Settings > Bots & Channels on the target (MESH_CAP_UI_REMOTE_BOTS): its bots and its Slack
+    // channel, with thread-control trust (its bots run agents there).
+    "list_bots",
+    "create_bot",
+    "update_bot",
+    "archive_bot",
+    "restore_bot",
+    "delete_bot",
+    "slack_channel",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -167,7 +176,14 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::MemoryRevertRun { machine, .. }
         | ClientFrame::MemoryRemoveFile { machine, .. }
         | ClientFrame::MemorySemanticAction { machine, .. }
-        | ClientFrame::MemoryEffectivePrompt { machine, .. } => machine.as_ref(),
+        | ClientFrame::MemoryEffectivePrompt { machine, .. }
+        | ClientFrame::ListBots { machine, .. }
+        | ClientFrame::CreateBot { machine, .. }
+        | ClientFrame::UpdateBot { machine, .. }
+        | ClientFrame::ArchiveBot { machine, .. }
+        | ClientFrame::RestoreBot { machine, .. }
+        | ClientFrame::DeleteBot { machine, .. }
+        | ClientFrame::SlackChannel { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -223,7 +239,14 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::MemoryRevertRun { machine, .. }
         | ClientFrame::MemoryRemoveFile { machine, .. }
         | ClientFrame::MemorySemanticAction { machine, .. }
-        | ClientFrame::MemoryEffectivePrompt { machine, .. } => {
+        | ClientFrame::MemoryEffectivePrompt { machine, .. }
+        | ClientFrame::ListBots { machine, .. }
+        | ClientFrame::CreateBot { machine, .. }
+        | ClientFrame::UpdateBot { machine, .. }
+        | ClientFrame::ArchiveBot { machine, .. }
+        | ClientFrame::RestoreBot { machine, .. }
+        | ClientFrame::DeleteBot { machine, .. }
+        | ClientFrame::SlackChannel { machine, .. } => {
             *machine = None;
             true
         }
@@ -308,15 +331,31 @@ pub fn is_devices_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::DeviceSettings { .. })
 }
 
+/// True for the Settings > Bots & Channels frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_BOTS] accepts (older peers decode the allowlist closed).
+pub fn is_bots_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ListBots { .. }
+            | ClientFrame::CreateBot { .. }
+            | ClientFrame::UpdateBot { .. }
+            | ClientFrame::ArchiveBot { .. }
+            | ClientFrame::RestoreBot { .. }
+            | ClientFrame::DeleteBot { .. }
+            | ClientFrame::SlackChannel { .. }
+    )
+}
+
 /// True for the frames that act on one of the target's threads (a thread's always-allowed apps)
 /// or change what agents may control there (device support, agent device access, a physical
-/// device's control), and every Settings > Memory frame (the person's notes and history there):
-/// the target asks the same trust as starting a thread there.
+/// device's control), every Settings > Memory frame (the person's notes and history there), and
+/// every Settings > Bots & Channels frame (its bots run agents there and its Slack channel drives
+/// them): the target asks the same trust as starting a thread there.
 pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
         ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
-        _ => is_memory_frame(frame),
+        _ => is_memory_frame(frame) || is_bots_frame(frame),
     }
 }
 
@@ -376,6 +415,19 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemoryRevertRun { .. }
             | ClientFrame::MemoryRemoveFile { .. }
             | ClientFrame::MemorySemanticAction { .. }
+            | ClientFrame::CreateBot { .. }
+            | ClientFrame::UpdateBot { .. }
+            | ClientFrame::ArchiveBot { .. }
+            | ClientFrame::RestoreBot { .. }
+            | ClientFrame::DeleteBot { .. }
+    ) || matches!(
+        frame,
+        ClientFrame::SlackChannel { request, .. }
+            if !matches!(
+                request,
+                goat2_contracts::SlackChannelOp::GetSettings
+                    | goat2_contracts::SlackChannelOp::ListChannels { .. }
+            )
     ) || matches!(
         frame,
         ClientFrame::DeviceSettings { request, .. } if request.changes_setup()

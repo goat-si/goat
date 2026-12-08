@@ -447,7 +447,7 @@ impl Drop for ChallengeGuard {
 }
 
 impl NativeRustIosBackend {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn mark_auth_unknown_for_test(&self, dev_id: &str) {
         AuthCtx {
             transport: self.adapter().sidecar_transport().clone(),

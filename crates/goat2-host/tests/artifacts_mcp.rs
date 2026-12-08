@@ -295,6 +295,7 @@ async fn promote_admits_only_what_the_attachment_boundary_admits() {
     let outside = tempfile::tempdir().unwrap();
     let elsewhere = outside.path().join("secret.html");
     std::fs::write(&elsewhere, "outside").unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut refused: Vec<(String, &str)> = vec![
         (write(".ssh/id_ed25519", b"key"), "attachment_secret_path"),
         (

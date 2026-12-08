@@ -204,7 +204,8 @@ impl PenLinks {
             changed
         });
         for device_id in to_detach {
-            self.links.remove(&device_id);
+            // Detached, not Left: the machine keeps its cards and cursor for the next attach (P0-B)
+            self.links.detach(&device_id);
         }
         let mut evicted_count = 0u64;
         for (node_id, had_link_or_task) in capacity_evicted {
@@ -318,7 +319,7 @@ impl PenLinks {
 
             if !detached_links.is_empty() {
                 for (_, device_id) in &detached_links {
-                    self.links.remove(device_id);
+                    self.links.detach(device_id);
                 }
                 self.wanted_tx.send_if_modified(|cur| {
                     let before = cur.len();

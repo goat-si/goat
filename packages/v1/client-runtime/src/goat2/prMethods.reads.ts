@@ -9,10 +9,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { CommandBody } from "./frames.ts";
 import { mapPullRequestError, resolveProjectCwd, toWirePullRequestRef } from "./prMethods.ts";
+import { REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
 
 function read(wire: Goat2Wire, input: PullRequestRef & { readonly threadId?: string }, operation: string, type: string, field: string, extra: Record<string, unknown> = {}) {
-  if (input.threadId?.startsWith("goat2-remote:")) return Effect.fail(new PullRequestOperationError({ operation, detail: "This pull request operation on another machine is not available from here yet." }));
+  if (input.threadId?.startsWith(REMOTE_MACHINE_ID_PREFIX)) return Effect.fail(new PullRequestOperationError({ operation, detail: "This pull request operation on another machine is not available from here yet." }));
   return resolveProjectCwd(wire, input, operation).pipe(
     Effect.flatMap((cwd) => wire.command({ type, cwd, pullRequest: toWirePullRequestRef(input), ...extra } as unknown as CommandBody)),
     Effect.flatMap((result) => {

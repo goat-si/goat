@@ -65,7 +65,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
             tools: None,
             tool_inspection_error: None,
             hub_installed: true,
-            agent_device_installed: true,
+            agent_device_installed: false,
         }],
         host_status: DeviceHostStatus::Ready,
         host_status_detail: None,
@@ -202,14 +202,12 @@ impl DeviceBackend for MockBackend {
             self.access_allowed.store(false, Ordering::SeqCst);
         }
         Ok(AgentDeviceTargetInfo {
-            command: "/tmp/agent-device".to_owned(),
-            target_args: vec![
-                "--platform".to_owned(),
-                platform.as_str().to_owned(),
-                "--udid".to_owned(),
-                device_id.to_owned(),
-            ],
-            quick_start: "Use /tmp/agent-device".to_owned(),
+            command: String::new(),
+            target_args: Vec::new(),
+            quick_start: format!(
+                "Drive {device_id} ({}) with screen.phone() inside goat_screen_run.",
+                platform.as_str()
+            ),
         })
     }
 }
@@ -571,10 +569,21 @@ async fn and01_mcp_device_open_and_screenshot_resolve_android_avd_alias() {
         json!({ "deviceId": "goat-dev" }),
     )
     .await;
-    assert!(
-        open_res.error().is_none(),
-        "warm device.open('goat-dev') must succeed: {open_res:?}"
-    );
+    match &open_res {
+        SurfaceResult::Ok { value, .. } => {
+            assert!(
+                value.get("agentDevice").is_none(),
+                "retired external CLI agentDevice object must be omitted for simulators/emulators: {value}"
+            );
+            assert!(
+                value["quickStart"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("screen.phone()")),
+                "quickStart must guide screen.phone(): {value}"
+            );
+        }
+        other => panic!("warm device.open('goat-dev') must succeed: {other:?}"),
+    }
 
     // device.screenshot({ deviceId: "goat-dev" }) finds the open emulator-5554 session.
     let shot_res = handle_with_backend(

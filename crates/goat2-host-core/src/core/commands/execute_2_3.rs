@@ -378,6 +378,9 @@ pub(super) async fn execute_2(
                 ..CommandValue::default()
             })
         }
+        // Settings > Bots & Channels: this machine's bots (a reserved read; this arm only answers a
+        // frame that reached the write path).
+        Command::ListBots { .. } => Ok(list_bots_value(host)),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
         }
@@ -828,5 +831,15 @@ pub(super) async fn execute_3(
             Ok(thread_value(&thread_id))
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+/// Settings > Bots & Channels for another machine (`list_bots`): this machine's bots, archived ones
+/// included, in the order this host keeps them.
+pub(super) fn list_bots_value(host: &Host) -> CommandValue {
+    let bots = host.inner.bots.lock().expect("bots").clone();
+    CommandValue {
+        bots: Some(Box::new(bots)),
+        ..CommandValue::default()
     }
 }

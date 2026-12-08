@@ -275,6 +275,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ComputerUsePermissions { .. } => "ComputerUsePermissions",
         crate::api::Command::ListComputerUseApps { .. } => "ListComputerUseApps",
         crate::api::Command::DeviceSettings { .. } => "DeviceSettings",
+        crate::api::Command::ListBots { .. } => "ListBots",
         crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",
         crate::api::Command::RevokeComputerUseApp { .. } => "RevokeComputerUseApp",
         crate::api::Command::StopComputerUse { .. } => "StopComputerUse",

@@ -40,7 +40,10 @@ class FakeResizeObserver implements ResizeObserver {
 function triggerResize(target: Element) {
   for (const observer of [...resizeObservers]) {
     if (!observer.targets.has(target)) continue;
-    observer.callback([{ target } as ResizeObserverEntry], {} as ResizeObserver);
+    observer.callback(
+      [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
   }
 }
 

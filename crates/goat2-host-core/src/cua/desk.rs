@@ -276,7 +276,7 @@ impl HostDesk {
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn open_test_audit_log(
         &self,
         dir: &std::path::Path,
@@ -3843,6 +3843,7 @@ mod tests {
             async move {
                 let reply = host
                     .command(goat2_contracts::ClientFrame::CreateBot {
+                        machine: None,
                         req_id: format!("req-{key}"),
                         client_request_id: format!("cid-{key}"),
                         name: format!("Bot {key}"),

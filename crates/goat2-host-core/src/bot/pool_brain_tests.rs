@@ -670,6 +670,7 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
     // A member bot is not the main bot: never gated.
     let member = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "create-ops".into(),
             name: "Ops".into(),

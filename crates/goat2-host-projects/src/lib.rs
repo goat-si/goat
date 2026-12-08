@@ -10,6 +10,7 @@ mod projects;
 pub use projects::*;
 
 // The old in-crate paths `crate::worktree::...` and `crate::files::...` keep resolving.
+#[cfg(unix)]
 pub(crate) use goat2_host_assets::files;
 pub(crate) use goat2_host_worktree as worktree;
 

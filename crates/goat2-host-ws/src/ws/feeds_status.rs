@@ -329,6 +329,8 @@ pub(super) async fn host_status(
                         remote_devices: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).
                         remote_memory: true,
+                        // Settings > Bots & Channels for another machine (its bots and Slack channel).
+                        remote_bots: true,
                         // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
@@ -452,6 +454,7 @@ pub(super) async fn host_status(
                                 "pull_request_list_involvement",
                                 "issue_comments",
                                 "issue_search",
+                                "git_create_pr_templates",
                             ]
                             .into_iter()
                             .map(str::to_owned)

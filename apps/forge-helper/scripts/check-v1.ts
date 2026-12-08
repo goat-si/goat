@@ -32,6 +32,13 @@ const manifest = JSON.parse(readFileSync(path.join(v1, "manifest.json"), "utf8")
 };
 if (manifest.version !== 1 || manifest.upstream !== "goat-si/goat" || manifest.pin !== pin || manifest.hash !== "sha256") fail("Manifest header or pin changed");
 const validHash = (value: string | undefined) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+// v1 contracts, shared, provider-* and source-control-* modules the web lift uses in place from their GOAT 2 workspace package
+// (scripts/v1-lift.py WORKSPACE_PKG_RE): recorded at packages/v1/<pkg>/..., every other web reference under apps/web/src/v1.
+const workspacePackage = /^packages\/((?:(?:provider|source-control)-[a-z-]+|contracts|shared)\/.*)$/;
+const webTarget = (upstream: string) => {
+  const inPackage = workspacePackage.exec(upstream)?.[1];
+  return inPackage && existsSync(path.join(repo, "packages/v1", inPackage)) ? `packages/v1/${inPackage}` : `apps/web/src/v1/${upstream}`;
+};
 const tracked = new Set<string>();
 for (const entry of manifest.entries) {
   const file = safePath(v1, entry.path);
@@ -60,7 +67,7 @@ for (const reference of manifest.references) {
   const target = safePath(repo, reference.target);
   if (!target || references.has(target) || !validHash(reference.upstreamSha256) || !validHash(reference.targetSha256)) { fail(`Invalid web reference: ${reference.target}`); continue; }
   references.add(target);
-  if (reference.target !== `apps/web/src/v1/${reference.upstream}`) fail(`Web reference source path mismatch: ${reference.target}`);
+  if (reference.target !== webTarget(reference.upstream)) fail(`Web reference source path mismatch: ${reference.target}`);
   if (reference.upstreamSha256 !== reference.targetSha256 && !reference.adaptation) fail(`Undocumented web adaptation: ${reference.target}`);
   if (!existsSync(target)) fail(`Missing web reference: ${reference.target}`);
   else if (sha(target) !== reference.targetSha256) fail(`Drifted web reference: ${reference.target}`);
@@ -190,12 +197,15 @@ function walkImports(seeds: string[], production: boolean): Set<string> {
   return seen;
 }
 const seeds = [...tracked].filter((file) => /\.ts$/.test(file));
-seeds.push(path.join(repo, "apps/web/src/v1/packages/source-control-definitions/src/registry.ts"));
+seeds.push(path.join(repo, "packages/v1/source-control-definitions/src/registry.ts"));
 const scanned = walkImports(seeds, false);
 const production = walkImports([path.join(helper, "src/main.ts")], true);
 const webRoot = path.join(repo, "apps/web/src/v1") + path.sep;
+const workspaceRoot = /^packages\/v1\/(?:(?:provider|source-control)-[a-z-]+|contracts|shared)\//;
+const isWebReference = (file: string) =>
+  file.startsWith(webRoot) || workspaceRoot.test(path.relative(repo, file).split(path.sep).join("/"));
 for (const file of new Set([...scanned, ...production])) {
-  if (file.startsWith(webRoot) && !references.has(file)) fail(`Unrecorded reachable web reference: ${path.relative(repo, file)}`);
+  if (isWebReference(file) && !references.has(file)) fail(`Unrecorded reachable web reference: ${path.relative(repo, file)}`);
 }
 for (const file of references) if (!scanned.has(file)) fail(`Unreachable recorded web reference: ${path.relative(repo, file)}`);
 if (errors.length) {

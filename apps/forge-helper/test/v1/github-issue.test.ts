@@ -154,3 +154,8 @@ test("search response backstop resumes within the same page without skipping row
     assert.deepEqual(numbers, Array.from({ length: 30 }, (_, i) => i + 1));
   } finally { await h.runtime.dispose(); }
 });
+test("a pull request returned by the issue endpoint is not found", async () => {
+  const h = harness(() => ({ body: { ...issue, pull_request: {} } }));
+  try { const adapter = await makeGitHubAdapter(h.runtime); await assert.rejects(adapter.getIssue!(key, credential("fixture"), signal()), (error: unknown) => (error as { code?: string }).code === "not_found"); }
+  finally { await h.runtime.dispose(); }
+});

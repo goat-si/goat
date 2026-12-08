@@ -1,2 +1,2 @@
-// Re-export the existing GOAT 2 web lift; see v1/manifest.json.
-export * from "../../../../../../web/src/v1/packages/source-control-forgejo/src/shared/icon.ts";
+// Re-export the GOAT 2 workspace package the web lift also uses; see v1/manifest.json.
+export * from "../../../../../../../packages/v1/source-control-forgejo/src/shared/icon.ts";

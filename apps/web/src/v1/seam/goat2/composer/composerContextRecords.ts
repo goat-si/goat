@@ -4,7 +4,7 @@
 // Intentionally pure TypeScript with zero React hooks so it can run from TipTap docs,
 // Markdown fallbacks, draft persistence, and submit pipelines alike.
 import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
-import { safeDecodeURIComponent } from "../../../packages/shared/src/markdownLinks.ts";
+import { safeDecodeURIComponent } from "../../../../../../../packages/v1/shared/src/markdownLinks.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   encodeReadableLinkUrl,

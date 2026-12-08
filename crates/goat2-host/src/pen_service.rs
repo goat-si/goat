@@ -1233,6 +1233,7 @@ mod tests {
     }
 
     /// What a fake node's watch connection number n sends: these lines, then it closes (true) or holds the line open.
+    #[cfg(unix)]
     type WatchScript = fn(usize) -> (Vec<String>, bool);
 
     /// A fake Pen node on a real control socket in a fresh data folder: its watch connections follow the script,
@@ -1307,6 +1308,7 @@ mod tests {
     }
 
     /// One snapshot line: this node alone, with one relay (the phone list's node info shows which line was applied).
+    #[cfg(unix)]
     fn snapshot_line(seq: u64, relay: &str) -> String {
         let me = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
         serde_json::json!({"t": "snapshot", "gen": seq, "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm", "self": me,

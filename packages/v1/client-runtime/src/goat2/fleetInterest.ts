@@ -6,7 +6,9 @@ import {
   type MachineInterestSink,
   VISIBLE_IDLE_MACHINES,
   VISIBLE_MACHINES_MAX,
+  createMachineCounterStore,
   fleetMachineBusy,
+  orderFleetMachines,
   sameFleetMembers,
   visibleFleetMachines,
 } from "@goat2/client";
@@ -88,6 +90,8 @@ export class FleetInterestSession {
   readonly localNodeId: string;
   machines: ReadonlyArray<FleetMachine> = [];
   private published = false;
+  /** Plane ① counter order for this socket's fleet: every frame is ordered here, before it is published. */
+  private readonly counters = createMachineCounterStore();
   private readonly visible = new Map<string, () => void>();
   private focus: { nodeId: string; release: () => void } | null = null;
   private readonly screen = new Map<ScreenHold, () => void>();
@@ -112,7 +116,8 @@ export class FleetInterestSession {
     this.screen.delete(hold);
   }
 
-  update(machines: ReadonlyArray<FleetMachine>): void {
+  update(incoming: ReadonlyArray<FleetMachine>): void {
+    const machines = orderFleetMachines(this.counters, incoming, Date.now());
     const changed = !this.published || !sameFleetMembers(this.machines, machines);
     this.machines = machines;
     if (!changed) return;

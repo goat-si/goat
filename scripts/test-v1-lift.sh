@@ -9,6 +9,11 @@
 #   3. --check fails on a missing bridge re-export, and write mode restores it;
 #   4. a non-bridge file at a bridge path is reported and never overwritten;
 #   5. a stale alias map or inventory fails --check and write mode regenerates it.
+#   6. a lifted file of a workspace package (packages/v1/contracts, shared, provider-*, source-control-*) is checked in
+#      place: drift fails --check and write mode, and write mode never rewrites it or copies it under
+#      apps/web/src/v1/packages/;
+#   7. a bridged workspace module (bridge: line) is listed in apps/web/src/v1/workspace-bridges.json, never gets a file
+#      inside the package, and fails both modes when its seam module is missing.
 # Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
 # V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
 set -euo pipefail
@@ -29,6 +34,11 @@ cp "$repo/apps/web/src/i18n/index.ts" "$tree/apps/web/src/i18n/"
 cp "$repo/apps/web/tsconfig.v1.paths.json" "$tree/apps/web/"
 cp "$repo/pnpm-lock.yaml" "$tree/"
 cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
+# Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only.
+for pkg in "$repo"/packages/v1/contracts "$repo"/packages/v1/shared "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
+  mkdir -p "$tree/packages/v1/$(basename "$pkg")"
+  cp -R "$pkg/src" "$tree/packages/v1/$(basename "$pkg")/"
+done
 if [ -d "$repo/apps/web/node_modules/@base-ui/react" ]; then
   mkdir -p "$tree/apps/web/node_modules/@base-ui"
   ln -s "$repo/apps/web/node_modules/@base-ui/react" "$tree/apps/web/node_modules/@base-ui/react"
@@ -87,13 +97,53 @@ grep -q handWritten "$tree/$needed" || fail "write mode overwrote a non-bridge f
 
 cp "$keep" "$tree/$needed"
 # Generated files: a hand edit of the alias map or the inventory fails --check and write mode restores it.
-for gen in apps/web/src/v1/aliases.json docs/v1-lift-inventory.md; do
+for gen in apps/web/src/v1/aliases.json apps/web/src/v1/workspace-bridges.json docs/v1-lift-inventory.md; do
   cp "$tree/$gen" "$keep"
   printf '\n' >>"$tree/$gen"
   if lift --check; then fail "--check passes with a stale $gen"; else grep -q "$gen is stale" "$out" || fail "--check names stale $gen"; fi
   lift || fail "write mode with a stale $gen"
   cmp -s "$tree/$gen" "$keep" || fail "write mode restores $gen"
 done
+
+ws="packages/v1/source-control-github/src/shared/icon.ts"
+[ -f "$tree/$ws" ] || fail "fixture: workspace package file $ws exists"
+cp "$tree/$ws" "$keep"
+printf '// drift\n' >>"$tree/$ws"
+if lift --check; then fail "--check passes with a drifted workspace package file"; else
+  grep -qF "lifted file differs from v1: packages/source-control-github/src/shared/icon.ts (used in place at $ws" "$out" ||
+    fail "--check names the drifted workspace package file"; fi
+if lift; then fail "write mode exits 0 with a drifted workspace package file"; fi
+grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a workspace package file"
+cp "$keep" "$tree/$ws"
+[ ! -e "$tree/apps/web/src/v1/packages/source-control-github" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
+lift --check || fail "--check after restoring the workspace package file"
+
+ws="packages/v1/contracts/src/acpRegistry.ts"
+cp "$tree/$ws" "$keep"
+printf '// drift\n' >>"$tree/$ws"
+if lift --check; then fail "--check passes with a drifted contracts file"; else
+  grep -qF "lifted file differs from v1: packages/contracts/src/acpRegistry.ts (used in place at $ws" "$out" ||
+    fail "--check names the drifted contracts file"; fi
+if lift; then fail "write mode exits 0 with a drifted contracts file"; fi
+grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a contracts file"
+cp "$keep" "$tree/$ws"
+for pkg in contracts shared; do
+  [ ! -e "$tree/apps/web/src/v1/packages/$pkg" ] || fail "write mode copied packages/v1/$pkg under apps/web/src/v1/packages/"
+done
+
+bridged="packages/v1/shared/src/themePalettes.ts" seam="apps/web/src/v1/seam/packages/shared/src/themePalettes.ts"
+grep -qF "\"$bridged\": \"$seam\"" "$tree/apps/web/src/v1/workspace-bridges.json" || fail "workspace-bridges.json lists $bridged"
+grep -qF '"@goat/shared/themePalettes": "'"$seam"'"' "$tree/apps/web/src/v1/aliases.json" || fail "aliases.json answers @goat/shared/themePalettes from the seam"
+cp "$tree/$seam" "$keep"
+rm "$tree/$seam"
+if lift --check; then fail "--check passes with a missing workspace bridge seam"; else
+  grep -qF "bridge not implemented: seam/packages/shared/src/themePalettes.ts" "$out" || fail "--check names the missing workspace bridge seam"; fi
+if lift; then fail "write mode exits 0 with a missing workspace bridge seam"; fi
+cp "$keep" "$tree/$seam"
+lift || fail "write mode after restoring the workspace bridge seam"
+grep -qF "\"$bridged\": \"$seam\"" "$tree/apps/web/src/v1/workspace-bridges.json" || fail "write mode lists $bridged again"
+[ -z "$(git -C "$tree" status --porcelain --untracked-files=all -- packages/v1)" ] || fail "the lift wrote inside packages/v1"
+lift --check || fail "--check after restoring the workspace bridge seam"
 
 [ "$fails" -eq 0 ] || { echo "test-v1-lift: $fails failure(s)"; exit 1; }
 echo "test-v1-lift: ok"

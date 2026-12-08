@@ -210,8 +210,7 @@ impl Launch {
     fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
         resolve_launch(
             &self.program,
-            self.child_path().as_deref(),
-            self.child_var("PATHEXT").as_deref(),
+            &|name| self.child_var(name),
             self.cwd.as_deref(),
         )
     }
@@ -274,21 +273,53 @@ pub(crate) fn same_env_name(name: &std::ffi::OsStr, other: &str, windows: bool) 
 /// The program std is handed and the arguments that go before the caller's own. On Windows a bare
 /// name or a full shim path that is an npm cmd-shim (npm-global installs leave only shims on PATH)
 /// runs what the shim runs, its native `.exe` or `node.exe` with its script, never through
-/// `cmd.exe` (crate::windows_shim, fuck-powershell `npm-global-install-is-only-shims`); everything
-/// else is [resolve_program]'s, with no leading arguments.
+/// `cmd.exe` (crate::windows_shim, fuck-powershell `npm-global-install-is-only-shims`), and a bare
+/// name PATH has nothing at all for runs its official per-user install when there is one
+/// ([windows_launch_fallback](crate::registry::command_path::windows_launch_fallback), the file the
+/// probe reports); everything else is [resolve_program]'s, with no leading arguments.
+/// `child_var` reads the child's environment (PATH, PATHEXT, the profile folders).
 pub fn resolve_launch(
     program: &Path,
-    child_path: Option<&std::ffi::OsStr>,
-    child_pathext: Option<&std::ffi::OsStr>,
+    child_var: &dyn Fn(&str) -> Option<OsString>,
     cwd: Option<&Path>,
 ) -> io::Result<(PathBuf, Vec<OsString>)> {
+    let child_path = child_var("PATH");
     #[cfg(windows)]
-    if let Some(found) = crate::windows_shim::resolve_on_host(program, child_path, child_pathext) {
-        return Ok(found.into_parts());
+    {
+        let pathext = child_var("PATHEXT");
+        if let Some(found) =
+            crate::windows_shim::resolve_on_host(program, child_path.as_deref(), pathext.as_deref())
+        {
+            return Ok(found.into_parts());
+        }
+        if let Some(installed) = windows_installed_program(program, child_var) {
+            return Ok((installed, Vec::new()));
+        }
     }
-    #[cfg(not(windows))]
-    let _ = child_pathext;
-    Ok((resolve_program(program, child_path, cwd)?, Vec::new()))
+    Ok((
+        resolve_program(program, child_path.as_deref(), cwd)?,
+        Vec::new(),
+    ))
+}
+
+/// [windows_launch_fallback](crate::registry::command_path::windows_launch_fallback) for this
+/// launch: the child's PATH (std searches the host's when the child has none), PATHEXT and profile
+/// folders, and std's own folders.
+#[cfg(windows)]
+fn windows_installed_program(
+    program: &Path,
+    child_var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let mut environment = crate::registry::command_path::Environment::new();
+    for name in ["PATH", "PATHEXT", "LOCALAPPDATA", "USERPROFILE"] {
+        let value = child_var(name)
+            .or_else(|| (name == "PATH").then(|| std::env::var_os("PATH")).flatten());
+        if let Some(value) = value.and_then(|value| value.into_string().ok()) {
+            environment.insert(name.to_owned(), value);
+        }
+    }
+    let std_folders = goat2_engine_api::windows_installs::host_std_folders();
+    crate::registry::command_path::windows_launch_fallback(program, &environment, &std_folders)
 }
 
 /// Names only: `env_set` carries credentials (`XAI_API_KEY`, Gemini keys), as round 7 part 5a.6
@@ -454,6 +485,7 @@ struct GroupState {
 /// while it waits on the agent's stderr or stops it gracefully).
 #[derive(Clone)]
 pub struct GroupKiller {
+    #[cfg(unix)]
     pid: u32,
     #[cfg_attr(unix, allow(dead_code))]
     tree: ProcessTree,
@@ -504,7 +536,7 @@ pub struct ChildProcess {
     group: Arc<Mutex<GroupState>>,
     kill_wake: Arc<tokio::sync::Notify>,
     /// Test seam: called by a wait once it has seen the leader exit, before it reaps it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     exit_observed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -676,7 +708,7 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             group: Arc::default(),
             kill_wake: Arc::default(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             exit_observed: None,
         })
     }
@@ -693,6 +725,7 @@ impl ChildProcess {
     /// A handle that kills the group without this value (see [GroupKiller]).
     pub fn killer(&self) -> GroupKiller {
         GroupKiller {
+            #[cfg(unix)]
             pid: self.pid,
             tree: self.tree.clone(),
             state: Arc::clone(&self.group),
@@ -931,6 +964,7 @@ impl ChildProcess {
     }
 
     fn signal_group(&mut self, signal: Signal) {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut state = self.group.lock().expect("group state");
         if state.gone {
             return;

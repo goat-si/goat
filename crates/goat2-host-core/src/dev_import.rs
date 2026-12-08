@@ -1174,7 +1174,7 @@ mod memory_turn_off_path_tests {
                     1
                 ),
                 // Host startup: the settings the service was opened with (no turn-off).
-                ("goat2-host-core/src/core/mod.rs".to_owned(), 1),
+                ("goat2-host-core/src/core/host_open.rs".to_owned(), 1),
                 // Dev import: revokes before it writes, or refuses the import.
                 ("goat2-host-core/src/dev_import.rs".to_owned(), 1),
             ]),

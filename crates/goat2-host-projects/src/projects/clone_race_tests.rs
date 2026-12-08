@@ -1,10 +1,12 @@
+#[cfg(unix)]
+use super::clone;
 use super::{
-    Projects, ProjectsOptions, clone,
+    Projects, ProjectsOptions,
     clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest},
 };
-use goat2_contracts::{
-    ProjectCloneFailureReason as Reason, ProjectCloneInput, ProjectClonePhase as Phase, ProjectText,
-};
+#[cfg(unix)]
+use goat2_contracts::{ProjectCloneFailureReason as Reason, ProjectCloneInput};
+use goat2_contracts::{ProjectClonePhase as Phase, ProjectText};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -64,6 +66,7 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+#[cfg(unix)]
 fn input(url: &str, dest: &Path) -> ProjectCloneInput {
     serde_json::from_value(
         serde_json::json!({"remoteUrl":url,"destinationPath":dest.to_str().unwrap()}),

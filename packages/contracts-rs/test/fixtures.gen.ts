@@ -1373,6 +1373,7 @@ export const client_frame__git_run_action = {
   "featureBranch": false,
   "prBaseBranch": "main",
   "prDraft": false,
+  "prTemplatePath": ".github/PULL_REQUEST_TEMPLATE/bug.md",
   "prTitle": "Add forge wiring",
   "reqId": "r",
   "threadId": "t1",
@@ -1383,6 +1384,7 @@ export const client_frame__git_status = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
   "includePr": true,
+  "prTemplatesBase": "main",
   "reqId": "r",
   "threadId": "t1",
   "type": "git_status"
@@ -1571,6 +1573,16 @@ export const client_frame__list_bot_work = {
   "clientRequestId": "c",
   "reqId": "r",
   "type": "list_bot_work"
+} satisfies ClientFrame;
+
+export const client_frame__list_bots = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "dev-b"
+  },
+  "reqId": "r",
+  "type": "list_bots"
 } satisfies ClientFrame;
 
 export const client_frame__list_computer_use_apps = {
@@ -4375,6 +4387,28 @@ export const fleet_machine_work__canonical = {
   ],
   "attention": 1,
   "running": 2
+} satisfies FleetMachineWork;
+
+export const fleet_machine_work__with_counters = {
+  "agents": [
+    {
+      "attention": 1,
+      "instanceId": "codex",
+      "running": 1
+    }
+  ],
+  "attention": 1,
+  "counters": {
+    "attention": 1,
+    "completed": 5,
+    "completedUnread": 2,
+    "counterSeq": 42,
+    "failed": 1,
+    "running": 1,
+    "storeEpoch": "store-epoch-1",
+    "total": 9
+  },
+  "running": 1
 } satisfies FleetMachineWork;
 
 export const fleet_relay_usage__example = {

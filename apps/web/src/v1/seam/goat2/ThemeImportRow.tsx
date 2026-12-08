@@ -4,7 +4,7 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
-import type { ThemeAppearance } from "../../packages/shared/src/themePalettes";
+import type { ThemeAppearance } from "@goat/shared/themePalettes";
 import type { ThemeMode } from "../hooks/useTheme";
 import {
   addImportedCustomTheme,

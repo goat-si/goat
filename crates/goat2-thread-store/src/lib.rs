@@ -17,6 +17,7 @@ mod index;
 mod known;
 mod line;
 mod log;
+pub mod remote_card_cache;
 mod segment;
 mod store;
 mod syncgroup;
@@ -27,6 +28,9 @@ mod writers;
 extern crate self as goat2_thread_store;
 #[cfg(test)]
 mod crash_create_tests;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
 
 /// Tool output and file-change patches as the store keeps them, for callers that seal before their own locks.
 pub use blob::{

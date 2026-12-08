@@ -1,12 +1,27 @@
 //! Every remote machine's cards as this host holds them, for the host's card subscriptions (R-D slice S8; PRD
 //! perf.md #14 invariants 2-3 and 6, lane E's conditions on the remote-card design, 2026-11-30).
 //!
-//! One [MachineCards] per linked machine, behind one mutex that is never held across an await or a send to a
-//! subscriber: a [Feed] (one per machine, owned by that machine's link task) applies a batch of the machine's
-//! frames under the lock, releases it, then publishes the resulting changes as ONE [RemoteEvent] on a bounded
-//! broadcast. A feed is the only writer of its machine and publishes in apply order, so every subscriber sees
-//! each machine's changes in that machine's seq order. [RemoteCards::answer] copies, under the lock, what a
+//! One [MachineCards] per linked machine, behind one mutex that is never held across an await: a [Feed] (one per
+//! machine, owned by that machine's link task) applies a batch of the machine's frames under the lock and publishes
+//! the resulting changes as ONE [RemoteEvent] on a bounded broadcast before it lets the lock go (a broadcast send
+//! never waits on a subscriber). Every hub change publishes the same way, so events go out in exactly the order the
+//! projection changed, also across a detach and the next attach of the same machine (a paused old feed cannot
+//! publish after its successor; review r1 P1 2): every subscriber sees each machine's changes in that machine's seq
+//! order. [RemoteCards::answer] copies, under the lock, what a
 //! subscription needs for its cursor: per machine one seq-range read from the projection, never a scan.
+//!
+//! Two ways a machine's link ends (P0-B, 3-plane fleet sync, owner 2026-12-08):
+//! - **Detached** ([RemoteCards::detach]): this host's resource policy closed the link (the active-link cap's LRU
+//!   eviction, a working machine's grace running out, a summary demotion, idle eviction). The machine is still a
+//!   member: its projection, its generation and its saved remote cursor stay, subscribers see it only as
+//!   unreachable, and the next [RemoteCards::attach] of the same node id resumes the same projection (the link
+//!   reopens from [MachineCards::resume_from], a delta, never a wipe).
+//! - **Left** ([RemoteCards::forget], or the owning [Feed] dropped while it still owns its machine): the machine is
+//!   no longer a member (forget, unpair, disabled, removed from Pen, identity rotated, host stop). Its cards go
+//!   and every subscription gets one machine-scoped reset ([RemoteEvent::Left]).
+//!
+//! Detached machines still count against the machine cap; when an attach finds the hub full, the detached machine
+//! detached longest ago leaves (Left) to make room. Attached machines are never evicted.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
@@ -95,6 +110,10 @@ struct Entry {
     replay_wake: Arc<tokio::sync::Notify>,
     synced: bool,
     reachable: bool,
+    /// The [Feed] that writes this machine (its token), or 0 while the machine is detached.
+    owner: u64,
+    /// When it was detached (a hub-wide order), for the cap's LRU; 0 while attached.
+    detached_at: u64,
 }
 
 /// Per machine counters for the host's perf record and `/debug/mesh`.
@@ -107,6 +126,8 @@ pub struct MachineCounters {
     pub seq: u64,
     pub synced: bool,
     pub reachable: bool,
+    /// A link owns the machine (false: detached, its cards kept).
+    pub attached: bool,
 }
 
 /// Bounded O(1) lookup table for recently departed machines (eliminates linear scans during
@@ -162,6 +183,8 @@ pub struct RemoteCards {
     subscriber_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
+    /// Feed tokens and detach order (both only move forward; 0 is never handed out).
+    tokens: std::sync::atomic::AtomicU64,
 }
 
 impl RemoteCards {
@@ -188,6 +211,7 @@ impl RemoteCards {
             subscriber_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
+            tokens: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -214,19 +238,49 @@ impl RemoteCards {
         rx
     }
 
-    /// Start holding `machine`'s cards (a new projection generation). The returned feed is that machine's only
-    /// writer; dropping it is the machine leaving the mesh.
+    fn token(&self) -> u64 {
+        self.tokens
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1)
+    }
+
+    /// Start holding `machine`'s cards. A machine this hub holds detached is resumed: same projection, generation and
+    /// remote cursor, so subscriptions see only what changed since. Otherwise a new projection generation starts;
+    /// when the hub is full, the machine detached longest ago leaves to make room. The returned feed is that
+    /// machine's only writer; dropping it while it still owns the machine is the machine leaving the mesh.
     pub fn attach(self: &Arc<Self>, machine: MachineRef) -> Result<Feed, AttachError> {
         let machine = Arc::new(machine);
+        let owner = self.token();
         let mut machines = self.lock();
-        if machines.contains_key(&machine.node_id) {
-            return Err(AttachError::Attached);
+        if let Some(e) = machines.get_mut(&machine.node_id) {
+            if e.owner != 0 {
+                return Err(AttachError::Attached);
+            }
+            // resume the detached projection (a renamed machine keeps its cards under its new name)
+            e.owner = owner;
+            e.detached_at = 0;
+            e.machine = machine.clone();
+            return Ok(Feed {
+                hub: self.clone(),
+                machine,
+                replay_wake: e.replay_wake.clone(),
+                owner,
+            });
         }
         if machines.len() >= self.machine_cap {
-            return Err(AttachError::Full);
+            let oldest = machines
+                .iter()
+                .filter(|(_, e)| e.owner == 0)
+                .min_by_key(|(_, e)| e.detached_at)
+                .map(|(node, _)| node.clone());
+            let Some(oldest) = oldest else {
+                return Err(AttachError::Full);
+            };
+            if let Some(e) = machines.remove(&oldest) {
+                self.finish_left(e.machine, e.cards.generation().clone());
+            }
         }
         let cards = MachineCards::new((*machine).clone(), self.cap);
-        let generation = cards.generation().clone();
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -236,13 +290,15 @@ impl RemoteCards {
                 machine: machine.clone(),
                 synced: false,
                 reachable: true,
+                owner,
+                detached_at: 0,
             },
         );
         Ok(Feed {
             hub: self.clone(),
             machine,
-            generation,
             replay_wake,
+            owner,
         })
     }
 
@@ -268,19 +324,52 @@ impl RemoteCards {
             .collect()
     }
 
-    /// Synchronously detach `node_id` (used when stopping a link so an immediate reattach never
-    /// races the aborted task's delayed [Feed::drop]). Returns true if an entry was removed.
+    /// Detached (non-destructive): the machine's link was closed by this host's resource policy, the machine is still
+    /// a member. Its feed stops owning it at once (a later write or drop of that feed changes nothing), its cards,
+    /// generation and remote cursor stay, a replay staged by the closed link is dropped, and subscribers see it as
+    /// unreachable (no reset, no card removed). False when the machine is not held or already detached.
     pub fn detach(&self, node_id: &str) -> bool {
-        let gone = self.lock().remove(node_id);
+        let at = self.token();
+        let mut machines = self.lock();
+        let Some(e) = machines.get_mut(node_id).filter(|e| e.owner != 0) else {
+            return false;
+        };
+        e.owner = 0;
+        e.detached_at = at;
+        e.cards.disconnected();
+        if std::mem::replace(&mut e.reachable, false) {
+            self.publish(RemoteEvent::Reachable {
+                node_id: node_id.to_owned(),
+                reachable: false,
+            });
+        }
+        true
+    }
+
+    /// Left (purge): the machine is no longer a member (forget, unpair, disabled, removed from Pen, its identity
+    /// rotated, host stop). Synchronous, so an immediate reattach never races an aborted link task's delayed
+    /// [Feed::drop]; every subscription gets the machine's one scoped reset. True if the machine was held.
+    pub fn forget(&self, node_id: &str) -> bool {
+        let mut machines = self.lock();
+        let gone = machines.remove(node_id);
         if let Some(e) = gone {
-            self.finish_detach(e.machine, e.cards.generation().clone());
+            self.finish_left(e.machine, e.cards.generation().clone());
             true
         } else {
             false
         }
     }
 
-    fn finish_detach(&self, machine: Arc<MachineRef>, generation: Epoch) {
+    /// Left for every machine, attached or detached (host stop): each gets its one scoped reset.
+    pub fn forget_all(&self) {
+        let mut machines = self.lock();
+        for (_, e) in std::mem::take(&mut *machines) {
+            self.finish_left(e.machine, e.cards.generation().clone());
+        }
+    }
+
+    /// Caller holds the machines lock (events go out in change order; lock order: machines, then left).
+    fn finish_left(&self, machine: Arc<MachineRef>, generation: Epoch) {
         {
             let mut left = self.left.lock().unwrap_or_else(|p| p.into_inner());
             left.record(machine.clone());
@@ -388,6 +477,7 @@ impl RemoteCards {
                 seq: e.cards.seq(),
                 synced: e.synced,
                 reachable: e.reachable,
+                attached: e.owner != 0,
             })
             .collect()
     }
@@ -424,8 +514,9 @@ fn every(cards: &MachineCards) -> Vec<CardChange> {
 pub struct Feed {
     hub: Arc<RemoteCards>,
     machine: Arc<MachineRef>,
-    generation: Epoch,
     replay_wake: Arc<tokio::sync::Notify>,
+    /// This feed's token: it writes its machine only while the hub entry names it as owner.
+    owner: u64,
 }
 
 impl Feed {
@@ -437,29 +528,30 @@ impl Feed {
         &self.machine
     }
 
-    /// Apply a batch of the machine's frames (everything ready on its socket) under one lock, then publish the
-    /// changes as one event. `f` returns the changes and anything else the caller wants back (e.g. `resume_from`).
+    /// Apply a batch of the machine's frames (everything ready on its socket) under one lock and publish the changes
+    /// as one event before releasing it. `f` returns the changes and anything else the caller wants back (e.g.
+    /// `resume_from`).
     pub fn apply<R>(&mut self, f: impl FnOnce(&mut MachineCards) -> (Vec<CardChange>, R)) -> R {
-        let (event, r) = {
-            let mut machines = self.hub.lock();
-            let Some(e) = machines
-                .get_mut(&self.machine.node_id)
-                .filter(|e| e.cards.generation() == &self.generation)
-            else {
-                drop(machines);
-                let mut detached = MachineCards::new((*self.machine).clone(), self.hub.cap);
-                let (_, r) = f(&mut detached);
-                return r;
-            };
-            let omitted_before = e.cards.omitted();
-            let (changes, r) = f(&mut e.cards);
-            let was_synced = e.synced;
-            e.synced |= e.cards.resume_from().is_some();
-            // a change in how many cards are left out alone is news too: remotesTruncated (review of 25fac5f8ee1, P2 3)
-            let news = !changes.is_empty()
-                || e.synced != was_synced
-                || e.cards.omitted() != omitted_before;
-            let event = news.then(|| RemoteEvent::Changes {
+        let mut machines = self.hub.lock();
+        let Some(e) = machines
+            .get_mut(&self.machine.node_id)
+            .filter(|e| e.owner == self.owner)
+        else {
+            drop(machines);
+            // a feed that no longer owns its machine (detached or gone) writes into a throwaway projection
+            let mut detached = MachineCards::new((*self.machine).clone(), self.hub.cap);
+            let (_, r) = f(&mut detached);
+            return r;
+        };
+        let omitted_before = e.cards.omitted();
+        let (changes, r) = f(&mut e.cards);
+        let was_synced = e.synced;
+        e.synced |= e.cards.resume_from().is_some();
+        // a change in how many cards are left out alone is news too: remotesTruncated (review of 25fac5f8ee1, P2 3)
+        let news =
+            !changes.is_empty() || e.synced != was_synced || e.cards.omitted() != omitted_before;
+        if news {
+            self.hub.publish(RemoteEvent::Changes {
                 machine: self.machine.clone(),
                 generation: e.cards.generation().clone(),
                 seq: e.cards.seq(),
@@ -467,27 +559,20 @@ impl Feed {
                 synced: e.synced,
                 omitted: e.cards.omitted(),
             });
-            (event, r)
-        };
-        if let Some(event) = event {
-            self.hub.publish(event);
         }
         r
     }
 
     /// The machine's link went up or down.
     pub fn set_reachable(&mut self, reachable: bool) {
-        let changed = {
-            let mut machines = self.hub.lock();
-            let Some(e) = machines
-                .get_mut(&self.machine.node_id)
-                .filter(|e| e.cards.generation() == &self.generation)
-            else {
-                return;
-            };
-            std::mem::replace(&mut e.reachable, reachable) != reachable
+        let mut machines = self.hub.lock();
+        let Some(e) = machines
+            .get_mut(&self.machine.node_id)
+            .filter(|e| e.owner == self.owner)
+        else {
+            return;
         };
-        if changed {
+        if std::mem::replace(&mut e.reachable, reachable) != reachable {
             self.hub.publish(RemoteEvent::Reachable {
                 node_id: self.machine.node_id.clone(),
                 reachable,
@@ -498,20 +583,14 @@ impl Feed {
 
 impl Drop for Feed {
     fn drop(&mut self) {
-        let gone = {
-            let mut machines = self.hub.lock();
-            if machines
-                .get(&self.machine.node_id)
-                .is_some_and(|e| e.cards.generation() == &self.generation)
-            {
-                machines.remove(&self.machine.node_id)
-            } else {
-                None
-            }
-        };
-        if let Some(e) = gone {
+        let mut machines = self.hub.lock();
+        if machines
+            .get(&self.machine.node_id)
+            .is_some_and(|e| e.owner == self.owner)
+            && let Some(e) = machines.remove(&self.machine.node_id)
+        {
             self.hub
-                .finish_detach(self.machine.clone(), e.cards.generation().clone());
+                .finish_left(self.machine.clone(), e.cards.generation().clone());
         }
     }
 }

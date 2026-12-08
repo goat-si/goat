@@ -6,8 +6,10 @@
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]
 mod test_script;
 
+#[cfg(unix)]
 use goat2_engine_api::EngineFactory;
 use goat2_engine_sdk::process::{ChildProcess, Launch};
+#[cfg(unix)]
 use goat2_engine_sdk::{PiFactory, PiProfile};
 use tokio::io::AsyncBufReadExt;
 

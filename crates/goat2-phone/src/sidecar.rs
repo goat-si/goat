@@ -33,7 +33,7 @@ use crate::provision::{
 
 mod uds;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 use uds::uds_roundtrip;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};

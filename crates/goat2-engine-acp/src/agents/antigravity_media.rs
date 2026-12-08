@@ -381,15 +381,19 @@ fn location(rest: &str, whole: bool) -> Option<Location> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use serde_json::json;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     const SESSION: &str = "6bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    #[cfg(unix)]
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
 
     fn folder(prefix: &str) -> BrainFolder {
+        let root = std::env::current_dir().unwrap();
         BrainFolder {
-            profile: tool_media::PinnedRoot::pin(Path::new("/")).unwrap(),
+            profile: tool_media::PinnedRoot::pin(&root).unwrap(),
             session: SESSION.into(),
             prefixes: vec![
                 format!("{}/antigravity-acp/brain/{SESSION}/", normalize(prefix))

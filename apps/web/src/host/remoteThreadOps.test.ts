@@ -193,6 +193,17 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("promotes a remote thread's file to an artifact on its machine only on a host that forwards artifacts", async () => {
+    const { transport, client } = connected();
+    const promote = { type: "artifact_promote", threadId: "t-remote", path: "notes.md" } as const;
+    expect(await client.command(promote)).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.filter(f => f.type === "artifact_promote")).toHaveLength(0);
+    hostStatus(transport, { remoteArtifacts: true });
+    void client.command(promote);
+    expect(transport.sent.filter(f => f.type === "artifact_promote")).toMatchObject([{ threadId: "t-remote", path: "notes.md", machine: { nodeId: "mbp-hub" } }]);
+    client.close();
+  });
+
   it("sends Approve & Run for a remote thread to its machine only on a host that forwards it", async () => {
     const { transport, client } = connected();
     const digest = "ab".repeat(32);

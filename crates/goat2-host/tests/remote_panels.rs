@@ -26,7 +26,9 @@ use goat2_host::mcp::remote_dispatch::{
 };
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
-use goat2_host::terminal::{TerminalConfig, TerminalService};
+#[cfg(unix)]
+use goat2_host::terminal::TerminalConfig;
+use goat2_host::terminal::TerminalService;
 use goat2_host::ws::peer::{
     Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
 };

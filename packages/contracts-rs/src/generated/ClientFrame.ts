@@ -451,7 +451,12 @@ machine?: MachineRef, } | { "type": "answer_secret_request", reqId: string, clie
  * machine only, over the direct peer link, before any cache (host status
  * `remoteSecretAnswers`). A host before it refuses the field.
  */
-machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -476,7 +481,32 @@ tools?: BotTools,
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
  * `invalid_request` names the entry that fails.
  */
-approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_proposals", reqId: string, clientRequestId: string, } | { "type": "resolve_bot_proposal", reqId: string, clientRequestId: string, proposalId: string, accept: boolean, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_work", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
+approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "list_bots", reqId: string, clientRequestId: string,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "list_bot_proposals", reqId: string, clientRequestId: string, } | { "type": "resolve_bot_proposal", reqId: string, clientRequestId: string, proposalId: string, accept: boolean, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_work", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
 /**
  * The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
  * answers `not_found` instead of quieting a newer stall.
@@ -679,7 +709,15 @@ includeBranchChanges?: boolean,
  * When true, run an isolated non-interactive upstream fetch before reading local status
  * so `behindCount` reflects recent remote pushes (default false).
  */
-refreshUpstream?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
+refreshUpstream?: boolean,
+/**
+ * Request PR templates from this base branch; an empty string selects the default base.
+ */
+prTemplatesBase?: string, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string,
+/**
+ * Committed GitHub template path selected from the PR base tree.
+ */
+prTemplatePath?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
 /**
  * Sign in on another Pen-linked machine (Settings > Source Control for that machine).
  */
@@ -998,7 +1036,12 @@ machine?: MachineRef, inputId: InputId, } | { "type": "create_bot", reqId: strin
 /**
  * `BotProfile.approvedFallbacks`, checked as on `update_bot`.
  */
-approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, title?: string, url?: string, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "subscribe_memory", subId: string,
+approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, title?: string, url?: string, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "subscribe_memory", subId: string,
 /**
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.

@@ -1617,12 +1617,7 @@ mod pty {
                     .find(|(k, _)| k.eq_ignore_ascii_case(name))
                     .map(|(_, v)| OsString::from(v))
             };
-            let (program, lead) = resolve_launch(
-                &launch.program,
-                var("PATH").as_deref(),
-                var("PATHEXT").as_deref(),
-                launch.cwd.as_deref(),
-            )?;
+            let (program, lead) = resolve_launch(&launch.program, &var, launch.cwd.as_deref())?;
             let all: Vec<OsString> = lead
                 .into_iter()
                 .chain(launch.args.iter().cloned())

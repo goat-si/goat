@@ -464,6 +464,7 @@ mod tests {
         std::fs::write(&empty_png, b"").unwrap();
         let readme = ws_root.join("README.md");
         std::fs::write(&readme, b"# not an image").unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut, clippy::useless_vec))]
         let mut unserveable_cases = vec![
             outside_png.to_str().unwrap().to_owned(),
             ws_root

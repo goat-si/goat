@@ -6,7 +6,7 @@ import {
   buildLiveVisualShellHtml,
   htmlRenderTheme,
 } from "@goat/shared/htmlRender";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../../packages/shared/src/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
 
 describe("Part 12 Visualize html.render bootstrap v2 (Clean-Slate)", () => {
   it("contains zero legacy t3-* or t3/ protocol identifiers", () => {

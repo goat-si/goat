@@ -13,13 +13,18 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use tokio::io::AsyncReadExt;
 
+#[cfg(unix)]
 use super::git::{GroupGuard, LineSplitter};
+#[cfg(unix)]
 use tokio::process::Command;
 
 /// The fields of v1 `ProjectScript` (`packages/contracts/src/project.ts:35-50`) the setup step
@@ -1924,9 +1929,11 @@ pub fn default_shell() -> PathBuf {
 
 /// v1 `PARTIAL_LINE_MAX_LENGTH` (`ProjectSetupScriptRunner.ts:143`): an unterminated line is cut
 /// here, so a script printing without newlines cannot grow memory.
+#[cfg(unix)]
 const PARTIAL_LINE_MAX: usize = 4_096;
 /// After the shell exits, how long its pipes are still read: a background child it started may
 /// hold them open for as long as it runs.
+#[cfg(unix)]
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Runs the script until its shell exits. Each output line goes to `on_line`. Dropping the

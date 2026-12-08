@@ -5,7 +5,11 @@ import {
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
 } from "./composerFocusRedirect";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { createUpwardScrollDetector, isTimelineScrollTarget } from "./timelineScrollTarget";
+import {
+  createUpwardScrollDetector,
+  isTimelineScrollTarget,
+  observeTimelineLayout,
+} from "./timelineScrollTarget";
 
 /**
  * Which thread the mounted timeline list opened on. LegendList's
@@ -144,6 +148,10 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
       emit({ source: "scroll" });
     }
   };
+  // A clamp's scroll event can arrive after later growth hides the shrink that caused it.
+  const stopObservingLayout = observeTimelineLayout(scrollNode, () => {
+    scrolledUp({ ...measuredPosition(), programmatic: programmaticHolds > 0, layout: true });
+  });
   scrollNode.addEventListener("scroll", handleScroll, { passive: true });
   scrollNode.addEventListener("wheel", handleWheel, { passive: true });
   scrollNode.addEventListener("touchmove", handleTouchMove, { passive: true });
@@ -178,6 +186,7 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
     dispose: () => {
       listeners.clear();
       followReleasedListeners.clear();
+      stopObservingLayout();
       scrollNode.removeEventListener("scroll", handleScroll);
       scrollNode.removeEventListener("wheel", handleWheel);
       scrollNode.removeEventListener("touchmove", handleTouchMove);

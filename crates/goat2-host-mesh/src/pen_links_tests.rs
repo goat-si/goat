@@ -3399,3 +3399,128 @@ async fn member_probe_initial_jitter_is_bounded_and_interruptible_on_stop() {
         "stop() must interrupt initial probe jitter without dialing"
     );
 }
+
+/// P0-B acceptance at the policy layer: 1,000 cycles of real reconcile evictions. A ninth visible machine pushes
+/// one of eight out of the active-link cap (LRU) and back, and a working machine's WORK_GRACE runs out and it starts
+/// work again. Every eviction is a Detached link: 0 RemoteEvent::Left (so no subscription gets a machine-scoped
+/// cards_reset), and every completed card each machine held is still held at the end.
+#[tokio::test]
+async fn thousand_lru_and_work_grace_evictions_detach_without_losing_a_card_or_a_reset() {
+    const CYCLES: usize = 1_000;
+    const MACHINES: usize = 10;
+    const DONE_PER_MACHINE: u64 = 5;
+    let (pen, remote_links) = fleet_of(20);
+    let hub = remote_links.hub();
+    let mut events = hub.subscribe();
+
+    // Each machine already finished DONE_PER_MACHINE threads this host holds (a link synced them, then went away).
+    let fixture = include_str!("../../goat2-contracts/tests/fixtures/thread_card/example.json");
+    for i in 1..=MACHINES {
+        let device = fleet_dev(i);
+        let mut feed = hub
+            .attach(goat2_fleet::machine_ref(&device, &device).unwrap())
+            .unwrap();
+        feed.apply(|p| {
+            let mut out = Vec::new();
+            for n in 1..=DONE_PER_MACHINE {
+                let mut card: goat2_contracts::ThreadCard = serde_json::from_str(fixture).unwrap();
+                card.id = goat2_contracts::ThreadId::from(format!("done-{n}").as_str());
+                card.card_seq = n;
+                card.status = goat2_contracts::ThreadStatus::Idle;
+                card.latest_run_outcome = Some(goat2_contracts::LatestRunOutcome::Completed);
+                out.extend(p.changed(card));
+            }
+            out.extend(p.caught_up(goat2_contracts::Epoch::new("remote"), DONE_PER_MACHINE));
+            (out, ())
+        });
+        assert!(hub.detach(&device));
+        drop(feed);
+    }
+
+    for i in 1..=8 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    let worker = fleet_node(MACHINES);
+    let mut lru_evictions = 0usize;
+    let mut grace_evictions = 0usize;
+    for cycle in 0..CYCLES {
+        // LRU: a ninth visible machine takes one of the eight base slots, then gives it back
+        pen.set_machine_interest(1, None, &fleet_dev(9), MachineInterest::Visible)
+            .unwrap();
+        let crowded = linked_of(&remote_links, 8);
+        assert!(remote_links.has_link(&fleet_dev(9)), "cycle {cycle}");
+        lru_evictions += 8 - crowded.len();
+        pen.set_machine_interest(1, None, &fleet_dev(9), MachineInterest::Summary)
+            .unwrap();
+        assert!(!remote_links.has_link(&fleet_dev(9)), "cycle {cycle}");
+        assert_eq!(
+            linked_of(&remote_links, 8),
+            (1..=8).collect(),
+            "cycle {cycle}"
+        );
+
+        // WORK_GRACE: the worker shows work (linked), then its grace runs out (detached)
+        report_threads(&pen, MACHINES, 1, 0);
+        pen.reconcile_links();
+        assert!(remote_links.has_link(&fleet_dev(MACHINES)), "cycle {cycle}");
+        if let Some(m) = pen.members.lock().unwrap().get_mut(&worker) {
+            m.last_busy_at =
+                std::time::Instant::now().checked_sub(WORK_GRACE + Duration::from_secs(1));
+        }
+        pen.reconcile_links();
+        assert!(
+            !remote_links.has_link(&fleet_dev(MACHINES)),
+            "cycle {cycle}"
+        );
+        grace_evictions += 1;
+    }
+    assert_eq!(lru_evictions, CYCLES, "one LRU eviction per cycle");
+    assert_eq!(grace_evictions, CYCLES);
+
+    let mut lefts = 0usize;
+    loop {
+        match events.try_recv() {
+            Ok(goat2_mesh::remote::RemoteEvent::Left { .. }) => lefts += 1,
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        lefts, 0,
+        "a policy eviction is never a Left / machine-scoped cards_reset"
+    );
+    let answer = hub.answer(None);
+    for i in 1..=MACHINES {
+        let held = answer
+            .machines
+            .iter()
+            .find(|m| m.machine.node_id == fleet_dev(i))
+            .unwrap_or_else(|| panic!("machine {i} still held"));
+        assert_eq!(
+            held.changes.len() as u64,
+            DONE_PER_MACHINE,
+            "machine {i} lost no card"
+        );
+    }
+
+    // forget_machine is still the purge: one Left, its cards gone
+    assert!(pen.forget(&fleet_dev(9)));
+    let left = loop {
+        match events.try_recv() {
+            Ok(goat2_mesh::remote::RemoteEvent::Left { machine, .. }) => {
+                break machine.node_id.clone();
+            }
+            Ok(_) => {}
+            Err(e) => panic!("no Left after forget: {e:?}"),
+        }
+    };
+    assert_eq!(left, fleet_dev(9));
+    assert!(
+        hub.answer(None)
+            .machines
+            .iter()
+            .all(|m| m.machine.node_id != fleet_dev(9))
+    );
+    pen.stop();
+}

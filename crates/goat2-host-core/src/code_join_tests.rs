@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(unix)]
 use goat2_contracts::CodeJoinAnswerState;
 use goat2_contracts::CodeJoinOutcome;
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 

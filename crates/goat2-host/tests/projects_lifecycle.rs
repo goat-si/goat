@@ -8,26 +8,35 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    FollowUpMode, LogEvent, ParentRef, ProjectId, ProjectListInput, ProjectReadInput,
-    ProjectScript, ProjectScriptIcon, ProjectScriptIconKnown, ProjectText, RunId, SettledOverride,
-    ThreadChanged, ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind, ThreadWorkspace,
+    FollowUpMode, ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadCreated, ThreadId,
+    ThreadKind,
+};
+#[cfg(unix)]
+use goat2_contracts::{
+    LogEvent, ParentRef, ProjectScript, ProjectScriptIcon, ProjectScriptIconKnown, ProjectText,
+    SettledOverride, ThreadChanged, ThreadEnvMode, ThreadWorkspace,
 };
 use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult};
 use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
+#[cfg(unix)]
 use goat2_host::projects::{
     ObservedCheckSkipReason, ObservedCheckState, ObservedCheckStatus, ProjectCreate, Projects,
     ProjectsOptions,
 };
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::store::LaneAStore;
+#[cfg(unix)]
+use goat2_host::store::ThreadStore;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -95,6 +104,7 @@ fn example_engine(cwd: &Path) -> goat2_contracts::EngineConfig {
     card.engine
 }
 
+#[cfg(unix)]
 fn mk_script(
     id: &str,
     command: &str,
@@ -118,6 +128,7 @@ fn mk_script(
     }
 }
 
+#[cfg(unix)]
 fn wt_workspace(repo: &Path, wt: Option<&Path>) -> ThreadWorkspace {
     let real_repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let worktree_path = wt.map(|p| {
@@ -144,6 +155,7 @@ fn wt_workspace(repo: &Path, wt: Option<&Path>) -> ThreadWorkspace {
     }
 }
 
+#[cfg(unix)]
 async fn poll_file(path: &Path, timeout: Duration) -> Option<String> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
@@ -159,6 +171,7 @@ async fn poll_file(path: &Path, timeout: Duration) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 async fn poll_observed_check(
     host: &Host,
     thread_id: &ThreadId,
@@ -179,6 +192,7 @@ async fn poll_observed_check(
     }
 }
 
+#[cfg(unix)]
 async fn wait_for_run_finished(host: &Host, thread_id: &ThreadId, timeout: Duration) -> RunId {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
