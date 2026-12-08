@@ -824,7 +824,7 @@ async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
     )
     .await
     .unwrap();
-    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     // Host start ran with the switch off (GOAT2_POOL unset): turn the join on here.
     start_with(&host, true);
     let node = cp.node().unwrap();
@@ -955,7 +955,7 @@ async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
     )
     .await
     .unwrap();
-    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     let tasks = host.tracked_tasks();
     start_with(&host, false);
     assert_eq!(host.tracked_tasks(), tasks, "no join task starts");

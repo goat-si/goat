@@ -418,7 +418,7 @@ pub(super) async fn execute_2(
             Reason::NotAvailable,
             "phones are not available on this host",
         )),
-        Command::CancelPhoneInvite { invite_id, .. } => match host.inner.phones.get() {
+        Command::CancelPhoneInvite { invite_id, .. } => match host.inner.mesh.phones().get() {
             None => Err(Refused::passing(
                 Reason::NotAvailable,
                 "phones are not available on this host",
@@ -430,7 +430,7 @@ pub(super) async fn execute_2(
         },
         Command::AnswerPhonePairing {
             pairing_id, accept, ..
-        } => match host.inner.phones.get() {
+        } => match host.inner.mesh.phones().get() {
             None => Err(Refused::passing(
                 Reason::NotAvailable,
                 "phones are not available on this host",
@@ -473,7 +473,7 @@ pub(super) async fn execute_2(
             }
         },
         // R-D phones slice 3b: fails toward revoking; the save failure is reported after
-        Command::RemovePhones { phone_ids, .. } => match host.inner.phones.get() {
+        Command::RemovePhones { phone_ids, .. } => match host.inner.mesh.phones().get() {
             None => Err(Refused::passing(
                 Reason::NotAvailable,
                 "phones are not available on this host",

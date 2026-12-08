@@ -413,8 +413,8 @@ impl Host {
                     heads
                 });
                 let Some(inner) = weak.upgrade() else { return };
-                *inner.fleet_work.lock().expect("fleet work") = Some(counter);
-                *inner.live_heads.lock().expect("live heads") = heads;
+                inner.mesh.with_fleet_work(|work| *work = Some(counter));
+                inner.mesh.with_live_heads(|live| *live = heads);
                 inner.sched.touch();
                 rx
             };
@@ -434,13 +434,12 @@ impl Host {
                     let cards = served_store_cards(inner.clone()).await;
                     let epoch = inner.store.index_epoch();
                     reset_live_heads(&inner, &cards);
-                    let changed = {
-                        let mut guard = inner.fleet_work.lock().expect("fleet work");
-                        let Some(counter) = guard.as_mut() else {
-                            return;
-                        };
+                    let Some(changed) = inner.mesh.with_fleet_work(|guard| {
+                        let counter = guard.as_mut()?;
                         let epoch_changed = counter.set_store_epoch(epoch);
-                        counter.reset(cards.iter()) || epoch_changed
+                        Some(counter.reset(cards.iter()) || epoch_changed)
+                    }) else {
+                        return;
                     };
                     if changed {
                         tracing::warn!(target: "goat2_host_core::core", "fleet thread counters drifted from the store: rebuilt");
@@ -466,8 +465,7 @@ impl Host {
                     None
                 };
                 // Live heads move with the counters (token streaming inside a 30 s bucket changes nothing).
-                {
-                    let mut guard = inner.live_heads.lock().expect("live heads");
+                inner.mesh.with_live_heads(|guard| {
                     if let Some(heads) = guard.as_mut() {
                         match &msg {
                             Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
@@ -489,13 +487,10 @@ impl Host {
                             }
                         }
                     }
-                }
-                let changed = {
-                    let mut guard = inner.fleet_work.lock().expect("fleet work");
-                    let Some(counter) = guard.as_mut() else {
-                        return;
-                    };
-                    match msg {
+                });
+                let Some(changed) = inner.mesh.with_fleet_work(|guard| {
+                    let counter = guard.as_mut()?;
+                    Some(match msg {
                         Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
                             served.as_ref().is_some_and(|card| counter.update(card))
                         }
@@ -509,8 +504,10 @@ impl Host {
                             counter.reset(reread.iter().flatten())
                         }
                         Ok(_) => false,
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    }
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                    })
+                }) else {
+                    return;
                 };
                 if changed {
                     inner.sched.touch();
@@ -523,38 +520,45 @@ impl Host {
     /// This machine's work counters as lane C's FleetMachineWork; None until they are seeded.
     pub fn fleet_work(&self) -> Option<goat2_contracts::FleetMachineWork> {
         self.inner
-            .fleet_work
-            .lock()
-            .expect("fleet work")
-            .as_ref()
-            .map(|c| c.work())
+            .mesh
+            .with_fleet_work(|work| work.as_ref().map(|c| c.work()))
     }
 
     /// This machine's live heads announcement (Plane ①) under its machine id; None until the heads are seeded and
     /// the machine id is known.
     pub fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
-        let node_id = self.inner.machine.get()?.as_ref().ok()?.node_id.clone();
+        let node_id = self
+            .inner
+            .mesh
+            .machine()
+            .get()?
+            .as_ref()
+            .ok()?
+            .node_id
+            .clone();
         let mut poke = self
             .inner
-            .live_heads
-            .lock()
-            .expect("live heads")
-            .as_ref()?
-            .poke();
+            .mesh
+            .with_live_heads(|heads| heads.as_ref().map(|heads| heads.poke()))?;
         poke.node_id = node_id;
         Some(poke)
     }
 
     /// This machine's whole live heads digest under its machine id (see [Self::live_heads_poke]).
     pub fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
-        let node_id = self.inner.machine.get()?.as_ref().ok()?.node_id.clone();
+        let node_id = self
+            .inner
+            .mesh
+            .machine()
+            .get()?
+            .as_ref()
+            .ok()?
+            .node_id
+            .clone();
         let mut digest = self
             .inner
-            .live_heads
-            .lock()
-            .expect("live heads")
-            .as_ref()?
-            .digest();
+            .mesh
+            .with_live_heads(|heads| heads.as_ref().map(|heads| heads.digest()))?;
         digest.node_id = node_id;
         Some(digest)
     }
@@ -582,7 +586,7 @@ impl Host {
             if let Err(reason) = &machine {
                 tracing::warn!(target: "goat2_host_core::core", %reason, "fleet feed off");
             }
-            let _ = named.inner.machine.set(machine);
+            let _ = named.inner.mesh.machine().set(machine);
             named.inner.sched.touch();
         });
         self.track(&label);
@@ -740,9 +744,11 @@ fn live_cards(
 }
 
 fn reset_live_heads(inner: &Inner, cards: &[goat2_contracts::ThreadCard]) {
-    if let Some(heads) = inner.live_heads.lock().expect("live heads").as_mut() {
-        heads.reset(live_cards(cards));
-    }
+    inner.mesh.with_live_heads(|heads| {
+        if let Some(heads) = heads.as_mut() {
+            heads.reset(live_cards(cards));
+        }
+    });
 }
 
 /// The live heads file holding the last store epoch this host announced.

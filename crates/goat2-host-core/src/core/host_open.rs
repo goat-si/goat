@@ -422,33 +422,10 @@ impl Host {
                 title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: host_pressure::PressureState::new(&opts),
-                fleet_work: Mutex::new(None),
-                live_heads: Mutex::new(None),
-                remote_links: OnceLock::new(),
-                pen_service: OnceLock::new(),
-                control_plane: OnceLock::new(),
-                overflow_trigger: OnceLock::new(),
-                pen_links: pen_links.clone(),
-                fleet_observers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                remote_dispatch: crate::mcp::remote_dispatch::RemoteDispatchService::open(
-                    Some(&opts.data_dir),
-                    Some(Arc::new(crate::mcp::remote_dispatch::PenPeerDialer::new(
-                        pen_links,
-                    ))),
-                ),
-                ssh_transport: Mutex::new(Arc::new(
-                    crate::ssh::host_prepare::ProcessSshTransport::default(),
-                )),
-                ssh_connector: OnceLock::new(),
-                identity_probes: OnceLock::new(),
-                goat_probe: OnceLock::new(),
-                code_joins: Arc::default(),
+                mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links),
                 fleet_updater: Mutex::new(default_fleet_updater),
-                phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
                 auto_update_task: Mutex::new(None),
-                identity_alerts: Arc::default(),
-                machine: OnceLock::new(),
                 opts,
                 store,
                 gate_logs: Default::default(),
@@ -562,7 +539,6 @@ impl Host {
                 project_clones,
                 project_scripts,
                 settings,
-                lan: Default::default(),
                 appearance,
                 skills,
                 slack: Mutex::new(None),
@@ -614,7 +590,7 @@ impl Host {
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.files.assets().set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {
-                svc: host.inner.remote_dispatch.clone(),
+                svc: host.inner.mesh.remote_dispatch().clone(),
             },
         ));
         // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the

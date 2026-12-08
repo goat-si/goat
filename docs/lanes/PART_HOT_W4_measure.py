@@ -23,7 +23,7 @@ DOMAIN = {}
 for dom, names in {
     "Runs": "read_refreshes store gate_logs title_jobs title_running cards_tx card_forward live actors runtime waiters wait_mode promoted_waits inflight_waits child_reservations child_registrations fences dedupe held_queues in_flight fork_cleanup_claims command_lock change_fences publish_order search",
     "Engines": "sessions starting start_seq starts_settled retiring_engines retire_seq engine_groups_hook signin_links providers acp_registry usage_ledger settings appearance skills",
-    "Mesh": "fleet_work live_heads machine remote_links pen_service control_plane overflow_trigger pen_links fleet_observers remote_dispatch ssh_transport ssh_connector identity_probes goat_probe code_joins phones identity_alerts lan",
+    "Mesh": "mesh fleet_work live_heads machine remote_links pen_service control_plane overflow_trigger pen_links fleet_observers remote_dispatch ssh_transport ssh_connector identity_probes goat_probe code_joins phones identity_alerts lan",
     "Bot": "bots bot inbox_feed bot_reconcile_lock slack scheduled_tasks",
     "Screen": "screen cell_journals site_notes ephemeral_scripts sandbox_probe screen_relay tab_port browser_preview_frames devices cursor cursor_phases computer_use_state computer_use_control_lock computer_use_stop_clock",
     "Forge": "repository_keys storage_cleanup worktree_snapshots workspace_strategies workspace_extras preparations worktree_adoption_started checkpoints forge pr_watch_lock pr_sync_policy pr_watch_cache pr_watch_reads pr_watch_flushing projects project_clones project_scripts adoption_done",

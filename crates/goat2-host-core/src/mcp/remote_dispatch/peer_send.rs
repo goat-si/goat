@@ -192,7 +192,8 @@ impl Drop for OrganizeInFlight {
         let mut state = self
             .host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -218,7 +219,7 @@ pub(super) fn reserve_organize_receipt(
     key: &str,
     fingerprint: String,
 ) -> Result<OrganizeInFlight, Box<SurfaceResult>> {
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(receipt) = state.persisted.organize_receipts.get(key) {
         if receipt.fingerprint != fingerprint {
@@ -294,7 +295,7 @@ pub(super) fn finish_organize_receipt(
     thread_id: &ThreadId,
     result: SurfaceResult,
 ) -> SurfaceResult {
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let result = match result {
         SurfaceResult::Ok { mut value, .. } => {
             if let Some(obj) = value.as_object_mut() {
@@ -441,7 +442,8 @@ pub(super) async fn handle_remote_send(
     }
     let (device, name) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .current_dialer()
         .and_then(|dialer| dialer.bound_peer_identity(&peer.node_id))
         .unwrap_or_else(|| (peer.node_id.clone(), peer.name.clone()));
@@ -517,7 +519,8 @@ pub(super) async fn handle_remote_send(
         Ok(InputAck { input_id, run_id }) => {
             if let Some((grant, _)) = &granted {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
             }

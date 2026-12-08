@@ -446,7 +446,7 @@ impl RemoteDispatchService {
                     kind: LaunchLineageKind::Launch,
                     thread_id,
                     environment_id: bound_origin_environment_id(
-                        &host.inner.pen_links,
+                        host.inner.mesh.pen_links_slot(),
                         &binding.origin_peer_node_id,
                     )
                     .or_else(|| ProjectText::parse(&binding.origin_peer_node_id).ok()),

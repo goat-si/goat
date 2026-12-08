@@ -627,7 +627,8 @@ impl Actor {
         let machine = self
             .host
             .inner
-            .machine
+            .mesh
+            .machine()
             .get()
             .and_then(|m| m.as_ref().ok())
             .map(|m| m.node_id.clone());

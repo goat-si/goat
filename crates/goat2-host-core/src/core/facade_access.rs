@@ -11,12 +11,12 @@ impl Host {
         &self,
         links: Arc<crate::remote_links::RemoteLinks>,
     ) -> Result<(), Arc<crate::remote_links::RemoteLinks>> {
-        self.inner.remote_links.set(links)
+        self.inner.mesh.remote_links().set(links)
     }
 
     /// This host's remote card links, once installed.
     pub fn remote_links(&self) -> Option<&Arc<crate::remote_links::RemoteLinks>> {
-        self.inner.remote_links.get()
+        self.inner.mesh.remote_links().get()
     }
 
     /// Install this host's embedded control plane once (`OnceLock::set`).
@@ -24,13 +24,14 @@ impl Host {
         &self,
         control_plane: Arc<crate::control_plane::ControlPlaneHandle>,
     ) -> Result<(), Arc<crate::control_plane::ControlPlaneHandle>> {
-        self.inner.control_plane.set(control_plane)
+        self.inner.mesh.control_plane().set(control_plane)
     }
 
     /// The test-only overflow trigger, created on first use.
     pub fn overflow_trigger_or_init(&self) -> Arc<crate::ws::OverflowTrigger> {
         self.inner
-            .overflow_trigger
+            .mesh
+            .overflow_trigger()
             .get_or_init(|| Arc::new(crate::ws::OverflowTrigger::default()))
             .clone()
     }
@@ -40,7 +41,7 @@ impl Host {
         &self,
         init: impl FnOnce() -> Arc<crate::phones::Phones>,
     ) -> Arc<crate::phones::Phones> {
-        self.inner.phones.get_or_init(init).clone()
+        self.inner.mesh.phones().get_or_init(init).clone()
     }
 
     /// Install the task running this host's Pen service once (`OnceLock::set`).
@@ -48,7 +49,7 @@ impl Host {
         &self,
         task: tokio::task::JoinHandle<()>,
     ) -> Result<(), tokio::task::JoinHandle<()>> {
-        self.inner.pen_service.set(task)
+        self.inner.mesh.pen_service().set(task)
     }
 
     /// The scheduler background work is touched through.
@@ -58,17 +59,17 @@ impl Host {
 
     /// The Pen identity alerts this host raises and clears.
     pub fn identity_alerts(&self) -> &Arc<crate::pen_links::IdentityAlerts> {
-        &self.inner.identity_alerts
+        self.inner.mesh.identity_alerts()
     }
 
     /// The shared slot holding this host's current Pen links.
     pub fn pen_links_slot(&self) -> &Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>> {
-        &self.inner.pen_links
+        self.inner.mesh.pen_links_slot()
     }
 
     /// The LAN switch of this host's Pen service.
     pub fn lan_switch(&self) -> &Arc<goat2_host_kit::lan_switch::LanSwitch> {
-        &self.inner.lan
+        self.inner.mesh.lan()
     }
 
     /// The host settings store.

@@ -509,7 +509,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             lease_id, release, ..
         } => {
             // docs/design/pen-lan-off.md rule 4 B: an open Add a machine dialog keeps connections on this network open.
-            let lan = &host.inner.lan;
+            let lan = &host.inner.mesh.lan();
             if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH || lan.is_relay_only() {
                 return Err(command_error(
                     Reason::NotAvailable,

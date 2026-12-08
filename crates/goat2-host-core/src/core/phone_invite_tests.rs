@@ -87,7 +87,7 @@ async fn a_same_key_invite_never_gets_the_qr_while_running_or_after() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path());
     let phones = Arc::new(Phones::in_memory());
-    assert!(host.inner.phones.set(phones.clone()).is_ok());
+    assert!(host.inner.mesh.phones().set(phones.clone()).is_ok());
     let (release, released) = tokio::sync::mpsc::unbounded_channel();
     let (reg, mut lines) = node(released).await;
     phones.attach(reg).await;

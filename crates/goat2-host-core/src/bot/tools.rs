@@ -139,7 +139,7 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
         }
     }
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
-    let (queued, _saved) = host.inner.remote_dispatch.queue_cancels_from(
+    let (queued, _saved) = host.inner.mesh.remote_dispatch().queue_cancels_from(
         &origins,
         &reason,
         Some(StoppedBy::ToolsChanged),
@@ -193,7 +193,7 @@ pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Resu
         }
     }
     let origins: HashSet<_> = owned.into_iter().map(|(_, card)| card.id).collect();
-    let (queued, _) = host.inner.remote_dispatch.queue_cancels_from(
+    let (queued, _) = host.inner.mesh.remote_dispatch().queue_cancels_from(
         &origins,
         &reason,
         Some(StoppedBy::CapabilitiesChanged),
@@ -271,10 +271,10 @@ pub async fn retry_remote_cancels(host: &Host) {
 pub fn remote_dispatch_for_tests(
     host: &Host,
 ) -> std::sync::Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
-    host.inner.remote_dispatch.clone()
+    host.inner.mesh.remote_dispatch().clone()
 }
 
 /// How many remote cancels still wait to reach their machine.
 pub fn pending_remote_cancels(host: &Host) -> usize {
-    host.inner.remote_dispatch.pending_cancels().len()
+    host.inner.mesh.remote_dispatch().pending_cancels().len()
 }

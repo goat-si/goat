@@ -138,13 +138,7 @@ impl FleetJoin for HostFleetJoin<'_> {
     }
 
     fn members(&self) -> Vec<(String, MachineRef)> {
-        let links = self
-            .host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = self.host.inner.mesh.pen_links();
         let Some(links) = links else {
             return Vec::new();
         };

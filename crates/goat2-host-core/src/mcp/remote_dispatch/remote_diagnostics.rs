@@ -14,11 +14,11 @@ pub async fn host_diagnostics_remote(
     peer_host: &str,
     opts: crate::diagnostics::HostDiagnosticsOptions,
 ) -> SurfaceResult {
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(e) => return e,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(e) => return e,
+        };
     if !client.supports_remote_diagnostics {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return SurfaceResult::err(

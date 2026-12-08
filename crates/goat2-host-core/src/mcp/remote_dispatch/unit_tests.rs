@@ -311,7 +311,8 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         name: "Peer A".into(),
     };
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .set_dialer(Arc::new(BoundTestDialer {
             peer_node_id: peer.node_id.clone(),
         }));
@@ -347,7 +348,8 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
     {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -575,7 +577,8 @@ async fn peer_organize_refuses_when_its_receipt_store_cannot_be_written() {
     assert_eq!(reason(refused), "receipt_store_unavailable");
     assert!(
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap()

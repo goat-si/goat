@@ -42,9 +42,10 @@ pub(crate) async fn ui_thread_panel(
         }
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
-    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
-        .await
-        .map_err(surface_error)?;
+    let mut client =
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
+            .await
+            .map_err(surface_error)?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(
@@ -481,21 +482,22 @@ pub(crate) async fn ui_remote_projects(
         retryable: false,
         details: None,
     };
-    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
-        .await
-        .map_err(|result| match result {
-            SurfaceResult::Error { error } if error.reason == "remote_outdated" => outdated(),
-            SurfaceResult::Error { error } if error.reason != "peer_unreachable" => {
-                goat2_contracts::CommandError {
-                    code: error.code,
-                    reason: error.reason,
-                    message: error.message,
-                    retryable: error.retryable,
-                    details: error.details,
+    let mut client =
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
+            .await
+            .map_err(|result| match result {
+                SurfaceResult::Error { error } if error.reason == "remote_outdated" => outdated(),
+                SurfaceResult::Error { error } if error.reason != "peer_unreachable" => {
+                    goat2_contracts::CommandError {
+                        code: error.code,
+                        reason: error.reason,
+                        message: error.message,
+                        retryable: error.retryable,
+                        details: error.details,
+                    }
                 }
-            }
-            _ => unreachable(),
-        })?;
+                _ => unreachable(),
+            })?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(
@@ -797,9 +799,10 @@ pub(super) async fn ui_remote_machine_rpc(
         }
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
-    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
-        .await
-        .map_err(surface_error)?;
+    let mut client =
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
+            .await
+            .map_err(surface_error)?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(

@@ -53,11 +53,11 @@ pub async fn thread_organize_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
     if !client.supports_remote_organize {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return SurfaceResult::err(
@@ -162,11 +162,11 @@ pub async fn thread_resend_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
     if !client.supports_remote_resend {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return SurfaceResult::err(
@@ -278,7 +278,7 @@ pub async fn thread_read_remote(
     };
     // A read carries no brain fence (only agent writes do).
     match call_peer_rpc(
-        &host.inner.remote_dispatch,
+        host.inner.mesh.remote_dispatch(),
         peer_host,
         body,
         BrainStamp::NotGated,
@@ -457,7 +457,7 @@ pub(super) async fn fetch_one_remote_thread_context(
             trimmed.to_owned()
         }
     };
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let Some(dialer) = svc.current_dialer() else {
         return crate::screen::ResolvedRemoteThreadContext::Unavailable {
             machine_name: label,

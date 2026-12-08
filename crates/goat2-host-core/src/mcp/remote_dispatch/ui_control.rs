@@ -29,25 +29,26 @@ pub(crate) async fn ui_thread_control(
             | goat2_contracts::ClientFrame::ArtifactPromote { .. }
             | goat2_contracts::ClientFrame::ArtifactRestore { .. }
     );
-    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
-        .await
-        .map_err(|result| {
-            let mut error = surface_error(result);
-            if artifact_command && error.code == ErrorCode::Unavailable {
-                error.reason = "not_available".into();
-            }
-            if error.reason == "remote_outdated" {
-                error.message = format!(
-                    "Update GOAT 2 on {}",
-                    if machine.name.trim().is_empty() {
-                        &machine.node_id
-                    } else {
-                        &machine.name
-                    }
-                );
-            }
-            error
-        })?;
+    let mut client =
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
+            .await
+            .map_err(|result| {
+                let mut error = surface_error(result);
+                if artifact_command && error.code == ErrorCode::Unavailable {
+                    error.reason = "not_available".into();
+                }
+                if error.reason == "remote_outdated" {
+                    error.message = format!(
+                        "Update GOAT 2 on {}",
+                        if machine.name.trim().is_empty() {
+                            &machine.node_id
+                        } else {
+                            &machine.name
+                        }
+                    );
+                }
+                error
+            })?;
     if client.peer_device_id != machine.node_id {
         return Err(crate::api::command_error(
             crate::api::Reason::IdentityChanged,
@@ -320,7 +321,8 @@ pub(crate) async fn ui_thread_control(
         ))
         .await?;
         // The transfer had its own deadlines; the message gets a full one of its own.
-        client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+        client.deadline =
+            tokio::time::Instant::now() + host.inner.mesh.remote_dispatch().rpc_timeout();
     }
     let from_phone = from_phone
         && matches!(
@@ -426,7 +428,7 @@ pub(crate) async fn ui_asset_url(
     } else {
         machine.name.trim().to_owned()
     };
-    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+    let client = open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
         .await
         .map_err(|result| match result {
             SurfaceResult::Error { error } => goat2_contracts::CommandError {

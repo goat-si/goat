@@ -197,7 +197,8 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
         };
         pair.sender
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap()
@@ -362,7 +363,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
     .unwrap();
     host.runtime_update(&target, |rt| rt.busy = true);
     {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         state.persisted.local_launches.insert(
             target.to_string(),
             LocalLaunchBinding {
@@ -544,8 +545,8 @@ async fn pair(fence_cap: bool) -> Pair {
     )
     .await
     .unwrap();
-    assert!(sender.inner.control_plane.set(cp.clone()).is_ok());
-    assert!(receiver.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(sender.inner.mesh.control_plane().set(cp.clone()).is_ok());
+    assert!(receiver.inner.mesh.control_plane().set(cp.clone()).is_ok());
     for h in [&sender, &receiver] {
         h.inner
             .bot
@@ -887,7 +888,7 @@ async fn the_pooled_main_bot_sends_nothing_it_cannot_fence() {
     assert_eq!(p.seen.lock().unwrap().len(), 1);
 
     // A dispatch path that skipped the stamp: refused before the frame is written.
-    let mut client = open_and_handshake_peer_rpc(&p.sender.inner.remote_dispatch, RECEIVER)
+    let mut client = open_and_handshake_peer_rpc(p.sender.inner.mesh.remote_dispatch(), RECEIVER)
         .await
         .unwrap();
     let deadline = client.deadline;

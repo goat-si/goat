@@ -530,7 +530,7 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_with_its_own_file
     // reservation it made before the thread existed is what is on disk.
     let dedupe = format!("{PEER}:thr_origin:launch:k-r");
     let reserved = {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         let receipt = state.persisted.launch_receipts.get_mut(&dedupe).unwrap();
         receipt.response = json!({ "pending": true });
         receipt.attachments.clone()
@@ -604,7 +604,8 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_with_its_own_file
     assert_eq!(inputs, 1, "its first input once");
     assert!(
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .attachment_receiver()
             .grant(PEER, &grant)
             .is_none(),
@@ -612,7 +613,8 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_with_its_own_file
     );
     let receipt = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()
@@ -681,7 +683,7 @@ async fn a_pending_launch_refuses_other_arguments_and_keeps_its_reservation() {
     assert!(first.ok, "{first:?}");
     let dedupe = format!("{PEER}:thr_origin:launch:k-p");
     let original = {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         let receipt = state.persisted.launch_receipts.get_mut(&dedupe).unwrap();
         receipt.response = json!({ "pending": true });
         receipt.clone()
@@ -715,7 +717,8 @@ async fn a_pending_launch_refuses_other_arguments_and_keeps_its_reservation() {
     assert_eq!(refused.error.unwrap().reason, "idempotency_mismatch");
     let kept = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()
@@ -758,7 +761,7 @@ async fn a_peer_at_its_grant_limit_waits_and_abandoned_grants_make_room() {
     .unwrap_err();
     assert_eq!(busy.reason, "busy");
     assert!(busy.retryable);
-    let receiver = host.inner.remote_dispatch.attachment_receiver();
+    let receiver = host.inner.mesh.remote_dispatch().attachment_receiver();
     for grant in &grants {
         assert!(receiver.grant(PEER, grant).is_some(), "{grant} kept");
     }
@@ -872,7 +875,7 @@ async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
     };
     // A keyed report `seq:2` reserved sequence 1 and failed before its wake.
     {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         let binding = state
             .persisted
             .local_launches
@@ -1014,7 +1017,8 @@ async fn a_keyed_report_is_reserved_before_delivery_and_recovers_after_a_lost_an
     // Its answer was lost: the receipt on disk is the reservation made before delivery.
     let set_pending = |host: &Host| {
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap()
@@ -1047,7 +1051,8 @@ async fn a_keyed_report_is_reserved_before_delivery_and_recovers_after_a_lost_an
     assert_eq!(wakes(&host).len(), 1, "no second wake");
     let receipt = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()

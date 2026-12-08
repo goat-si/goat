@@ -726,7 +726,8 @@ impl Actor {
             if let Some(run_id) = run_id.as_ref() {
                 self.host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .record_local_run_wait_delivered(&self.id, run_id, false);
             }
             return;
@@ -786,7 +787,8 @@ impl Actor {
             if let Some(run_id) = outcome.child_run_id.as_ref() {
                 self.host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .record_local_run_wait_delivered(&self.id, run_id, delivered);
             }
         }

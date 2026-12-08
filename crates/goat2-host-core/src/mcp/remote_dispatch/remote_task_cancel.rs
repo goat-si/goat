@@ -31,11 +31,11 @@ pub async fn task_cancel_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return RemoteCancelOutcome::NotSent(e);
     }
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(e) => return RemoteCancelOutcome::NotSent(e),
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(e) => return RemoteCancelOutcome::NotSent(e),
+        };
     if !client.supports_remote_cancel {
         // An older peer would refuse the operation as a bad frame; nothing was sent. Its stop is
         // not a cancel (the queue may start another run), so it is not offered as one.

@@ -879,7 +879,7 @@ pub(crate) fn start_with(host: &Host, enabled: bool) {
         loop {
             // The server installs the control plane after host start: look often until it is
             // there, so a machine that formed a Pool claims its main bot at once.
-            if h.inner.control_plane.get().is_none() {
+            if h.inner.mesh.control_plane().get().is_none() {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             }

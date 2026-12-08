@@ -196,7 +196,8 @@ pub(super) async fn handle_remote_launch(
         let (wait_rx, owner) = {
             let mut guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -251,7 +252,7 @@ pub(super) async fn handle_remote_launch(
             let brain_bg = goat2_host_ports::brain_deadline::call_brain_deadline();
             tokio::spawn(async move {
                 let _cleanup = InFlightLaunchGuard {
-                    svc: host_bg.inner.remote_dispatch.clone(),
+                    svc: host_bg.inner.mesh.remote_dispatch().clone(),
                     key: key_bg.clone(),
                 };
                 let launch = execute_remote_launch(
@@ -550,8 +551,9 @@ pub(super) async fn execute_remote_launch(
     };
     // The launcher's machine as every client holds its cards: the device id bound to the authenticated Pen node
     // (else the Pen node id). Routing and authorization keep using the binding's `origin_peer_node_id`.
-    let origin_env_id = bound_origin_environment_id(&host.inner.pen_links, &peer.node_id)
-        .unwrap_or(origin_peer_env_id);
+    let origin_env_id =
+        bound_origin_environment_id(host.inner.mesh.pen_links_slot(), &peer.node_id)
+            .unwrap_or(origin_peer_env_id);
     let origin_peer_name = if peer.name.is_empty() {
         peer.node_id.clone()
     } else {
@@ -618,7 +620,8 @@ pub(super) async fn execute_remote_launch(
     if let Some(key) = dedupe_key {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -640,7 +643,12 @@ pub(super) async fn execute_remote_launch(
                     attachments: files_digest.clone(),
                 },
             );
-            if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
+            if let Err(error) = host
+                .inner
+                .mesh
+                .remote_dispatch()
+                .persist_checked(&guard.persisted)
+            {
                 guard.persisted.launch_receipts.remove(key);
                 tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed remote launch not recorded");
                 return SurfaceResult::err(
@@ -696,7 +704,8 @@ pub(super) async fn execute_remote_launch(
     let kept = is_recovered
         .then(|| {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -727,7 +736,8 @@ pub(super) async fn execute_remote_launch(
         {
             let mut guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -735,7 +745,10 @@ pub(super) async fn execute_remote_launch(
                 .persisted
                 .origin_bindings
                 .insert(card.id.as_str().to_owned(), binding.clone());
-            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+            host.inner
+                .mesh
+                .remote_dispatch()
+                .persist_locked(&guard.persisted);
         }
 
         // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
@@ -762,7 +775,8 @@ pub(super) async fn execute_remote_launch(
         // The files were bound by the first input; this attempt's copies are not used.
         if let Some((grant, _)) = &granted {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .attachment_receiver()
                 .finish(grant);
         }
@@ -806,7 +820,8 @@ pub(super) async fn execute_remote_launch(
             Ok(InputAck { run_id: rid, .. }) => {
                 if let Some((grant, _)) = &granted {
                     host.inner
-                        .remote_dispatch
+                        .mesh
+                        .remote_dispatch()
                         .attachment_receiver()
                         .finish(grant);
                 }
@@ -845,7 +860,8 @@ pub(super) async fn execute_remote_launch(
     if let Some(key) = dedupe_key {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -857,7 +873,10 @@ pub(super) async fn execute_remote_launch(
                 attachments: files_digest,
             },
         );
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&guard.persisted);
     }
     SurfaceResult::ok(out)
 }

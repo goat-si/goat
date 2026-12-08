@@ -54,12 +54,7 @@ pub(super) fn note_remote_launch(
     machine: &MachineRef,
     at_micros: i64,
 ) {
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     if !links.is_some_and(|links| links.is_bound_device(&machine.node_id)) {
         return;
     }
@@ -257,12 +252,7 @@ impl RemoteDispatchService {
                 .collect()
         };
         launches.sort_by_key(|launch| std::cmp::Reverse(launch.0));
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (_, device, node, name, at) in launches {
@@ -296,24 +286,14 @@ impl RemoteDispatchService {
 
     /// Hand the current launched-child machines of open threads to the mesh.
     pub fn refresh_child_machines(&self, host: &Host) {
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         if let Some(links) = links {
             self.publish_child_machines(&links);
         }
     }
 
     pub(super) fn record_card_hold(&self, host: &Host, device: &str) {
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state
             .persisted
@@ -326,12 +306,7 @@ impl RemoteDispatchService {
     }
 
     pub(super) fn record_card_hold_for_node(&self, host: &Host, node: &str) {
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         if let Some(device) = links.and_then(|links| links.bound_device_for_node(node)) {
             self.record_card_hold(host, &device);
         }

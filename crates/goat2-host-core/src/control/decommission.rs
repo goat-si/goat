@@ -352,12 +352,7 @@ pub fn options_summary(o: &MachineDecommissionOptions) -> String {
 }
 
 fn bound_member(host: &Host, node_id: &str) -> Option<(String, String)> {
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone()?;
+    let links = host.inner.mesh.pen_links()?;
     links
         .bound_members()
         .into_iter()
@@ -672,12 +667,7 @@ async fn preview(
 }
 
 fn other_hubs(host: &Host, node_id: &str) -> Vec<String> {
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     links
         .map(|l| {
             l.bound_members()
@@ -1285,12 +1275,7 @@ async fn peer_forget(host: &Host, hub: &str, device_id: &str) -> MachineDrainAns
 
 /// Forgets `device_id` on this host: its binding (and hidden flag) and this host's own drain entry for it.
 fn forget_locally(host: &Host, device_id: &str) -> bool {
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     let forgotten = links.is_some_and(|l| l.forget(device_id));
     let registry = super::machine::drain_registry_for_host(host);
     if registry.state(device_id) != DrainState::Active

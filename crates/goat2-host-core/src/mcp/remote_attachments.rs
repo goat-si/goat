@@ -331,7 +331,7 @@ fn valid_sha256(s: &str) -> bool {
 /// The owner's upload request for an offer, or why it is refused (before any byte moves).
 #[allow(clippy::result_large_err)]
 fn admit(host: &Host, meta: &UiAttachmentMeta) -> Result<AttachmentUploadRequest, SurfaceResult> {
-    let receiver = host.inner.remote_dispatch.attachment_receiver();
+    let receiver = host.inner.mesh.remote_dispatch().attachment_receiver();
     let image = match meta.kind.as_str() {
         "image" => true,
         "file" => false,
@@ -612,7 +612,8 @@ pub(crate) async fn agent_offer(
 ) -> SurfaceResult {
     let Some(grant) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .attachment_receiver()
         .grant(&peer.node_id, &grant_id)
     else {
@@ -645,7 +646,8 @@ pub(crate) async fn agent_chunk(
 ) -> SurfaceResult {
     let Some(grant) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .attachment_receiver()
         .grant(&peer.node_id, &grant_id)
     else {
@@ -713,7 +715,8 @@ fn start(
     // so ending it drops the body's sender and the PUT stops.
     let weak = Arc::downgrade(&session);
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .attachment_receiver()
         .begin(key.clone(), file, session);
     // A sender that goes quiet ends the body early: the PUT refuses a short body and removes its part.
@@ -742,7 +745,8 @@ fn start(
         // entry goes: a newer offer for the same attachment keeps its own.
         owned
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .attachment_receiver()
             .end(&key, weak.as_ptr());
     });
@@ -790,7 +794,7 @@ pub(crate) async fn chunk(
     data: String,
     last: bool,
 ) -> SurfaceResult {
-    let receiver = host.inner.remote_dispatch.attachment_receiver();
+    let receiver = host.inner.mesh.remote_dispatch().attachment_receiver();
     let key = (peer.node_id.clone(), attachment_id);
     let Some(session) = receiver.session(&key) else {
         return lost();

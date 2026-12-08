@@ -273,7 +273,8 @@ async fn a_pin_that_cannot_be_written_is_taken_back() {
     assert!(refused.is_err(), "the pin was not written");
     let pinned = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()

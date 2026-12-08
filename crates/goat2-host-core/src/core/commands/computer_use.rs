@@ -390,7 +390,7 @@ impl Host {
 #[cfg(any(test, feature = "test-support"))]
 impl Host {
     pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
-        let _ = self.inner.machine.set(Ok(machine));
+        let _ = self.inner.mesh.machine().set(Ok(machine));
     }
 }
 

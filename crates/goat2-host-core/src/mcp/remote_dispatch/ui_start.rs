@@ -16,7 +16,7 @@ pub(crate) async fn ui_new_thread_options(
     } else {
         &machine.name
     };
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let dialer = svc.current_dialer().ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,
@@ -135,7 +135,7 @@ pub(crate) async fn ui_list_refs(
         err.retryable = true;
         err
     };
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let dialer = svc.current_dialer().ok_or_else(|| {
         retryable_unavailable(format!(
             "Cannot reach {name}: this machine is not connected to a Pen mesh"
@@ -236,7 +236,7 @@ pub(crate) async fn ui_start_remote(
 ) -> Result<crate::api::CommandValue, crate::core::commands::Refused> {
     use crate::api::{Reason, command_error};
     use crate::core::commands::Refused;
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let dialer = svc.current_dialer().ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,

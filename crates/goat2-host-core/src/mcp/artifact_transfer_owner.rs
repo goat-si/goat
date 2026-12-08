@@ -46,7 +46,7 @@ pub(crate) async fn owner_open(
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
     };
-    let sessions = &host.inner.remote_dispatch.artifacts;
+    let sessions = &host.inner.mesh.remote_dispatch().artifacts;
     match sessions.open_read(&peer.node_id, admitted.file, admitted.size_bytes) {
         Some(session) => ok(ArtifactOpened {
             session,
@@ -68,7 +68,8 @@ pub(crate) async fn owner_read(
 ) -> SurfaceResult {
     let Some((file, size)) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .artifacts
         .read_handle(&peer.node_id, &session)
     else {
@@ -87,7 +88,11 @@ pub(crate) async fn owner_read(
         Ok(Ok(bytes)) => {
             // The last bytes went out: the session ends so a peer's next pulls never wait on it.
             if offset + bytes.len() as u64 >= size {
-                host.inner.remote_dispatch.artifacts.end_read(&session);
+                host.inner
+                    .mesh
+                    .remote_dispatch()
+                    .artifacts
+                    .end_read(&session);
             }
             ok(ArtifactBytes {
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -152,7 +157,8 @@ pub(crate) async fn owner_put_begin(
     let receipt_key = format!("{}:{}:{key}", peer.node_id, caller_thread_id);
     let published = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -206,7 +212,8 @@ pub(crate) async fn owner_put_begin(
     };
     match host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .artifacts
         .open_put(&peer.node_id, session)
     {
@@ -234,7 +241,8 @@ pub(crate) struct PutReceipt {
 fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
     let mut state = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -245,7 +253,12 @@ fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
             path: path.to_owned(),
         },
     );
-    if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+    if let Err(error) = host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .persist_checked(&state.persisted)
+    {
         tracing::warn!(%error, "artifact push receipt not recorded");
     }
 }
@@ -256,7 +269,8 @@ fn ensure_put_reaper(host: &Host) {
     use std::sync::atomic::Ordering::SeqCst;
     if host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .artifacts
         .reaper
         .swap(true, SeqCst)
@@ -270,7 +284,7 @@ fn ensure_put_reaper(host: &Host) {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            let sessions = &inner.remote_dispatch.artifacts;
+            let sessions = &inner.mesh.remote_dispatch().artifacts;
             if sessions.reap_puts() > 0 {
                 continue;
             }
@@ -298,7 +312,7 @@ pub(crate) async fn owner_put_chunk(
     data: String,
     last: bool,
 ) -> SurfaceResult {
-    let sessions = &host.inner.remote_dispatch.artifacts;
+    let sessions = &host.inner.mesh.remote_dispatch().artifacts;
     let Some(session) = sessions.put(&peer.node_id, &id) else {
         return session_gone();
     };

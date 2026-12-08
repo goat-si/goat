@@ -100,7 +100,7 @@ pub(super) async fn execute_0(
             }
         }
         Command::ForgetMachine { node_id, .. } => {
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             match links {
                 None => Err(Refused::passing(
                     Reason::NotAvailable,
@@ -119,7 +119,7 @@ pub(super) async fn execute_0(
             device_id,
             ..
         } => {
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             match links.map(|links| links.trust(&pen_node_id, &device_id)) {
                 None => Err(Refused::passing(
                     Reason::NotAvailable,
@@ -225,7 +225,7 @@ pub(super) async fn execute_1(
                 )
                 .into());
             }
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             let Some(links) = links else {
                 return Err(Refused::passing(
                     Reason::NotAvailable,
@@ -270,7 +270,7 @@ pub(super) async fn execute_1(
                 )
                 .into());
             }
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             let Some(links) = links else {
                 return Err(Refused::passing(
                     Reason::NotAvailable,
@@ -296,7 +296,7 @@ pub(super) async fn execute_1(
             {
                 return Ok(CommandValue::default());
             }
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             let Some(links) = links else {
                 return Err(Refused::passing(
                     Reason::NotAvailable,
@@ -349,7 +349,7 @@ pub(super) async fn execute_1(
             {
                 return Ok(CommandValue::default());
             }
-            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let links = host.inner.mesh.pen_links_expect();
             let Some(links) = links else {
                 return Err(Refused::passing(
                     Reason::NotAvailable,

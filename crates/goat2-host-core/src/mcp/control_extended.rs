@@ -1331,8 +1331,8 @@ fn build_channels(host: &Host) -> Vec<Value> {
     });
 
     // 2. mesh
-    let pen_links = host.inner.pen_links.lock().expect("pen links").clone();
-    let identity_alerts = host.inner.identity_alerts.list().len();
+    let pen_links = host.inner.mesh.pen_links_expect();
+    let identity_alerts = host.inner.mesh.identity_alerts().list().len();
     let (mesh_configured, mesh_connected, mesh_status, bound_members, connected_members) =
         match pen_links {
             Some(links) => {
@@ -1382,7 +1382,7 @@ fn build_channels(host: &Host) -> Vec<Value> {
         paired_count,
         connected_phones,
         pending_pairings,
-    ) = match host.inner.phones.get() {
+    ) = match host.inner.mesh.phones().get() {
         Some(phones) => {
             let rows = phones.rows();
             let paired = rows.len();

@@ -103,7 +103,7 @@ impl Inner {
             && let Some(by) = card.launched_by.as_mut()
             && let Some(env) = by.environment_id.as_ref()
             && let Some(device) = crate::mcp::remote_dispatch::bound_origin_environment_id(
-                &self.pen_links,
+                self.mesh.pen_links_slot(),
                 env.as_str(),
             )
         {

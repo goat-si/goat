@@ -139,7 +139,8 @@ async fn first_wake(
 
 fn local_binding(host: &Host, thread: &ThreadId) -> LocalLaunchBinding {
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()
@@ -230,7 +231,7 @@ async fn a_task_child_reports_to_its_parent_and_cannot_be_unwatched() {
 }
 
 fn dispatch(host: &Host, origin: &ThreadId, correlation: &str, remote: &ThreadId) {
-    let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+    let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
     state.persisted.dispatched.insert(
         correlation.to_owned(),
         DispatchedThread {
@@ -246,7 +247,10 @@ fn dispatch(host: &Host, origin: &ThreadId, correlation: &str, remote: &ThreadId
             created_at: now_rfc3339(),
         },
     );
-    host.inner.remote_dispatch.persist_locked(&state.persisted);
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .persist_locked(&state.persisted);
 }
 
 async fn run_end_report(
@@ -288,7 +292,8 @@ async fn unwatch_with_host_stops_a_remote_launchs_completed_run_end_wakes_on_thi
     for (thread, corr) in [(&remote, correlation), (&kept, kept_correlation)] {
         dispatch(&host, &launcher.thread_id, corr, thread);
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .await_result(&host, corr, &launcher.thread_id, None);
     }
 
@@ -400,7 +405,8 @@ async fn a_run_ending_at_the_unwatch_write_never_leaves_a_stale_write() {
     let (launcher, worker, _) = launched(&host, dir.path(), "thr_unwatch_fence").await;
     let (at_commit, release) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("unwatch-commit:{worker}"));
     let call = {
         let (host, launcher, worker) = (host.clone(), launcher.clone(), worker.clone());
@@ -445,7 +451,8 @@ async fn a_restart_right_after_a_local_unwatch_finds_the_wait_settled() {
     let (launcher, worker, correlation) = launched(&host, dir.path(), "thr_unwatch_saved").await;
     let (saved, release) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("unwatch-saved:{worker}"));
     let call = {
         let (host, launcher, worker) = (host.clone(), launcher.clone(), worker.clone());
@@ -474,11 +481,13 @@ async fn a_restart_right_after_a_remote_unwatch_finds_the_wait_settled() {
     let correlation = "corr-unwatch-saved";
     dispatch(&host, &launcher.thread_id, correlation, &remote);
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .await_result(&host, correlation, &launcher.thread_id, None);
     let (saved, release) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("unwatch-saved:{remote}"));
     let call = {
         let (host, launcher, remote) = (host.clone(), launcher.clone(), remote.clone());
@@ -517,11 +526,14 @@ async fn a_repeat_unwatch_settles_a_wait_left_behind() {
     let remote = ThreadId::new("thr_remote_left");
     let remote_correlation = "corr-unwatch-left";
     dispatch(&host, &launcher.thread_id, remote_correlation, &remote);
-    host.inner
-        .remote_dispatch
-        .await_result(&host, remote_correlation, &launcher.thread_id, None);
+    host.inner.mesh.remote_dispatch().await_result(
+        &host,
+        remote_correlation,
+        &launcher.thread_id,
+        None,
+    );
     {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         let persisted = &mut state.persisted;
         persisted
             .local_launches
@@ -536,18 +548,21 @@ async fn a_repeat_unwatch_settles_a_wait_left_behind() {
         persisted
             .unwatched_dispatches
             .insert(remote_correlation.to_owned());
-        host.inner.remote_dispatch.persist_locked(persisted);
+        host.inner.mesh.remote_dispatch().persist_locked(persisted);
     }
     assert!(completion_gate::thread_busy(&host, &launcher.thread_id));
 
     let local = ok(host.thread_unwatch(&launcher, unwatch(&worker, None)).await);
     assert_eq!(local["removed"], false);
-    assert!(settled(&host.inner.remote_dispatch, &correlation));
+    assert!(settled(host.inner.mesh.remote_dispatch(), &correlation));
     let remote_answer = ok(host
         .thread_unwatch(&launcher, unwatch(&remote, Some(PEER_NAME)))
         .await);
     assert_eq!(remote_answer["removed"], false);
-    assert!(settled(&host.inner.remote_dispatch, remote_correlation));
+    assert!(settled(
+        host.inner.mesh.remote_dispatch(),
+        remote_correlation
+    ));
     assert!(!completion_gate::thread_busy(&host, &launcher.thread_id));
     host.shutdown().await;
 }
@@ -560,7 +575,8 @@ async fn a_local_completed_wake_in_flight_when_unwatch_succeeds_is_not_delivered
     let (launcher, worker, correlation) = launched(&host, dir.path(), "thr_unwatch_flight").await;
     let (admitting, release) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("local-complete-admit:{correlation}"));
     let prefix = format!("local-complete:{correlation}:");
     let (mut live, _) = host.watch(&launcher.thread_id);
@@ -592,7 +608,8 @@ async fn a_remote_completed_report_in_flight_when_unwatch_succeeds_is_not_delive
     dispatch(&host, &launcher.thread_id, correlation, &remote);
     let (admitting, release) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("origin-report-admit:{correlation}"));
     let report = {
         let (host, remote) = (host.clone(), remote.clone());
@@ -636,9 +653,12 @@ async fn an_unwatched_mark_does_not_outlive_its_dispatch() {
         .await);
     {
         // The ledger drops the dispatch (as a refused or renamed launch does).
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         state.persisted.dispatched.remove(correlation);
-        host.inner.remote_dispatch.persist_locked(&state.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&state.persisted);
     }
     let restarted = reloaded(dir.path());
     assert!(
@@ -723,7 +743,8 @@ impl PeerDialer for ReplayPeer {
 
 fn waits(host: &Host) -> HashMap<String, Option<u64>> {
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap()
@@ -761,7 +782,7 @@ async fn launch_unwatch_and_retry(unwatched: bool) -> (Host, tempfile::TempDir, 
     }
     {
         // The first answer was lost before its receipt was final.
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         state
             .persisted
             .launch_receipts
@@ -942,7 +963,7 @@ async fn a_held_launcher_actor_does_not_hold_up_a_local_unwatch() {
     let worker = plain_thread(&host, dir.path(), "thr_unwatch_held_worker");
     let correlation = "corr-unwatch-held";
     {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         state.persisted.local_launches.insert(
             worker.to_string(),
             LocalLaunchBinding {
@@ -959,7 +980,8 @@ async fn a_held_launcher_actor_does_not_hold_up_a_local_unwatch() {
         );
     }
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .await_result(&host, correlation, &launcher, Some(&worker));
     spawn_local_completion_watcher(
         host.clone(),
@@ -973,7 +995,8 @@ async fn a_held_launcher_actor_does_not_hold_up_a_local_unwatch() {
 
     let (enqueueing, release_wake) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("local-complete-enqueue:{correlation}"));
     run_ending(&host, &worker, "run-held-done", RunOutcome::Completed);
     reached(enqueueing).await;
@@ -1015,7 +1038,8 @@ async fn a_held_launcher_actor_does_not_hold_up_a_remote_unwatch() {
 
     let (enqueueing, release_wake) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_at(&format!("origin-report-enqueue:{correlation}"));
     let report = {
         let (host, remote) = (host.clone(), remote.clone());
