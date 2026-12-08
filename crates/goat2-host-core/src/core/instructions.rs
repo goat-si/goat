@@ -49,47 +49,72 @@ pub const REMOTE_DATA_NOTICE: &str =
 const RELAYED_TEXT_MAX_CHARS: usize = 4_000;
 const LITERAL_MAX_CHARS: usize = 300;
 
-const HEADER_TASK_CREATE: &str = "## GOAT orchestration\n\nDiscover via `goat_describe` (`{query}` search, `{path}` schema); call via `goat_call` `{path,args}` or `goat_<resource>_<verb>` (e.g. `task.create`).\n";
+const HEADER: &str = "## GOAT orchestration\n";
 
-const HEADER_THREAD_START: &str = "## GOAT orchestration\n\nDiscover via `goat_describe` (`{query}` search, `{path}` schema); call via `goat_call` `{path,args}` or `goat_<resource>_<verb>` (e.g. `thread.start`).\n";
-
-const HEADER_GENERIC: &str = "## GOAT orchestration\n\nDiscover via `goat_describe` (`{query}` search, `{path}` schema); call via `goat_call` `{path,args}` or `goat_<resource>_<verb>`.\n";
-
-const HEADER_BOT: &str = "## GOAT orchestration\n";
+const HEADER_DISCOVER: &str = "\nDiscover via `goat_describe` (`{query}` search, `{path}` schema); call via `goat_call` `{path,args}` or `goat_<resource>_<verb>`";
 
 const RULE_SEARCH: &str =
     "- Discovery: tools may attach late/prefixed; a partial `goat_describe` never proves absence.";
 
-const CHILD_WORK_TASK_LAUNCH_START_NATIVE: &str = "- Child work: `task.create` (or local `thread.start`) delegates bounded slices (remote `target.host`). `thread.launch` opens a separate sidebar thread. Reviews: new task/round (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
+/// The review half of the child work rule; task-only surfaces add "with brief+objections".
+const CHILD_WORK_REVIEWS: &str = "(`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
 
-const CHILD_WORK_TASK_LAUNCH_START_NO_NATIVE: &str = "- Child work: `task.create` (or local `thread.start`) delegates bounded slices, incl. same provider/model (remote `target.host`); set/verify `target` options. `thread.launch` opens a sidebar thread. Reviews: new task/round (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
+/// The child work rule for a non-bot session. One composition replaces the eight fixed variants
+/// (task.create with or without thread.launch and local thread.start, thread.start only, each
+/// with and without native subagents); the rendered text of every variant is unchanged.
+fn child_work_rule(task: bool, launch: bool, start: bool, native: bool) -> Option<String> {
+    // Without thread.launch, a listed thread.start rule wins over the task-only one.
+    let task = task && (launch || !start);
+    let lead = match (task, launch, start) {
+        (true, true, true) => "`task.create` (or local `thread.start`) delegates bounded slices",
+        (true, _, _) => "`task.create` delegates bounded slices here",
+        (false, _, true) => "`thread.start` delegates bounded slices here",
+        (false, _, false) => return None,
+    };
+    let mut rule = format!("- Child work: {lead}");
+    if !native {
+        rule.push_str(", incl. same provider/model");
+    }
+    if !task {
+        rule.push_str(if native {
+            " (`target` picks instance/model/options); native subagents only for same-provider work with no model options."
+        } else {
+            "; set `target` options & check selection."
+        });
+        return Some(rule);
+    }
+    rule.push_str(" (remote `target.host`)");
+    rule.push_str(match (native, launch) {
+        (true, _) => ".",
+        (false, true) => "; set/verify `target` options.",
+        (false, false) => "; set `target` options & check selection.",
+    });
+    if launch {
+        rule.push_str(if native {
+            " `thread.launch` opens a separate sidebar thread."
+        } else {
+            " `thread.launch` opens a sidebar thread."
+        });
+        rule.push_str(" Reviews: new task/round ");
+    } else {
+        rule.push_str(" Reviews: new task/round with brief+objections ");
+    }
+    rule.push_str(CHILD_WORK_REVIEWS);
+    Some(rule)
+}
 
-const CHILD_WORK_TASK_LAUNCH_NATIVE: &str = "- Child work: `task.create` delegates bounded slices here (remote `target.host`). `thread.launch` opens a separate sidebar thread. Reviews: new task/round (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
-
-const CHILD_WORK_TASK_LAUNCH_NO_NATIVE: &str = "- Child work: `task.create` delegates bounded slices here, incl. same provider/model (remote `target.host`); set/verify `target` options. `thread.launch` opens a sidebar thread. Reviews: new task/round (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
-
-const CHILD_WORK_THREAD_START_NATIVE: &str = "- Child work: `thread.start` delegates bounded slices here (`target` picks instance/model/options); native subagents only for same-provider work with no model options.";
-
-const CHILD_WORK_THREAD_START_NO_NATIVE: &str = "- Child work: `thread.start` delegates bounded slices here, incl. same provider/model; set `target` options & check selection.";
-
-const CHILD_WORK_TASK_ONLY_NATIVE: &str = "- Child work: `task.create` delegates bounded slices here (remote `target.host`). Reviews: new task/round with brief+objections (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
-
-const CHILD_WORK_TASK_ONLY_NO_NATIVE: &str = "- Child work: `task.create` delegates bounded slices here, incl. same provider/model (remote `target.host`); set `target` options & check selection. Reviews: new task/round with brief+objections (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
-
-/// Delta-only child work rule for Bot sessions (general delegation & `thread.launch` rules are
-/// already carried by `bot/brief.rs` `SESSION_RULES`, whose fingerprint stays unchanged).
-const CHILD_WORK_BOT_DELTA_TASK: &str = "- Child work: remote via `target.host`; set `target` options & verify selection. Reviews: new task/round (`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
-
-const CHILD_WORK_BOT_DELTA_START: &str =
-    "- Child work: set `target` options on `thread.start` & verify selection.";
-
-const RULE_MODELS_TASK_NATIVE: &str = "- Models: `provider.list` for live/custom models; native subagents only for same-provider foreground work without model options, else `task.create` `target:{providerInstanceId, model, options}`.";
-
-const RULE_MODELS_TASK_NO_NATIVE: &str = "- Models: `provider.list` for live/custom models; pass `target:{providerInstanceId, model, options}` on `task.create` & verify.";
-
-const RULE_MODELS_START_NATIVE: &str = "- Models: `provider.list` for live/custom models; native subagents only for same-provider foreground work without model options, else `thread.start` `target:{providerInstanceId, model, options}`.";
-
-const RULE_MODELS_START_NO_NATIVE: &str = "- Models: `provider.list` for live/custom models; pass `target:{providerInstanceId, model, options}` on `thread.start` & verify.";
+/// The models rule naming the session's delegation path (`task.create` or `thread.start`).
+fn models_rule(path: &str, native: bool) -> String {
+    let target = "`target:{providerInstanceId, model, options}`";
+    let lead = "- Models: `provider.list` for live/custom models; ";
+    if native {
+        format!(
+            "{lead}native subagents only for same-provider foreground work without model options, else `{path}` {target}."
+        )
+    } else {
+        format!("{lead}pass {target} on `{path}` & verify.")
+    }
+}
 
 const RULE_REMOTE_AGENTS: &str = "- Remote: `host` targets linked hosts (no remote DBs); `terminal.*` only if asked (no hidden shell); heavy work: `host.status {placement:{}}`, avoid critical hosts.";
 
@@ -112,29 +137,38 @@ const RULE_THREADS: &str =
 /// machine, within the caller's runtime mode.
 const RULE_MESSAGING: &str = "- Messaging: read/message any thread (`host` for remote) in your mode; mesh workers reach only their launches.";
 
-const RULE_LANES_ORIGIN_ASK: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result` or `origin.report` (launched); escalate via `request.ask`.";
+/// The lanes rule: finish paths (`origin.report` for launched threads) and escalation paths
+/// (`decision.request`, `request.ask`), naming only the listed ones; `None` with neither.
+fn lanes_rule(origin: bool, decision: bool, ask: bool) -> Option<String> {
+    let escalate: Vec<String> = [(decision, "decision.request"), (ask, "request.ask")]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, path)| format!("`{path}`"))
+        .collect();
+    if escalate.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result`{}; escalate via {}.",
+        if origin {
+            " or `origin.report` (launched)"
+        } else {
+            ""
+        },
+        escalate.join("/")
+    ))
+}
 
-const RULE_LANES_ORIGIN_DECISION: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result` or `origin.report` (launched); escalate via `decision.request`.";
+const RULE_SETTINGS_PATHS: &str = "`environment.settings_read`/`environment.settings_update`";
 
-const RULE_LANES_ORIGIN_BOTH: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result` or `origin.report` (launched); escalate via `decision.request`/`request.ask`.";
+/// Resident visuals rule. The kit, token and CSP spec is served on demand by the `html.render`
+/// catalog guide; R1-L2 removed the 2.3 KB `## Inline Live Visuals` section that repeated it in
+/// every prompt.
+const RULE_VISUALS: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. First read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP).";
 
-const RULE_LANES_LOCAL_ASK: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result`; escalate via `request.ask`.";
-
-const RULE_LANES_LOCAL_DECISION: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result`; escalate via `decision.request`.";
-
-const RULE_LANES_LOCAL_BOTH: &str = "- Lanes: cap 32 busy children (native subagents uncapped); finish with `thread.report_result`; escalate via `decision.request`/`request.ask`.";
-
-const RULE_ABOUT_GOAT_DOCS: &str = "- About GOAT: `docs.search`->`docs.read` (cite guide); settings via `environment.settings_read`/`environment.settings_update`.";
-
-const RULE_ABOUT_GOAT_SETTINGS: &str = "- About GOAT: settings via `environment.settings_read`/`environment.settings_update`; `goat_describe` for live capabilities.";
-
-/// Resident visuals rule when `html.preview` is listed (explicitly opt-in only). The kit, token
-/// and CSP spec is served on demand by the `html.render` catalog guide; R1-L2 removed the 2.3 KB
-/// `## Inline Live Visuals` section that repeated it in every prompt.
-const RULE_VISUALS_WITH_PREVIEW: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. First read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP). NEVER call `html.preview` by default (opt-in verify/debug only).";
-
-/// Resident visuals rule when `html.preview` is not listed.
-const RULE_VISUALS_NO_PREVIEW: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. First read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP).";
+/// Appended to [RULE_VISUALS] when `html.preview` is listed (explicitly opt-in only).
+const RULE_VISUALS_PREVIEW: &str =
+    " NEVER call `html.preview` by default (opt-in verify/debug only).";
 
 /// Most bytes of the resident `<artifacts>` section (PRD P1-B: under 900 B); the full guide is the
 /// lazy `artifacts/SKILL.md`.
@@ -203,15 +237,21 @@ pub fn orchestration_for_session(
     let has_thread_launch = listed("thread.launch");
     let has_thread_start = listed("thread.start");
 
-    let mut out = String::from(if is_bot {
-        HEADER_BOT
-    } else if has_task_create {
-        HEADER_TASK_CREATE
-    } else if has_thread_start {
-        HEADER_THREAD_START
-    } else {
-        HEADER_GENERIC
-    });
+    let mut out = String::from(HEADER);
+    if !is_bot {
+        out.push_str(HEADER_DISCOVER);
+        let example = if has_task_create {
+            Some("task.create")
+        } else if has_thread_start {
+            Some("thread.start")
+        } else {
+            None
+        };
+        if let Some(path) = example {
+            out.push_str(&format!(" (e.g. `{path}`)"));
+        }
+        out.push_str(".\n");
+    }
 
     push_rule(&mut out, RULE_SEARCH);
 
@@ -229,47 +269,37 @@ pub fn orchestration_for_session(
     }
 
     if is_bot {
+        // Delta only: general delegation and `thread.launch` rules are already carried by
+        // `bot/brief.rs` `SESSION_RULES`, whose fingerprint stays unchanged.
         if has_task_create {
-            push_rule(&mut out, CHILD_WORK_BOT_DELTA_TASK);
+            push_rule(
+                &mut out,
+                &format!(
+                    "- Child work: remote via `target.host`; set `target` options & verify selection. Reviews: new task/round {CHILD_WORK_REVIEWS}"
+                ),
+            );
         } else if has_thread_start {
-            push_rule(&mut out, CHILD_WORK_BOT_DELTA_START);
+            push_rule(
+                &mut out,
+                "- Child work: set `target` options on `thread.start` & verify selection.",
+            );
         }
-    } else if has_task_create && has_thread_launch {
-        let rule = match (has_thread_start, native_subagents) {
-            (true, true) => CHILD_WORK_TASK_LAUNCH_START_NATIVE,
-            (true, false) => CHILD_WORK_TASK_LAUNCH_START_NO_NATIVE,
-            (false, true) => CHILD_WORK_TASK_LAUNCH_NATIVE,
-            (false, false) => CHILD_WORK_TASK_LAUNCH_NO_NATIVE,
-        };
-        push_rule(&mut out, rule);
-    } else if has_thread_start {
-        push_rule(
-            &mut out,
-            if native_subagents {
-                CHILD_WORK_THREAD_START_NATIVE
-            } else {
-                CHILD_WORK_THREAD_START_NO_NATIVE
-            },
-        );
-    } else if has_task_create {
-        push_rule(
-            &mut out,
-            if native_subagents {
-                CHILD_WORK_TASK_ONLY_NATIVE
-            } else {
-                CHILD_WORK_TASK_ONLY_NO_NATIVE
-            },
-        );
+    } else if let Some(rule) = child_work_rule(
+        has_task_create,
+        has_task_create && has_thread_launch,
+        has_thread_start,
+        native_subagents,
+    ) {
+        push_rule(&mut out, &rule);
     }
 
     if listed("provider.list") && (has_task_create || has_thread_start) {
-        let rule = match (has_task_create, native_subagents) {
-            (true, true) => RULE_MODELS_TASK_NATIVE,
-            (true, false) => RULE_MODELS_TASK_NO_NATIVE,
-            (false, true) => RULE_MODELS_START_NATIVE,
-            (false, false) => RULE_MODELS_START_NO_NATIVE,
+        let path = if has_task_create {
+            "task.create"
+        } else {
+            "thread.start"
         };
-        push_rule(&mut out, rule);
+        push_rule(&mut out, &models_rule(path, native_subagents));
     }
 
     let has_worktree_status = listed("worktree.status");
@@ -331,77 +361,37 @@ pub fn orchestration_for_session(
         push_rule(&mut out, RULE_MESSAGING);
     }
 
-    if listed("thread.report_result") {
-        let has_origin = listed("origin.report");
-        let has_decision = listed("decision.request");
-        let has_ask = listed("request.ask");
-        let rule = match (has_origin, has_decision, has_ask) {
-            (true, true, true) => Some(RULE_LANES_ORIGIN_BOTH),
-            (true, true, false) => Some(RULE_LANES_ORIGIN_DECISION),
-            (true, false, true) => Some(RULE_LANES_ORIGIN_ASK),
-            (false, true, true) => Some(RULE_LANES_LOCAL_BOTH),
-            (false, true, false) => Some(RULE_LANES_LOCAL_DECISION),
-            (false, false, true) => Some(RULE_LANES_LOCAL_ASK),
-            (_, false, false) => None,
-        };
-        if let Some(rule) = rule {
-            push_rule(&mut out, rule);
-        }
+    if listed("thread.report_result")
+        && let Some(rule) = lanes_rule(
+            listed("origin.report"),
+            listed("decision.request"),
+            listed("request.ask"),
+        )
+    {
+        push_rule(&mut out, &rule);
     }
 
     if listed("environment.settings_read") && listed("environment.settings_update") {
-        push_rule(
-            &mut out,
-            if listed("docs.search") && listed("docs.read") {
-                RULE_ABOUT_GOAT_DOCS
-            } else {
-                RULE_ABOUT_GOAT_SETTINGS
-            },
-        );
+        let rule = if listed("docs.search") && listed("docs.read") {
+            format!(
+                "- About GOAT: `docs.search`->`docs.read` (cite guide); settings via {RULE_SETTINGS_PATHS}."
+            )
+        } else {
+            format!(
+                "- About GOAT: settings via {RULE_SETTINGS_PATHS}; `goat_describe` for live capabilities."
+            )
+        };
+        push_rule(&mut out, &rule);
     }
 
     if listed("html.render") {
-        push_rule(
-            &mut out,
-            if listed("html.preview") {
-                RULE_VISUALS_WITH_PREVIEW
-            } else {
-                RULE_VISUALS_NO_PREVIEW
-            },
-        );
+        push_rule(&mut out, RULE_VISUALS);
+        if listed("html.preview") {
+            out.push_str(RULE_VISUALS_PREVIEW);
+        }
     }
 
     out
-}
-
-const WORKTREE_DISK_HEADER: &str = "## Worktree and disk\n";
-const WORKTREE_DISK_STATUS_RULE: &str = "- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.";
-const WORKTREE_DISK_HANDOFF_AND_LAUNCH_RULE: &str = "- Use `worktree.handoff` for this thread (requires full-access mode) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread, or when not in full-access mode) instead of ad-hoc `git worktree add` or manual clones.";
-const WORKTREE_DISK_HANDOFF_ONLY_RULE: &str = "- Use `worktree.handoff` for this thread (requires full-access mode) instead of ad-hoc `git worktree add` or manual clones.";
-const WORKTREE_DISK_LAUNCH_ONLY_RULE: &str = "- Use `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` for extra checkouts instead of ad-hoc `git worktree add` or manual clones.";
-const WORKTREE_DISK_HEADROOM_RULE: &str = "- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.";
-
-/// Renders the `## Worktree and disk` guidance section gated strictly on the paths `listed`
-/// serves (`None` when neither `worktree.status` nor `worktree.handoff` is listed).
-pub fn worktree_and_disk(listed: impl Fn(&str) -> bool) -> Option<String> {
-    let has_status = listed("worktree.status");
-    let has_handoff = listed("worktree.handoff");
-    if !has_status && !has_handoff {
-        return None;
-    }
-    let has_launch = listed("thread.launch");
-    let mut out = String::from(WORKTREE_DISK_HEADER);
-    if has_status {
-        push_rule(&mut out, WORKTREE_DISK_STATUS_RULE);
-    }
-    match (has_handoff, has_launch) {
-        (true, true) => push_rule(&mut out, WORKTREE_DISK_HANDOFF_AND_LAUNCH_RULE),
-        (true, false) => push_rule(&mut out, WORKTREE_DISK_HANDOFF_ONLY_RULE),
-        (false, true) => push_rule(&mut out, WORKTREE_DISK_LAUNCH_ONLY_RULE),
-        (false, false) => {}
-    }
-    push_rule(&mut out, WORKTREE_DISK_HEADROOM_RULE);
-    Some(out)
 }
 
 /// Pull-request workflow section (ported from v1 `GOAT_PULL_REQUEST_INSTRUCTIONS`), gated
@@ -884,15 +874,14 @@ fn runtime_info_text_with_paths(
     );
 
     if harness.eq_ignore_ascii_case("Antigravity") {
-        if ctx.has_goat_tools && listed("schedule.create") {
-            out.push_str(
-                "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open and block GOAT's async queue and wakes; use GOAT's `schedule.create` instead.",
-            );
+        out.push_str(
+            "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open and block GOAT's async queue and wakes; ",
+        );
+        out.push_str(if ctx.has_goat_tools && listed("schedule.create") {
+            "use GOAT's `schedule.create` instead."
         } else {
-            out.push_str(
-                "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open and block GOAT's async queue and wakes; finish or stop them before ending your turn.",
-            );
-        }
+            "finish or stop them before ending your turn."
+        });
     }
 
     if !skill_roots.is_empty() {
@@ -1467,8 +1456,6 @@ mod tests {
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
         assert!(code_mode_skill_pointer(ctx.code_mode_skill_path.as_deref()).len() < 4000);
-        assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
-        assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
         // GOAT Artifacts P1-B: with the artifact store open the <artifacts> section is its own
         // entry; every entry still fits.
         let ctx = SessionInstructionsContext {
@@ -1785,10 +1772,8 @@ mod tests {
     #[test]
     fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
         // R1-L2: one resident rule; the 2.3 KB spec moved to html.render's guide (goat_describe).
-        for (rule, preview) in [
-            (RULE_VISUALS_WITH_PREVIEW, true),
-            (RULE_VISUALS_NO_PREVIEW, false),
-        ] {
+        let with_preview = format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}");
+        for (rule, preview) in [(with_preview.as_str(), true), (RULE_VISUALS, false)] {
             assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
             for needle in [
                 "table -> `mermaid` -> `chart-json`",
@@ -1852,7 +1837,7 @@ mod tests {
             crate::mcp::listed,
         );
         assert!(!composed.contains("## Inline Live Visuals"));
-        assert!(composed.contains(RULE_VISUALS_WITH_PREVIEW));
+        assert!(composed.contains(&format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}")));
         assert!(!orchestration(|_| false).contains("- Visuals:"));
     }
 
@@ -2134,37 +2119,7 @@ mod tests {
     }
 
     #[test]
-    fn worktree_and_disk_section_gates_paths_and_fits_budget() {
-        assert!(worktree_and_disk(|_| false).is_none());
-
-        let only_status = |p: &str| p == "worktree.status";
-        let status_section = worktree_and_disk(only_status).expect("status listed");
-        assert!(status_section.starts_with("## Worktree and disk"));
-        assert!(status_section.len() < 4000);
-        assert!(status_section.contains("`worktree.status`"));
-        assert!(!status_section.contains("worktree.handoff"));
-        assert!(!status_section.contains("thread.launch"));
-        assert_rule_lines_name_only_listed_paths(&status_section, only_status);
-
-        let only_handoff = |p: &str| p == "worktree.handoff";
-        let handoff_section = worktree_and_disk(only_handoff).expect("handoff listed");
-        assert!(handoff_section.len() < 4000);
-        assert!(handoff_section.contains("`worktree.handoff`"));
-        assert!(handoff_section.contains("requires full-access mode"));
-        assert!(!handoff_section.contains("worktree.status"));
-        assert!(!handoff_section.contains("thread.launch"));
-        assert_rule_lines_name_only_listed_paths(&handoff_section, only_handoff);
-
-        let all_live =
-            worktree_and_disk(crate::mcp::listed).expect("live surface lists worktree ops");
-        assert!(all_live.len() < 4000);
-        assert!(all_live.contains("`worktree.status`"));
-        assert!(all_live.contains("`worktree.handoff`"));
-        assert!(all_live.contains("requires full-access mode"));
-        assert!(all_live.contains("`thread.launch`"));
-        assert!(all_live.contains("critically low"));
-        assert_rule_lines_name_only_listed_paths(&all_live, crate::mcp::listed);
-
+    fn worktree_rules_stay_in_the_orchestration_section() {
         let ctx = SessionInstructionsContext {
             has_goat_tools: true,
             is_bot: false,
@@ -2505,9 +2460,9 @@ mod tests {
                 text.len()
             );
             assert!(
-                text.len() - RULE_VISUALS_WITH_PREVIEW.len() <= 2_000,
+                text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len()) <= 2_000,
                 "orchestration_with_options({label}) without its Visuals rule exceeded 2,000 B: {} bytes",
-                text.len() - RULE_VISUALS_WITH_PREVIEW.len()
+                text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len())
             );
         }
         // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once
