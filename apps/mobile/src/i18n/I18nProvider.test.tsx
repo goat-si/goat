@@ -129,10 +129,33 @@ describe("I18nProvider", () => {
     // Do NOT flush pendingNativeWrites; stepping past the retry cap must settle with zero pending timers.
     for (let step = 0; step < 25; step += 1) {
       act(() => {
-        vi.advanceTimersByTime(16);
+        vi.advanceTimersByTime(300);
       });
     }
     expect(vi.getTimerCount()).toBe(0);
+
+    // Switching back to English and then returning to Korean resets the retry budget.
+    mocks.languagePreference = "en";
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    mocks.languagePreference = "ko";
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      for (const flush of mocks.pendingNativeWrites.splice(0)) flush();
+      vi.advanceTimersByTime(32);
+    });
+    expect(host.querySelector('[data-testid="probe"]')?.textContent).toBe("[ko] Settings");
 
     act(() => {
       root.unmount();

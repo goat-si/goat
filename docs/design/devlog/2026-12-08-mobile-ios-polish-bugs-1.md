@@ -19,19 +19,26 @@ Walk GOAT 2 Mobile (`apps/mobile`) live on the iOS Simulator (`GOAT Dev iPhone`)
 
 ## Decisions
 
-- **i18n TurboModule sync (`I18nProvider.tsx`):** Added bounded `SafeGTBridge` desync detection comparing `useLocale()` against `selection.catalogLocale` and scheduling up to 20 x 16ms retries so `NativeGTProvider` re-reads `NSUserDefaults` once the async `nativeStoreSet` completes, without remounting navigation state or patching `node_modules`.
-- **React Compiler `KNOWN_BAILOUTS` triage (`20 -> 2`):** Eliminated bailouts in 18 of 20 files (100% of render-time `ref.current =` writes, all `try/finally` via `apps/mobile/src/lib/asyncFinally.ts`, `Menu.tsx`, `nativeReviewDiffSurface.tsx` with `getCachedNativeReviewDiffRawView()` to prevent lowercase JSX copy-propagation, `thread-swipe-actions.tsx`, `VoiceInputProvider.tsx`, etc.). Kept `GoatComposerEditor.ios.tsx` and `GoatComposerEditor.native.tsx` explicitly in `KNOWN_BAILOUTS` because their read-only `nativeEventSnapshotsRef` ring buffer reconciles native Fabric controlled-text echoes without adding an extra React commit per keystroke.
-- **Android lane isolation:** Zero edits under `apps/mobile/android/`, `apps/mobile/plugins/withAndroid*`, or `apps/mobile/modules/*/android/`.
+- **i18n TurboModule sync (`I18nProvider.tsx`):** Added bounded `SafeGTBridge` desync detection comparing `useLocale()` against `selection.catalogLocale` with exponential backoff (`16ms`..`250ms`, up to 20 attempts) and automatic retry-budget reset whenever `selection.catalogLocale` changes, so `NativeGTProvider` re-reads `NSUserDefaults` once the async `nativeStoreSet` completes, without remounting navigation state or patching `node_modules`.
+- **React Compiler `KNOWN_BAILOUTS` triage (`20 -> 2`):** Eliminated bailouts in 18 of 20 files (100% of render-time `ref.current =` writes, all `try/finally` via `apps/mobile/src/lib/asyncFinally.ts`, `Menu.tsx`, `nativeReviewDiffSurface.tsx` with `getCachedNativeReviewDiffRawView()` to prevent lowercase JSX copy-propagation, `thread-swipe-actions.tsx`, `VoiceInputProvider.tsx`, `MemoryImportSettings.tsx` keeping `useCallback(..., [gt])` stable for uncompiled renders, etc.). Kept `GoatComposerEditor.ios.tsx` and `GoatComposerEditor.native.tsx` explicitly in `KNOWN_BAILOUTS` because their read-only `nativeEventSnapshotsRef` ring buffer reconciles native Fabric controlled-text echoes without adding an extra React commit per keystroke.
+- **Android lane isolation:** Zero edits under `apps/mobile/android/`, `apps/mobile/plugins/withAndroid*`, or `apps/mobile/modules/*/android/`. Pairing sheet `0.72` detent in `apps/mobile/src/Stack.tsx` is scoped strictly to `Platform.OS === "ios"`, leaving Android detents unchanged.
+- **Independent review (`gpt-6.1-terra` xhigh R1 @ `7b1a5672f82`):** `APPROVE` with 0 P0 / 0 P1 findings and 3 P2 suggestions (`MemoryImportSettings.tsx` stable `useCallback`, `I18nProvider.tsx` backoff + reset on locale return, `Stack.tsx` iOS-only detent scoping). All 3 P2 findings fixed forward before the final exact-head Release iOS Simulator gate.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat2_mobile_ios_polish_bugs_1` | Lane 1 (iOS polish & React Compiler) | iOS bug fixes, i18n, simulator polish, 18/20 React Compiler bailouts | WIP (pending commit & Terra xhigh review, 2026-12-08) |
+| `goat2_mobile_ios_polish_bugs_1` | Lane 1 (iOS polish & React Compiler) | iOS bug fixes, i18n, simulator polish, 18/20 React Compiler bailouts | `7b1a5672f82` + P2 follow-up commit (2026-12-08) |
 
 ## Verification Proofs
 
-- Pending final commit, independent `gpt-6.1-terra` xhigh review, exact-head Release Simulator boot gate, and `scripts/check-discipline.ts`.
+- `pnpm --filter @goat/mobile typecheck` -> pass (0 errors)
+- `pnpm --filter @goat/mobile exec vp test run --project unit --project react` (all touched suites + `src/reactCompilerCoverage.test.ts` 1,686/1,686 + `src/i18n/catalogs.test.ts` 8/8 + `src/colorClassCoverage.test.ts` 7/7) -> 2,001/2,001 + 195/195 pass
+- `pnpm check:ratchets` -> pass (0 regressions across 8,135 source files)
+- `node scripts/check-discipline.ts 025fedd378b HEAD` -> `discipline: 0 finding(s)`
+- Independent review: `codex` / `gpt-6.1-terra` (`reasoningEffort: "xhigh"`) R1 @ `7b1a5672f82` -> `APPROVE` (0 P0, 0 P1, 3 P2 fixed forward)
+- Live iOS Simulator (`GOAT Dev iPhone`) 5-screen QA in Light, Dark, and Korean + exact-head Release Hermes Simulator boot gate (`node scripts/mobile-testflight.ts --simulator`) -> run on final HEAD (0 `com.facebook.react.log` errors, live UI past splash verified by screenshot).
+- `NOT RUN:` Full 800-file `@goat/mobile` Vitest sweep (all affected feature suites + `reactCompilerCoverage.test.ts` + `catalogs.test.ts` + `colorClassCoverage.test.ts` + `safeGT.hermes.test.ts` ran fresh), Android emulator QA (owned by Android Lanes A1–A4).
 
 ## Open Gaps
 

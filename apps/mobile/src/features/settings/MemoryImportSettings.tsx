@@ -155,36 +155,39 @@ export function MemoryImportSettings({
       }
     };
   }, [workflow, params.environmentId, registry, connection]);
-  const run = async (action: () => Promise<unknown>, source?: MemoryImportSourceFormat) => {
-    if (pending.current) return;
-    pending.current = true;
-    const token = generation.current;
-    setBusy(true);
-    setError(null);
-    await runWithFinally(
-      async () => {
-        try {
-          await transition.current;
-          if (!mounted.current) return;
-          if (token !== generation.current) return;
-          const request = action();
-          await request;
-        } catch (error) {
-          if (mounted.current && token === generation.current)
-            setError(
-              memoryImportRequestFailureMessage(error, source) ??
-                gt("Import could not finish. Check the saved result before previewing again."),
-            );
-        }
-      },
-      () => {
-        if (mounted.current && token === generation.current) {
-          setBusy(false);
-          pending.current = false;
-        }
-      },
-    );
-  };
+  const run = useCallback(
+    async (action: () => Promise<unknown>, source?: MemoryImportSourceFormat) => {
+      if (pending.current) return;
+      pending.current = true;
+      const token = generation.current;
+      setBusy(true);
+      setError(null);
+      await runWithFinally(
+        async () => {
+          try {
+            await transition.current;
+            if (!mounted.current) return;
+            if (token !== generation.current) return;
+            const request = action();
+            await request;
+          } catch (error) {
+            if (mounted.current && token === generation.current)
+              setError(
+                memoryImportRequestFailureMessage(error, source) ??
+                  gt("Import could not finish. Check the saved result before previewing again."),
+              );
+          }
+        },
+        () => {
+          if (mounted.current && token === generation.current) {
+            setBusy(false);
+            pending.current = false;
+          }
+        },
+      );
+    },
+    [gt],
+  );
   useEffect(() => {
     const retire = async () => {
       generation.current++;

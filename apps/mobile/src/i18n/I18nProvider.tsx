@@ -28,7 +28,12 @@ import zh from "./translations/zh.json";
 export { useGTBase as useGT, useFormattingLocale, useSafeGT, type SafeGTFn };
 
 const MAX_LOCALE_SYNC_ATTEMPTS = 20;
-const LOCALE_SYNC_RETRY_MS = 16;
+const LOCALE_SYNC_INITIAL_DELAY_MS = 16;
+const LOCALE_SYNC_MAX_DELAY_MS = 250;
+
+function localeSyncRetryDelayMs(attempt: number): number {
+  return Math.min(LOCALE_SYNC_MAX_DELAY_MS, LOCALE_SYNC_INITIAL_DELAY_MS * 2 ** Math.min(attempt, 4));
+}
 
 function SafeGTBridge(props: {
   readonly expectedLocale: string;
@@ -42,10 +47,10 @@ function SafeGTBridge(props: {
   // On iOS New Architecture, GtReactNative.nativeStoreSet is a void (async) TurboModule call
   // while nativeStoreGet is synchronous. NativeGTProvider writes the new locale and immediately
   // reads nativeStoreGet on the same tick, getting the previous locale until the next render.
-  // Trigger a bounded re-render once the async write settles so locale switches apply live.
+  // Trigger a bounded exponential-backoff re-render once the async write settles so locale switches apply live.
   useEffect(() => {
     if (activeLocale === expectedLocale || syncAttempt >= MAX_LOCALE_SYNC_ATTEMPTS) return;
-    const timer = setTimeout(onRetrySync, LOCALE_SYNC_RETRY_MS);
+    const timer = setTimeout(onRetrySync, localeSyncRetryDelayMs(syncAttempt));
     return () => clearTimeout(timer);
   }, [activeLocale, expectedLocale, syncAttempt, onRetrySync]);
   return (
@@ -110,6 +115,9 @@ export function I18nProvider(props: { readonly children: ReactNode }) {
     useMemo(() => ({ catalogLocale, formattingLocale }), [catalogLocale, formattingLocale]),
   );
   const [localeSync, setLocaleSync] = useState({ locale: selection.catalogLocale, attempt: 0 });
+  if (localeSync.locale !== selection.catalogLocale) {
+    setLocaleSync({ locale: selection.catalogLocale, attempt: 0 });
+  }
   const syncAttempt = localeSync.locale === selection.catalogLocale ? localeSync.attempt : 0;
   const retrySync = () => {
     setLocaleSync((current) => ({
