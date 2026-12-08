@@ -1124,6 +1124,7 @@ async fn lowering_an_already_exited_helper_is_not_an_error() {
     let pid = child.id().unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while !child_exited_unreaped(pid).unwrap() {
+            // discipline-allow: test-fixed-sleep bounded poll interval under the 10 s exit deadline, not a fixed wait before a read
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
