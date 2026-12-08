@@ -150,9 +150,9 @@ apps/web/src/components/chat/threadFind.ts
 apps/web/src/components/chat/useDisclosureReveal.ts
 apps/web/src/components/chat/useSentCallReveal.ts
 apps/web/src/components/chat/useTallEnoughToFold.ts
-adapted:apps/web/src/components/chat/useTimelineEndPin.ts 26f0b6a052a90fb3ada89aec2055fa38e29f619b5d83fdffd9cf3f86eb8f3cd8  # GOAT 2: harden end-pin follow release via TimelineViewport + viewportHeight clamp guard + reset viewport scroll baseline on LegendList scrollAdjust
-adapted:apps/web/src/components/chat/timelineScrollTarget.ts 36f1e9dca618246558c55a69b52d9d92b3c0af87f24bc359d0b587981d714cfa  # GOAT 2: ignore browser scrollTop clamp when viewport clientHeight grows (composer shrink on turn start)
-adapted:apps/web/src/components/chat/timelineViewport.ts 502909345c032f4058f81701cdce48a2ae9f3c8cbe76bb95e756a60c4d9c0222  # GOAT 2: pass viewportHeight (clientHeight) to upward scroll detector and expose resetScrollBaseline for LegendList scrollAdjust
+adapted:apps/web/src/components/chat/useTimelineEndPin.ts 5bc99a90c80a2485793652c875308f6d9317fac67de76547eec1c0f2eb7fd035  # GOAT 2: harden end-pin follow release via TimelineViewport + viewportHeight clamp guard + reset viewport scroll baseline on LegendList scrollAdjust + feed observeTimelineLayout samples to its upward scroll detector
+adapted:apps/web/src/components/chat/timelineScrollTarget.ts cacfb633d8150792123274704d6bd74c58427522721813207643a4f168cbf8a9  # GOAT 2: ignore browser scrollTop clamp when viewport clientHeight grows (composer shrink on turn start) + sample layout between scroll events (observeTimelineLayout) so a shrink clamp reported after later growth is not an upward scroll
+adapted:apps/web/src/components/chat/timelineViewport.ts ad9da871c481ec3970d9306e0f8f19fee53fc5424a2d78ed45545ea6f9db9edb  # GOAT 2: pass viewportHeight (clientHeight) to upward scroll detector and expose resetScrollBaseline for LegendList scrollAdjust + feed observeTimelineLayout samples to the upward scroll detector
 apps/web/src/components/chat/useTimelinePositionRestore.ts
 apps/web/src/components/chat/useTimelineRows.ts
 apps/web/src/lib/preserveReadingPosition.ts
