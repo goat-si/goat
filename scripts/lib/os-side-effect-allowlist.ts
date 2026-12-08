@@ -40,7 +40,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/voice/voiceCapture.ts": { maxMatches: 1, rules: "OS-TCC", reason: "microphone capture when the person presses the voice button" },
   "crates/goat2-host-cli/src/cli/service_cmd.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "goat2-host service install, an explicit CLI command" },
   "crates/goat2-host-cua/src/cua/manifest.rs": { maxMatches: 3, rules: "OS-ELEVATE", reason: "computer-use denylist of credential and elevation prompts (sudo, pkexec, runas.exe), not calls" },
-  "crates/goat2-host-cua/src/cua/permissions.rs": { maxMatches: 2, rules: "OS-TCC", reason: "AEDeterminePermissionToAutomateTarget with askUserIfNeeded=false: a non-prompting Automation preflight" },
+  "crates/goat2-host-cua/src/cua/permissions/macos_diagnostics.rs": { maxMatches: 2, rules: "OS-TCC", reason: "AEDeterminePermissionToAutomateTarget with askUserIfNeeded=false: a non-prompting Automation preflight" },
   "crates/goat2-host-device/src/device/actions.rs": { maxMatches: 5, rules: "OS-DEVTOOLS", reason: "xcrun simctl for a device action the person or an allowed agent tool started" },
   "crates/goat2-host-device/src/device/operations.rs": { maxMatches: 3, rules: "OS-DEVTOOLS", reason: "xcrun simctl for a device action the person or an allowed agent tool started" },
   "crates/goat2-host-device/src/device/toolchain.rs": { maxMatches: 2, rules: "OS-DEVTOOLS", reason: "PATH lookup of xcrun for diagnostics; never runs it" },
