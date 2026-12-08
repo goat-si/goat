@@ -836,10 +836,7 @@ for raw in sys.stdin:
     let err = match CuaDriver::start_with_driver_callbacks(
         &launch,
         &manifest_text,
-        DriverCallbacks {
-            on_emergency_stop: None,
-            on_human_input: None,
-        },
+        DriverCallbacks::default(),
     )
     .await
     {
@@ -942,6 +939,7 @@ for raw in sys.stdin:
             on_human_input: Some(std::sync::Arc::new(move |at, kind| {
                 seen_clone.lock().unwrap().push((at, kind));
             })),
+            on_escape_tap: None,
         },
     )
     .await

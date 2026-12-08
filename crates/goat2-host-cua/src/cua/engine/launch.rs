@@ -313,21 +313,24 @@ impl CuaAppEngine {
             .and_then(|l| l.helper)
     }
 
-    /// Takes the Input Monitoring preflight from the hello of the helper a driver just started
-    /// through: true means the helper's own tap stops on a person's physical Esc and ignores the
-    /// Esc the driver synthesizes, so the desktop shell must not register its bare global Escape
-    /// (it cannot tell the two apart). The driver started with this grant, so no restart is armed.
-    /// A driver without a helper, or a hello that does not say, changes nothing.
+    /// After a driver start. Through a helper (it said hello) the Esc tap state comes from that
+    /// helper's overlay channel alone: [Self::helper_escape_tap_reporter] counted the tap as gone
+    /// before this start, and only the channel's `escapeTap: true` brings it back. The hello's
+    /// `inputMonitoring` is the helper's permission (a preflight, not a running tap); it is
+    /// recorded without arming a restart, since this helper just started with it. A driver
+    /// without a helper puts the host-process rules back in charge.
     pub(super) fn apply_started_helper_escape_tap(
         &self,
         hello: Option<&crate::cua::driver::HelperHello>,
     ) {
-        let Some(available) = hello.and_then(|h| h.input_monitoring) else {
+        let Some(hello) = hello else {
+            self.helper_escape_tap.set_helper_mode(false);
             return;
         };
-        self.escape_tap_available
-            .store(available, std::sync::atomic::Ordering::SeqCst);
-        self.publish_activity();
+        self.helper_escape_tap.set_helper_mode(true);
+        if let Some(granted) = hello.input_monitoring {
+            self.helper_escape_tap.record_permission(granted);
+        }
     }
 
     /// Prompts as the grants' owner when helper grants are missing: opens the person-only
@@ -382,7 +385,7 @@ impl CuaAppEngine {
         let first = match read(false).await {
             Ok(g) => {
                 if let Some(avail) = g.input_monitoring {
-                    self.update_escape_tap_available(avail);
+                    self.note_helper_input_monitoring(avail);
                 }
                 g
             }
@@ -468,7 +471,7 @@ impl CuaAppEngine {
             };
         if should_raise_os_prompt && let Ok(g) = read(true).await {
             if let Some(avail) = g.input_monitoring {
-                self.update_escape_tap_available(avail);
+                self.note_helper_input_monitoring(avail);
             }
             if g.screen_recording {
                 let _ = self.screen_recording_guide_gate.evaluate(
@@ -564,7 +567,7 @@ impl CuaAppEngine {
             }
             if let Ok(g) = read(false).await {
                 if let Some(avail) = g.input_monitoring {
-                    self.update_escape_tap_available(avail);
+                    self.note_helper_input_monitoring(avail);
                 }
                 let complete = g.complete();
                 last = Some(g);

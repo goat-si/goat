@@ -278,7 +278,8 @@ describe("cuaSafetyBridge", () => {
     assert.deepEqual(globalShortcut.registerCalls, []);
     assert.equal(bridge.snapshot().escapeCapability.reason, "native_tap");
 
-    // Before the helper's hello is known the host reports no tap: the fallback holds Escape.
+    // Until the running helper's overlay channel reports its tap (an older helper never does,
+    // a failed tapCreate reports false) the host reports none: the fallback holds Escape.
     ndjson.pushState({ ...active, escapeTapAvailable: false });
     await flushMicrotasks();
     assert.equal(globalShortcut.isRegistered?.("Escape"), true);

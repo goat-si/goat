@@ -391,11 +391,18 @@ pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
+/// Callback invoked with whether the helper's physical Esc tap is live: the value of each
+/// `{"escapeTap": <bool>}` frame on the overlay/safety channel, then `false` once when that
+/// channel's reader ends (EOF, a read error, or the driver dropping it), since no channel means
+/// no tap the host can hear. A helper older than the frame never calls it with `true`.
+pub type EscapeTapCallback = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers).
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
+    pub on_escape_tap: Option<EscapeTapCallback>,
 }
 
 /// Overlay command acknowledgement sent back over the helper's overlay/safety channel
@@ -1758,10 +1765,6 @@ impl CuaDriver {
         extra_env: &[(String, String)],
         phase: Option<&StartupPhaseTracker>,
     ) -> Result<Self, CuaError> {
-        let DriverCallbacks {
-            on_emergency_stop,
-            on_human_input,
-        } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -1797,12 +1800,8 @@ impl CuaDriver {
                     })?;
             let pid = spawned.transport.id();
             let lifecycle = spawned.transport.lifecycle();
-            let (overlay_tx, overlay_tasks) = attach_overlay_channel(
-                spawned.overlay_host,
-                on_emergency_stop,
-                on_human_input,
-                &overlay_acks,
-            );
+            let (overlay_tx, overlay_tasks) =
+                attach_overlay_channel(spawned.overlay_host, callbacks, &overlay_acks);
             spawn_stderr_reader(spawned.stderr, hello.clone());
             if let Some(tracker) = phase {
                 tracker.set(DriverStartupPhase::Metadata);
@@ -1888,7 +1887,7 @@ impl CuaDriver {
                 },
                 None => None,
             };
-            let _ = (on_emergency_stop, on_human_input);
+            let _ = callbacks;
             let (overlay_tx, overlay_tasks) = (None, OverlayTaskGuard(Vec::new()));
             if let Some(stderr) = stderr {
                 spawn_stderr_reader(stderr, hello.clone());
@@ -1998,17 +1997,12 @@ impl CuaDriver {
             let pid = transport.id();
             #[cfg(unix)]
             let (overlay_tx, overlay_tasks) = match overlay_host {
-                Some(host_stream) => attach_overlay_channel(
-                    host_stream,
-                    on_emergency_stop,
-                    on_human_input,
-                    &overlay_acks,
-                ),
+                Some(host_stream) => attach_overlay_channel(host_stream, callbacks, &overlay_acks),
                 None => (None, OverlayTaskGuard(Vec::new())),
             };
             #[cfg(not(unix))]
             let (overlay_tx, overlay_tasks) = {
-                let _ = (on_emergency_stop, on_human_input);
+                let _ = callbacks;
                 (None, OverlayTaskGuard(Vec::new()))
             };
             if let Some(stderr) = stderr {

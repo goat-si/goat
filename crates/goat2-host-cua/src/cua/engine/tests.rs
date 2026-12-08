@@ -23,3 +23,4 @@ include!("tests/recycle_press_key_batch_tests.rs");
 include!("tests/cua_issues_tests.rs");
 include!("tests/respawn_cap_tests.rs");
 include!("tests/front_modal_tests.rs");
+include!("tests/escape_tap_tests.rs");

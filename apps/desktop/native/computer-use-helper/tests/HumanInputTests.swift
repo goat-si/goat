@@ -1,4 +1,4 @@
-// Pure checks of HumanInput.swift's PointerTap, EscapeTap, and PolledKind, compiled and run by
+// Pure checks of HumanInput.swift's PointerTap, EscapeTap, PolledKind and the Esc tap report, compiled and run by
 // scripts/test-computer-use-helper.sh on macOS.
 
 import CoreGraphics
@@ -113,6 +113,29 @@ struct HumanInputTests {
       "without a tap both kinds are polled, so a person's input still pauses the agent",
       InputListening.polled(tapped: false) == ["keyboard", "pointer"])
     check("with a tap only the keyboard is polled", InputListening.polled(tapped: true) == ["keyboard"])
+
+    // NEW-P1-ESC: the host drops the desktop's bare Escape only on this line, so it must say
+    // exactly whether the tap runs, and each change of it must reach the host once.
+    let reported = { (live: Bool) -> Any? in
+      try? JSONSerialization.jsonObject(with: Data(EscapeTapReport.line(live: live).utf8))
+    }
+    check(
+      "the tap report is one JSON line the host reads as escapeTap",
+      EscapeTapReport.line(live: true).hasSuffix("\n")
+        && EscapeTapReport.line(live: true).filter { $0 == "\n" }.count == 1
+        && (reported(true) as? [String: Bool]) == ["escapeTap": true]
+        && (reported(false) as? [String: Bool]) == ["escapeTap": false])
+    var made = EscapeTapLiveness(live: true)
+    check("a tap the system turns back on changes nothing", made.reenabled(isEnabled: true) == nil)
+    check(
+      "a tap the system leaves off is reported lost once",
+      made.reenabled(isEnabled: false) == false && made.reenabled(isEnabled: false) == nil
+        && !made.live)
+    check(
+      "an event through a lost tap reports it back once",
+      made.received() == true && made.received() == nil && made.live)
+    var never = EscapeTapLiveness(live: false)
+    check("a tap never made stays unavailable", !never.live && never.reenabled(isEnabled: false) == nil)
 
     exit(failures == 0 ? 0 : 1)
   }

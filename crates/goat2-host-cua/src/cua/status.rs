@@ -176,9 +176,11 @@ pub async fn read_with_meta_and_input_monitoring(
     }
 }
 
-/// The Input Monitoring status a probe proves for the process that would catch a physical Esc.
-/// Through a helper that is the helper's own hello (its tap tells a person's Esc from the
-/// driver's); otherwise the driver's answer, when it is attributed to this host.
+/// The Input Monitoring permission a probe proves for the process that would catch a physical
+/// Esc. Through a helper that is the helper's own hello (a `CGPreflightListenEventAccess`
+/// preflight); otherwise the driver's answer, when it is attributed to this host. A permission is
+/// no running tap: through a helper only its overlay channel's `escapeTap` frame says the tap runs
+/// (`CuaAppEngine::helper_escape_tap_reporter`), and the engine takes this value as permission.
 fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
     if let Probe::Answered(status) = probe
         && let Some(said) = status.helper.as_ref().and_then(|h| h.input_monitoring)
@@ -752,10 +754,10 @@ mod tests {
     }
 
     /// The physical Esc tap lives in the helper, so a probe through the helper takes the Input
-    /// Monitoring preflight from the helper's hello; the driver's check_permissions answer may not
-    /// report it, and a missing value meant the desktop shell grabbed every Esc, the driver's too.
+    /// Monitoring permission from the helper's hello; the driver's check_permissions answer may
+    /// not report it. This is the permission only: the engine never reads it as a running tap.
     #[test]
-    fn a_probe_through_the_helper_takes_input_monitoring_from_its_hello() {
+    fn a_probe_through_the_helper_takes_input_monitoring_permission_from_its_hello() {
         let with_hello = |input_monitoring: Option<bool>| {
             let mut through = status(true, true, 4242);
             through.helper = Some(super::super::driver::HelperHello {

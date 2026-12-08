@@ -653,6 +653,9 @@ pub struct CuaAppEngine {
     /// Whether macOS Input Monitoring (physical Esc tap) is currently known to be available
     /// for the process that actually owns the event tap (the helper when using a helper, else host).
     escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
+    /// Through a helper, where `escape_tap_available` comes from: the running helper's overlay
+    /// channel only, never a permission probe (NEW-P1-ESC).
+    helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).
