@@ -9,7 +9,7 @@ import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
 import type { ComposerSkillEntry } from "../../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
-import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame } from "../wire.ts";
+import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
 import { type FakeWorld } from "./types.ts";
 import { FakeHostState } from "./state.ts";
 
@@ -41,6 +41,12 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.appearance = next;
   }
 
+  /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
+  pushAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+    this.emit({ type: "appearance_updated", appearance: next });
+  }
+
   setAppearanceSyncSupported(supported: boolean): void {
     this.appearanceSyncSupported = supported;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -50,6 +56,8 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.projectClones = clones;
     for (const subId of this.projectCloneSubs) this.emit({ type: "project_clones", subId, clones });
   }
+  /** The settings as the host holds them now (tests read them). */
+  settingsSnapshot(): HostSettings { return this.settings; }
 
   /** Turn the fleet feed off as goat2-host does when this machine's device id becomes unusable (e2e/fleet.spec.ts). */
   refuseFleet(reason: string) {
@@ -106,8 +114,9 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.touch(w, { status: "running", activeRunId: runId });
     return runId;
   }
-  servePhones() {
+  servePhones(opts: { readonly relay?: boolean } = {}) {
     this.phonesServed = true;
+    this.phoneRelay = opts.relay !== false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** A phone scanned the live QR: it waits for the person with its code. */
@@ -201,22 +210,32 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean } = {}) {
-    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, leases: new Set() };
+  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
+   * applied the switch yet (direct stays "off") until openLanListener(). */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set() };
     if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Pen applies the switch (direct.set answered): its listener follows the setting and leases from now on. */
+  openLanListener() {
+    if (this.lanScene === null) return;
+    this.lanScene.holdListener = false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   protected lanStatus() {
     const scene = this.lanScene!;
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;
+    const wanted = !scene.relayOnly && (leased || setting !== false) && !scene.holdListener;
     return {
       enabled: !scene.relayOnly && (leased || (setting ?? true)),
       ...(setting !== undefined ? { setting } : {}),
       ...(leased ? { leased: true } : {}),
       ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
       ...(scene.relayOnly ? { relayOnly: true } : {}),
-      direct: !scene.relayOnly && (leased || setting !== false) ? "192.0.2.10:47021" : "off",
+      direct: wanted ? (scene.bindError !== null ? "failed" : "192.0.2.10:47021") : "off",
+      ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
     };
   }
   enableDevImportScene(status: DevImportStatus, report?: DevImportReport) {

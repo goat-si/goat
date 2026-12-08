@@ -253,6 +253,11 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
+  holdHostStatus() { this.hostStatusHeld = true; }
+  releaseHostStatus() {
+    this.hostStatusHeld = false;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** Tests: the thread's native engine session (the real host sets it when the engine starts a session). */
   setEngineRef(threadId: string, engineRef: ThreadCard["engineRef"]) {
     const t = this.world.threads[threadId];

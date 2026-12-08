@@ -103,6 +103,10 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         return this.fail("not_available", "storage cleanup is not available on this host yet");
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        this.phoneInviteCalls += 1;
+        if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus().direct))) {
+          return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
+        }
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
         return this.ok({ phoneInvite: this.phoneInvite });
       case "answer_phone_pairing":

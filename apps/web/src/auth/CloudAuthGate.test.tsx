@@ -573,7 +573,8 @@ describe("CloudAuthGate component", () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.contains(document.activeElement)).toBe(true);
 
-    const buttons = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? []);
+    // The open-sign-in control is a link (it opens where scripted tabs are blocked), so links count as focusable.
+    const buttons = Array.from(dialog?.querySelectorAll<HTMLElement>("button:not([disabled]), a[href]") ?? []);
     expect(buttons.length).toBeGreaterThanOrEqual(2);
     const first = buttons[0];
     const last = buttons[buttons.length - 1];
@@ -806,5 +807,109 @@ describe("CloudAuthGate component", () => {
     expect(container.querySelector("[data-cloud-auth-gate]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-skip-local]")?.textContent).toBe("로그인 없이 로컬로 계속");
     expect(container.textContent).not.toMatch(/[—–]/);
+  });
+});
+
+describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
+  type FakeTab = { closed: boolean; opener: unknown; location: { replace: ReturnType<typeof vi.fn> }; close: ReturnType<typeof vi.fn> };
+  const fakeTab = (): FakeTab => {
+    const tab: FakeTab = { closed: false, opener: window, location: { replace: vi.fn() }, close: vi.fn(() => { tab.closed = true; }) };
+    return tab;
+  };
+  const DEVICE_URL = "https://auth.trygoat.ai/device?code=PHON-1234";
+  const loginBody = { provider: "google", deviceCode: "dev_phone", userCode: "PHON-1234", verificationUri: DEVICE_URL, expiresAtMs: Date.now() + 600_000, intervalSec: 5 };
+  const anonymousStatus = { authenticated: false, authGateRequired: true, status: "anonymous", loginUrl: "https://auth.trygoat.ai", providers: { google: "enabled", github: "disabled" }, account: null, earlyAccess: null };
+
+  function liveStore(login: () => Promise<Response>) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(typeof input === "string" ? input : input.toString()).pathname;
+      if (pathname === "/api/account/login") return login();
+      if (pathname === "/api/account/login/complete") return jsonResponse({ error: "authorization_pending" }, 428);
+      return jsonResponse(anonymousStatus);
+    });
+    __resetCloudAccountStoreForTests({
+      snapshot: { ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null },
+      // A phone reaches the host over its LAN or Tailscale address, never loopback.
+      config: { baseUrl: "http://100.101.102.103:4193", token: "tok" },
+      fetchImpl: fetchMock,
+    });
+  }
+  async function tapGoogle(container: HTMLElement) {
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
+    });
+  }
+
+  it("reserves the sign-in tab inside the tap, before the host answers, then points it at the sign-in page", async () => {
+    let answer: (r: Response) => void = () => {};
+    liveStore(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const tab = fakeTab();
+    const opened: unknown[][] = [];
+    vi.spyOn(window, "open").mockImplementation((...args: unknown[]) => { opened.push(args); return tab as unknown as Window; });
+    const { container } = mountGate();
+    await tapGoogle(container);
+    expect(opened, "a mobile browser only allows a new tab during the tap itself").toHaveLength(1);
+    await act(async () => {
+      answer(jsonResponse(loginBody));
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
+    });
+    expect(opened).toHaveLength(1);
+    expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith(DEVICE_URL);
+    expect(container.querySelector("[data-auth-gate-popup-blocked]")).toBeNull();
+  });
+
+  it("says the browser blocked the tab and offers a real link to the sign-in page", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountGate();
+    await tapGoogle(container);
+    expect(container.querySelector("[data-auth-gate-popup-blocked]")?.textContent).toBe(
+      "Your browser didn't open the sign-in page. Tap Open sign-in page to continue.",
+    );
+    const link = container.querySelector<HTMLAnchorElement>("a[data-auth-gate-open-browser]");
+    expect(link, "a link opens even where scripted tabs are blocked").not.toBeNull();
+    expect(link!.getAttribute("href")).toBe(DEVICE_URL);
+    expect(link!.target).toBe("_blank");
+    expect(link!.rel).toContain("noopener");
+    expect(link!.textContent).toBe("Open sign-in page");
+  });
+
+  it("closes the reserved tab and shows why when sign-in cannot start", async () => {
+    liveStore(async () => jsonResponse({ error: "login service unavailable" }, 503));
+    const tab = fakeTab();
+    vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
+    const { container } = mountGate();
+    await tapGoogle(container);
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.replace).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-auth-gate-login-error]")?.textContent).toContain("login service unavailable");
+  });
+
+  it("says sign-in is unavailable instead of doing nothing when there is no host to ask", async () => {
+    __resetCloudAccountStoreForTests({ snapshot: { ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null }, config: null });
+    const tab = fakeTab();
+    vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
+    const { container } = mountGate();
+    await tapGoogle(container);
+    expect(tab.close).toHaveBeenCalled();
+    expect(container.querySelector("[data-auth-gate-login-error]")?.textContent).toBe(
+      "Sign-in can't start: this page isn't connected to a GOAT host. Reload the page and try again.",
+    );
+  });
+
+  it("keeps the desktop app's opener: no tab is reserved when an opener hook is given", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const opened: string[] = [];
+    const { container } = mountGate({ onOpenExternalUrl: (u) => opened.push(u) });
+    await tapGoogle(container);
+    expect(windowOpen).not.toHaveBeenCalled();
+    expect(opened).toEqual([DEVICE_URL]);
+    const link = container.querySelector<HTMLAnchorElement>("a[data-auth-gate-open-browser]");
+    expect(link).not.toBeNull();
+    act(() => link!.click());
+    expect(opened, "the link goes through the desktop opener too").toEqual([DEVICE_URL, DEVICE_URL]);
   });
 });

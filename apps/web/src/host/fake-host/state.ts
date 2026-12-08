@@ -127,6 +127,11 @@ export abstract class FakeHostState {
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
   protected phonesServed = false;
+  /** Whether this machine has a relay a phone may dial (signed in). Without one a phone reaches it only over Pen's
+   * direct listener, so with connections on this network off create_phone_invite is refused (phones.rs NoPath). */
+  protected phoneRelay = true;
+  /** create_phone_invite calls the host took (tests read them). */
+  phoneInviteCalls = 0;
   protected phoneSubs = new Set<string>();
   protected phoneList: PhoneRow[] = [];
   protected phoneInvite: PhoneInvite | null = null;
@@ -152,7 +157,7 @@ export abstract class FakeHostState {
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
    * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
    * relayless reason while the setting is on. Off until serveLanConnections(). */
-  protected lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly leases: Set<string> } | null = null;
+  protected lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; holdListener: boolean; readonly leases: Set<string> } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
   protected devImportStatus: DevImportStatus | null = null;
   protected devImportReport: DevImportReport | null = null;
@@ -187,6 +192,8 @@ export abstract class FakeHostState {
    * first, then the machine joins the fleet and the fleet feed shows it. Off until serveSshConnect(). */
   protected sshScene: { hosts: SshHostEntry[]; joins: Record<string, MachineRef>; trusted: Set<string> } | null = null;
   protected joinedMachines: MachineRef[] = [];
+  /** Tests: host_status frames wait (a reconnect before the host's first status) until releaseHostStatus(). */
+  protected hostStatusHeld = false;
   /** Idle sends waiting out the start window, per thread. */
   protected starts = new Map<string, { inputIds: string[]; timer: ReturnType<typeof setTimeout> }>();
 

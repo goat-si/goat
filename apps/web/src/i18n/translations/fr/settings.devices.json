@@ -12,6 +12,11 @@
   "settings.devices.decline": "Refuser",
   "settings.devices.empty": "Aucun appareil appairé. Appairez un appareil pour utiliser GOAT depuis votre téléphone.",
   "settings.devices.expiresIn": "Expire dans {time}",
+  "settings.devices.lanFailed": "Cet ordinateur n'a pas pu accepter de connexions sur ce réseau : {message}",
+  "settings.devices.lanOfferAction": "Activer et associer",
+  "settings.devices.lanOfferLine": "Sans compte GOAT, votre téléphone se connecte directement à cet ordinateur, via Tailscale ou ce Wi-Fi. Il faut pour cela activer Connexions sur ce réseau. Elles restent activées pour que le téléphone continue de fonctionner après l'association ; vous pouvez les désactiver dans Réglages › Machines.",
+  "settings.devices.lanOfferTitle": "Permettre à votre téléphone de joindre cet ordinateur",
+  "settings.devices.lanTimeout": "Cet ordinateur n'a pas commencé à accepter les connexions sur ce réseau à temps. Réessayez d'associer un appareil.",
   "settings.devices.lastSeenAgo": "Dernière activité {time}",
   "settings.devices.pairDevice": "Appairer un appareil",
   "settings.devices.pairedAgo": "Appairé {time}",
@@ -23,6 +28,8 @@
   "settings.devices.revokeAllOthers": "Révoquer tous les autres",
   "settings.devices.scanDetail": "Le téléphone affiche alors un code à six chiffres ; acceptez-le ici s’il correspond.",
   "settings.devices.scanTitle": "Scannez avec GOAT sur votre téléphone",
+  "settings.devices.statusWait": "Cet ordinateur n'a pas encore indiqué ses réglages de connexion. Réessayez dans un instant.",
   "settings.devices.title": "Appareils pouvant se connecter",
-  "settings.devices.wantsToConnect": "{name} souhaite se connecter"
+  "settings.devices.wantsToConnect": "{name} souhaite se connecter",
+  "settings.devices.windowsSignIn": "Les ordinateurs Windows se connectent aux téléphones via un compte GOAT. Connectez-vous sur cet ordinateur pour associer un téléphone."
 }

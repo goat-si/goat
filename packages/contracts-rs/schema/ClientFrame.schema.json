@@ -1053,6 +1053,77 @@
         }
       ]
     },
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
@@ -6581,6 +6652,74 @@
         "reqId",
         "clientRequestId",
         "rules"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read this machine's appearance settings (Settings > Appearance;\n`<dataDir>/settings/client.json`): theme mode, active palette, imported themes and the\nagent-owned environment theme and machine color. Answered by `command_result` with\n`value.appearance`. Local UI connections only; clients send it only when\n`host_status.appearanceSync` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "read_appearance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Save the person's appearance change from Settings > Appearance: `themeMode`\n(`system`, `light` or `dark`), `themeId` (the active palette; null or a blank id\nclears it, an id is trimmed) and `customThemes` (the whole list of imported themes,\nreplaced). Absent fields stay as saved; the agent-owned `environmentTheme` and\n`machineColor` (`appearance.theme_set`, `machine.color_set`) are never changed here.\nThe host checks every field first ([crate::MAX_CUSTOM_THEMES] themes with unique ids,\nsafe colors, sanitized CSS) and refuses invalid input `invalid_params`, and a settings\nfile it cannot safely overwrite `not_available`; nothing is written then. Otherwise it\nwrites the file atomically, answers `command_result` with the saved\n`value.appearance`, and sends `appearance_updated` to every local UI connection. Local\nUI connections only, sent only when `host_status.appearanceSync` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "customThemes": {
+          "items": {
+            "$ref": "#/$defs/EnvironmentThemeRecord"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "themeMode": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_appearance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

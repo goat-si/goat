@@ -1,0 +1,467 @@
+//! Pi launch arguments (skills, plan mode) and the engine factory that starts sessions.
+use super::*;
+
+/// Collect repeatable `--skill <dir>` launch arguments for Pi / OmO from host-resolved
+/// `SessionSkills`, deduplicating against both `skills.skill_dirs` and any `--skill` flags
+/// already present in `existing_args` (already normalized by [resolve_launch_args]) while
+/// preserving order.
+pub(super) fn collect_pi_skill_args(
+    skills: &goat2_engine_api::SessionSkills,
+    existing_args: &[String],
+) -> Vec<std::ffi::OsString> {
+    if existing_args.iter().any(|arg| arg == "--no-skills") {
+        return Vec::new();
+    }
+    let mut canonical_seen: Vec<PathBuf> = Vec::new();
+    let mut i = 0;
+    while i < existing_args.len() {
+        if existing_args[i] == "--skill"
+            && let Some(val) = existing_args.get(i + 1)
+        {
+            if !val.is_empty() {
+                let path = PathBuf::from(val);
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+                if !canonical_seen.iter().any(|existing| existing == &canonical) {
+                    canonical_seen.push(canonical);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    let mut out: Vec<std::ffi::OsString> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let duplicate = if skip_if_covered {
+            canonical_seen
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_seen.contains(&canonical)
+        };
+        if !duplicate {
+            out.push("--skill".into());
+            out.push(dir.as_os_str().to_os_string());
+            canonical_seen.push(canonical);
+        }
+    };
+
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    out
+}
+
+pub(super) fn mode_key_is_plan(text: &str) -> bool {
+    let key: String = text
+        .trim()
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
+}
+
+pub(super) fn is_plan_mode_option_id(id: &str) -> bool {
+    let key: String = id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        key.as_str(),
+        "mode" | "interactionmode" | "permissionmode" | "collaborationmode"
+    )
+}
+
+pub(super) fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> bool {
+    if let Some(mode) = &engine.interaction_mode {
+        return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
+    }
+    if matches!(&engine.runtime_mode, RuntimeMode::Unknown(m) if mode_key_is_plan(m)) {
+        return true;
+    }
+    engine.model_selection.options.as_ref().is_some_and(|opts| {
+        opts.iter().any(|opt| {
+            is_plan_mode_option_id(&opt.id)
+                && matches!(
+                    &opt.value,
+                    ProviderOptionSelectionValue::Text(v) if mode_key_is_plan(v)
+                )
+        })
+    })
+}
+
+pub(in crate::pi) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
+    let mut launch = Launch::new(binary).without_host_identity();
+    if profile == PiProfile::Omo {
+        launch.env_set.extend([
+            ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
+            ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
+        ]);
+    }
+    launch
+}
+#[async_trait]
+impl EngineFactory for PiFactory {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the session's instructions reach Pi only as `--append-system-prompt` in its
+    /// launch arguments (and the first prompt's preamble, [PiSession::start_turn_gated]). The
+    /// spawn takes a permit right before it and drops it right after: refused, nothing is
+    /// spawned and the start is `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`. Pi starts only
+    /// here (no respawn or restart inside a session). The session keeps the gate.
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        let args = resolve_launch_args(
+            spec.launch().map(|l| l.args.as_slice()).unwrap_or(&[]),
+            self.profile.name(),
+        )
+        .map_err(EngineError::StartFailed)?;
+        let binary = spec
+            .launch()
+            .and_then(|l| l.binary.clone())
+            .unwrap_or_else(|| self.binary.clone());
+        let mut launch = base_launch(binary, self.profile);
+        launch.cwd = Some(PathBuf::from(&spec.engine.cwd));
+        if let Some(config) = spec.launch() {
+            launch
+                .env_set
+                .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
+        }
+        if self.profile == PiProfile::Omo {
+            launch.env_set.retain(|(name, _)| {
+                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
+            });
+            launch.env_set.extend([
+                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
+                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
+            ]);
+        }
+        // A caller-provided environment cannot replace this thread's MCP credentials or its
+        // turn gates (v1 mcpInjection.ts:30-44 deletes inherited GOAT_* names, the subagent gate
+        // included, and sets its own).
+        launch.env_set.retain(|(k, _)| {
+            let name = k.to_string_lossy();
+            !name.starts_with("GOAT_")
+                && !name.starts_with("T3CODE_")
+                && !goat2_engine_api::process::is_host_runtime_env_key(&name)
+                && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+        });
+        let cache_dir = match &self.cache_dir {
+            Some(path) => path.clone(),
+            None => PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
+                EngineError::StartFailed("HOME is not set; cannot locate Pi extension cache".into())
+            })?)
+            .join(".goat2/cache/pi"),
+        };
+        let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
+            .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
+        let subagent_gate =
+            extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
+                .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+        let external_mcp_config =
+            extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
+                .map_err(|e| EngineError::StartFailed(format!("Pi external MCP config: {e}")))?;
+        let redaction_secrets = collect_pi_redaction_secrets(&spec);
+        launch
+            .env_remove
+            .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
+        launch.env_remove.push("GOAT_PI_INTERACTION_MODE".into());
+        launch.args.extend(["--mode".into(), "rpc".into()]);
+        if let Some(reference) = &spec.resume {
+            if reference.driver != self.profile.driver() {
+                return Err(EngineError::StartFailed(
+                    "resume driver does not match Pi profile".into(),
+                ));
+            }
+            launch
+                .args
+                .extend(["--session".into(), reference.id.clone().into()]);
+        }
+        let skill_args = collect_pi_skill_args(&spec.skills, &args);
+        launch.args.extend(args.into_iter().map(Into::into));
+        let has_host_instructions = spec
+            .instructions
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_deref())
+            .is_some_and(|p| !p.is_empty());
+        if let Some(prompt) = spec
+            .instructions
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_ref())
+            .filter(|p| !p.is_empty())
+        {
+            launch
+                .args
+                .extend(["--append-system-prompt".into(), prompt.into()]);
+        }
+        launch
+            .args
+            .extend(["--extension".into(), ext.as_os_str().into()]);
+        launch.args.extend(skill_args);
+        let mode = match spec.engine.runtime_mode {
+            RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
+                "approval-required"
+            }
+            RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
+            RuntimeMode::FullAccess => "full-access",
+        };
+        launch.env_set.extend(
+            spec.skills
+                .safe_env()
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into())),
+        );
+        if has_host_instructions {
+            launch
+                .env_set
+                .push(("GOAT_PI_HOST_INSTRUCTIONS".into(), "1".into()));
+        }
+        launch.env_set.extend([
+            ("GOAT_MCP_URL".into(), spec.mcp.url.into()),
+            ("GOAT_MCP_BEARER_TOKEN".into(), spec.mcp.bearer_token.into()),
+            ("GOAT_PI_PROFILE".into(), self.profile.binary().into()),
+            ("GOAT_PI_RUNTIME_MODE".into(), mode.into()),
+            ("GOAT_PI_MCP_EXTENSION_PATH".into(), ext.into_os_string()),
+            (
+                "GOAT_SUBAGENT_GATE".into(),
+                subagent_gate.path().as_os_str().to_owned(),
+            ),
+        ]);
+        if is_plan_engine_config(&spec.engine) {
+            launch
+                .env_set
+                .push(("GOAT_PI_INTERACTION_MODE".into(), "plan".into()));
+        }
+        if let Some(ref external_mcp) = external_mcp_config {
+            launch.env_set.push((
+                "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
+                external_mcp.path().as_os_str().to_owned(),
+            ));
+        }
+        let permit = match &gate {
+            Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
+                EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+            })?),
+            None => None,
+        };
+        // PERF-P1-07: a Pi session gets its own memory-limited scope (probes and text generation
+        // share spawn() and stay where the host is).
+        launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        let spawned = spawn(&launch);
+        drop(permit);
+        let (mut process, client, mut inbound) = spawned?;
+        if self.profile == PiProfile::Omo
+            && let Err(error) = client
+                .call(json!({"type":"prompt","message":"/computer off"}))
+                .await
+        {
+            process.shutdown().await;
+            return Err(EngineError::StartFailed(call_reason(&error)));
+        }
+        let state = match client.call(json!({"type":"get_state"})).await {
+            Ok(v) => v,
+            Err(e) => {
+                process.shutdown().await;
+                return Err(EngineError::StartFailed(call_reason(&e)));
+            }
+        };
+        let engine_ref = match state.get("sessionFile").and_then(Value::as_str) {
+            Some(path) if !path.is_empty() => path.to_owned(),
+            _ => {
+                process.shutdown().await;
+                return Err(EngineError::StartFailed(
+                    "get_state returned no persisted sessionFile".into(),
+                ));
+            }
+        };
+        if let Some(reference) = &spec.resume
+            && reference.id != engine_ref
+        {
+            process.shutdown().await;
+            return Err(EngineError::StartFailed(
+                "Pi resumed a different session file".into(),
+            ));
+        }
+        let mut startup = VecDeque::new();
+        while let Ok(event) = inbound.try_recv() {
+            match event {
+                Inbound::Closed(reason) => {
+                    process.shutdown().await;
+                    return Err(EngineError::StartFailed(reason));
+                }
+                event => startup.push_back(event),
+            }
+        }
+        if state.get("isStreaming").and_then(Value::as_bool) == Some(true)
+            && !startup.iter().any(|event| matches!(event, Inbound::Record(record) if record.get("type").and_then(Value::as_str) == Some("agent_start")))
+        {
+            startup.push_front(Inbound::Record(json!({"type":"agent_start"})));
+        }
+        let baseline_model = state.get("model").and_then(|m| {
+            Some((
+                m.get("provider")?.as_str()?.to_owned(),
+                m.get("id")?.as_str()?.to_owned(),
+            ))
+        });
+        let baseline_thinking = state
+            .get("thinkingLevel")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let pgid = process.pid();
+        let process = Arc::new(Mutex::new(process));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(Mutex::new(Shared {
+            session_file: engine_ref.clone(),
+            turn: None,
+            last_turn: None,
+            unowned: false,
+            wake: None,
+            requests: HashMap::new(),
+            approvals: HashSet::new(),
+            custom: CustomAnswers::default(),
+            pending_prompts: HashMap::new(),
+            steer_inputs: HashMap::new(),
+            unread_steers: VecDeque::new(),
+            idle_probe: None,
+            probe_attempt: 0,
+            exited: false,
+            process: process.clone(),
+            settled: None,
+            saw_activity: false,
+            command_candidate: false,
+            start_user_pending: false,
+            compacting: false,
+            deferred_failure: None,
+            abort_pending: false,
+            barriers: HashMap::new(),
+            translator: Translator::new(
+                spec.thread_id.clone(),
+                engine_ref.clone(),
+                self.profile.binary(),
+                spec.engine.provider_instance_id.to_string(),
+            )
+            .with_secrets(redaction_secrets),
+        }));
+        tokio::spawn(pump(
+            inbound,
+            startup,
+            Arc::clone(&shared),
+            tx.clone(),
+            Arc::clone(&client),
+        ));
+        let session = PiSession {
+            client,
+            process,
+            pgid,
+            shared,
+            events: tx,
+            next_turn: AtomicU64::new(1),
+            turn_prefix: format!("pi-{}-{}", spec.host_generation, spec.process_generation),
+            runtime_mode: spec.engine.runtime_mode,
+            preamble: Mutex::new(if spec.resume.is_none() {
+                spec.instructions.and_then(|i| i.first_message_preamble)
+            } else {
+                None
+            }),
+            gate,
+            command_lock: Mutex::new(()),
+            baseline_model,
+            baseline_thinking,
+            service_tier: Mutex::new(None),
+            thread_id: spec.thread_id,
+            cwd: if std::path::Path::new(&spec.engine.cwd).is_absolute() {
+                PathBuf::from(&spec.engine.cwd)
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| EngineError::StartFailed(e.to_string()))?
+                    .join(&spec.engine.cwd)
+            },
+            attachments: self.attachments.clone(),
+            _subagent_gate: Some(subagent_gate),
+            _external_mcp_config: external_mcp_config,
+        };
+        Ok(EngineHandle {
+            session: Box::new(session),
+            events: rx,
+            engine_ref: EngineRef {
+                driver: self.profile.driver(),
+                id: engine_ref,
+            },
+        })
+    }
+    /// `pi --session <file>` for Pi on full access only (crate::terminal); OmO's interactive CLI
+    /// is not checked.
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
+        if self.profile != PiProfile::Pi {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        crate::terminal::pi_launch(&self.binary, target, session, engine)
+    }
+    fn capabilities(&self) -> ProviderCapabilities {
+        crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")
+    }
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
+    async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
+        crate::pi::probe::probe(&self.binary, self.profile, &Default::default())
+            .await
+            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
+    }
+
+    /// Probe one provider instance with its own binary and environment (the host probes every
+    /// instance this way), so a non-default instance's install and sign-in are what it reports.
+    async fn probe_instance(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let (binary, env) = self.probe_launch(target);
+        crate::pi::probe::probe(&binary, self.profile, &env)
+            .await
+            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
+    }
+
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        crate::pi::text_generation::generate(self, target, request).await
+    }
+}

@@ -12,6 +12,11 @@
   "settings.devices.decline": "Rechazar",
   "settings.devices.empty": "No hay dispositivos emparejados. Empareja un dispositivo para usar GOAT desde tu teléfono.",
   "settings.devices.expiresIn": "Caduca en {time}",
+  "settings.devices.lanFailed": "Este equipo no pudo aceptar conexiones en esta red: {message}",
+  "settings.devices.lanOfferAction": "Activar y vincular",
+  "settings.devices.lanOfferLine": "Sin una cuenta de GOAT, tu teléfono se conecta directamente a este equipo, por Tailscale o por esta Wi-Fi. Para eso hay que activar Conexiones en esta red. Queda activado para que el teléfono siga funcionando después de vincularlo; puedes desactivarlo en Ajustes › Máquinas.",
+  "settings.devices.lanOfferTitle": "Permite que tu teléfono llegue a este equipo",
+  "settings.devices.lanTimeout": "Este equipo no empezó a aceptar conexiones en esta red a tiempo. Vuelve a intentar vincular un dispositivo.",
   "settings.devices.lastSeenAgo": "Visto por última vez {time}",
   "settings.devices.pairDevice": "Emparejar un dispositivo",
   "settings.devices.pairedAgo": "Emparejado {time}",
@@ -23,6 +28,8 @@
   "settings.devices.revokeAllOthers": "Revocar todos los demás",
   "settings.devices.scanDetail": "Después el teléfono mostrará un código de seis dígitos; acéptalo aquí si coincide.",
   "settings.devices.scanTitle": "Escanea con GOAT en tu teléfono",
+  "settings.devices.statusWait": "Este equipo aún no ha informado de su configuración de conexión. Inténtalo de nuevo en un momento.",
   "settings.devices.title": "Dispositivos que pueden conectarse",
-  "settings.devices.wantsToConnect": "{name} quiere conectarse"
+  "settings.devices.wantsToConnect": "{name} quiere conectarse",
+  "settings.devices.windowsSignIn": "Los equipos con Windows se conectan a los teléfonos mediante una cuenta de GOAT. Inicia sesión en este equipo para vincular un teléfono."
 }

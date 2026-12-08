@@ -65,6 +65,7 @@
   "settings.machines.onThisMac": "На этой машине",
   "settings.machines.pairing": "Сопряжение",
   "settings.machines.peerConnect": "Подключить",
+  "settings.machines.peerConnectRetry": "Повторить",
   "settings.machines.peerConnected": "Подключено",
   "settings.machines.peerConnecting": "Подключение…",
   "settings.machines.phoneNotificationsLine": "Отправлять активность ботов на телефон в виде уведомлений и Live Activities.",

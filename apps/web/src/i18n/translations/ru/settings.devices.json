@@ -12,6 +12,11 @@
   "settings.devices.decline": "Отклонить",
   "settings.devices.empty": "Сопряжённых устройств нет. Выполните сопряжение устройства, чтобы пользоваться GOAT с телефона.",
   "settings.devices.expiresIn": "Истекает через {time}",
+  "settings.devices.lanFailed": "Этот компьютер не смог принимать подключения в этой сети: {message}",
+  "settings.devices.lanOfferAction": "Включить и связать",
+  "settings.devices.lanOfferLine": "Без аккаунта GOAT телефон подключается к этому компьютеру напрямую, через Tailscale или эту сеть Wi-Fi. Для этого нужно включить «Подключения в этой сети». Они останутся включёнными, чтобы телефон работал и после сопряжения; выключить их можно в Настройки › Машины.",
+  "settings.devices.lanOfferTitle": "Разрешить телефону подключаться к этому компьютеру",
+  "settings.devices.lanTimeout": "Этот компьютер не начал вовремя принимать подключения в этой сети. Попробуйте связать устройство ещё раз.",
   "settings.devices.lastSeenAgo": "Последняя активность {time}",
   "settings.devices.pairDevice": "Выполнить сопряжение устройства",
   "settings.devices.pairedAgo": "Сопряжено {time}",
@@ -23,6 +28,8 @@
   "settings.devices.revokeAllOthers": "Отозвать все остальные",
   "settings.devices.scanDetail": "Затем телефон покажет шестизначный код. Если он совпадает, подтвердите его здесь.",
   "settings.devices.scanTitle": "Отсканируйте в GOAT на телефоне",
+  "settings.devices.statusWait": "Этот компьютер ещё не сообщил настройки подключения. Повторите попытку через мгновение.",
   "settings.devices.title": "Устройства, которые могут подключаться",
-  "settings.devices.wantsToConnect": "{name} хочет подключиться"
+  "settings.devices.wantsToConnect": "{name} хочет подключиться",
+  "settings.devices.windowsSignIn": "Компьютеры с Windows подключаются к телефонам через аккаунт GOAT. Войдите на этом компьютере, чтобы связать телефон."
 }

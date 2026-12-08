@@ -210,6 +210,7 @@ export function FleetWorkspaceContent({
         controlPlane={fleetControl.controlPlane}
         onCordonMachine={fleetControl.onCordonMachine}
         onDrainMachine={fleetControl.onDrainMachine}
+        onCompleteDrainMachine={fleetControl.onCompleteDrain}
         onRetryControlPlane={fleetControl.onRetryControlPlane}
         onOpenControlPlaneDetails={() => onOpenMachineSettings(undefined, "home")}
         alerts={alertsNode}

@@ -119,7 +119,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         return;
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
-        this.emitHostStatus(frame.subId);
+        if (!this.hostStatusHeld) this.emitHostStatus(frame.subId);
         return;
       }
       case "subscribe_fleet": {
@@ -324,37 +324,39 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       this.emit({ type: "command_result", reqId: rawFrame["reqId"] as string, ok: true, value: { ...this.clientSettings } as unknown as CommandValue });
       return;
     }
-    if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
+    if (frame.type === "read_appearance") {
       this.emit({
         type: "command_result",
-        reqId: rawFrame["reqId"],
+        reqId: frame.reqId,
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
       });
       return;
     }
-    if (rawFrame["type"] === "update_appearance" && typeof rawFrame["reqId"] === "string") {
+    if (frame.type === "update_appearance") {
       const next: ClientAppearanceSettings = { ...this.appearance };
-      if (typeof rawFrame["themeMode"] === "string") {
-        next.themeMode = rawFrame["themeMode"];
+      if (typeof frame.themeMode === "string") {
+        next.themeMode = frame.themeMode;
       }
-      if ("themeId" in rawFrame) {
-        if (typeof rawFrame["themeId"] === "string" && rawFrame["themeId"].trim().length > 0) {
-          next.themeId = rawFrame["themeId"].trim();
+      if ("themeId" in frame) {
+        if (typeof frame.themeId === "string" && frame.themeId.trim().length > 0) {
+          next.themeId = frame.themeId.trim();
         } else {
           delete next.themeId;
         }
       }
-      if (Array.isArray(rawFrame["customThemes"])) {
-        next.customThemes = rawFrame["customThemes"] as EnvironmentThemeRecord[];
+      if (Array.isArray(frame.customThemes)) {
+        next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
       }
       this.appearance = next;
       this.emit({
         type: "command_result",
-        reqId: rawFrame["reqId"],
+        reqId: frame.reqId,
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
       });
+      // Like the real host: every window, the sender included, gets the stored value.
+      this.emit({ type: "appearance_updated", appearance: next });
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {

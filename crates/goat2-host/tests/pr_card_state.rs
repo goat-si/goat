@@ -4,6 +4,7 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,7 @@ impl ForgeBackend for MockBackend {
 struct MockPrDriver {
     prs: Mutex<Vec<PullRequestSummary>>,
     fail_discovery: Mutex<Option<String>>,
+    discovery_calls: AtomicUsize,
 }
 
 impl MockPrDriver {
@@ -82,6 +84,7 @@ impl MockPrDriver {
         Arc::new(Self {
             prs: Mutex::new(prs),
             fail_discovery: Mutex::new(None),
+            discovery_calls: AtomicUsize::new(0),
         })
     }
 
@@ -89,6 +92,7 @@ impl MockPrDriver {
         Arc::new(Self {
             prs: Mutex::new(Vec::new()),
             fail_discovery: Mutex::new(Some(message.to_owned())),
+            discovery_calls: AtomicUsize::new(0),
         })
     }
 }
@@ -121,6 +125,7 @@ impl ForgePrDriver for MockPrDriver {
         _cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        self.discovery_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(err) = self.fail_discovery.lock().unwrap().clone() {
             return Err(GitActionError::ForgeFailed(err));
         }
@@ -141,6 +146,92 @@ impl ForgePrDriver for MockPrDriver {
     ) -> Result<PullRequestSummary, GitActionError> {
         Err(GitActionError::Unavailable("not used".into()))
     }
+}
+
+#[tokio::test]
+async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
+    let (_repo, work) = init_branch_repo("feat/grouped-discovery");
+    let data = tempfile::tempdir().unwrap();
+    let backend = MockBackend::new(
+        open_detail(42, "feat/grouped-discovery", "success"),
+        empty_activity(),
+    );
+    let driver = MockPrDriver::new(Vec::new());
+    // Do not start the reactor until the explicit sweep has been measured: thread-created
+    // notifications otherwise race with the test's cache reset.
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let mut options = HostOptions::new(
+        data.path().to_path_buf(),
+        1,
+        "ui-secret".into(),
+        data.path().to_string_lossy().into_owned(),
+    );
+    options.forge = Some(ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        helper: None,
+        pr_driver: Some(driver.clone()),
+        text_generator: None,
+        credential_source: None,
+        cli_credentials: None,
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    });
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data.path()).unwrap(),
+    )
+    .unwrap();
+    for n in 0..20 {
+        create_thread(&host, &format!("group-{n}"), &work).await;
+    }
+    host.forge().invalidate_discovery_cache_silent(&work, None);
+    driver.discovery_calls.store(0, Ordering::SeqCst);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(driver.discovery_calls.load(Ordering::SeqCst), 1);
+    std::fs::write(work.join("new-commit.txt"), "change\n").unwrap();
+    run_git(&work, &["add", "new-commit.txt"]);
+    run_git(&work, &["commit", "-m", "new commit"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        2,
+        "a new local HEAD must reset the empty-result backoff and cache"
+    );
+    run_git(&work, &["push"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        3,
+        "an external push must reset the empty-result backoff and cache"
+    );
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.forge().discovery_invalidation_receivers() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("discovery reactor did not subscribe");
+    // The same invalidation is emitted by a successful push; an empty-result backoff must not
+    // hide a PR that appeared after that push.
+    host.forge().invalidate_discovery_cache(&work, None);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while driver.discovery_calls.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("push invalidation did not wake discovery");
+    host.shutdown().await;
 }
 
 fn run_git(cwd: &Path, args: &[&str]) {
@@ -336,6 +427,16 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
 }
 
 async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
+    create_thread_kind(host, key, cwd, ThreadKind::User, None).await
+}
+
+async fn create_thread_kind(
+    host: &Host,
+    key: &str,
+    cwd: &Path,
+    kind: ThreadKind,
+    parent: Option<ThreadId>,
+) -> ThreadId {
     let val = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -344,11 +445,11 @@ async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
             machine: None,
             req_id: key.into(),
             client_request_id: key.into(),
-            kind: ThreadKind::User,
+            kind,
             title: Some("PR Card Thread".into()),
             project_id: None,
             bot_id: None,
-            parent: None,
+            parent,
             side_chat_of: None,
             cwd: Some(cwd.to_string_lossy().into_owned()),
             model_selection: Some(ModelSelection {
@@ -364,6 +465,68 @@ async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
         .await
         .unwrap();
     val.thread_id.expect("thread id")
+}
+
+#[tokio::test]
+async fn child_completion_discovers_its_branch_without_linking_parent() {
+    let (_parent_repo, parent_work) = init_branch_repo("feat/parent-branch");
+    let (_child_repo, child_work) = init_branch_repo("feat/child-branch");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(99, "feat/child-branch", "success");
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+    let (host, _ws, server) = start_ws_host(
+        data.path(),
+        MockBackend::new(detail, empty_activity()),
+        driver,
+        None,
+    )
+    .await;
+    let parent = create_thread(&host, "child-test-parent", &parent_work).await;
+    let child = create_thread_kind(
+        &host,
+        "child-test-worker",
+        &child_work,
+        ThreadKind::Worker,
+        Some(parent.clone()),
+    )
+    .await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunStarted(
+            goat2_contracts::RunStarted {
+                run_id: "child-run".into(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::task::yield_now().await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunFinished(
+            goat2_contracts::RunFinished {
+                run_id: "child-run".into(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while host.forge().linked_thread_prs(&child).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("child PR was not discovered after completion");
+    assert!(host.forge().linked_thread_prs(&parent).is_empty());
+    server.abort();
+    host.shutdown().await;
 }
 
 #[tokio::test]
