@@ -24,8 +24,7 @@ use goat2_contracts::BuiltInSkillName;
 use goat2_engine_api::SessionSkills;
 
 pub use crate::skills::phone_use::{
-    PHONE_USE_REFERENCE_MD, PHONE_USE_SKILL_CORE, PHONE_USE_SKILL_MD, phone_use_skill_md,
-    phone_use_skill_pointer,
+    PHONE_USE_REFERENCE_MD, PHONE_USE_SKILL_MD, phone_use_skill_md, phone_use_skill_pointer,
 };
 
 /// Extra named built-in skills surfaced in unified skill listings and on-demand `$skill` loading
@@ -105,6 +104,9 @@ pub struct SessionCapabilityMask {
     pub computer_use_enabled: bool,
     /// `code-mode` capability active (`goat_run` listed for session and skill not disabled).
     pub code_mode_listed: bool,
+    /// `phone-use` capability active (`screen-code` active, device support and agent device
+    /// access on for the thread's project, skill not disabled).
+    pub phone_use_enabled: bool,
 }
 
 impl SessionCapabilityMask {
@@ -114,6 +116,7 @@ impl SessionCapabilityMask {
             || (self.browser_capable && !prev.browser_capable)
             || (self.computer_use_enabled && !prev.computer_use_enabled)
             || (self.code_mode_listed && !prev.code_mode_listed)
+            || (self.phone_use_enabled && !prev.phone_use_enabled)
     }
 }
 
@@ -432,8 +435,15 @@ pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
 /// Holds the unified 4-surface routing ladder and cell-batching rules once so `<browser>`,
 /// `<computer_use>`, and `<phone_use>` do not repeat them.
 pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
-shell/API > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
+shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
+
+/// Compact resident pointer for `phone-use` (Codex caps each resident block at 4,000 B).
+/// Lives here so the prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts`) measures
+/// it with the other resident skill cores; `phone_use.rs` re-exports it.
+pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
+iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
+</phone_use>";
 
 /// Compact resident pointer for Universal Code Mode (`goat_run`; < 400 bytes).
 pub const CODE_MODE_SKILL_CORE: &str = "<code_mode>\n\
@@ -666,7 +676,7 @@ description: Run bounded JavaScript cells against available GOAT screen targets.
 ---
 
 <screen_code>
-Routing: shell/API > screen.tab() (web) > screen.app() (desktop) > screen.phone() (iOS/Android); never screen.app() on web. goat_screen_run runs one JavaScript cell on these targets; its first result or goat_describe lists the API.
+Routing: shell/API (data, plumbing) > screen.tab() (web) > screen.app() (desktop) > screen.phone() (iOS/Android); never screen.app() on web. iPhones, iOS Simulators and Android emulators/devices: drive all UI through device.open + screen.phone(), never raw adb/xcrun simctl input, screencap or uiautomator (those stay for install, adb reverse, logcat and boot/shutdown). goat_screen_run runs one JavaScript cell on these targets; its first result or goat_describe lists the API.
 </screen_code>
 
 ## Canonical Turn-1 Cheat Sheet (copy-paste shapes & 3 arg-order traps)
@@ -1052,7 +1062,6 @@ pub fn build_session_skills(
         out.built_in_skills.push("artifacts".to_owned());
     }
 
-    let mut phone_use_skill_path: Option<PathBuf> = None;
     if has_screen_code {
         let dir = builtin_root.join("screen-code");
         materialize_skill_references(&dir, os_profile, true, true, true, true);
@@ -1064,7 +1073,7 @@ pub fn build_session_skills(
     if has_phone_use {
         let dir = builtin_root.join("phone-use");
         materialize_skill_references(&dir, os_profile, false, false, false, true);
-        phone_use_skill_path = install_file_if_changed(&dir, "SKILL.md", PHONE_USE_SKILL_MD);
+        out.phone_use_skill_path = install_file_if_changed(&dir, "SKILL.md", PHONE_USE_SKILL_MD);
     }
     if has_browser {
         let dir = builtin_root.join("browser");
@@ -1121,7 +1130,7 @@ pub fn build_session_skills(
         out.computer_use_skill_path.as_deref(),
         out.browser_skill_path.as_deref(),
         out.screen_code_skill_path.as_deref(),
-        phone_use_skill_path.as_deref(),
+        out.phone_use_skill_path.as_deref(),
         out.artifacts_skill_path.as_deref(),
     ]
     .into_iter()
@@ -1156,8 +1165,9 @@ pub fn materialize_capability_delta(
     let added_browser = current.browser_capable && !prev.browser_capable;
     let added_screen = current.screen_capable && !prev.screen_capable;
     let added_code_mode = current.code_mode_listed && !prev.code_mode_listed;
+    let added_phone = current.phone_use_enabled && !prev.phone_use_enabled;
 
-    if !(added_cua || added_browser || added_screen || added_code_mode) {
+    if !(added_cua || added_browser || added_screen || added_code_mode || added_phone) {
         return None;
     }
 
@@ -1176,6 +1186,9 @@ pub fn materialize_capability_delta(
     }
     if added_code_mode {
         enabled_names.push("code-mode");
+    }
+    if added_phone {
+        enabled_names.push("phone-use");
     }
 
     let mut sections: Vec<String> = vec![format!(
@@ -1228,6 +1241,13 @@ pub fn materialize_capability_delta(
             }
         }
         sections.push(section);
+    }
+
+    if added_phone {
+        let dir = builtin_root.join("phone-use");
+        materialize_skill_references(&dir, os_profile, false, false, false, true);
+        let path = install_file_if_changed(&dir, "SKILL.md", PHONE_USE_SKILL_MD);
+        sections.push(phone_use_skill_pointer(path.as_deref()));
     }
 
     if added_code_mode {
@@ -1744,10 +1764,33 @@ mod tests {
             browser_capable: false,
             computer_use_enabled: false,
             code_mode_listed: false,
+            phone_use_enabled: false,
         };
 
         // Steady state -> None.
         assert!(materialize_capability_delta(tmp.path(), initial, initial, |_| false).is_none());
+
+        // Device access turned on mid-session -> <phone_use> with its lazy SKILL.md pointer only.
+        let phone_on = SessionCapabilityMask {
+            phone_use_enabled: true,
+            ..initial
+        };
+        assert!(phone_on.has_expansion_from(initial));
+        let phone_delta = materialize_capability_delta(tmp.path(), initial, phone_on, |_| false)
+            .expect("phone-use delta");
+        assert!(phone_delta.contains("Newly enabled capabilities for this session: phone-use."));
+        assert!(phone_delta.contains(PHONE_USE_SKILL_CORE));
+        assert!(!phone_delta.contains("<screen_code>"));
+        let phone_path = tmp
+            .path()
+            .join(BUILTIN_SKILLS_DIR_NAME)
+            .join("phone-use/SKILL.md");
+        assert!(phone_path.is_file());
+        let expected_phone = crate::skills::compress_path_for_prompt(&phone_path);
+        assert!(phone_delta.contains(&format!(
+            "Guide: {expected_phone} (read when needed or on error)."
+        )));
+        assert!(materialize_capability_delta(tmp.path(), phone_on, initial, |_| false).is_none());
 
         // Shrink -> None.
         let shrunk = SessionCapabilityMask::default();
@@ -2300,6 +2343,11 @@ mod tests {
         assert!(phone_dir.join("SKILL.md").is_file());
         assert!(phone_dir.join("references/phone.md").is_file());
         assert!(session.skill_dirs.contains(&phone_dir));
+        assert_eq!(
+            session.phone_use_skill_path.as_deref(),
+            Some(phone_dir.join("SKILL.md").as_path()),
+            "phone-use SKILL.md path must reach SessionSkills for the <phone_use> guide pointer"
+        );
 
         let disabled_session =
             build_session_skills(tmp.path(), &caps, &["phone-use".into()], Vec::new(), |_| {
@@ -2312,6 +2360,27 @@ mod tests {
                 .any(|s| s == "phone-use")
         );
         assert!(!disabled_session.skill_dirs.contains(&phone_dir));
+        assert!(disabled_session.phone_use_skill_path.is_none());
+
+        // Phone-Use-first rule: the resident core is repeated verbatim in SKILL.md and routes
+        // iPhone / iOS Simulator / Android emulator UI through screen.phone(), never raw adb/simctl.
+        assert!(PHONE_USE_SKILL_MD.contains(PHONE_USE_SKILL_CORE));
+        for required in [
+            "iOS Simulator",
+            "Android emulator",
+            "`device.open`",
+            "`screen.phone()`",
+            "never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`",
+            "`adb reverse`",
+            "reported fallback",
+        ] {
+            assert!(
+                PHONE_USE_SKILL_CORE.contains(required),
+                "PHONE_USE_SKILL_CORE missing Phone-Use-first rule part `{required}`"
+            );
+        }
+        assert!(PHONE_USE_SKILL_MD.contains("## Phone Use first"));
+        assert!(PHONE_USE_SKILL_MD.contains("file or fix the Phone Use bug"));
 
         // Verify required PhoneUse safety boundaries, recipes, and recovery playbooks.
         let combined = format!("{PHONE_USE_SKILL_MD}\n{PHONE_USE_REFERENCE_MD}");
@@ -2573,7 +2642,12 @@ mod tests {
         }
 
         // Unified 4-surface routing ladder in <screen_code> L0.
-        assert!(SCREEN_CODE_SKILL_CORE.contains("shell/API > `screen.tab()`"));
+        assert!(SCREEN_CODE_SKILL_CORE.contains("shell/API (data, plumbing) > `screen.tab()`"));
+        assert!(
+            SCREEN_CODE_SKILL_CORE.contains(
+                "UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"
+            )
+        );
         assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.app()`"));
         assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.phone()`"));
 

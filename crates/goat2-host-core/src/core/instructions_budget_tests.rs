@@ -41,6 +41,9 @@ fn full_ctx(harness: &str) -> SessionInstructionsContext {
         browser_skill_path: skill("browser"),
         computer_use: false,
         computer_use_skill_path: None,
+        // phone-use is active whenever screen-code is (build_session_skills).
+        phone_use: true,
+        phone_use_skill_path: skill("phone-use"),
         code_mode_listed: false,
         code_mode_skill_path: None,
         // The <artifacts> section (artifact store open) has its own cap, ARTIFACTS_SECTION_MAX_BYTES.

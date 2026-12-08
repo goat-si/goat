@@ -7,26 +7,27 @@
 
 use std::path::Path;
 
+pub use crate::skills::builtin::PHONE_USE_SKILL_CORE;
+
 /// Embedded reference: `references/phone.md` (`PhoneUseGuide` recipes & recovery playbooks).
 pub const PHONE_USE_REFERENCE_MD: &str = include_str!("references/phone.md");
 
-/// Compact resident L0 pointer for `phone-use` (`<= 900 bytes`, well under Codex's 4,000 B cap).
-pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
-## GOAT phone use\n\
-Use `screen.phone()` in `goat_screen_run` (physical iPhone USB/Wi-Fi, iOS Simulator, Android/foldable via `agent-iphone`). Read-only until device support & operator control are enabled; `phone.claimControl()` takes 0 args (no `preempt`/`owner`). Arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab/app.type`). Observe first (`@eN` / `@eN-sK` snapshot-pinned refs); fail-closed on lock/privacy curtain/call/`AXSecureTextField`/`FLAG_SECURE`; uncatchable `taint_abort` on `unverifiable`/`unknown` -> re-observe; secrets only via `phone.fillSecret(handle, mode?)`.\n\
-</phone_use>";
-
 /// Full `phone-use/SKILL.md` written to `<dataDir>/builtin-skills/phone-use/SKILL.md` and
-/// loadable on demand via built-in skill resolution.
+/// loadable on demand via built-in skill resolution. Its `<phone_use>` block repeats
+/// [PHONE_USE_SKILL_CORE] verbatim (asserted in tests).
 pub const PHONE_USE_SKILL_MD: &str = r#"---
 name: phone-use
 description: Operate physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable devices via screen.phone() in goat_screen_run.
 ---
 
 <phone_use>
-## GOAT phone use
-Use `screen.phone()` in `goat_screen_run` (physical iPhone USB/Wi-Fi, iOS Simulator, Android/foldable via `agent-iphone`). Read-only until device support & operator control are enabled; `phone.claimControl()` takes 0 args (no `preempt`/`owner`). Arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab/app.type`). Observe first (`@eN` / `@eN-sK` snapshot-pinned refs); fail-closed on lock/privacy curtain/call/`AXSecureTextField`/`FLAG_SECURE`; uncatchable `taint_abort` on `unverifiable`/`unknown` -> re-observe; secrets only via `phone.fillSecret(handle, mode?)`.
+iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.
 </phone_use>
+
+## Phone Use first (iPhone, iOS Simulator, Android emulator or device)
+- **Always** drive a physical iPhone/iPad, an iOS Simulator, or an Android emulator or physical Android device through GOAT Phone Use: `device.list` / `device.open` (via `goat_call`) to find and open it, then `screen.phone()` inside `goat_screen_run` for every UI step: observing, screenshots, taps, swipes, text and Korean/CJK input, hardware buttons, and launching apps.
+- **Never** script the UI with raw `adb shell input`, `adb shell screencap`, `adb shell uiautomator`, `xcrun simctl io` or `xcrun simctl ui` when `screen.phone()` covers the step.
+- **`adb` / `xcrun simctl` are for non-UI plumbing only**: building and installing the APK or app, `adb reverse`, `logcat` and device logs, `simctl boot` / `erase` / `shutdown`. Use them for UI only as a fallback after `screen.phone()` refused or failed, say so in your report with the refusal code, and file or fix the Phone Use bug instead of silently working around it.
 
 ## Canonical Turn-1 Cheat Sheet (copy-paste shapes & arg-order traps)
 ```js

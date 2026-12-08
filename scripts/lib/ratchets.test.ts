@@ -208,6 +208,7 @@ test('prompt-budget counts production Rust string literals, skill cores, signatu
   const skills = [
     'pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\\n\\',
     'abc</screen_code>";',
+    'pub const PHONE_USE_SKILL_CORE: &str = "ph";',
     'pub const CODE_MODE_SKILL_CORE: &str = "cm";',
     'pub fn browser_skill_core(_l: impl Fn(&str) -> bool) -> String {',
     '    "br".to_owned()',
@@ -239,7 +240,7 @@ test('prompt-budget counts production Rust string literals, skill cores, signatu
   assert.ok(findings.every(f => f.ratchet === 'prompt-budget'));
   assert.deepEqual(findings.map(f => f.weight), [
     17,
-    '<screen_code>\\n\\\nabc</screen_code>'.length, 2, 2, 6,
+    '<screen_code>\\n\\\nabc</screen_code>'.length, 2, 2, 2, 6,
     'thread.readtask.create'.length,
     JSON.stringify({ name: 'goat_describe', description: 'd', inputSchema: { type: 'object' } }).length,
     JSON.stringify({ name: 'goat_screen_run', description: 's', inputSchema: screenSchema }).length,

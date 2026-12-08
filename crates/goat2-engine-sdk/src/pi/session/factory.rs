@@ -58,6 +58,7 @@ pub(super) fn collect_pi_skill_args(
         skills.screen_code_skill_path.as_deref(),
         skills.browser_skill_path.as_deref(),
         skills.computer_use_skill_path.as_deref(),
+        skills.phone_use_skill_path.as_deref(),
     ]
     .into_iter()
     .flatten()

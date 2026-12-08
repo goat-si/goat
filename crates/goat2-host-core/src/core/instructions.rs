@@ -26,7 +26,8 @@ use goat2_contracts::{
 };
 
 use crate::skills::builtin::{
-    SCREEN_CODE_SKILL_CORE, browser_skill_core, computer_use_skill_core_for_current_os,
+    PHONE_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    computer_use_skill_core_for_current_os,
 };
 
 /// v1 GOAT_DEVELOPMENT_INSTRUCTIONS, tightened by R1-L2 with every rule kept: the completion
@@ -788,6 +789,11 @@ pub struct SessionInstructionsContext {
     pub computer_use: bool,
     /// Path to materialized `computer-use/SKILL.md`, when present.
     pub computer_use_skill_path: Option<PathBuf>,
+    /// True when the `phone-use` built-in skill is active (`screen.phone()` for iPhone, iOS
+    /// Simulator and Android emulator/device UI).
+    pub phone_use: bool,
+    /// Path to materialized `phone-use/SKILL.md`, when present.
+    pub phone_use_skill_path: Option<PathBuf>,
     /// True when Universal Code Mode (`goat_run`) is active for this provider/driver session
     /// (false for native Code Mode drivers like Codex/OpenCode/Pi and `ProviderCodeMode::Off`).
     pub code_mode_listed: bool,
@@ -917,6 +923,15 @@ fn runtime_info_text_with_paths(
             out.push_str(&format!(" Guide: {clean_path} (when needed)."));
         }
     }
+    if screen_listed && ctx.phone_use {
+        out.push_str("\n\n");
+        out.push_str(PHONE_USE_SKILL_CORE);
+        if let Some(clean_path) = compressed_paths.get("phone-use")
+            && !clean_path.is_empty()
+        {
+            out.push_str(&format!(" Guide: {clean_path} (when needed)."));
+        }
+    }
     out
 }
 
@@ -940,6 +955,12 @@ pub fn runtime_info_text(
     {
         active_paths.push(("screen-code", p));
     }
+    if screen_listed
+        && ctx.phone_use
+        && let Some(p) = ctx.phone_use_skill_path.as_deref()
+    {
+        active_paths.push(("phone-use", p));
+    }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|v| !v.is_empty())
@@ -957,7 +978,7 @@ pub fn runtime_info_text(
 /// 3. `pull_requests` (when `has_goat_tools` and any `pull_request.*` path is listed)
 /// 4. `<code_mode>` core guidance (only when `has_goat_tools && code_mode_listed && listed("code.run")`)
 /// 5. `<browser>` core guidance (only when `has_goat_tools && browser && listed("screen.run")`)
-/// 6. `<runtime_info>` + active `<computer_use>` / `<screen_code>` sections (with Codex `#65791`
+/// 6. `<runtime_info>` + active `<computer_use>` / `<screen_code>` / `<phone_use>` sections (with Codex `#65791`
 ///    `~/` + shared-root path compression across all active built-in skill pointers).
 ///
 /// The inline visuals spec is not resident: the orchestration Visuals rule points at
@@ -992,6 +1013,12 @@ pub fn compose_session_instructions(
         {
             active_paths.push(("screen-code", p));
         }
+        if ctx.phone_use
+            && listed("screen.run")
+            && let Some(p) = ctx.phone_use_skill_path.as_deref()
+        {
+            active_paths.push(("phone-use", p));
+        }
         if ctx.artifacts
             && listed("artifact.create")
             && let Some(p) = ctx.artifacts_skill_path.as_deref()
@@ -1012,7 +1039,7 @@ pub fn compose_session_instructions(
     if ctx.has_goat_tools {
         let mut orchestration =
             orchestration_for_session(&listed, ctx.native_subagents, ctx.is_bot);
-        let include_screen = ctx.screen_code || ctx.browser || ctx.computer_use;
+        let include_screen = ctx.screen_code || ctx.browser || ctx.computer_use || ctx.phone_use;
         if let Some(cells) = mcp_catalog_with_options(&listed, include_screen, ctx.code_mode_listed)
         {
             push_rule(&mut orchestration, &cells);
@@ -1427,6 +1454,8 @@ mod tests {
             computer_use_skill_path: Some(PathBuf::from(
                 "/tmp/goat2/builtin-skills/computer-use/SKILL.md",
             )),
+            phone_use: false,
+            phone_use_skill_path: None,
             code_mode_listed: true,
             code_mode_skill_path: Some(PathBuf::from(
                 "/tmp/goat2/builtin-skills/code-mode/SKILL.md",
@@ -1851,6 +1880,8 @@ mod tests {
             browser_skill_path: None,
             computer_use: false,
             computer_use_skill_path: None,
+            phone_use: false,
+            phone_use_skill_path: None,
             code_mode_listed: false,
             code_mode_skill_path: None,
             artifacts: false,
@@ -2419,6 +2450,8 @@ mod tests {
             browser_skill_path: None,
             computer_use: true,
             computer_use_skill_path: None,
+            phone_use: false,
+            phone_use_skill_path: None,
             code_mode_listed: true,
             code_mode_skill_path: None,
             artifacts: false,
@@ -2608,5 +2641,72 @@ mod tests {
         assert!(sc_block.contains("screen.tab()"));
         assert!(sc_block.contains("screen.app()"));
         assert!(sc_block.contains("screen.phone()"));
+        assert!(
+            sc_block.contains(
+                "UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"
+            ),
+            "<screen_code> must route phone/simulator/emulator UI through screen.phone():\n{sc_block}"
+        );
+    }
+
+    #[test]
+    fn phone_use_section_needs_listed_screen_run_and_active_skill() {
+        let ctx = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Codex".into(),
+            screen_code: true,
+            screen_code_skill_path: Some(PathBuf::from(
+                "/data/builtin-skills/screen-code/SKILL.md",
+            )),
+            phone_use: true,
+            phone_use_skill_path: Some(PathBuf::from("/data/builtin-skills/phone-use/SKILL.md")),
+            ..Default::default()
+        };
+        let screen_only = |p: &str| p == "screen.run";
+
+        let on = compose_session_instructions(&ctx, screen_only);
+        let start = on.find("<phone_use>").expect("<phone_use> emitted");
+        let end = on[start..]
+            .find("</phone_use>")
+            .map(|rel| start + rel + "</phone_use>".len())
+            .expect("</phone_use> closed");
+        let block = &on[start..end];
+        for required in [
+            "iPhone",
+            "iOS Simulator",
+            "Android emulator",
+            "`device.open`",
+            "`screen.phone()` in `goat_screen_run`",
+            "never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`",
+        ] {
+            assert!(
+                block.contains(required),
+                "<phone_use> missing `{required}`:\n{block}"
+            );
+        }
+        assert!(
+            on.contains("</phone_use> Guide: [r0]/phone-use/SKILL.md (when needed)."),
+            "phone-use guide pointer must use the shared skill root:\n{on}"
+        );
+        assert!(on.contains("Skill roots: r0=/data/builtin-skills."));
+        assert!(runtime_info_text(&ctx, screen_only).contains("<phone_use>"));
+
+        let unlisted = compose_session_instructions(&ctx, |_| false);
+        assert!(!unlisted.contains("<phone_use>"));
+        assert!(!unlisted.contains("phone-use/SKILL.md"));
+
+        let off = SessionInstructionsContext {
+            phone_use: false,
+            ..ctx.clone()
+        };
+        let off_text = compose_session_instructions(&off, screen_only);
+        assert!(!off_text.contains("<phone_use>"));
+        assert!(!off_text.contains("phone-use/SKILL.md"));
+
+        let no_tools = SessionInstructionsContext {
+            has_goat_tools: false,
+            ..ctx
+        };
+        assert!(!compose_session_instructions(&no_tools, screen_only).contains("<phone_use>"));
     }
 }

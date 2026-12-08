@@ -244,10 +244,12 @@ impl Actor {
         let sess = self.session.as_ref()?;
         let prev_caps = sess.injected_caps;
         let live_settings = self.host.inner.settings.get();
+        let phone_access = super::phone_device_access(&self.host, &self.id).await;
         let current_caps = compute_live_capability_mask(
             &self.host,
             sess.has_goat_tools,
             sess.screen_capable,
+            phone_access,
             &sess.provider_instance_id,
             sess.driver.driver_kind(),
             &live_settings,

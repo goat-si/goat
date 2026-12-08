@@ -339,6 +339,8 @@ pub struct SessionSkills {
     pub browser_skill_path: Option<PathBuf>,
     /// Materialized built-in `computer-use/SKILL.md` path when active.
     pub computer_use_skill_path: Option<PathBuf>,
+    /// Materialized built-in `phone-use/SKILL.md` path when active (`screen.phone()` guidance).
+    pub phone_use_skill_path: Option<PathBuf>,
     /// Materialized built-in `code-mode/SKILL.md` path when active.
     pub code_mode_skill_path: Option<PathBuf>,
     /// Materialized built-in `artifacts/SKILL.md` path when active (GOAT Artifacts P1-B).
@@ -385,6 +387,7 @@ impl std::fmt::Debug for SessionSkills {
             .field("screen_code_skill_path", &self.screen_code_skill_path)
             .field("browser_skill_path", &self.browser_skill_path)
             .field("computer_use_skill_path", &self.computer_use_skill_path)
+            .field("phone_use_skill_path", &self.phone_use_skill_path)
             .field("code_mode_skill_path", &self.code_mode_skill_path)
             .field("artifacts_skill_path", &self.artifacts_skill_path)
             .field("runtime_env", &env)

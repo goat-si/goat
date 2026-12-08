@@ -194,6 +194,7 @@ fn compute_live_capability_mask(
     host: &Host,
     has_goat_tools: bool,
     screen_capable_driver: bool,
+    phone_device_access: bool,
     provider_instance_id: &str,
     fallback_driver_kind: &str,
     settings: &goat2_contracts::HostSettings,
@@ -213,6 +214,8 @@ fn compute_live_capability_mask(
         && host.inner.opts.app_engine.is_some()
         && settings.computer_use_enabled
         && !disabled_set.contains("computer-use");
+    let phone_use_enabled =
+        screen_capable && phone_device_access && !disabled_set.contains("phone-use");
     let provider_entry = host.inner.providers.instance(provider_instance_id);
     let resolved_driver = provider_entry
         .as_ref()
@@ -233,7 +236,27 @@ fn compute_live_capability_mask(
         browser_capable,
         computer_use_enabled,
         code_mode_listed,
+        phone_use_enabled,
     }
+}
+
+/// True when phone use is configured for `thread`: a phone engine is attached and device support
+/// plus agent device access are on for the thread's project. This is configuration availability for
+/// the resident `<phone_use>` block; transient state (emergency stop, device host down, media stop)
+/// is still refused per call by `HostPhoneAccessPolicy::check_readiness`.
+pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool {
+    if host.inner.opts.phone_engine.is_none() {
+        return false;
+    }
+    let project_id = host
+        .inner
+        .store
+        .card(thread)
+        .and_then(|card| card.project_id.as_ref().map(|pid| pid.as_str().to_owned()));
+    host.inner
+        .devices
+        .agent_access_allowed_for(project_id.as_deref())
+        .await
 }
 
 pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {

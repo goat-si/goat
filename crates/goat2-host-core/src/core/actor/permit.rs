@@ -580,6 +580,13 @@ impl Actor {
                             .iter()
                             .any(|s| s == "computer-use"),
                         computer_use_skill_path: session_skills.computer_use_skill_path.clone(),
+                        phone_use: session_skills
+                            .built_in_skills
+                            .iter()
+                            .any(|s| s == "phone-use")
+                            && crate::core::actor::phone_device_access(&host, &spec.thread_id)
+                                .await,
+                        phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
                         artifacts: session_skills
@@ -597,6 +604,7 @@ impl Actor {
                         screen_capable: screen_listed && instr_ctx.screen_code,
                         browser_capable: screen_listed && instr_ctx.browser,
                         computer_use_enabled: screen_listed && instr_ctx.computer_use,
+                        phone_use_enabled: screen_listed && instr_ctx.phone_use,
                         code_mode_listed: code_run_listed
                             && session_skills
                                 .built_in_skills

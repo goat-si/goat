@@ -551,6 +551,7 @@ async fn start_session_parts(
         spec.skills.screen_code_skill_path.as_deref(),
         spec.skills.browser_skill_path.as_deref(),
         spec.skills.computer_use_skill_path.as_deref(),
+        spec.skills.phone_use_skill_path.as_deref(),
     ]
     .into_iter()
     .flatten()

@@ -1270,6 +1270,7 @@ fn collect_codex_skill_extra_roots(skills: &goat2_engine_api::SessionSkills) -> 
         skills.screen_code_skill_path.as_deref(),
         skills.browser_skill_path.as_deref(),
         skills.computer_use_skill_path.as_deref(),
+        skills.phone_use_skill_path.as_deref(),
     ]
     .into_iter()
     .flatten()
