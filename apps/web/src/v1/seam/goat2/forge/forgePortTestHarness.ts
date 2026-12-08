@@ -22,4 +22,3 @@ export function makeHarness() {
     emit: (frame: HostFrame) => frameCb?.(frame),
   };
 }
-
