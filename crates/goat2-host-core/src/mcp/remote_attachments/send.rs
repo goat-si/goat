@@ -117,7 +117,7 @@ async fn call(
     name: &str,
     body: PeerRpcBody,
 ) -> Result<serde_json::Value, Retry> {
-    let deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+    let deadline = tokio::time::Instant::now() + host.inner.mesh.remote_dispatch().rpc_timeout();
     let response = rpc_round_trip(client, body, deadline).await.map_err(|_| {
         // The stream is gone, or the owner stopped answering: nothing was sent.
         Retry::Stop(command_error(

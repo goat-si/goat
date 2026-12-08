@@ -16,7 +16,8 @@ pub(super) fn authorize_peer_thread_with_ceiling(
     let binding_ceiling = {
         let guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -85,7 +86,8 @@ pub(super) fn authorize_bound_peer(
     if valid_id_token(caller.as_str())
         && host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .current_dialer()
             .is_some_and(|dialer| dialer.is_bound_peer(&peer.node_id))
     {
@@ -148,7 +150,7 @@ pub(super) async fn carry_agent_files(
     )
     .await;
     // The transfer had its own deadlines; the operation gets a full one of its own.
-    client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+    client.deadline = tokio::time::Instant::now() + host.inner.mesh.remote_dispatch().rpc_timeout();
     match forwarded {
         Ok(None) => Ok(AgentFiles::default()),
         Ok(Some(_)) if refusal.is_some() => Err(refusal.expect("refusal")),
@@ -205,7 +207,8 @@ pub(super) fn granted_files(
     };
     let Some(grant) = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .attachment_receiver()
         .grant(&peer.node_id, id)
     else {
@@ -341,7 +344,8 @@ pub(super) async fn handle_agent_attachment_prepare(
             // too (PR 2 review r2). A finished one is done; a reservation takes the files again.
             let receipt = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -380,7 +384,8 @@ pub(super) async fn handle_agent_attachment_prepare(
             }
             let dispatched = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -449,7 +454,8 @@ pub(super) async fn handle_agent_attachment_prepare(
     );
     match host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .attachment_receiver()
         .issue(grant)
     {

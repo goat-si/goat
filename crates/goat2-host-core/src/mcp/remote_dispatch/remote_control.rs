@@ -30,11 +30,11 @@ pub async fn thread_send_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
     // A machine that cannot apply the caller's runtime mode takes no message from it, a thread the
     // caller launched there included: its launch binding may be broader than the caller is now
     // (GOAT 1 SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
@@ -218,11 +218,11 @@ pub async fn thread_wait_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
     if !client.supports_wait_reply {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return SurfaceResult::err(
@@ -439,7 +439,7 @@ pub(crate) async fn cancel_dispatched(
         SurfaceResult::Error { error } => error.message,
         other => format!("{other:?}"),
     };
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let mut client = open_and_handshake_peer_rpc(svc, &d.remote_peer_node_id)
         .await
         .map_err(surface_text)?;
@@ -511,7 +511,7 @@ pub(crate) async fn cancel_dispatched(
 /// not on its peer yet, or an older peer that could only stop the current run (the stop is
 /// repeated, so a queued follow-up that starts there is stopped again).
 pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     for (id, pending, dispatched) in svc.due_cancels(now_ms, force) {
         let Some(d) = dispatched else {
             svc.cancel_done(&id);
@@ -561,11 +561,11 @@ pub(super) async fn stop_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(client) => client,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
     if !client.supports_remote_stop {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return SurfaceResult::err(

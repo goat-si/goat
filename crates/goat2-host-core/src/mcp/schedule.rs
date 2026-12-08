@@ -319,11 +319,7 @@ pub(crate) async fn execute_scheduler_status(
     }
 
     let pen_links = if args.local != Some(true) {
-        host.inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        host.inner.mesh.pen_links()
     } else {
         None
     };

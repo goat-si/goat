@@ -486,28 +486,22 @@ pub fn machine_drain_state(host: &Host, node_id: &str) -> DrainState {
     if local_state != DrainState::Active {
         return local_state;
     }
-    if let Some(links) = host
+    if let Some(state) = host
         .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
+        .mesh
+        .with_pen_links(|links| links.map(|links| links.machine_drain_state(node_id)))
     {
-        return links.machine_drain_state(node_id);
+        return state;
     }
     DrainState::Active
 }
 
 fn mirror_drain_state_to_links(host: &Host, node_id: &str, state: DrainState) {
-    if let Some(links) = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-    {
-        links.set_machine_drain_state(node_id, state);
-    }
+    host.inner.mesh.with_pen_links(|links| {
+        if let Some(links) = links {
+            links.set_machine_drain_state(node_id, state);
+        }
+    });
     host.inner.sched.touch();
 }
 
@@ -528,20 +522,17 @@ pub(crate) fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32>
             .unwrap_or(0);
         return Some(admission_running.max(cards_running));
     }
-    if let Some(links) = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        && let Some(cached) = links.cached_host_status(node_id)
-    {
+    if let Some(running) = host.inner.mesh.with_pen_links(|links| {
+        let cached = links?.cached_host_status(node_id)?;
         if let Some(admission) = cached.admission.as_ref() {
             return Some(admission.running.max(cached.threads.running));
         }
         if let Some(work) = cached.work.as_ref() {
             return Some(work.running.max(cached.threads.running));
         }
+        None
+    }) {
+        return Some(running);
     }
     None
 }
@@ -785,12 +776,7 @@ pub async fn set_machine_drain(
         return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
     }
     let is_local = WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id);
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     let bound = links.as_ref().is_some_and(|l| l.is_bound_device(node_id));
     if is_local || !bound {
         return apply_local_drain_action(host, node_id, action);
@@ -1099,7 +1085,7 @@ pub(crate) async fn status(
                 true,
             );
         }
-        None => (Vec::new(), host.inner.identity_alerts.list()),
+        None => (Vec::new(), host.inner.mesh.identity_alerts().list()),
     };
 
     if let Some(ref target) = args.node_id {
@@ -1117,12 +1103,7 @@ pub(crate) async fn status(
         }
     }
 
-    let pen_links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let pen_links = host.inner.mesh.pen_links();
     let local_node_id = this_machine.as_ref().map(|m| m.node_id.clone());
 
     let projected_machines: Vec<Value> = machines
@@ -1437,12 +1418,7 @@ pub fn set_machine_hidden(host: &Host, node_id: &str, hidden: bool) -> SurfaceRe
     if !validate_device_id(node_id) {
         return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
     }
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     let Some(links) = links else {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
@@ -1580,12 +1556,7 @@ pub(crate) async fn placement(
         relayed: false,
     });
 
-    let pen_links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let pen_links = host.inner.mesh.pen_links();
     if let Some(links) = pen_links {
         for (pen_node_id, device_id, _name) in links.bound_members() {
             if local_node_id.as_deref() == Some(device_id.as_str()) {

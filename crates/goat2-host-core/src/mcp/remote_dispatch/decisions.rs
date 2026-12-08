@@ -71,7 +71,8 @@ pub(crate) fn decision_machine(
     };
     Ok(host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .launch_machines(&caller.thread_id)
         .into_iter()
         .find(|m| m.threads.contains(&thread))
@@ -88,7 +89,8 @@ pub(super) async fn decision_rpc(
     body: PeerRpcBody,
 ) -> Result<(Value, MachineRef), SurfaceResult> {
     verify_caller_active(host, caller).await?;
-    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, machine).await?;
+    let mut client =
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), machine).await?;
     if !client.supports_remote_decisions {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return Err(SurfaceResult::err(
@@ -148,7 +150,8 @@ pub(crate) async fn decision_list_launched(
 ) -> RemoteDecisions {
     let mut machines = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .launch_machines(&caller.thread_id);
     if let Some(only) = only {
         machines.retain(|m| m.node_id == only || m.name == only);
@@ -291,7 +294,8 @@ pub(super) fn launched_here(
     let bindings: Vec<RemoteOriginBinding> = {
         let guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());

@@ -602,7 +602,7 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
             Err(e) => return Err(e),
         }
     }
-    if let Some(links) = host.inner.remote_links.get() {
+    if let Some(links) = host.inner.mesh.remote_links().get() {
         merge_remote_inbox_items(&mut read.items, &links.hub());
     } else {
         read.items
@@ -1280,7 +1280,7 @@ mod tests {
 
         // Attach RemoteLinks with two remote peers: peer-a (reachable) and peer-b (offline).
         let links = crate::remote_links::RemoteLinks::new();
-        host.inner.remote_links.set(links.clone()).ok();
+        host.inner.mesh.remote_links().set(links.clone()).ok();
         let hub = links.hub();
 
         let peer_a = MachineRef {

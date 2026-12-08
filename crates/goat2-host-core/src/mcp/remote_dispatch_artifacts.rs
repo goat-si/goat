@@ -60,7 +60,7 @@ pub(crate) async fn artifact_render_remote(
             true,
         )
     };
-    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+    let client = open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
         .await
         .map_err(|_| unreachable())?;
     if client.peer_device_id != machine.node_id {
@@ -79,7 +79,7 @@ pub(crate) async fn artifact_render_remote(
     }
     let mut source = PeerArtifactSource {
         client,
-        svc: host.inner.remote_dispatch.clone(),
+        svc: host.inner.mesh.remote_dispatch().clone(),
     };
     let verified = fetch_verified(&mut source, &artifact_id, version)
         .await

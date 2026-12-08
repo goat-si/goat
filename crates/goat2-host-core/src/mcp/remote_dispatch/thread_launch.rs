@@ -259,7 +259,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     if let Some(key) = &launch_key {
         let guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -452,7 +453,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     if let Some(key) = &launch_key {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -465,7 +467,12 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     attachments: None,
                 },
             );
-            if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
+            if let Err(error) = host
+                .inner
+                .mesh
+                .remote_dispatch()
+                .persist_checked(&guard.persisted)
+            {
                 guard.persisted.launch_receipts.remove(key);
                 tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed launch not recorded");
                 return SurfaceResult::err(
@@ -526,7 +533,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .then(|| {
             let guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -544,7 +552,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         {
             let mut guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -562,10 +571,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     completion_seq: None,
                 },
             );
-            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+            host.inner
+                .mesh
+                .remote_dispatch()
+                .persist_locked(&guard.persisted);
         }
         if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            host.inner.remote_dispatch.await_result(
+            host.inner.mesh.remote_dispatch().await_result(
                 host,
                 &correlation_id,
                 &caller.thread_id,
@@ -696,7 +708,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     if let Some(key) = launch_key {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -708,7 +721,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 attachments: None,
             },
         );
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&guard.persisted);
     }
     SurfaceResult::ok(out)
 }

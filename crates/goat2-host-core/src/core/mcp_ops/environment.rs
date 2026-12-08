@@ -92,7 +92,7 @@ impl Host {
                     .await;
                 return snapshot_response(&snapshot, args.window);
             }
-            let links = self.inner.pen_links.lock().expect("pen links").clone();
+            let links = self.inner.mesh.pen_links_expect();
             let Some(links) = links else {
                 return SurfaceResult::err(
                     ErrorCode::Unavailable,
@@ -202,7 +202,7 @@ impl Host {
         let mut host_entries = vec![local_entry];
         let mut omitted_hosts: usize = 0;
 
-        let pen_links = self.inner.pen_links.lock().expect("pen links").clone();
+        let pen_links = self.inner.mesh.pen_links_expect();
         if let Some(links) = pen_links {
             let mut members: Vec<(String, String, String)> = links
                 .bound_members()

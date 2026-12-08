@@ -48,11 +48,8 @@ pub(super) async fn launch_on_remote_peer(
     }
     let resolved_device_id = host
         .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .and_then(|links| links.resolve_host_target(peer_host).ok())
+        .mesh
+        .with_pen_links(|links| links.and_then(|links| links.resolve_host_target(peer_host).ok()))
         .map(|(_, device_id)| device_id);
     if let Some(ref device_id) = resolved_device_id
         && device_id != peer_host
@@ -65,11 +62,11 @@ pub(super) async fn launch_on_remote_peer(
     // Phase 1: Dial & handshake BEFORE inserting provisional dispatched entry so we bind the exact
     // authenticated Pen `peer_node_id` (no hijackable `peer.name` fallback; works for deviceId and
     // case-insensitive aliases; pre-send errors cleanly release keyed clientRequestId) (P0-3, P1-2).
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
-    {
-        Ok(c) => c,
-        Err(err) => return err,
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(c) => c,
+            Err(err) => return err,
+        };
     if requires_session_caps && !client.supports_session_caps {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return SurfaceResult::err(
@@ -215,7 +212,8 @@ pub(super) async fn launch_on_remote_peer(
     {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -231,12 +229,18 @@ pub(super) async fn launch_on_remote_peer(
             report_delivery,
             created_at: now_rfc3339(),
         });
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&guard.persisted);
     }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-        host.inner
-            .remote_dispatch
-            .await_result(host, &correlation_id, &caller.thread_id, None);
+        host.inner.mesh.remote_dispatch().await_result(
+            host,
+            &correlation_id,
+            &caller.thread_id,
+            None,
+        );
     }
 
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
@@ -323,10 +327,12 @@ pub(super) async fn launch_on_remote_peer(
             // The provisional ledger remains on uncertain outcomes. The caller saw an error, so it
             // does not wait on this result: its own completion wake is not held for it.
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .record_card_hold_for_node(host, &peer_node_id);
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .settle_awaited(host, &correlation_id);
             return err;
         }
@@ -339,21 +345,27 @@ pub(super) async fn launch_on_remote_peer(
         // Explicit refusal from Peer B: nothing started, clean up provisional entry.
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         guard.persisted.forget_dispatch(&correlation_id);
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&guard.persisted);
         drop(guard);
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .settle_awaited(host, &correlation_id);
         return resp.into_surface();
     }
 
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .record_card_hold_for_node(host, &peer_node_id);
 
     let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -382,7 +394,8 @@ pub(super) async fn launch_on_remote_peer(
     {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -417,7 +430,10 @@ pub(super) async fn launch_on_remote_peer(
         guard
             .persisted
             .settle_unwatched_wait(&final_correlation_id, settled_seq);
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&guard.persisted);
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.
@@ -425,7 +441,7 @@ pub(super) async fn launch_on_remote_peer(
     if remote_thread_id.is_some()
         && let Some(reason) = crate::bot::tools::narrowed_reason(host, &caller.thread_id)
     {
-        host.inner.remote_dispatch.queue_cancel(
+        host.inner.mesh.remote_dispatch().queue_cancel(
             &final_correlation_id,
             &reason,
             Some(goat2_contracts::StoppedBy::ToolsChanged),
@@ -434,7 +450,8 @@ pub(super) async fn launch_on_remote_peer(
     if remote_thread_id.is_some()
         && host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .has_pending_cancel(&final_correlation_id)
     {
         let h = host.clone();
@@ -443,7 +460,10 @@ pub(super) async fn launch_on_remote_peer(
         });
     }
     // A thread a person has open just launched onto this machine: keep its link.
-    host.inner.remote_dispatch.refresh_child_machines(host);
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .refresh_child_machines(host);
     if work_kind == RemoteWorkKind::Launch
         && !deduplicated
         && let Some(card) = caller_card

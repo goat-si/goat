@@ -159,7 +159,8 @@ impl SentLaunch {
         let guard = crate::mcp::agent_attachments::guard(host, &key)?;
         let state = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -193,7 +194,8 @@ impl SentLaunch {
     pub(super) fn reserve(&self, host: &Host) -> Result<(), SurfaceResult> {
         let mut state = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -208,7 +210,12 @@ impl SentLaunch {
                 attachments: None,
             },
         );
-        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+        if let Err(error) = host
+            .inner
+            .mesh
+            .remote_dispatch()
+            .persist_checked(&state.persisted)
+        {
             state.persisted.launch_receipts.remove(&self.key);
             tracing::warn!(%error, "keyed remote launch not recorded");
             return Err(SurfaceResult::err(
@@ -233,7 +240,8 @@ impl SentLaunch {
         }
         let mut state = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -245,7 +253,12 @@ impl SentLaunch {
                 attachments: None,
             },
         );
-        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+        if let Err(error) = host
+            .inner
+            .mesh
+            .remote_dispatch()
+            .persist_checked(&state.persisted)
+        {
             tracing::warn!(%error, "keyed remote launch answer not recorded");
         }
     }
@@ -257,7 +270,8 @@ impl SentLaunch {
     pub(crate) fn pin_digest(&self, host: &Host, digest: &str) -> Result<(), SurfaceResult> {
         let mut state = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -281,7 +295,12 @@ impl SentLaunch {
                 receipt.attachments = Some(digest.to_owned());
                 // Only a pin on disk counts: one that could not be written is taken back, so a
                 // retry pins again (PR 4 review r2).
-                match host.inner.remote_dispatch.persist_checked(&state.persisted) {
+                match host
+                    .inner
+                    .mesh
+                    .remote_dispatch()
+                    .persist_checked(&state.persisted)
+                {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         if let Some(receipt) = state.persisted.launch_receipts.get_mut(&self.key) {

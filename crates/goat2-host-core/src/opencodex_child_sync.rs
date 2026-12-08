@@ -55,12 +55,7 @@ impl ChildSyncer for PeerChildSyncer {
             return ChildSyncAnswer::Unreachable("this host is shutting down".to_owned());
         };
         let host = Host { inner };
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         let member = links.is_some_and(|links| {
             links
                 .bound_members()
@@ -97,12 +92,7 @@ impl PeerMemberReader {
 
     /// Whether `target` is a Pen member this host reaches, and whether its link goes through the relay.
     fn membership(host: &Host, target: &FleetTarget) -> (bool, bool) {
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let links = host.inner.mesh.pen_links();
         // Membership: this host's Pen links, else (an in-process mesh without Pen) its dialer's bound peers.
         match links {
             Some(links) => {
@@ -118,7 +108,8 @@ impl PeerMemberReader {
             }
             None => (
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .current_dialer()
                     .is_some_and(|dialer| dialer.is_bound_peer(&target.id)),
                 false,
@@ -130,13 +121,7 @@ impl PeerMemberReader {
 #[async_trait]
 impl MemberReader for PeerMemberReader {
     fn platform(&self, target: &FleetTarget) -> Option<String> {
-        let links = self
-            .host()?
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
+        let links = self.host()?.inner.mesh.pen_links()?;
         links
             .cached_host_status(&target.id)
             .map(|status| status.platform)

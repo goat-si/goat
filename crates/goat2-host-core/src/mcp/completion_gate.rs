@@ -34,7 +34,8 @@ const HELD_RECHECK: Duration = if cfg!(test) {
 pub(super) fn recheck_after(host: &Host, thread_id: &ThreadId) -> Duration {
     if host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .completion_gate(thread_id)
         .held
         .is_some()
@@ -295,7 +296,8 @@ pub(super) fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
         })
         || host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .awaits_results(host, thread_id, None)
 }
 
@@ -359,7 +361,7 @@ pub(super) async fn gate_run_end(
     finished: &goat2_contracts::RunFinished,
     seq: u64,
 ) -> RunEndDecision {
-    let gate = host.inner.remote_dispatch.completion_gate(thread_id);
+    let gate = host.inner.mesh.remote_dispatch().completion_gate(thread_id);
     let reported = gate.reported_runs.contains(&finished.run_id);
     let busy = finished.outcome == RunOutcome::Completed
         && !reported
@@ -367,7 +369,8 @@ pub(super) async fn gate_run_end(
             Some(busy) => {
                 busy || host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .awaits_results(host, thread_id, Some(seq))
             }
             None => thread_busy(host, thread_id),
@@ -376,7 +379,8 @@ pub(super) async fn gate_run_end(
     let held = (decision == RunEndDecision::Hold).then(|| finished.clone());
     if held.is_some() || gate.held.is_some() {
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .set_held_completion(thread_id, held);
     }
     decision
@@ -390,7 +394,12 @@ pub(super) fn due_held_completion(
     thread_id: &ThreadId,
     read_seq: u64,
 ) -> Option<goat2_contracts::RunFinished> {
-    let held = host.inner.remote_dispatch.completion_gate(thread_id).held?;
+    let held = host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .completion_gate(thread_id)
+        .held?;
     if host.inner.store.last_seq(thread_id).unwrap_or(0) > read_seq {
         return None;
     }
@@ -585,14 +594,15 @@ mod restart_tests {
 
     fn held_run(host: &Host, tid: &ThreadId) -> Option<RunId> {
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .completion_gate(tid)
             .held
             .map(|held| held.run_id)
     }
 
     fn saved_seq(host: &Host, tid: &ThreadId) -> Option<u64> {
-        let guard = host.inner.remote_dispatch.state.lock().unwrap();
+        let guard = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         guard
             .persisted
             .local_launches
@@ -605,7 +615,7 @@ mod restart_tests {
     }
 
     fn bind_with(host: &Host, launcher: &ThreadId, lane: &ThreadId, notify_on_completion: bool) {
-        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         state.persisted.local_launches.insert(
             lane.to_string(),
             LocalLaunchBinding {
@@ -620,7 +630,10 @@ mod restart_tests {
                 completion_seq: None,
             },
         );
-        host.inner.remote_dispatch.persist_locked(&state.persisted);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .persist_locked(&state.persisted);
     }
 
     /// Defect C of #4182: a launch with `notifyOnCompletion: false` is watched after a restart too.
@@ -684,7 +697,7 @@ mod restart_tests {
 
         // The watchers stop and the loop's next turn ends while nothing watches; then the host
         // stops and a new one opens the same data folder.
-        host.inner.remote_dispatch.shutdown();
+        host.inner.mesh.remote_dispatch().shutdown();
         let second = RunId::new("run-ow-2");
         run(&host, &lane, &second);
         assert!(saved_seq(&host, &lane).is_some());
@@ -730,7 +743,8 @@ mod restart_tests {
         );
         // The lane waits on a remote worker's result.
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .await_result(&host, "corr-ow-worker", &lane, None);
         let only = RunId::new("run-ow-only");
         run(&host, &lane, &only);
@@ -742,7 +756,8 @@ mod restart_tests {
 
         // The worker's wait runs out (its machine gone): nothing is appended to the lane's log.
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap()
@@ -785,13 +800,15 @@ mod restart_tests {
         // waits on a worker, its turn ends, the worker's result arrives and settles the wait, and
         // the lane's next turn ends.
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .await_result(&host, "corr-ow-launch", &lane, None);
         let first = RunId::new("run-ow-await-1");
         run(&host, &lane, &first);
         later_line(&host, &lane);
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .settle_awaited(&host, "corr-ow-launch");
         let second = RunId::new("run-ow-await-2");
         run(&host, &lane, &second);
@@ -832,7 +849,8 @@ mod restart_tests {
         let third = RunId::new("run-ow-rpt-3");
         for reported in [&first, &second] {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .record_terminal_report(&lane, reported);
             run(&host, &lane, reported);
             later_line(&host, &lane);

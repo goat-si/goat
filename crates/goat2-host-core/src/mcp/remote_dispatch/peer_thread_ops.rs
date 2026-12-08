@@ -226,7 +226,8 @@ pub(super) async fn handle_remote_cancel(
             let found = {
                 let guard = host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .state
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());

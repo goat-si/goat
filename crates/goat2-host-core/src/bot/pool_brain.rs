@@ -952,7 +952,7 @@ pub(crate) fn start(host: &Host) {
     let task = tokio::spawn(async move {
         loop {
             tokio::time::sleep(BRAIN_RENEW_EVERY).await;
-            let Some(cp) = h.inner.control_plane.get().cloned() else {
+            let Some(cp) = h.inner.mesh.control_plane().get().cloned() else {
                 continue;
             };
             let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {

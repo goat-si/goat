@@ -35,10 +35,14 @@ fn peer() -> Peer {
 
 /// `thread` was launched here by the peer's origin thread.
 fn launched_by_peer(host: &Host, thread: &ThreadId) {
-    host.inner.remote_dispatch.set_dialer(Arc::new(BoundPeer));
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .set_dialer(Arc::new(BoundPeer));
     let mut guard = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .state
         .lock()
         .unwrap_or_else(|p| p.into_inner());

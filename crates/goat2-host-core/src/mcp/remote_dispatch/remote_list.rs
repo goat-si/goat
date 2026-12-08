@@ -17,7 +17,7 @@ pub async fn thread_list_remote(
     args.host = None;
     args.all_hosts = None;
     match call_peer_rpc(
-        &host.inner.remote_dispatch,
+        host.inner.mesh.remote_dispatch(),
         peer_host,
         PeerRpcBody::ListThreads {
             caller_thread_id: caller.thread_id.clone(),
@@ -127,21 +127,18 @@ pub(super) struct FleetListCursor {
 pub fn all_hosts_peers(host: &Host) -> Vec<String> {
     let mut peers = host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .current_dialer()
         .map(|d| d.bound_peers())
         .unwrap_or_default();
     peers.sort();
     peers.dedup();
-    if let Some(links) = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-    {
-        peers.retain(|peer| !links.node_hidden(peer));
-    }
+    host.inner.mesh.with_pen_links(|links| {
+        if let Some(links) = links {
+            peers.retain(|peer| !links.node_hidden(peer));
+        }
+    });
     peers
 }
 
@@ -333,7 +330,7 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
             thread_id: args.thread_id,
         };
         return match call_peer_rpc(
-            &host.inner.remote_dispatch,
+            host.inner.mesh.remote_dispatch(),
             &peer_host,
             body,
             BrainStamp::NotGated,

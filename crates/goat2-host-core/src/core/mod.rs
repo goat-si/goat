@@ -36,6 +36,7 @@ mod host_files;
 mod host_lifecycle;
 mod host_maintenance;
 mod host_mcp;
+mod host_mesh;
 mod host_open;
 mod host_options;
 mod host_pressure;
@@ -722,50 +723,17 @@ pub struct Inner {
     pub(crate) sched: Arc<Scheduler>,
     /// Disk and resource pressure (core/host_pressure.rs); its locks are private to that module.
     pressure: host_pressure::PressureState,
-    /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
-    /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
-    fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
-    /// This machine's live heads (Plane ①, FLEET-WIRE-2): its running and needs-you threads as compact heads, kept by
-    /// the same card task as [Self::fleet_work] and announced on `/mesh/host_status`. None until seeded.
-    live_heads: Mutex<Option<goat2_mesh::live_heads::LiveHeadTracker>>,
-    /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
-    machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
-    /// Remote machines' card links (R-D); unset = this host holds no remote cards.
-    pub(crate) remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
-    /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
-    pen_service: OnceLock<tokio::task::JoinHandle<()>>,
-    /// This host's embedded Raft control plane (`goat2-control`): stopped on shutdown.
-    pub(crate) control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
-    /// The test-only overflow trigger (set only under the mesh test switch).
-    overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
-    /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
-    pub(crate) pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
-    /// Active UI/phone `subscribe_fleet*` observer count for Client-Gated Star.
-    fleet_observers: Arc<std::sync::atomic::AtomicUsize>,
-    /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
-    pub(crate) remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
-    /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
-    ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
-    /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
-    /// pending host-key reviews.
-    ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
-    /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
-    identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
-    /// Whether GOAT 2 answers at a tailnet address, behind `tailnet_peers_list` (tests install fakes; first call wins).
-    goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
-    /// Code joins on both sides (code_join_start / finish / answer, host_status.codeJoins).
-    code_joins: Arc<crate::code_join::CodeJoins>,
+    /// Pen links, remote card links, remote dispatch, the control plane, fleet counters and live
+    /// heads, SSH, identity and tailnet probes, code joins, phones and the LAN switch
+    /// (core/host_mesh.rs); its locks are private to that module.
+    pub(crate) mesh: host_mesh::MeshState,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
-    /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
-    pub(crate) phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Automatic runtime and server updates for this machine (S2/S3); set when the production
     /// server starts its loop, or on first read of its state.
     pub(crate) auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
     /// The automatic-update loop, aborted at shutdown.
     pub(crate) auto_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
-    pub(crate) identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub(crate) stall: StallRecorder,
     pub(crate) cards_tx: broadcast::Sender<CardUpdate>,
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
@@ -869,8 +837,6 @@ pub struct Inner {
     pub(crate) project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub(crate) settings: Arc<crate::settings::SettingsStore>,
-    /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
-    lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
     pub(crate) appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).

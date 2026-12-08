@@ -157,7 +157,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             return build_response(entries, args.placement.as_ref());
         }
 
-        let links = host.inner.pen_links.lock().expect("pen links").clone();
+        let links = host.inner.mesh.pen_links_expect();
         let Some(links) = links else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
@@ -268,7 +268,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     // Fan-out to bound Pen 2 mesh members unless `local: true`, with strict concurrency,
     // response-size cap, and overall wall-clock budget.
     let pen_links = if args.local != Some(true) {
-        host.inner.pen_links.lock().expect("pen links").clone()
+        host.inner.mesh.pen_links_expect()
     } else {
         None
     };
@@ -430,11 +430,8 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
     let drain_state = machine_drain_state(host, &machine.node_id);
     let relay_telemetry = host
         .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .map(|links| links.aggregate_relay_counters());
+        .mesh
+        .with_pen_links(|links| links.map(|links| links.aggregate_relay_counters()));
     let mut updates = host.watch_pressure();
     let mut status = build_peer_host_status_with_telemetry(
         host,

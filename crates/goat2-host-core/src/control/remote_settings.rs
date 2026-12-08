@@ -71,7 +71,7 @@ pub(crate) fn resolve_target(
         .as_ref()
         .is_some_and(|m| !m.name.trim().is_empty() && m.name.trim().eq_ignore_ascii_case(target));
 
-    let links = host.inner.pen_links.lock().expect("pen links").clone();
+    let links = host.inner.mesh.pen_links_expect();
     if let Some(links) = links {
         let (_pen_node_id, device_id) = match links.resolve_host_target(target) {
             Ok((pen_node_id, device_id)) => {

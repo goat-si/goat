@@ -113,7 +113,12 @@ pub(super) async fn handle_ui_start(
     peer: &Peer,
     request: UiStartRequest,
 ) -> SurfaceResult {
-    if host.inner.remote_dispatch.ui_receipt_store_unreadable {
+    if host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .ui_receipt_store_unreadable
+    {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_available",
@@ -192,7 +197,12 @@ pub(super) async fn run_ui_start(
     correlation_id: &str,
     command: goat2_contracts::ClientFrame,
 ) -> SurfaceResult {
-    if host.inner.remote_dispatch.ui_receipt_store_unreadable {
+    if host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .ui_receipt_store_unreadable
+    {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_available",
@@ -200,7 +210,7 @@ pub(super) async fn run_ui_start(
             true,
         );
     }
-    let svc = &host.inner.remote_dispatch;
+    let svc = &host.inner.mesh.remote_dispatch();
     let local_id = local_device_id(host).await;
     let admission = match local_id {
         Some(id) => check_target_placement_admission(host, &id, placer, correlation_id).err(),
@@ -288,7 +298,7 @@ pub(super) async fn run_ui_start(
         let key = key.clone();
         tokio::spawn(async move {
             let reply = host.command(command).await;
-            let svc = &host.inner.remote_dispatch;
+            let svc = &host.inner.mesh.remote_dispatch();
             let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
             // Only a started thread (or an unknown outcome) is remembered for the key: a refusal is
             // dropped so the person's identical retry runs again once its cause is gone.
@@ -481,14 +491,14 @@ pub(crate) async fn opencodex_child_sync_rpc(
     use goat2_host_service::service::opencodex_child_sync::{
         ChildSyncAnswer, RPC_MARGIN, one_line,
     };
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
-    {
-        Ok(client) => client,
-        Err(SurfaceResult::Error { error }) => {
-            return ChildSyncAnswer::Unreachable(one_line(&error.message));
-        }
-        Err(_) => return ChildSyncAnswer::Unreachable("no answer to the handshake".to_owned()),
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id).await {
+            Ok(client) => client,
+            Err(SurfaceResult::Error { error }) => {
+                return ChildSyncAnswer::Unreachable(one_line(&error.message));
+            }
+            Err(_) => return ChildSyncAnswer::Unreachable("no answer to the handshake".to_owned()),
+        };
     if client.peer_device_id != device_id {
         return ChildSyncAnswer::Unreachable("the machine's identity changed".to_owned());
     }
@@ -541,7 +551,7 @@ pub(crate) async fn fleet_update_report_rpc(
     let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
     let ask = async {
         let mut client =
-            match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await {
+            match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id).await {
                 Ok(client) => client,
                 Err(SurfaceResult::Error { error }) => {
                     return MemberReport::Unreachable(one_line(&error.message));
@@ -611,19 +621,19 @@ pub(crate) async fn machine_drain_rpc(
     device_id: &str,
     action: goat2_host_peer::rpc::MachineDrainAction,
 ) -> MachineDrainAnswer {
-    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
-    {
-        Ok(client) => client,
-        Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
-            return MachineDrainAnswer::Outdated;
-        }
-        Err(SurfaceResult::Error { error }) => {
-            return MachineDrainAnswer::Unreachable(error.message);
-        }
-        Err(_) => {
-            return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
-        }
-    };
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id).await {
+            Ok(client) => client,
+            Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
+                return MachineDrainAnswer::Outdated;
+            }
+            Err(SurfaceResult::Error { error }) => {
+                return MachineDrainAnswer::Unreachable(error.message);
+            }
+            Err(_) => {
+                return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
+            }
+        };
     if client.peer_device_id != device_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return MachineDrainAnswer::Unreachable("the machine's identity changed".to_owned());
@@ -693,18 +703,19 @@ pub(crate) async fn fleet_peer_call(
     cap: FleetPeerCap,
     body: PeerRpcBody,
 ) -> MachineDrainAnswer {
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await {
-        Ok(client) => client,
-        Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
-            return MachineDrainAnswer::Outdated;
-        }
-        Err(SurfaceResult::Error { error }) => {
-            return MachineDrainAnswer::Unreachable(error.message);
-        }
-        Err(_) => {
-            return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
-        }
-    };
+    let client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id).await {
+            Ok(client) => client,
+            Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
+                return MachineDrainAnswer::Outdated;
+            }
+            Err(SurfaceResult::Error { error }) => {
+                return MachineDrainAnswer::Unreachable(error.message);
+            }
+            Err(_) => {
+                return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
+            }
+        };
     if client.peer_device_id != device_id {
         let mut client = client;
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
@@ -741,7 +752,7 @@ pub(crate) async fn fleet_update_apply_rpc(
     let deadline = tokio::time::Instant::now() + wait;
     let dial = tokio::time::timeout_at(
         deadline,
-        open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id),
+        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id),
     );
     let mut client = match dial.await {
         Ok(Ok(client)) => client,

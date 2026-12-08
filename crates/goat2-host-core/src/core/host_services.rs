@@ -85,64 +85,59 @@ impl Host {
 
     /// Configured SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
     pub fn ssh_transport(&self) -> Arc<dyn crate::ssh::host_prepare::SshTransport> {
-        self.inner
-            .ssh_transport
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.inner.mesh.ssh_transport()
     }
 
     /// Overrides the SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
     pub fn set_ssh_transport(&self, transport: Arc<dyn crate::ssh::host_prepare::SshTransport>) {
-        *self
-            .inner
-            .ssh_transport
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = transport;
+        self.inner.mesh.set_ssh_transport(transport);
     }
 
     /// This host's Add a machine connector.
     pub fn ssh_connector(&self) -> Arc<crate::ssh::connect::SshConnector> {
         self.inner
-            .ssh_connector
+            .mesh
+            .ssh_connector()
             .get_or_init(|| crate::ssh_connect::default_connector(&self.inner.opts.data_dir))
             .clone()
     }
 
     /// Installs the Add a machine connector (tests: a scripted ssh and home). First call wins.
     pub fn set_ssh_connector(&self, connector: Arc<crate::ssh::connect::SshConnector>) {
-        let _ = self.inner.ssh_connector.set(connector);
+        let _ = self.inner.mesh.ssh_connector().set(connector);
     }
 
     /// What `identity_read` reads besides Pen: the real computer unless a test installed fakes.
     pub fn identity_probes(&self) -> Arc<dyn crate::identity::IdentityProbes> {
         self.inner
-            .identity_probes
+            .mesh
+            .identity_probes()
             .get_or_init(|| Arc::new(crate::identity::SystemProbes))
             .clone()
     }
 
     /// Installs the identity probes (tests: a fixed Tailscale answer). First call wins.
     pub fn set_identity_probes(&self, probes: Arc<dyn crate::identity::IdentityProbes>) {
-        let _ = self.inner.identity_probes.set(probes);
+        let _ = self.inner.mesh.identity_probes().set(probes);
     }
 
     /// What `tailnet_peers_list` asks each device: Pen's direct listener unless a test installed a fake.
     pub fn goat_probe(&self) -> Arc<dyn crate::tailnet::GoatProbe> {
         self.inner
-            .goat_probe
+            .mesh
+            .goat_probe()
             .get_or_init(|| Arc::new(crate::tailnet::HealthzProbe))
             .clone()
     }
 
     /// This host's code joins (both sides).
     pub fn code_join_state(&self) -> Arc<crate::code_join::CodeJoins> {
-        self.inner.code_joins.clone()
+        self.inner.mesh.code_joins().clone()
     }
 
     /// Installs the probe behind `tailnet_peers_list` (tests: fixed answers). First call wins.
     pub fn set_goat_probe(&self, probe: Arc<dyn crate::tailnet::GoatProbe>) {
-        let _ = self.inner.goat_probe.set(probe);
+        let _ = self.inner.mesh.goat_probe().set(probe);
     }
 
     /// Configured fleet auto-updater coordinator.
@@ -487,7 +482,7 @@ impl Host {
     pub(super) fn start_memory_v2_subsystems(&self) {
         let memory = self.inner.secrets.memory().clone();
         let control_plane = self.control_plane();
-        let pen_links = self.inner.pen_links.clone();
+        let pen_links = self.inner.mesh.pen_links_slot().clone();
 
         // Boot crash recovery + Home-leader oracle + hourly transactional dreaming scheduler.
         let mem_for_boot = memory.clone();
@@ -518,7 +513,7 @@ impl Host {
 
     pub(super) fn spawn_memory_sync_trigger_loop(&self) {
         let memory = self.inner.secrets.memory().clone();
-        let pen_links = self.inner.pen_links.clone();
+        let pen_links = self.inner.mesh.pen_links_slot().clone();
         let mut rx = memory.subscribe_sync_triggers();
         let task = tokio::spawn(async move {
             loop {

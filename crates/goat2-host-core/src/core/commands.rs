@@ -1070,7 +1070,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
     // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
     // reservation (passing ones rerun).
     if let (Command::CreatePhoneInvite { .. }, Some(phones)) =
-        (&frame, host.inner.phones.get().cloned())
+        (&frame, host.inner.mesh.phones().get().cloned())
     {
         host.inner.dedupe.lock().expect("dedupe").insert(
             key.clone(),
@@ -1948,7 +1948,10 @@ impl WsHost for Host {
             .and_then(|runner| runner.state())
     }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
-        self.inner.remote_dispatch.reconcile_card_holds(links);
+        self.inner
+            .mesh
+            .remote_dispatch()
+            .reconcile_card_holds(links);
     }
     async fn remote_list_refs(
         &self,
@@ -2074,12 +2077,7 @@ impl WsHost for Host {
         Some(self.inner.secrets.memory().watch_status())
     }
     fn peer_device_id(&self, pen_node_id: &str) -> Option<String> {
-        let links = self
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
+        let links = self.inner.mesh.pen_links()?;
         links
             .bound_members()
             .into_iter()
@@ -2087,7 +2085,7 @@ impl WsHost for Host {
             .map(|(_, dev, _)| dev)
     }
     fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
-        self.inner.remote_dispatch.current_dialer()
+        self.inner.mesh.remote_dispatch().current_dialer()
     }
     async fn remote_panel_rpc(
         &self,
@@ -2228,11 +2226,16 @@ impl WsHost for Host {
     }
     fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
         Some(Box::new(
-            self.inner.remote_dispatch.view_thread(self, thread_id),
+            self.inner
+                .mesh
+                .remote_dispatch()
+                .view_thread(self, thread_id),
         ))
     }
     fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
-        Some(Box::new(self.inner.remote_dispatch.open_remote_view(self)))
+        Some(Box::new(
+            self.inner.mesh.remote_dispatch().open_remote_view(self),
+        ))
     }
     fn thread_child_machines(
         &self,
@@ -2240,16 +2243,14 @@ impl WsHost for Host {
         devices: &[String],
     ) -> Vec<serde_json::Value> {
         self.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .thread_child_machines(self, thread_id, devices)
     }
     fn mesh_bound_devices(&self) -> Vec<String> {
         self.inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|links| links.bound_devices(64))
+            .mesh
+            .with_pen_links(|links| links.map(|links| links.bound_devices(64)))
             .unwrap_or_default()
     }
 
@@ -2334,7 +2335,7 @@ impl WsHost for Host {
 
     fn disconnect_ui(&self, conn_id: u64) {
         self.artifact_render_disconnect(conn_id);
-        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+        if let Some(links) = self.inner.mesh.pen_links_expect() {
             links.disconnect_ui(conn_id);
         }
     }
@@ -2576,7 +2577,8 @@ impl WsHost for Host {
 
     fn has_fleet_observers(&self) -> bool {
         self.inner
-            .fleet_observers
+            .mesh
+            .fleet_observers()
             .load(std::sync::atomic::Ordering::Relaxed)
             > 0
     }
@@ -2603,18 +2605,16 @@ impl WsHost for Host {
             }
         }
         self.inner
-            .fleet_observers
+            .mesh
+            .fleet_observers()
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pen_guard = self
             .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|links| links.acquire_observer());
+            .mesh
+            .with_pen_links(|links| links.map(|links| links.acquire_observer()));
         Some(Box::new(FleetObserverGuard {
-            count: Arc::clone(&self.inner.fleet_observers),
-            pen_links: Arc::clone(&self.inner.pen_links),
+            count: Arc::clone(self.inner.mesh.fleet_observers()),
+            pen_links: Arc::clone(self.inner.mesh.pen_links_slot()),
             _pen_guard: pen_guard,
         }))
     }
@@ -2643,7 +2643,7 @@ impl WsHost for Host {
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
-        self.inner.machine.get()?.as_ref().ok().cloned()
+        self.inner.mesh.machine().get()?.as_ref().ok().cloned()
     }
 
     fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
@@ -2673,15 +2673,19 @@ impl WsHost for Host {
     }
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
-        self.inner.remote_links.get().map(|links| links.hub())
+        self.inner
+            .mesh
+            .remote_links()
+            .get()
+            .map(|links| links.hub())
     }
 
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
-        self.inner.overflow_trigger.get().cloned()
+        self.inner.mesh.overflow_trigger().get().cloned()
     }
 
     fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
-        self.inner.phones.get().cloned()
+        self.inner.mesh.phones().get().cloned()
     }
 
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
@@ -2689,7 +2693,7 @@ impl WsHost for Host {
     }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
-        let machine = match self.inner.machine.get()? {
+        let machine = match self.inner.mesh.machine().get()? {
             Ok(machine) => machine.clone(),
             Err(reason) => return Some(Err(reason.clone())),
         };
@@ -2711,7 +2715,7 @@ impl WsHost for Host {
             self.fleet_work(),
         );
         // Remote mesh machines bound and tracked over Pen 2 (Bridge #1).
-        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+        if let Some(links) = self.inner.mesh.pen_links_expect() {
             snapshot.relay = links.fleet_relay_usage();
             for remote in links.fleet_machines() {
                 if remote.status.machine.node_id != machine.node_id {
@@ -2720,12 +2724,12 @@ impl WsHost for Host {
             }
         }
         // alerts only the host knows: refused mesh hellos (R-D S16), sorted by key
-        snapshot.alerts = self.inner.identity_alerts.list();
+        snapshot.alerts = self.inner.mesh.identity_alerts().list();
         Some(Ok(snapshot))
     }
 
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
-        let machine = match self.inner.machine.get()? {
+        let machine = match self.inner.mesh.machine().get()? {
             Ok(machine) => machine.clone(),
             Err(reason) => return Some(Err(reason.clone())),
         };
@@ -2753,7 +2757,7 @@ impl WsHost for Host {
         )
         .into_iter()
         .collect();
-        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+        if let Some(links) = self.inner.mesh.pen_links_expect() {
             machines.extend(
                 links
                     .fleet_usage_machines()
@@ -2775,11 +2779,16 @@ impl WsHost for Host {
             return None;
         }
         let setting = self.inner.settings.get().lan_connections;
-        Some(self.inner.lan.status(setting, std::time::Instant::now()))
+        Some(
+            self.inner
+                .mesh
+                .lan()
+                .status(setting, std::time::Instant::now()),
+        )
     }
 
     fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.lan.subscribe())
+        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.mesh.lan().subscribe())
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

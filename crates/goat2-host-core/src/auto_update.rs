@@ -31,12 +31,7 @@ impl HostAdapter {
     /// This fleet machine's host status read now over Pen (bounded), never a stale cached one.
     async fn live_status(&self, target_id: &str) -> Option<crate::ws::peer::PeerHostStatus> {
         let host = self.host()?;
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
+        let links = host.inner.mesh.pen_links()?;
         match tokio::time::timeout(LIVE_STATUS_TIMEOUT, links.fetch_host_status(target_id)).await {
             Ok(Ok((_, status))) => Some(status),
             _ => None,
@@ -188,12 +183,7 @@ pub fn fleet_states(
             state,
         });
     }
-    let links = host
-        .inner
-        .pen_links
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let links = host.inner.mesh.pen_links();
     let Some(links) = links else {
         return out;
     };

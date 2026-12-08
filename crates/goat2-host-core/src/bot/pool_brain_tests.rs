@@ -1002,7 +1002,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     )
     .await
     .unwrap();
-    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     // The Pool on, the join run here (no background keeper races the test's own ticks).
     host.inner.bot.pool_on.store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
@@ -1207,7 +1207,7 @@ async fn a_lost_journal_with_a_record_that_is_not_running_is_refused() {
     )
     .await
     .unwrap();
-    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     cp.shutdown().await;
     assert!(!cp.is_active());
     assert!(!pool::journal_path(dir.path()).exists());
@@ -1325,7 +1325,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     )
     .await
     .unwrap();
-    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     host.inner.bot.pool_on.store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {

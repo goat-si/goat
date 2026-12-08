@@ -310,7 +310,8 @@ impl Host {
         let is_child = card.parent.as_ref().map(|p| &p.thread_id) == Some(caller_thread_id);
         let is_local_launch = self
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .is_local_launch_of(caller_thread_id, &card.id);
         let is_launched_by = card.launched_by.as_ref().is_some_and(|l| {
             l.environment_id.is_none() && l.thread_id.as_str() == caller_thread_id.as_str()

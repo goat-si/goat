@@ -32,7 +32,7 @@ async fn a_retry_after_a_crash_before_the_receipt_finishes_the_same_thread() {
     // The process died after the thread took its first input, before the receipt was final.
     let key = format!("local:{}:k-crash", me.thread_id);
     {
-        let mut guard = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut guard = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         let receipt = guard
             .persisted
             .launch_receipts
@@ -102,7 +102,7 @@ async fn a_retry_after_a_crash_before_the_first_input_sends_it_once() {
     )
     .unwrap();
     {
-        let mut guard = host.inner.remote_dispatch.state.lock().unwrap();
+        let mut guard = host.inner.mesh.remote_dispatch().state.lock().unwrap();
         guard.persisted.launch_receipts.insert(
             key,
             LaunchReceipt {

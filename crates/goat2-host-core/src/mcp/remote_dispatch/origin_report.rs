@@ -37,7 +37,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     let (remote_origin_peer, reserved) = {
         let guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -86,11 +87,11 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     if paths.is_some()
         && let Some(node) = &remote_origin_peer
     {
-        let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, node).await
-        {
-            Ok(client) => client,
-            Err(error) => return error,
-        };
+        let mut client =
+            match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), node).await {
+                Ok(client) => client,
+                Err(error) => return error,
+            };
         if !client.supports_report_attachments {
             let name = client.peer_name.clone();
             let _ =
@@ -114,7 +115,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     let remote_step = {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -215,7 +217,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             }
             None => {
                 call_peer_rpc(
-                    &host.inner.remote_dispatch,
+                    host.inner.mesh.remote_dispatch(),
                     &binding.origin_peer_node_id,
                     body,
                     stamp,
@@ -234,13 +236,15 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         // end after it still wakes the origin.
         if is_terminal_report(args.status) && binding.report_delivery == ReportDeliveryMode::Wake {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .record_terminal_report(&caller.thread_id, &caller.run_id);
         }
         if let Some(key) = args.client_request_id {
             let mut guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -261,7 +265,10 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         pending: false,
                     },
                 );
-                host.inner.remote_dispatch.persist_locked(&guard.persisted);
+                host.inner
+                    .mesh
+                    .remote_dispatch()
+                    .persist_locked(&guard.persisted);
             }
         }
         return SurfaceResult::ok(json!({
@@ -278,7 +285,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     let local_step = {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -414,17 +422,20 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             // As for a remote origin: only a report the launcher received settles its run.
             if binding.report_delivery == ReportDeliveryMode::Wake {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .record_terminal_report(&caller.thread_id, &caller.run_id);
             }
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .settle_awaited(host, &binding.correlation_id);
         }
         if let Some(key) = args.client_request_id {
             let mut guard = host
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
@@ -445,7 +456,10 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         pending: false,
                     },
                 );
-                host.inner.remote_dispatch.persist_locked(&guard.persisted);
+                host.inner
+                    .mesh
+                    .remote_dispatch()
+                    .persist_locked(&guard.persisted);
             }
         }
         return SurfaceResult::ok(json!({
@@ -511,11 +525,11 @@ pub(super) fn persist_report_step(
     args: &OriginReportArgs,
 ) -> Result<(), SurfaceResult> {
     if args.client_request_id.is_none() {
-        host.inner.remote_dispatch.persist_locked(persisted);
+        host.inner.mesh.remote_dispatch().persist_locked(persisted);
         return Ok(());
     }
     host.inner
-        .remote_dispatch
+        .mesh.remote_dispatch()
         .persist_checked(persisted)
         .map_err(|error| {
             tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed origin report not recorded");

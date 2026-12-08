@@ -18,7 +18,8 @@ pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginB
         Some(done) => done.min(now_seq),
         None => {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .record_completion_handled(&thread_id, now_seq);
             now_seq
         }
@@ -126,7 +127,8 @@ pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginB
                 if handled {
                     watched_host
                         .inner
-                        .remote_dispatch
+                        .mesh
+                        .remote_dispatch()
                         .record_completion_handled(&watched_tid, line.seq);
                 }
             }
@@ -134,14 +136,16 @@ pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginB
                 deliver_remote_run_completion(&watched_host, &binding, &held).await;
                 watched_host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .set_held_completion(&watched_tid, None);
             }
         }
     })
     .abort_handle();
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .register_watcher(thread_id, handle);
 }
 
@@ -304,7 +308,7 @@ pub(super) async fn deliver_remote_wake(
             error
         } else {
             match call_peer_rpc(
-                &host.inner.remote_dispatch,
+                host.inner.mesh.remote_dispatch(),
                 &binding.origin_peer_node_id,
                 body,
                 // The host reports what it observed of a run: no bot's write.
@@ -367,7 +371,8 @@ pub(super) fn spawn_local_completion_watcher(
         Some(done) => done.min(now_seq),
         None => {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .record_completion_handled(&thread_id, now_seq);
             now_seq
         }
@@ -420,7 +425,8 @@ pub(super) fn spawn_local_completion_watcher(
                             && (!wakes_on_completion
                                 || watched_host
                                     .inner
-                                    .remote_dispatch
+                                    .mesh
+                                    .remote_dispatch()
                                     .local_launch_unwatched(&watched)) =>
                     {
                         true
@@ -481,14 +487,16 @@ pub(super) fn spawn_local_completion_watcher(
                 if !position_held {
                     watched_host
                         .inner
-                        .remote_dispatch
+                        .mesh
+                        .remote_dispatch()
                         .record_completion_handled(&watched, line.seq);
                 }
             }
             if let Some(held) = due_held_completion(&watched_host, &watched, last_seq)
                 && (watched_host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .local_launch_unwatched(&watched)
                     || deliver_local_run_completion(
                         &watched_host,
@@ -502,14 +510,16 @@ pub(super) fn spawn_local_completion_watcher(
                 // Sent, or the launcher unwatched the thread since it was held: drop it.
                 watched_host
                     .inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .set_held_completion(&watched, None);
             }
         }
     })
     .abort_handle();
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .register_watcher(thread_id, handle);
 }
 
@@ -527,13 +537,15 @@ pub(super) async fn deliver_local_run_completion(
     // skip emitting a duplicate completion wake input to the launcher.
     if host
         .inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
         .await
     {
         // The launcher has this launch's result through its wait.
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .settle_awaited(host, correlation_id);
         return true;
     }
@@ -544,7 +556,8 @@ pub(super) async fn deliver_local_run_completion(
     let summary = completion_summary(host, thread_id, finished).await;
     let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_point(&format!("local-complete-admit:{correlation_id}"))
         .await;
     let settled = deliver_local_wake(
@@ -560,7 +573,8 @@ pub(super) async fn deliver_local_run_completion(
     if settled {
         // The launcher has this launch's result: its own run end no longer waits on it.
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .settle_awaited(host, correlation_id);
     }
     settled
@@ -664,18 +678,26 @@ pub(super) async fn deliver_local_wake(
     // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
     let admission = (status == OriginReportStatus::Completed).then(|| {
         host.inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .wake_admission(launcher_thread_id)
     });
     let admitted = match &admission {
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    if admitted.is_some() && host.inner.remote_dispatch.local_launch_unwatched(thread_id) {
+    if admitted.is_some()
+        && host
+            .inner
+            .mesh
+            .remote_dispatch()
+            .local_launch_unwatched(thread_id)
+    {
         return true;
     }
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_point(&format!("local-complete-enqueue:{correlation_id}"))
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the

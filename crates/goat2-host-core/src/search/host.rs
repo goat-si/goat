@@ -14,7 +14,7 @@ impl crate::core::Host {
             && std::env::var("GOAT2_FEDERATED_SEARCH").ok().as_deref() == Some("1")
         {
             index.set_peer_search(Arc::new(super::federated::PenPeerSearchClient::new(
-                self.inner.pen_links.clone(),
+                self.inner.mesh.pen_links_slot().clone(),
             )));
         }
         let _ = self.inner.search.set(index);
@@ -51,8 +51,9 @@ impl crate::core::Host {
             ));
         };
         let client = index.peer_search_client().unwrap_or_else(|| {
-            Arc::new(PenPeerSearchClient::new(self.inner.pen_links.clone()))
-                as Arc<dyn super::federated::PeerSearchClient>
+            Arc::new(PenPeerSearchClient::new(
+                self.inner.mesh.pen_links_slot().clone(),
+            )) as Arc<dyn super::federated::PeerSearchClient>
         });
         let Some(peer) = client
             .connected_peers()

@@ -28,7 +28,7 @@ impl Host {
         self.fleet_updater()
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
-        self.inner.remote_dispatch.restore_watchers(self);
+        self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
@@ -231,23 +231,24 @@ impl Host {
 
     /// Replace the peer dialer used for Pen 2 remote dispatch (tests).
     pub fn set_peer_dialer(&self, dialer: Arc<dyn crate::mcp::remote_dispatch::PeerDialer>) {
-        self.inner.remote_dispatch.set_dialer(dialer);
+        self.inner.mesh.remote_dispatch().set_dialer(dialer);
     }
 
     /// Set this host's local `MachineRef` immediately (tests).
     pub fn set_machine(&self, machine: goat2_contracts::MachineRef) {
-        let _ = self.inner.machine.set(Ok(machine));
+        let _ = self.inner.mesh.machine().set(Ok(machine));
     }
 
     /// Access this host's Pen 2 remote dispatch service.
     pub fn remote_dispatch(&self) -> Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
-        self.inner.remote_dispatch.clone()
+        self.inner.mesh.remote_dispatch().clone()
     }
 
     /// Access this host's embedded Raft control plane (returns a disabled handle if not started).
     pub fn control_plane(&self) -> Arc<crate::control_plane::ControlPlaneHandle> {
         self.inner
-            .control_plane
+            .mesh
+            .control_plane()
             .get()
             .cloned()
             .unwrap_or_else(crate::control_plane::ControlPlaneHandle::disabled)
@@ -277,14 +278,14 @@ impl Host {
         self.inner.screen.devices().shutdown_all().await;
         self.inner.screen.tab_port().shutdown().await;
         self.inner.mcp.remote_mcp().stop_tunnel();
-        self.inner.remote_dispatch.shutdown();
-        if let Some(links) = self.inner.remote_links.get() {
+        self.inner.mesh.remote_dispatch().shutdown();
+        if let Some(links) = self.inner.mesh.remote_links().get() {
             links.stop_all();
         }
-        if let Some(service) = self.inner.pen_service.get() {
+        if let Some(service) = self.inner.mesh.pen_service().get() {
             service.abort();
         }
-        if let Some(control_plane) = self.inner.control_plane.get() {
+        if let Some(control_plane) = self.inner.mesh.control_plane().get() {
             Box::pin(control_plane.shutdown()).await;
         }
         let (sessions, retiring): (Vec<_>, Vec<RetiringEngine>) = {

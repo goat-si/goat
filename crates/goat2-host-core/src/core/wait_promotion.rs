@@ -120,7 +120,8 @@ impl Host {
                 .is_some_and(|parent| &parent.thread_id == caller))
             || self
                 .inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .completion_wake_covered(caller, target, peer)
     }
 

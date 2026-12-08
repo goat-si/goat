@@ -52,7 +52,8 @@ pub(super) async fn handle_deliver_origin_report(
     let dispatched = {
         let mut guard = host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -90,7 +91,10 @@ pub(super) async fn handle_deliver_origin_report(
         }
         let cloned = entry.clone();
         if pinned {
-            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+            host.inner
+                .mesh
+                .remote_dispatch()
+                .persist_locked(&guard.persisted);
         }
         cloned
     };
@@ -161,7 +165,8 @@ pub(super) async fn handle_deliver_origin_report(
         }));
     }
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_point(&format!("origin-report-admit:{correlation_id}"))
         .await;
 
@@ -189,13 +194,15 @@ pub(super) async fn handle_deliver_origin_report(
         {
             if let Some(grant) = &granted {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
             }
             if is_terminal_report(status) {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .settle_awaited(host, &correlation_id);
             }
             return SurfaceResult::ok(json!({
@@ -246,7 +253,8 @@ pub(super) async fn handle_deliver_origin_report(
         && status == OriginReportStatus::Completed)
         .then(|| {
             host.inner
-                .remote_dispatch
+                .mesh
+                .remote_dispatch()
                 .wake_admission(&dispatched.origin_thread_id)
         });
     let admitted = match &admission {
@@ -256,7 +264,8 @@ pub(super) async fn handle_deliver_origin_report(
     if admitted.is_some()
         && host
             .inner
-            .remote_dispatch
+            .mesh
+            .remote_dispatch()
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -271,7 +280,8 @@ pub(super) async fn handle_deliver_origin_report(
         }));
     }
     host.inner
-        .remote_dispatch
+        .mesh
+        .remote_dispatch()
         .pause_point(&format!("origin-report-enqueue:{correlation_id}"))
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the
@@ -301,14 +311,16 @@ pub(super) async fn handle_deliver_origin_report(
         Ok(InputAck { input_id, .. }) => {
             if let Some(grant) = &granted {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
             }
             // Settled once its wake is in the origin's log, so the origin never looks idle between.
             if is_terminal_report(status) {
                 host.inner
-                    .remote_dispatch
+                    .mesh
+                    .remote_dispatch()
                     .settle_awaited(host, &correlation_id);
             }
             SurfaceResult::ok(json!({
