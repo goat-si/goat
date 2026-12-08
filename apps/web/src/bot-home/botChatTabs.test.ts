@@ -9,7 +9,6 @@ import {
   openBotChats,
   rememberBotChat,
   rememberedBotChat,
-  resetRememberedBotChatsForTest,
 } from "./botChatTabs.ts";
 
 const legacy = { sessionThreadId: "t-s", name: "Writer" };
@@ -18,7 +17,7 @@ const bot = {
   chatTabs: [{ threadId: "t-1" }, { threadId: "t-2", closedAt: "2026-12-08T00:00:00Z" }, { threadId: "t-3" }],
 };
 
-afterEach(() => resetRememberedBotChatsForTest());
+afterEach(() => rememberBotChat("writer", null));
 
 describe("bot chat tabs (#4246)", () => {
   it("keeps a bot without chatTabs on its one session thread", () => {

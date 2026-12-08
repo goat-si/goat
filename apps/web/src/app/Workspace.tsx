@@ -611,7 +611,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       openNewThread={() => setUi({ mode: "threads", threadId: null })}
       openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
       stepBot={(direction) => {
-        const cur = shortcutStateRef.current;
+        const cur = shortcutStateRef.current();
         const target = stepBotId(botNavigationIds(cur.rows, cur.ui.pinned), cur.ui.mode === "bots" ? cur.ui.botId : null, direction);
         if (target) setUi({ mode: "bots", botId: target, panelThreadId: null });
       }}

@@ -55,9 +55,7 @@ export function adjacentBotChat(bot: TabsOf, current: string, direction: 1 | -1)
 /** Where focus goes when `closing` closes: the tab to its left (the first tab is never closed). */
 export function chatAfterClose(bot: TabsOf, closing: string, active: string): string {
   if (closing !== active) return active;
-  const open = openBotChats(bot);
-  const i = open.indexOf(closing);
-  return i > 0 ? (open[i - 1] ?? bot.sessionThreadId) : bot.sessionThreadId;
+  return openBotChats(bot).indexOf(closing) > 0 ? adjacentBotChat(bot, closing, -1) : bot.sessionThreadId;
 }
 
 const STORAGE_KEY = "goat2.botActiveChat.v1";
@@ -101,13 +99,7 @@ export function useRememberedBotChat(botId: string): string | null {
       listeners.add(onChange);
       return () => listeners.delete(onChange);
     },
-    () => remembered[botId] ?? null,
+    () => rememberedBotChat(botId),
     () => null,
   );
-}
-
-/** Test seam: forget every remembered chat. */
-export function resetRememberedBotChatsForTest(): void {
-  remembered = {};
-  for (const l of listeners) l();
 }
