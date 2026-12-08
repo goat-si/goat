@@ -5876,6 +5876,19 @@ async fn git_status_reads_repository_parent_only_on_request() {
         json!(["fork/project", "upstream/project"]),
         "{result}"
     );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"parent-and-templates","clientRequestId":"parent-and-templates","cwd":work,"threadId":thread_id,"includeRepositoryParent":true,"prTemplatesBase":"main"})).await;
+    let combined = recv_until(&mut ws, |v| v["reqId"] == "parent-and-templates").await;
+    assert_eq!(combined["ok"], true, "{combined}");
+    assert_eq!(
+        combined["value"]["gitStatus"]["repositoryParent"],
+        json!(["fork/project", "upstream/project"]),
+        "{combined}"
+    );
+    assert_eq!(
+        combined["value"]["gitStatus"]["prTemplates"],
+        json!([]),
+        "{combined}"
+    );
     host.shutdown().await;
     server.abort();
 }

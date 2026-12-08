@@ -47,6 +47,7 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
         json!({"type":"git_status","reqId":"r1","clientRequestId":"c1","cwd":"/work/repo"}),
         json!({"type":"git_status","reqId":"r2","clientRequestId":"c2","cwd":"/work/repo","threadId":"t1","includePr":true}),
         json!({"type":"git_status","reqId":"templates","clientRequestId":"templates","cwd":"/work/repo","prTemplatesBase":"main"}),
+        json!({"type":"git_status","reqId":"both","clientRequestId":"both","cwd":"/work/repo","prTemplatesBase":"main","includeRepositoryParent":true}),
         json!({"type":"git_run_action","reqId":"r3","clientRequestId":"c3","cwd":"/work/repo","action":"commit_push_pr","commitMessage":"feat: test","threadId":"t1"}),
         json!({"type":"git_run_action","reqId":"r3b","clientRequestId":"c3b","cwd":"/work/repo","action":"create_pr","prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"}),
         json!({"type":"forge_providers","reqId":"r4","clientRequestId":"c4"}),

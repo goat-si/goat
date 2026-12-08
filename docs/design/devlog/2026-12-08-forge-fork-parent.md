@@ -111,3 +111,10 @@ fake-host/port unit tests and 18 combined picker browser tests passed again. Rat
 being rerun.
 Thread branch and PR ordering helpers were also moved into a small selection module so the
 stacked fork-create changes remain below the file-size ratchet; their existing tests are rerunning.
+On the restack over `b4ad334a5e`, workspace typecheck, ratchets, v1-lift, formatting,
+all-target clippy and the host-core/host test-target check passed. The full forge suite passed
+438 tests, host wiring passed 73 and the target-peer options test passed. Five helper tests,
+57 fake-host/port unit tests and 18 combined picker browser tests passed. A combined Git status
+fixture and WebSocket test now exercise template and parent reads in the same frame; contract
+generation (six), public forge contracts (six), round trips (44), that focused host test and
+contracts TypeScript checking passed.
