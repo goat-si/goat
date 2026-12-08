@@ -244,6 +244,11 @@ remoteBots?: boolean,
  */
 remoteSecrets?: boolean,
 /**
+ * This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's
+ * Remote MCP Connect for another machine). Clients send it only when this is true.
+ */
+remoteFleetRouting?: boolean,
+/**
  * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
  * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
  * the named Pen peer. Clients send those frames with `machine` only

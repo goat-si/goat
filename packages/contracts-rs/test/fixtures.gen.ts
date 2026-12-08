@@ -1220,6 +1220,20 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__fleet_routing = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "dev-b"
+  },
+  "reqId": "r",
+  "request": {
+    "defaultScope": "mcp:read",
+    "kind": "remoteMcpSettings"
+  },
+  "type": "fleet_routing"
+} satisfies ClientFrame;
+
 export const client_frame__fleet_update_apply = {
   "clientRequestId": "cli-fleet-apply-1",
   "reqId": "req-fleet-apply-1",

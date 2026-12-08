@@ -290,6 +290,26 @@ const listeners = new Set<() => void>();
 let hydratedBase: string | null = null;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
+/** Another machine whose Remote MCP Connect this store reads and changes (Fleet > Routing scoped to it); null: this host. */
+let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
+/** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
+let targetGeneration = 0;
+
+/** Which target the store reads now: an action confirmed after a switch compares it and stops. */
+export function remoteMcpTargetGeneration(): number {
+  return targetGeneration;
+}
+
+/** Point the store at another machine (or back at this host with null); the next read starts fresh. */
+export function setRemoteMcpTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
+  if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
+  targetOverride = target;
+  targetGeneration += 1;
+  hydratedBase = null;
+  emit(INITIAL_SNAPSHOT);
+  // The band is already open: read the new machine now.
+  if (listeners.size > 0) void refreshRemoteMcpStatus();
+}
 
 function emit(next: RemoteMcpStoreSnapshot): void {
   storeState = next;
@@ -297,12 +317,13 @@ function emit(next: RemoteMcpStoreSnapshot): void {
 }
 
 function activeConfig(): FleetHostHttpConfig | null {
+  if (targetOverride) return targetOverride.config;
   if (testConfigOverride !== undefined) return testConfigOverride;
   return resolveHostHttpConfig();
 }
 
 function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
+  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
 }
 
 export function configureRemoteMcpFakeMode(enabled: boolean, variant: RemoteMcpFakeVariant = "active"): void {
@@ -328,13 +349,17 @@ export async function refreshRemoteMcpStatus(): Promise<RemoteMcpStatusPayload |
   if (storeState.fakeMode) return storeState.data;
   const config = activeConfig();
   if (!config) return null;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   hydratedBase = config.baseUrl;
   emit({ ...storeState, phase: storeState.data ? storeState.phase : "loading", error: null });
   try {
-    const data = await fetchRemoteMcpStatus(config, activeFetch());
+    const data = await fetchRemoteMcpStatus(config, fetchImpl);
+    if (gen !== targetGeneration) return null;
     emit({ ...storeState, phase: "ready", data, error: null });
     return data;
   } catch (err) {
+    if (gen !== targetGeneration) return null;
     const msg = err instanceof Error ? err.message : "Could not read Remote MCP status";
     emit({ ...storeState, phase: "error", error: msg });
     return null;
@@ -359,12 +384,16 @@ export async function updateRemoteMcpSettings(update: {
   }
   const config = activeConfig();
   if (!config) return null;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   emit({ ...storeState, saving: true, error: null });
   try {
-    const data = await saveRemoteMcpSettings(config, update, activeFetch());
+    const data = await saveRemoteMcpSettings(config, update, fetchImpl);
+    if (gen !== targetGeneration) return null;
     emit({ ...storeState, phase: "ready", data, saving: false, error: null });
     return data;
   } catch (err) {
+    if (gen !== targetGeneration) return null;
     const msg = err instanceof Error ? err.message : "Could not update Remote MCP settings";
     emit({ ...storeState, saving: false, error: msg });
     throw err;
@@ -401,9 +430,13 @@ export async function createRemoteMcpClientToken(input: {
   }
   const config = activeConfig();
   if (!config) return null;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   emit({ ...storeState, saving: true, error: null });
   try {
-    const minted = await mintRemoteMcpGrant(config, input, activeFetch());
+    const minted = await mintRemoteMcpGrant(config, input, fetchImpl);
+    // Another machine was chosen meanwhile: its view never shows this token.
+    if (gen !== targetGeneration) return null;
     const current = storeState.data;
     emit({
       ...storeState,
@@ -414,6 +447,7 @@ export async function createRemoteMcpClientToken(input: {
     });
     return minted;
   } catch (err) {
+    if (gen !== targetGeneration) return null;
     const msg = err instanceof Error ? err.message : "Could not create client token";
     emit({ ...storeState, saving: false, error: msg });
     throw err;
@@ -434,9 +468,12 @@ export async function revokeRemoteMcpClientToken(grantId: string): Promise<void>
   }
   const config = activeConfig();
   if (!config) return;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   emit({ ...storeState, saving: true, error: null });
   try {
-    await revokeRemoteMcpGrant(config, grantId, activeFetch());
+    await revokeRemoteMcpGrant(config, grantId, fetchImpl);
+    if (gen !== targetGeneration) return;
     const current = storeState.data;
     emit({
       ...storeState,
@@ -446,6 +483,7 @@ export async function revokeRemoteMcpClientToken(grantId: string): Promise<void>
       saving: false,
     });
   } catch (err) {
+    if (gen !== targetGeneration) return;
     const msg = err instanceof Error ? err.message : "Could not revoke client token";
     emit({ ...storeState, saving: false, error: msg });
     throw err;
@@ -469,12 +507,16 @@ export async function disconnectAndRevokeAllRemoteMcp(): Promise<void> {
   }
   const config = activeConfig();
   if (!config) return;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   emit({ ...storeState, saving: true, error: null });
   try {
-    await revokeAllRemoteMcpGrants(config, activeFetch());
-    const refreshed = await fetchRemoteMcpStatus(config, activeFetch());
+    await revokeAllRemoteMcpGrants(config, fetchImpl);
+    const refreshed = await fetchRemoteMcpStatus(config, fetchImpl);
+    if (gen !== targetGeneration) return;
     emit({ ...storeState, phase: "ready", data: refreshed, saving: false, error: null });
   } catch (err) {
+    if (gen !== targetGeneration) return;
     const msg = err instanceof Error ? err.message : "Could not revoke all client tokens";
     emit({ ...storeState, saving: false, error: msg });
     throw err;

@@ -1030,7 +1030,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine: Some(_), ..
         }
         // Settings > Devices is desktop-only, here and for another machine.
-        | ClientFrame::DeviceSettings { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::DeviceSettings { .. }
+        // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
+        | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
         // Another machine's memory (Settings > Memory) is desktop-only: a phone reaches every machine
         // itself (1-hop) and never pivots through a host to another.
         ClientFrame::SubscribeMemory { machine: Some(_), .. }
