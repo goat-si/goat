@@ -52,12 +52,59 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// A typed answer as it is kept for masking: the line without its line ending, when it is long
-/// enough to be a secret.
-pub fn typed_secret(data: &str) -> Option<String> {
-    let line = data.trim_end_matches(['\r', '\n']);
-    (line.chars().count() >= MIN_MASKED_CHARS && !line.contains(['\r', '\n']))
-        .then(|| line.to_owned())
+/// What the person typed into a sign-in terminal, whole lines or one key at a time: finished lines
+/// of at least [MIN_MASKED_CHARS] characters, and the line being typed. Backspace removes the last
+/// character; escape sequences (arrow keys) and other control characters are left out.
+#[derive(Debug, Default, Clone)]
+pub struct TypedInput {
+    lines: Vec<String>,
+    pending: String,
+    escape: Escape,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Escape {
+    #[default]
+    None,
+    Start,
+    Csi,
+}
+
+impl TypedInput {
+    pub fn push(&mut self, data: &str) {
+        for c in data.chars() {
+            match (self.escape, c) {
+                (Escape::Start, '[') => self.escape = Escape::Csi,
+                (Escape::Start, _) => self.escape = Escape::None,
+                (Escape::Csi, c) => {
+                    if ('@'..='~').contains(&c) {
+                        self.escape = Escape::None;
+                    }
+                }
+                (Escape::None, '\x1b') => self.escape = Escape::Start,
+                (Escape::None, '\r' | '\n') => {
+                    let line = std::mem::take(&mut self.pending);
+                    if line.chars().count() >= MIN_MASKED_CHARS && !self.lines.contains(&line) {
+                        self.lines.push(line);
+                    }
+                }
+                (Escape::None, '\x7f' | '\x08') => {
+                    self.pending.pop();
+                }
+                (Escape::None, c) if c.is_control() => {}
+                (Escape::None, c) => self.pending.push(c),
+            }
+        }
+    }
+
+    /// [mask_typed] with the finished lines and, from three characters on, the line being typed.
+    pub fn mask(&self, transcript: &str) -> String {
+        let mut values = self.lines.clone();
+        if self.pending.chars().count() >= MIN_MASKED_TAIL_CHARS {
+            values.push(self.pending.clone());
+        }
+        mask_typed(transcript, &values)
+    }
 }
 
 /// The transcript with every typed value replaced by `*` (one per UTF-16 unit, so lengths and
@@ -106,10 +153,17 @@ mod tests {
 
     #[test]
     fn typed_values_are_masked_without_changing_lengths() {
-        let typed = vec![typed_secret("s3cr3t-code\r").unwrap()];
-        let out = mask_typed("Paste > s3cr3t-code\r\nok s3cr3t-code", &typed);
+        let mut typed = TypedInput::default();
+        typed.push("s3cr3t-code\r");
+        let out = typed.mask("Paste > s3cr3t-code\r\nok s3cr3t-code");
         assert_eq!(out, "Paste > ***********\r\nok ***********");
-        assert_eq!(typed_secret("1\r"), None, "short answers are not secrets");
+        let mut short = TypedInput::default();
+        short.push("1\r");
+        assert_eq!(
+            short.mask("choice 1"),
+            "choice 1",
+            "short answers are not secrets"
+        );
         let wide = vec!["\u{1F600}abcdef".to_owned()];
         let masked = mask_typed("x \u{1F600}abcdef", &wide);
         assert_eq!(
@@ -131,5 +185,25 @@ mod tests {
             mask_typed("Paste > s3cr3t-code", &typed),
             "Paste > ***********"
         );
+    }
+}
+
+#[cfg(test)]
+mod typed_input_tests {
+    use super::TypedInput;
+
+    #[test]
+    fn keys_typed_one_at_a_time_are_masked_as_they_echo() {
+        let mut typed = TypedInput::default();
+        for key in ["s", "3", "c", "x", "\x7f", "r", "\x1b[D", "3"] {
+            typed.push(key);
+        }
+        assert_eq!(
+            typed.mask("Paste > s3cr3"),
+            "Paste > *****",
+            "the line being typed"
+        );
+        typed.push("t-code\r");
+        assert_eq!(typed.mask("> s3cr3t-code\r\n"), "> ***********\r\n");
     }
 }

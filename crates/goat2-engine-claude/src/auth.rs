@@ -88,7 +88,7 @@ struct Flow {
     /// A link was offered; it stays.
     linked: std::sync::atomic::AtomicBool,
     /// What the person typed, masked wherever it shows up in the output.
-    typed: Mutex<Vec<String>>,
+    typed: Mutex<goat2_engine_api::terminal_text::TypedInput>,
 }
 
 impl Flow {
@@ -141,8 +141,10 @@ impl Flow {
     }
 
     fn masked(&self, transcript: &str) -> String {
-        let typed = self.typed.lock().map(|t| t.clone()).unwrap_or_default();
-        goat2_engine_api::terminal_text::mask_typed(transcript, &typed)
+        match self.typed.lock() {
+            Ok(typed) => typed.mask(transcript),
+            Err(poisoned) => poisoned.into_inner().mask(transcript),
+        }
     }
 }
 
@@ -416,7 +418,7 @@ impl AuthFlows {
             capture,
             printed: Mutex::new(None),
             linked: std::sync::atomic::AtomicBool::new(false),
-            typed: Mutex::new(Vec::new()),
+            typed: Mutex::new(Default::default()),
         });
         // The new flow replaces a running one in one step, so two starts for the same instance
         // never leave a sign-in nobody can answer or cancel; the replaced one is stopped.
@@ -581,10 +583,9 @@ impl AuthFlows {
                 "This sign-in takes terminal input only.".into(),
             ));
         };
-        if let Some(secret) = goat2_engine_api::terminal_text::typed_secret(&data)
-            && let Ok(mut typed) = flow.typed.lock()
-        {
-            typed.push(secret);
+        match flow.typed.lock() {
+            Ok(mut typed) => typed.push(&data),
+            Err(poisoned) => poisoned.into_inner().push(&data),
         }
         #[cfg(any(unix, windows))]
         {
