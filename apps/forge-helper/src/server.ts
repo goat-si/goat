@@ -410,7 +410,7 @@ export function createServer(options: ServerOptions) {
             if (!op) throw new ForgeError("unavailable");
             return op.then((result) => { if (containsCredential(result, context.credential) || !isIssueCommentPage(result, input)) throw new ForgeError("transport"); return result; });
           }
-          if ((params.state !== "open" && params.state !== "closed") || typeof params.query !== "string" || !/^[\p{L}\p{N} _.-]{0,256}$/u.test(params.query) || typeof params.assignedToMe !== "boolean" || !Array.isArray(params.labels) || params.labels.length > 10 || !params.labels.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && !/["\\\p{Cc}]/u.test(label))) throw new ForgeError("bad_request");
+          if ((params.state !== "open" && params.state !== "closed") || typeof params.query !== "string" || params.query.length > 256 || /\p{Cc}/u.test(params.query) || typeof params.assignedToMe !== "boolean" || !Array.isArray(params.labels) || params.labels.length > 10 || !params.labels.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && !/\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
           const input: import("./drivers/github-issue.ts").IssueSearchKey = { ...key, page, state: params.state, query: params.query, labels: params.labels as string[], assignedToMe: params.assignedToMe };
           const op = driver?.searchIssues?.(input, signal, context);
           if (!op) throw new ForgeError("unavailable");

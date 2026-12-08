@@ -39,6 +39,12 @@ it("shows an issue hover card in chat and keeps its browser link", async () => {
   await expect.poll(() => card()?.textContent ?? "", { timeout: 8000 }).toContain("Example issue");
   expect(card()?.textContent).toContain("#4243"); expect(card()?.textContent).toContain("bug"); expect(card()?.textContent).toContain("Jun (@jun)");
   expect(link.href).toBe(URL); expect(link.target).toBe("_blank");
+  await page.getByRole("button", { name: "Open issue details" }).click();
+  await expect.element(page.getByRole("heading", { name: "Example issue" })).toBeVisible();
+  await expect.element(page.getByText("Body", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close details" }).click();
+  await page.elementLocator(link).hover();
+  await expect.poll(() => card()?.textContent ?? "", { timeout: 8000 }).toContain("Example issue");
   if (!world.forgePullRequests) throw new Error("missing demo scene");
   world.forgePullRequests.issues = [];
   const away = document.createElement("button"); away.textContent = "Move pointer away"; document.body.append(away);

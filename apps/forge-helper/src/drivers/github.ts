@@ -23,7 +23,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { parseGitHubIssue, parseIssueComments, parseIssueSearch } from "./github-issue.ts";
+import { issueSearchTerm, parseGitHubIssue, parseIssueComments, parseIssueSearch } from "./github-issue.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
 import { ConditionalRestCache } from "./github-conditional-cache.ts";
 import type { ProviderAdapter } from "./types.ts";
@@ -680,8 +680,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     },
     async searchIssues(key, credential, signal) {
       const parts = key.repository.split("/");
-      if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..") || !["open", "closed"].includes(key.state) || !Number.isSafeInteger(key.page) || key.page < 1 || key.page > 33 || !/^[\p{L}\p{N} _.-]{0,256}$/u.test(key.query) || key.labels.length > 10 || key.labels.some((label) => !label || label.length > 100 || /["\\\p{Cc}]/u.test(label))) throw new ForgeError("bad_request");
-      const q = [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:"${label}"`), key.query.trim()].filter(Boolean).join(" ");
+      if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..") || !["open", "closed"].includes(key.state) || !Number.isSafeInteger(key.page) || key.page < 1 || key.page > 33 || key.query.length > 256 || /\p{Cc}/u.test(key.query) || key.labels.length > 10 || key.labels.some((label) => !label || label.length > 100 || /\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
+      const q = [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:${issueSearchTerm(label)}`), ...key.query.split(/\s+/u).filter(Boolean).map(issueSearchTerm)].join(" ");
       const params = new URLSearchParams({ q, per_page: "30", page: String(key.page) });
       const reply = await read(instance.rest.rest({ host: key.host, operation: "searchIssues", path: `search/issues?${params}`, maxResponseBytes: 524288 }), key, credential, signal, fixedFailure, true);
       if (reply.status !== 200 || reply.truncated || reply.invalidUtf8) throw new ForgeError("transport");

@@ -111,15 +111,10 @@ impl ForgeHost {
         if !cwd.is_absolute()
             || !(1..=33).contains(&input.page)
             || input.query.encode_utf16().count() > 256
-            || !input
-                .query
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '.' | '-'))
+            || input.query.chars().any(char::is_control)
             || input.labels.len() > 10
             || input.labels.iter().any(|s| {
-                s.is_empty()
-                    || s.encode_utf16().count() > 100
-                    || s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
+                s.is_empty() || s.encode_utf16().count() > 100 || s.chars().any(char::is_control)
             })
         {
             return Err(ForgeHostError::InvalidRequest(

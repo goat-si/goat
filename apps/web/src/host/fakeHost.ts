@@ -2270,7 +2270,7 @@ export class FakeHost implements Transport {
         const scene = this.world.forgePullRequests;
         const issue = scene?.issues?.find((item) => item.number === frame.issue.number && item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase());
         const comments = scene?.issueComments?.[frame.issue.number];
-        if (!issue || !comments || issue.host !== frame.issue.host || issue.repository !== frame.issue.repository || frame.page !== 1) return this.fail("not_available", "Issue comments are not available in this demo.");
+        if (!issue || !comments || frame.page !== 1) return this.fail("not_available", "Issue comments are not available in this demo.");
         return this.ok({ issueComments: comments });
       }
       case "issue_search": {

@@ -64,7 +64,7 @@ test("issue search is repository-scoped and excludes pull requests", async () =>
   const h = harness((request) => {
     const url = new URL(request.url);
     assert.equal(url.pathname, "/search/issues");
-    assert.equal(url.searchParams.get("q"), 'repo:acme/web is:issue is:open assignee:@me label:"bug" cache');
+    assert.equal(url.searchParams.get("q"), 'repo:acme/web is:issue is:open assignee:@me label:"bug" "cache"');
     return { body: { total_count: 1, incomplete_results: false, items: [{ ...issue, state: "open" }] } };
   });
   try {
@@ -79,4 +79,16 @@ test("issue search cannot advertise another page beyond its bound", () => {
   const input = { ...key, state: "open" as const, query: "", labels: [], assignedToMe: false, page: 33 };
   assert.equal(isIssueSearchPage({ items: [], hasMore: true, incomplete: true }, input), false);
   assert.equal(isIssueSearchPage({ items: [], hasMore: false, incomplete: true }, input), true);
+});
+
+test("issue search treats punctuation and qualifier-like text as literal terms", async () => {
+  const h = harness((request) => {
+    const url = new URL(request.url);
+    assert.equal(url.searchParams.get("q"), 'repo:acme/web is:issue is:open "C++" "repo:evil/project"');
+    return { body: { total_count: 0, incomplete_results: false, items: [] } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.searchIssues!({ ...key, state: "open", query: "C++ repo:evil/project", labels: [], assignedToMe: false, page: 1 }, credential("fixture"), signal());
+  } finally { await h.runtime.dispose(); }
 });

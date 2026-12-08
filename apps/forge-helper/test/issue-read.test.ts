@@ -24,7 +24,7 @@ test("issue pages reject invalid input and foreign response identities", async (
   const base = { cwd: "/repo", host: "github.com", repository: "acme/web", number: 7, credential: { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "fixture-token" } };
   server.handleLine(JSON.stringify({ id: 2, method: "issue.comments", params: { ...base, page: 2 } }));
   server.handleLine(JSON.stringify({ id: 3, method: "issue.search", params: { ...base, page: 1, state: "open", query: "cache", labels: [], assignedToMe: false } }));
-  server.handleLine(JSON.stringify({ id: 4, method: "issue.search", params: { ...base, page: 1, state: "open", query: "repo:evil/project", labels: [], assignedToMe: false } }));
+  server.handleLine(JSON.stringify({ id: 4, method: "issue.search", params: { ...base, page: 1, state: "open", query: "cache\u0000", labels: [], assignedToMe: false } }));
   await tick(); await tick();
   for (const id of [2, 3]) assert.equal((replies.find((v) => v.id === id)?.error as { code: string }).code, "transport");
   assert.equal((replies.find((v) => v.id === 4)?.error as { code: string }).code, "bad_request");

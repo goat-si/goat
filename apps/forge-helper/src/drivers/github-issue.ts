@@ -9,6 +9,8 @@ export interface IssueComment { id: number; url: string; body: string; createdAt
 export interface IssueCommentPage { items: IssueComment[]; hasOlder: boolean }
 export interface IssueSearchKey extends PullRequestKey { state: "open" | "closed"; query: string; labels: string[]; assignedToMe: boolean; page: number }
 export interface IssueSearchPage { items: IssueDetail[]; hasMore: boolean; incomplete: boolean }
+// T3 GitHubIssueTracker.ts:68-76: quote each term so it cannot add a search qualifier.
+export const issueSearchTerm = (value: string): string => `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 const fail = (): never => { throw new ForgeError("transport"); };

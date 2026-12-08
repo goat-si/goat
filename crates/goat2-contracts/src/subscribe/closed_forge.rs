@@ -747,15 +747,10 @@ pub(super) fn closed_issue_search<'de, D: serde::Deserializer<'de>>(
     let q = &r.input;
     if !(1..=33).contains(&q.page)
         || q.query.encode_utf16().count() > 256
-        || !q
-            .query
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '.' | '-'))
+        || q.query.chars().any(char::is_control)
         || q.labels.len() > 10
         || q.labels.iter().any(|s| {
-            s.is_empty()
-                || s.encode_utf16().count() > 100
-                || s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
+            s.is_empty() || s.encode_utf16().count() > 100 || s.chars().any(char::is_control)
         })
     {
         return Err(serde::de::Error::custom("invalid client frame"));
