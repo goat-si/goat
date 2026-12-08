@@ -32,9 +32,14 @@ async function exists(path: string): Promise<boolean> {
 async function until(condition: () => boolean, what: string): Promise<void> {
   for (let i = 0; i < 2000; i++) {
     if (condition()) return;
-    await new Promise((resolveTick) => setTimeout(resolveTick, 5));
+    await new Promise((resolveTick) => setTimeout(resolveTick, 5)); // discipline-allow: test-fixed-sleep bounded poll for a condition (up to 10 s), never a fixed wait before a read
   }
   assert.fail("timed out waiting for " + what);
+}
+
+/** Lets every pending promise continuation and I/O callback run once more. */
+async function settleEventLoop(turns = 20): Promise<void> {
+  for (let i = 0; i < turns; i++) await new Promise((resolveTurn) => setImmediate(resolveTurn));
 }
 
 interface Harness {
@@ -131,14 +136,15 @@ describe("one update install at a time", () => {
       await h.backend.adapter.checkForUpdates();
       await h.backend.adapter.downloadUpdate();
       const person = h.backend.adapter.quitAndInstall();
-      await until(() => attaches(h.inPlace) === 1, "the staging to mount the update");
+      // ditto holds on the gate: the staging cannot finish until the test releases it.
+      await until(() => h.inPlace.calls.some((c) => c.file === "ditto"), "the staging to copy the app out of the image");
       // The person quits while the update is being copied out of its disk image.
       let quitSettled = false;
       const onQuit = h.backend.installOnQuit().then((value) => {
         quitSettled = true;
         return value;
       });
-      await new Promise((resolveTick) => setTimeout(resolveTick, 50));
+      await settleEventLoop();
       assert.equal(quitSettled, false, "the quit waits for the staging");
       assert.equal(h.inPlace.attached.length, 1, "the update image is still attached");
       release();
