@@ -40,7 +40,10 @@ pub trait HealthProbe: Send + Sync {
             Ok(ExternalPenStatus::default())
         })
     }
-    fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+    /// Ends the external node with pid without marking it down (no op stop, so no down marker that a person's own
+    /// goat2-pen down could be confused with).
+    fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
+        let _ = pid;
         Box::pin(async { Ok(()) })
     }
 }
@@ -142,25 +145,27 @@ impl HealthProbe for ControlSocketProbe {
         Box::pin(async move { self.query_status().await })
     }
 
-    fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+    /// SIGTERM to the pid the node's status reported: goat2-pen up --foreground ends cleanly on it and writes no down
+    /// marker. Not on Windows (the supervisor leaves a Windows node alone).
+    fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let fut = async {
-                use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-                let mut stream = goat2_mesh::pen::connect(&self.node)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                stream
-                    .write_all(b"{\"op\":\"stop\"}\n")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stream.flush().await.map_err(|e| e.to_string())?;
-                let mut line = String::new();
-                let _ = BufReader::new(stream).read_line(&mut line).await;
+            #[cfg(unix)]
+            {
+                let pid = pid
+                    .and_then(|p| libc::pid_t::try_from(p).ok())
+                    .filter(|p| *p > 1 && *p as u32 != std::process::id())
+                    .ok_or("the node reported no pid to stop")?;
+                // SAFETY: kill only sends SIGTERM to the pid the node itself reported moments ago.
+                if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
                 Ok(())
-            };
-            tokio::time::timeout(self.timeout, fut)
-                .await
-                .map_err(|_| "control socket stop timed out".to_owned())?
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = pid;
+                Err("stopping an external node is not supported here".into())
+            }
         })
     }
 }
@@ -725,7 +730,7 @@ async fn catch_up_node(
                 .await
                 .map(|r| format!("{r:?}"))
         }
-        None => stop_unmanaged(config, probe).await,
+        None => stop_unmanaged(config, probe, ext.pid).await,
     };
     match done {
         Ok(done) => {
@@ -739,21 +744,20 @@ async fn catch_up_node(
     }
 }
 
-/// Stops a node no service manager runs. The stop op leaves Pen's down marker (as goat2-pen down does); this stop was
-/// the host's, so the marker goes again and the supervisor starts the bundled goat2-pen.
+/// Stops a node no service manager runs, so the supervisor starts the bundled goat2-pen; an error when it still
+/// answers after the graceful stop time.
 async fn stop_unmanaged(
     config: &SupervisorConfig,
     probe: &dyn HealthProbe,
+    pid: Option<u32>,
 ) -> Result<String, String> {
-    let down = config.pen_home.join("down");
-    let had_down = down.exists();
-    probe.stop_external().await?;
+    probe.stop_external(pid).await?;
     let deadline = Instant::now() + config.graceful_stop_timeout;
-    while Instant::now() < deadline && run_probe(probe, config.health_probe_timeout).await.is_ok() {
+    while run_probe(probe, config.health_probe_timeout).await.is_ok() {
+        if Instant::now() >= deadline {
+            return Err("the node still answers after it was asked to stop".into());
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    if !had_down {
-        let _ = std::fs::remove_file(&down);
     }
     Ok("stopped it".into())
 }
@@ -2409,8 +2413,8 @@ mod tests {
         stops: AtomicUsize,
         version: Option<String>,
         features: Option<Vec<String>>,
-        /// Where a stop writes Pen's down marker, as the real node does.
-        home: Option<PathBuf>,
+        /// A person's goat2-pen down that lands while the host stops the node: it writes this folder's down marker.
+        person_downs: Option<PathBuf>,
     }
     impl HealthProbe for VersionedProbe {
         fn check(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -2433,18 +2437,29 @@ mod tests {
                 }
             })
         }
-        fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+        fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
+            assert_eq!(pid, Some(77), "the pid the node reported");
             self.stops.fetch_add(1, Ordering::SeqCst);
             self.alive.store(false, Ordering::SeqCst);
-            if let Some(home) = &self.home {
+            if let Some(home) = &self.person_downs {
                 std::fs::write(home.join("down"), "").unwrap();
             }
             Box::pin(async { Ok(()) })
         }
     }
 
-    // A node without a version and without service.dial (from before PERF-P1-01) is stopped, the down marker its stop
-    // leaves is removed, the bundled goat2-pen starts, and diagnostics hear about it.
+    fn stale_probe(person_downs: Option<PathBuf>) -> Arc<VersionedProbe> {
+        Arc::new(VersionedProbe {
+            alive: AtomicBool::new(true),
+            stops: AtomicUsize::new(0),
+            version: None,
+            features: Some(vec!["invite.subject/1".into()]),
+            person_downs,
+        })
+    }
+
+    // A node without a version and without service.dial (from before PERF-P1-01) is stopped by its pid (no down
+    // marker), the bundled goat2-pen starts, and diagnostics hear about it.
     #[tokio::test]
     async fn external_pen_without_service_dial_is_replaced_and_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -2453,13 +2468,7 @@ mod tests {
             healthy: Arc::new(AtomicBool::new(true)),
             terminated: Arc::new(AtomicBool::new(false)),
         }]));
-        let probe = Arc::new(VersionedProbe {
-            alive: AtomicBool::new(true),
-            stops: AtomicUsize::new(0),
-            version: None,
-            features: Some(vec!["invite.subject/1".into()]),
-            home: Some(dir.path().into()),
-        });
+        let probe = stale_probe(None);
         let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = reports.clone();
         let mut cfg =
@@ -2475,16 +2484,36 @@ mod tests {
         .await;
         assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
         assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
-        assert!(
-            !dir.path().join("down").exists(),
-            "the host's stop left the down marker"
-        );
         let reports = reports.lock().unwrap().clone();
         let first = reports.first().cloned().flatten().expect("a report");
         assert_eq!(
             (first.kind.as_str(), first.running_version),
             ("no_service_dial", None)
         );
+        sup.stop().await;
+    }
+
+    // A person's goat2-pen down that lands during the host's stop wins: its down marker stays and nothing starts.
+    #[tokio::test]
+    async fn a_persons_down_during_the_catch_up_keeps_pen_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![]));
+        let probe = stale_probe(Some(dir.path().into()));
+        let mut cfg =
+            SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
+        cfg.bundled_version = Some("pen 0.1.0-nightly.20261207.5".into());
+        cfg.health_probe_interval = Duration::from_millis(20);
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+            s.state == PenHealthState::Stopped
+        })
+        .await;
+        // discipline-allow: test-fixed-sleep gives a wrong spawn time to happen; the check is that none does
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+        assert!(dir.path().join("down").exists());
         sup.stop().await;
     }
 
@@ -2502,7 +2531,7 @@ mod tests {
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.6".into()),
             features: None,
-            home: None,
+            person_downs: None,
         });
         let mut cfg =
             SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
@@ -2531,7 +2560,7 @@ mod tests {
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.3".into()),
             features: None,
-            home: None,
+            person_downs: None,
         });
         let sup2 =
             PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());

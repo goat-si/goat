@@ -283,6 +283,9 @@ pub async fn refresh_service(
     }
     let target = service_target(&current, bundled, home);
     let repoint = target != current;
+    if repoint && !target.is_file() {
+        return Err(format!("{} is not there; left as it is", target.display()));
+    }
     match file.manager {
         Manager::Launchd => {
             let job = format!("gui/{}/{}", uid(), file.name);
@@ -292,59 +295,44 @@ pub async fn refresh_service(
                     .await?;
                 return Ok(Refreshed::Restarted);
             }
-            // The whole list: plutil -replace with an index inserts into an array instead of replacing the item.
-            let program = target
-                .to_str()
-                .ok_or_else(|| format!("{} is not UTF-8", target.display()))?;
-            let mut words = vec![program];
-            words.extend(SERVICE_ARGS);
-            let list = serde_json::to_string(&words).map_err(|e| e.to_string())?;
-            let set = os(
-                &["-replace", "ProgramArguments", "-json", &list],
-                Some(&path),
-            );
-            commands.run("plutil", set).await?;
-            let _ = commands
-                .run("launchctl", os(&["bootout", &job], None))
-                .await;
-            let domain = format!("gui/{}", uid());
-            let mut last = String::new();
-            for attempt in 0..6 {
-                if attempt > 0 {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                match commands
-                    .run("launchctl", os(&["bootstrap", &domain], Some(&path)))
-                    .await
-                {
-                    Ok(_) => {
-                        last.clear();
-                        break;
-                    }
-                    Err(e) => last = e,
-                }
+            if let Err(e) = load_launchd(commands, &job, &path, &target).await {
+                // Put the job back on the program it ran, so a failed refresh never leaves Pen without its job.
+                return Err(match load_launchd(commands, &job, &path, &current).await {
+                    Ok(()) => format!("{e}; the job runs its earlier program again"),
+                    Err(r) => format!("{e}; restoring the earlier program failed too: {r}"),
+                });
             }
-            if !last.is_empty() {
-                return Err(last);
-            }
-            // bootstrap with RunAtLoad sometimes registers without starting; kickstart without -k starts it then.
-            commands
-                .run("launchctl", os(&["kickstart", &job], None))
-                .await?;
         }
         Manager::Systemd => {
             let user = |verb: &str| os(&["--user", verb], None);
+            let restart = || {
+                let mut v = user("restart");
+                v.push(file.name.into());
+                v
+            };
             if repoint {
                 let text = with_exec_start(unit.as_deref().unwrap_or_default(), &target)
                     .ok_or_else(|| {
                         format!("cannot write a unit that starts {}", target.display())
                     })?;
                 write_replacing(&file.path, &text)?;
-                commands.run("systemctl", user("daemon-reload")).await?;
+                let applied = match commands.run("systemctl", user("daemon-reload")).await {
+                    Ok(_) => commands.run("systemctl", restart()).await.map(|_| ()),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = applied {
+                    // The unit goes back to the program it ran, and that one starts again.
+                    write_replacing(&file.path, unit.as_deref().unwrap_or_default())?;
+                    let _ = commands.run("systemctl", user("daemon-reload")).await;
+                    let back = commands.run("systemctl", restart()).await;
+                    return Err(match back {
+                        Ok(_) => format!("{e}; the unit runs its earlier program again"),
+                        Err(r) => format!("{e}; restarting the earlier program failed too: {r}"),
+                    });
+                }
+            } else {
+                commands.run("systemctl", restart()).await?;
             }
-            let mut restart = user("restart");
-            restart.push(file.name.into());
-            commands.run("systemctl", restart).await?;
         }
     }
     Ok(if repoint {
@@ -363,6 +351,48 @@ fn os(words: &[&str], tail: Option<&OsString>) -> Vec<OsString> {
         v.push(tail.clone());
     }
     v
+}
+
+/// Sets the plist's ProgramArguments to program and [SERVICE_ARGS], then reloads and starts the job: bootout, then
+/// bootstrap (retried while the old job still exits), then kickstart.
+async fn load_launchd(
+    commands: &dyn ServiceCommands,
+    job: &str,
+    path: &OsString,
+    program: &Path,
+) -> Result<(), String> {
+    // The whole list: plutil -replace with an index inserts into an array instead of replacing the item.
+    let program = program
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", program.display()))?;
+    let mut words = vec![program];
+    words.extend(SERVICE_ARGS);
+    let list = serde_json::to_string(&words).map_err(|e| e.to_string())?;
+    let set = os(
+        &["-replace", "ProgramArguments", "-json", &list],
+        Some(path),
+    );
+    commands.run("plutil", set).await?;
+    let _ = commands.run("launchctl", os(&["bootout", job], None)).await;
+    let domain = format!("gui/{}", uid());
+    let mut last = Ok(String::new());
+    for attempt in 0..6 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        last = commands
+            .run("launchctl", os(&["bootstrap", &domain], Some(path)))
+            .await;
+        if last.is_ok() {
+            break;
+        }
+    }
+    last?;
+    // bootstrap with RunAtLoad sometimes registers without starting; kickstart without -k starts it then.
+    commands
+        .run("launchctl", os(&["kickstart", job], None))
+        .await
+        .map(|_| ())
 }
 
 /// Writes `path` through a sibling file and a rename, so systemd never reads half a unit.

@@ -314,3 +314,66 @@ async fn plutil_reads_and_replaces_the_program_of_a_real_plist() {
         ]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_launchd_job_that_will_not_load_the_new_program_goes_back_to_the_old_one() {
+    static TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "new").unwrap();
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("x.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    // Every bootstrap of the new program fails (six tries); the first one after the restore works.
+    let cmds = fake(|program, args| match (program, args[0].to_str().unwrap()) {
+        ("plutil", "-extract") => {
+            Ok(r#"["/old/goat2-pen","up","--foreground","--service"]"#.into())
+        }
+        ("launchctl", "bootstrap")
+            if TRIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 6 =>
+        {
+            Err("Bootstrap failed: 5: Input/output error".into())
+        }
+        _ => Ok(String::new()),
+    });
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds)
+        .await
+        .unwrap_err();
+    assert!(err.contains("earlier program again"), "{err}");
+    let calls = cmds.calls.lock().unwrap().clone();
+    let last_set = calls.iter().rev().find(|c| c.contains("-replace")).unwrap();
+    assert!(
+        last_set.contains(r#"["/old/goat2-pen","up","--foreground","--service"]"#),
+        "{last_set}"
+    );
+    assert!(calls.last().unwrap().contains("kickstart"), "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_systemd_unit_whose_restart_fails_goes_back_to_the_old_program() {
+    static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "new").unwrap();
+    let unit = dir.path().join("goat2-pen.service");
+    let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
+    std::fs::write(&unit, old).unwrap();
+    let file = ServiceFile {
+        manager: Manager::Systemd,
+        path: unit.clone(),
+        name: "goat2-pen.service",
+    };
+    let cmds = fake(|_, args| match args[1].to_str().unwrap() {
+        "restart" if RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+            Err("Job failed".into())
+        }
+        _ => Ok(String::new()),
+    });
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds)
+        .await
+        .unwrap_err();
+    assert!(err.contains("earlier program again"), "{err}");
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), old);
+}

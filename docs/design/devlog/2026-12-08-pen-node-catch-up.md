@@ -35,8 +35,14 @@ Baseline `origin/goat2` at `593c34c5c4`.
   On Linux the host runs `systemctl --user daemon-reload` and then `restart`. Definitions with other arguments are
   left alone. The host never adds a job: `docs/design/os-side-effects.md` OS-BACKGROUND row and the allowlist were
   updated.
-- An unmanaged node is stopped, the `down` marker that this stop wrote is removed, and the supervisor starts the
-  bundled goat2-pen. Windows nodes are reported and left alone. The host restarts the node at most once per supervisor.
+- An unmanaged node gets SIGTERM at the pid its status reported, then the supervisor starts the bundled goat2-pen.
+  SIGTERM writes no `down` marker, so a person's own `goat2-pen down` landing at the same moment keeps Pen down.
+  The first draft sent op `stop` and removed the marker afterwards; review round 1 found that this raced
+  `goat2-pen down` (P1). A node that still answers after the graceful stop time is an error. Windows nodes are
+  reported and left alone. The host restarts the node at most once per supervisor.
+- If loading the new program fails (launchd bootstrap after all retries, or systemd daemon-reload or restart), the
+  definition goes back to the program it ran and that program starts again (review round 1, P1). A missing target
+  is refused before anything changes.
 - Dev stays separate: channel labels, unit names and binaries are per channel (`si.goat.goat2.dev.pen`,
   `goat2-dev-pen`).
 - Diagnostics: `HostDiagnosticsSnapshot.penNode` shows the latest problem, the host log gets one `pen_node` warning
@@ -59,6 +65,8 @@ relay, node a on the new goat2-pen, and node b on the pre-#4338 goat2-pen (`af11
 - The same host binary with a versioned bundled goat2-pen: within 20 s node b ran as the host's child with
   `version` 0.1.0-nightly.20261208.9 and `service.dial/1`. No `down` marker was left. The host's
   `goat2-pen pipe` children were 0, and the host log has one `pen_node` warning.
+  Rerun after the round 1 fixes (SIGTERM path) on a fresh scratch mesh: same result, the old node's process is gone
+  and no `down` marker exists.
 - Orphan during a stalled dial: a parent started the exact pipe toward a relay that accepts and never answers, and the
   parent was killed with SIGKILL. The old pipe lived 14.9 s and the new one 0.14 s. A plain kill after the stream was
   ready ended both builds at once, because stdin EOF reaches them.

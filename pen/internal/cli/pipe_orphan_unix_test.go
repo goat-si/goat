@@ -52,7 +52,14 @@ func TestPipeExitsWhenNothingReadsItsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "pipe", "a", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
-	cmd.Env = append(os.Environ(), "GOAT2_PEN_TEST_MAIN=1", "GOAT2_PEN_HOME="+b.Dir)
+	// The child gets none of the GOAT host's runtime variables this test may run under (AGENTS.md self-hosting).
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GOAT2_") && !strings.HasPrefix(kv, "GOAT_") && !strings.HasPrefix(kv, "ELECTRON_RUN_AS_NODE=") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "GOAT2_PEN_TEST_MAIN=1", "GOAT2_PEN_HOME="+b.Dir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
