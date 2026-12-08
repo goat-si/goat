@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 272] = [
+pub const ROOTS: [&str; 275] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -173,6 +173,9 @@ pub const ROOTS: [&str; 272] = [
     "PullRequestSummary",
     "PullRequestRef",
     "PullRequestDetail",
+    "IssueDetail",
+    "IssueCommentPage",
+    "IssueSearchPage",
     "RequiredCheckPolicyState",
     "RequiredCheckContext",
     "RequiredCheckApp",
@@ -491,6 +494,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
+        export::<IssueDetail>(&cfg)?;
+        export::<IssueCommentPage>(&cfg)?;
+        export::<IssueSearchPage>(&cfg)?;
         export::<RequiredCheckPolicyState>(&cfg)?;
         export::<RequiredCheckContext>(&cfg)?;
         export::<RequiredCheckApp>(&cfg)?;
@@ -1025,6 +1031,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<IssueDetail>(&mut files, "IssueDetail");
+    schema_file::<IssueCommentPage>(&mut files, "IssueCommentPage");
+    schema_file::<IssueSearchPage>(&mut files, "IssueSearchPage");
     schema_file::<RequiredCheckPolicyState>(&mut files, "RequiredCheckPolicyState");
     schema_file::<RequiredCheckContext>(&mut files, "RequiredCheckContext");
     schema_file::<RequiredCheckApp>(&mut files, "RequiredCheckApp");

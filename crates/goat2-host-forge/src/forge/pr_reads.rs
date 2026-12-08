@@ -157,6 +157,7 @@ impl ForgeHost {
         {
             ForgeRead::IssueSearch(value)
                 if value.items.len() <= 30
+                    && (input.page < 33 || !value.has_more)
                     && value.items.iter().all(|item| {
                         let target = goat2_contracts::PullRequestRef {
                             host: reference.host.clone(),

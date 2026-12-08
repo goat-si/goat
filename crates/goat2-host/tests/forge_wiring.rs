@@ -161,7 +161,7 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::Issue => ForgeRead::Issue(Box::new(serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0})).unwrap())),
             PrReadParams::IssueComments { .. } => ForgeRead::IssueComments(Box::new(serde_json::from_value(json!({"items":[{"id":1,"url":"https://github.com/owner/repo/issues/42#issuecomment-1","body":"Fixture comment","createdAt":"2026-12-01T00:00:00Z","author":null}],"hasOlder":true})).unwrap())),
-            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); ForgeRead::IssueSearch(Box::new(serde_json::from_value(json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0}],"hasMore":false,"incomplete":false})).unwrap())) },
+            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); ForgeRead::IssueSearch(Box::new(serde_json::from_value(json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0}],"hasMore":input.page == 33,"incomplete":false})).unwrap())) },
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { include_workflows, .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false, workflows: include_workflows.then(|| vec![serde_json::from_value(json!({"id":9,"name":"Deploy","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]})).unwrap()]) }),
@@ -2788,6 +2788,13 @@ async fn issue_search_is_scoped_to_workspace_repository() {
         response["value"]["issueSearch"]["items"][0]["repository"],
         "owner/repo"
     );
+    let mut over_bound = frame.clone();
+    over_bound["reqId"] = "over-bound".into();
+    over_bound["clientRequestId"] = "over-bound".into();
+    over_bound["input"]["page"] = 33.into();
+    send_json(&mut ws, over_bound).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "over-bound").await;
+    assert_eq!(response["ok"], false, "{response}");
     let outside = tempfile::tempdir().unwrap();
     let mut denied = frame;
     denied["reqId"] = "outside".into();
