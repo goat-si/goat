@@ -4,11 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import {
+  fallbackNoticeOf,
   FLEET_DRAINING_REFRESH_MS,
   fetchControlPlaneHealth,
   fetchFleetDrainStates,
   mergeSnapshotDrainStates,
   mutateFleetDrainState,
+  mutateFleetVisibility,
   resolveHostHttpConfig,
   useFleetControlSync,
   type FleetControlSyncResult,
@@ -123,6 +125,13 @@ function fakeFleetHost(initial: Record<string, string>) {
 }
 
 describe("fleetControlClient", () => {
+  it("sends visibility changes and reads fleet-wide fallback results", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", hidden: true } })).mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only", fleetWide: false, fallbackReason: "remote_outdated" } }));
+    const config = { baseUrl: "http://host", token: "token" };
+    await mutateFleetVisibility(config, "dev-2", true, fetchMock);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://host/api/fleet/hide", { method: "POST", headers: { Authorization: "Bearer token", "Content-Type": "application/json" }, body: JSON.stringify({ nodeId: "dev-2" }) });
+    expect(await mutateFleetDrainState(config, "cordon", "dev-2", fetchMock)).toEqual({ nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only", fleetWide: false, fallbackReason: "remote_outdated" });
+  });
   it("resolves host HTTP config from window.goat2Host or query params and returns null in fake-host mode", () => {
     expect(resolveHostHttpConfig(new URL("http://localhost:5173/?fake=demo") as unknown as Location)).toBeNull();
 
@@ -430,5 +439,16 @@ describe("fleetControlClient", () => {
       await flushHostIo();
     });
     expect(drainStateFetches()).toBe(before);
+  });
+});
+
+// #4438: a per-host notice only when this machine alone applied the change, worded for its direction.
+describe("fallbackNoticeOf", () => {
+  it("names each hub-local outcome and stays quiet when the machine itself changed", () => {
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: true, scope: "fleet" })).toBeUndefined();
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "cordoned", fleetWide: false, fallbackReason: "remote_outdated" })).toBe("older");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("unreachable");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "active", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("local_resume");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: true, localExclusionKept: true })).toBe("local_kept");
   });
 });

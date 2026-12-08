@@ -2548,7 +2548,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         .machine_cordon(
             &auto_caller,
             MachineCordonArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "cordon-auto-1".into(),
             },
         )
@@ -2570,7 +2571,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         host.machine_cordon(
             &full_caller,
             MachineCordonArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "cordon-full-1".into(),
             },
         )
@@ -2641,7 +2643,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         host.machine_drain(
             &full_caller,
             MachineDrainArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "drain-full-1".into(),
             },
         )
@@ -2652,7 +2655,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         host.machine_complete_drain(
             &full_caller,
             MachineCompleteDrainArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "complete-drain-full-1".into(),
             },
         )
@@ -2666,7 +2670,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         host.machine_uncordon(
             &full_caller,
             MachineUncordonArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "uncordon-full-1".into(),
             },
         )
@@ -2779,7 +2784,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         host.machine_cordon(
             &full_caller,
             MachineCordonArgs {
-                node_id: "local-dev".into(),
+                node_id: Some("local-dev".into()),
+                host: None,
                 client_request_id: "cordon-local-1".into(),
             },
         )
@@ -2918,7 +2924,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         host.machine_cordon(
             &full_caller,
             MachineCordonArgs {
-                node_id: "remote-worker-1".into(),
+                node_id: Some("remote-worker-1".into()),
+                host: None,
                 client_request_id: "cordon-remote-1".into(),
             },
         )

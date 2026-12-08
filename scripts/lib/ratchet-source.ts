@@ -70,6 +70,39 @@ const PINNED_LIFT_SEAM_FILES = pinnedLiftSeamFiles(
   NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
 );
 
+/**
+ * Seam folders pinned by a "split:<adapted v1 path> <folder> <sha256>" line in scripts/v1-lift.d: they hold the body of
+ * an adapted v1 lift split into modules, and scripts/v1-lift.py --check scans them as part of that lift and fails when
+ * their bytes drift.
+ */
+export function pinnedLiftSplitFolders(liftListDir: string): ReadonlySet<string> {
+  const pinned = new Set<string>();
+  if (!NodeFS.existsSync(liftListDir)) return pinned;
+  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
+    if (!name.endsWith(".txt")) continue;
+    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
+      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)\s+[0-9a-f]{64}$/u.exec(
+        (raw.split("#", 1)[0] ?? "").trim(),
+      )?.[1];
+      if (folder !== undefined) pinned.add(folder.replace(/\/$/u, "") + "/");
+    }
+  }
+  return pinned;
+}
+
+/**
+ * Split lift bodies that leave the code budget, as they did inside their lifted file: a folder leaves it only when it is
+ * listed here, where a reviewer sees the exemption, and its split: line pins its bytes (as for MIGRATED_LIFT_SEAM_FILES).
+ */
+export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
+  // MessagesTimeline.logic.ts row logic (devlog 2026-12-08-split-messages-timeline-logic).
+  "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
+]);
+
+const PINNED_LIFT_SPLIT_FOLDERS = pinnedLiftSplitFolders(
+  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
+);
+
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
@@ -82,6 +115,9 @@ export function isBudgetedFile(filePath: string): boolean {
     return false;
   }
   if (MIGRATED_LIFT_SEAM_FILES.has(file) && PINNED_LIFT_SEAM_FILES.has(file)) return false;
+  for (const folder of LIFT_SPLIT_SEAM_FOLDERS) {
+    if (file.startsWith(folder) && PINNED_LIFT_SPLIT_FOLDERS.has(folder)) return false;
+  }
   return true;
 }
 

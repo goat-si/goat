@@ -113,6 +113,57 @@ impl Bindings {
             .map(|b| b.extra.get("enabled") != Some(&serde_json::Value::Bool(false)))
     }
 
+    /// Whether this bound device is hidden from this hub's fleet views (#4438); None for an unknown device.
+    pub(super) fn machine_hidden(&self, device: &str) -> Option<bool> {
+        self.lock()
+            .bindings
+            .iter()
+            .find(|b| b.device_id == device)
+            .map(|b| b.extra.get("hidden") == Some(&serde_json::Value::Bool(true)))
+    }
+
+    /// Every bound device id that is hidden (#4438).
+    pub(super) fn hidden_devices(&self) -> Vec<String> {
+        self.lock()
+            .bindings
+            .iter()
+            .filter(|b| b.extra.get("hidden") == Some(&serde_json::Value::Bool(true)))
+            .map(|b| b.device_id.clone())
+            .collect()
+    }
+
+    /// Persist a device's hidden flag (kept in the binding, so a forget drops it with the binding).
+    /// True when it changed.
+    pub(super) fn set_hidden(
+        &self,
+        device: &str,
+        hidden: bool,
+    ) -> Result<bool, MachineEnableError> {
+        let mut c = self.lock();
+        let at = c
+            .bindings
+            .iter()
+            .position(|b| b.device_id == device)
+            .ok_or(MachineEnableError::NotFound)?;
+        let current = c.bindings[at].extra.get("hidden") == Some(&serde_json::Value::Bool(true));
+        if current == hidden {
+            return Ok(false);
+        }
+        let old = c.bindings[at].extra.clone();
+        if hidden {
+            c.bindings[at]
+                .extra
+                .insert("hidden".into(), serde_json::Value::Bool(true));
+        } else {
+            c.bindings[at].extra.remove("hidden");
+        }
+        if let Err(e) = self.save(&c) {
+            c.bindings[at].extra = old;
+            return Err(MachineEnableError::Persist(e));
+        }
+        Ok(true)
+    }
+
     pub(super) fn set_enabled(
         &self,
         device: &str,

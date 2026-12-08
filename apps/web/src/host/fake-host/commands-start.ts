@@ -1,0 +1,751 @@
+// FakeHost layer 4: run() commands for starting threads, bots, turn items, providers, settings, MCP servers,
+// global skills, memory, scheduled tasks, secrets and Dev import. The last link of run()'s switch: exhaustive.
+import {
+effectiveThreadCwd
+} from "../threadCwd.ts";
+import type { ManagedSecretEntry } from "@goat2/contracts-rs";
+import { DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
+import type {
+BotProfile,CommandResult,DevImportReport,McpSecretSlot,McpServerConfig
+} from "../wire.ts";
+import { type FakeThread,type RunFrame } from "./types.ts";
+import { fakeHostCounters,blankCard,demoWorkspace } from "./helpers.ts";
+import { FakeHostFeeds } from "./feeds.ts";
+
+/** The frame types runStartCommands answers. */
+export type StartCommandType =
+  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
+  | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
+  | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
+  | "search_acp_registry" | "prepare_acp_registry_agent" | "set_provider_instance" | "delete_provider_instance"
+  | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
+  | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
+  | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
+  | "native_app_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
+  | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
+  | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
+  | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
+  | "memory_cancel_dream" | "memory_dream_pending" | "memory_dream_resolve" | "memory_turn_receipt"
+  | "memory_approve_pending_l1" | "memory_reject_pending_l1" | "memory_list_history_runs" | "memory_revert_run"
+  | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
+  | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
+  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "import_from_dev"
+  | "dismiss_dev_import_offer";
+
+export abstract class FakeHostStartCommands extends FakeHostFeeds {
+
+  protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
+    switch (frame.type) {
+      case "start_thread": {
+        if (frame.attachments?.length && !this.uploadScene) return this.fail("not_available", "Attachments on a new thread are not available in this demo.");
+        if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
+        const id = `t-${frame.clientRequestId}`;
+        const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
+        if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
+        if (main && (main.sideChatOf || frame.kind !== "user" || frame.parent || frame.botId)) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
+        if (main?.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
+        const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
+        if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
+        // C5-22 / P5-W (goat2 0f9c7ad): the project the thread belongs to; its folder unless a cwd is given.
+        const project = frame.projectId === undefined ? undefined : this.liveProjects().find((p) => p.id === frame.projectId);
+        if (frame.projectId !== undefined && project === undefined) return { type: "command_result", ok: false, error: { code: "not_found", reason: "project_not_found", message: "No such project.", retryable: false } };
+        if (project?.archivedAt) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: "project_archived", message: "This project is archived.", retryable: false } };
+        const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
+        if (project) card.projectId = project.id;
+        if (main) card.sideChatOf = main.id;
+        const parentMode = this.opts.planModeEnabled && frame.kind === "worker" && frame.parent ? this.world.threads[frame.parent]?.card.interactionMode : undefined;
+        if (parentMode === "plan" && frame.interactionMode === "default") return this.fail("not_allowed", "a Plan parent cannot start a Default child");
+        const mode = frame.interactionMode ?? (parentMode === "plan" ? "plan" : "default");
+        if (mode === "plan") {
+          let providers = this.lastProviders;
+          if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();
+          const support = providers.find((p) => p.instanceId === modelSelection.instanceId)?.planMode;
+          if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
+        }
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
+        card.interactionMode = mode;
+        if (frame.workspaceStrategy !== undefined) {
+          // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
+          card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
+          const resolved = effectiveThreadCwd({ ...card, effectiveCwd: undefined });
+          if (resolved) card.effectiveCwd = resolved;
+          else delete card.effectiveCwd;
+        }
+        const t: FakeThread = { card, lines: [] };
+        this.world.threads[id] = t;
+        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: project?.id ?? null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
+        const unbound = this.bindUploads(id, frame.attachments);
+        if (unbound) { delete this.world.threads[id]; return unbound; }
+        if (frame.text || frame.attachments?.length) {
+          const inputId = `in-${frame.clientRequestId}`;
+          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text ?? "", clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(frame.contextRecords?.length ? { contextRecords: frame.contextRecords } : {}) });
+          this.startDemoRun(t, [inputId]);
+        } else this.touch(t, {});
+        return this.ok({ threadId: id });
+      }
+      case "create_bot": {
+        const botId = `bot-${frame.clientRequestId}`;
+        const threadId = `t-${botId}`;
+        const card = blankCard(threadId, "bot", frame.name, now, { botId, parent: null, model: frame.modelSelection.model, cwd: "~" });
+        const t: FakeThread = { card, lines: [] };
+        this.world.threads[threadId] = t;
+        const bot: BotProfile = { botId, name: frame.name, purpose: frame.purpose, face: frame.face, role: "member", sessionThreadId: threadId, defaultModelSelection: frame.modelSelection };
+        this.world.bots.push(bot);
+        this.append(t, { type: "thread.created", kind: "bot", title: frame.name, projectId: null, botId, parent: null, engine: card.engine, followUpMode: "followup" });
+        this.touch(t, {});
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId, threadId });
+      }
+      case "update_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        if (i < 0) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        const prev = this.world.bots[i]!;
+        const bot: BotProfile = {
+          ...prev,
+          ...(frame.name !== undefined ? { name: frame.name } : {}),
+          ...(frame.purpose !== undefined ? { purpose: frame.purpose } : {}),
+          ...(frame.face !== undefined ? { face: frame.face } : {}),
+          ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
+          ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
+          ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
+        };
+        this.world.bots[i] = bot;
+        if (frame.runtimeMode !== undefined) {
+          const t = this.world.threads[bot.sessionThreadId];
+          if (t) {
+            this.append(t, { type: "thread.changed", runtimeMode: frame.runtimeMode });
+            this.touch(t, { engine: { ...t.card.engine, runtimeMode: frame.runtimeMode } });
+          }
+        }
+        if (frame.defaultModelSelection !== undefined) {
+          const t = this.world.threads[bot.sessionThreadId];
+          if (t) {
+            const providerChanged = t.card.engine.providerInstanceId !== frame.defaultModelSelection.instanceId;
+            this.append(t, { type: "thread.changed", modelSelection: frame.defaultModelSelection });
+            this.touch(t, {
+              engine: {
+                ...t.card.engine,
+                providerInstanceId: frame.defaultModelSelection.instanceId,
+                modelSelection: frame.defaultModelSelection,
+              },
+              ...(providerChanged ? { engineRef: null } : {}),
+            });
+          }
+        }
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, bot });
+      }
+      case "archive_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.role === "main") return this.fail("not_allowed", "The main bot cannot be archived.");
+        const bot: BotProfile = prev.archivedAt ? prev : { ...prev, archivedAt: now };
+        this.world.bots[i] = bot;
+        const t = this.world.threads[bot.sessionThreadId];
+        if (t && !t.card.archivedAt) this.touch(t, { archivedAt: now });
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId: bot.sessionThreadId, bot });
+      }
+      case "restore_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        const { archivedAt: _archived, ...rest } = prev;
+        const bot: BotProfile = rest;
+        this.world.bots[i] = bot;
+        const t = this.world.threads[bot.sessionThreadId];
+        if (t && t.card.archivedAt) this.touch(t, { archivedAt: null });
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId: bot.sessionThreadId, bot });
+      }
+      case "bot_chat_tab": {
+        // As the real host (crates/goat2-host-core/src/bot/chat_tabs.rs, #4246).
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.archivedAt) return this.fail("not_allowed", "this bot is archived; restore it before changing its chats");
+        const tabs = [...(prev.chatTabs ?? [])];
+        const action = frame.action;
+        let threadId: string;
+        if (action.op === "open") {
+          const selection = action.modelSelection ?? prev.defaultModelSelection;
+          threadId = `t-${prev.botId}-${frame.clientRequestId}`;
+          const title = action.title?.trim() || prev.name;
+          const card = blankCard(threadId, "bot", title, now, { botId: prev.botId, parent: null, model: selection.model, cwd: "~" });
+          card.engine = { ...card.engine, providerInstanceId: selection.instanceId, modelSelection: selection };
+          const t: FakeThread = { card, lines: [] };
+          this.world.threads[threadId] = t;
+          this.append(t, { type: "thread.created", kind: "bot", title, projectId: null, botId: prev.botId, parent: null, engine: card.engine, followUpMode: "followup" });
+          this.touch(t, {});
+          tabs.push({ threadId });
+        } else if (action.op === "close") {
+          if (action.threadId === prev.sessionThreadId) return this.fail("not_allowed", "the bot's first chat cannot be closed");
+          const at = tabs.findIndex((t) => t.threadId === action.threadId);
+          if (at < 0) return this.fail("thread_not_found", "not one of this bot's chats");
+          tabs[at] = { threadId: action.threadId, closedAt: tabs[at]?.closedAt ?? now };
+          threadId = action.threadId;
+        } else {
+          const closed = tabs.flatMap((t, at) => (t.closedAt ? [{ threadId: t.threadId, closedAt: t.closedAt, at }] : [])).sort((a, b) => (a.closedAt < b.closedAt ? -1 : a.closedAt > b.closedAt ? 1 : a.at - b.at));
+          const target = action.threadId ?? closed.at(-1)?.threadId;
+          const at = target ? tabs.findIndex((t) => t.threadId === target) : -1;
+          if (!target || at < 0) return this.fail("thread_not_found", "this bot has no closed chat to reopen");
+          tabs[at] = { threadId: target };
+          threadId = target;
+        }
+        const bot: BotProfile = { ...prev, chatTabs: tabs };
+        this.world.bots[i] = bot;
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId, bot });
+      }
+      case "delete_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.role === "main") return this.fail("not_allowed", "The main bot cannot be deleted.");
+        if (!prev.archivedAt) return this.fail("not_allowed", "Archive the bot before deleting it.");
+        this.world.bots.splice(i, 1);
+        const t = this.world.threads[prev.sessionThreadId];
+        if (t) {
+          delete this.world.threads[prev.sessionThreadId];
+          const cardSeq = ++fakeHostCounters.cardSeq;
+          for (const sub of this.cardSubs) this.emit({ type: "card_removed", subId: sub, threadId: prev.sessionThreadId, cardSeq });
+        }
+        for (const sub of this.cardSubs) this.emit({ type: "bot_removed", subId: sub, botId: prev.botId });
+        return this.ok({ botId: prev.botId, threadId: prev.sessionThreadId });
+      }
+      case "get_turn_item": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        // As the real host (C5-27, lane E goat2 ad93259): with runId exactly that run's item.completed of the id, else the
+        // newest; an engine may reuse an item id in later runs.
+        const copies = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId && (frame.runId === undefined || l.runId === frame.runId) ? [l.item] : []));
+        const runningMatch = t.running?.find((r) => r.item.id === frame.itemId && (frame.runId === undefined || r.item.runId === frame.runId))?.item;
+        const item = copies.at(-1) ?? runningMatch;
+        if (!item && frame.runId !== undefined) return this.unavailable("request_not_found", "not_found", "That run has no such item.");
+        if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
+        // As the real host: an omitted output it cannot read back (no engine detail) is not available.
+        if ((item as { outputOmitted?: boolean }).outputOmitted === true && t.details?.[item.id] === undefined) {
+          return this.fail("not_available", "this item has no engine locator");
+        }
+        const subagentActivity = t.subagentActivities?.[item.id];
+        return this.ok({
+          threadId: t.card.id,
+          turnItem: t.details?.[item.id] ?? item,
+          ...(subagentActivity ? { subagentActivity } : {}),
+        });
+      }
+      // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
+      // so mark_read is refused like the other commands it does not serve.
+      case "refresh_providers":
+      case "provider_install_start":
+      case "provider_install_cancel":
+      case "provider_auth_respond":
+      case "provider_auth_start":
+      case "provider_auth_cancel":
+      case "provider_auth_logout":
+      case "accept_acp_registry_url_auth":
+      case "search_acp_registry":
+      case "prepare_acp_registry_agent":
+      case "set_provider_instance": {
+        if (frame.type === "set_provider_instance") this.deletedProviders.delete(frame.instanceId);
+        // Provider scenes answer from fakeProviders.ts; without a provider world the demo host says it does not serve them.
+        const outcome = this.world.providers?.run(frame);
+        if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
+      }
+      case "delete_provider_instance": {
+        if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
+          return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)", retryable: false } };
+        }
+        let current = this.lastProviders;
+        if (current.length === 0) {
+          this.world.providers.onList((list) => { current = list; })();
+        }
+        const existing = current.find((e) => e.instanceId === frame.instanceId && !this.deletedProviders.has(e.instanceId));
+        if (!existing) {
+          return { type: "command_result", ok: false, error: { code: "not_found", reason: "provider_not_found", message: `No provider instance ${frame.instanceId}.`, retryable: false } };
+        }
+        if (existing.driver !== "acpRegistry" && existing.instanceId === existing.driver) {
+          return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `The built-in ${existing.driver} provider cannot be deleted. Disable it instead.`, retryable: false } };
+        }
+        this.deletedProviders.add(frame.instanceId);
+        for (const emitList of this.providerSubEmitters.values()) emitList(current);
+        return this.ok({});
+      }
+      case "update_settings": {
+        // Instructions are trimmed and at most 4096 UTF-16 units after trimming (JS length counts UTF-16 units);
+        // when they are not, nothing in this frame applies, as on the real host. The reply differs: the real host's
+        // decode refuses the frame with a bad_frame error (no reqId), the demo answers a command_result error.
+        const instructions = frame.threadTitleInstructions?.trim();
+        if (instructions !== undefined && instructions.length > 4096) return this.fail("invalid_request", "invalid client frame");
+        if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
+        if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
+        if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
+        if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
+        if (frame.pullRequestWatchPolicy !== undefined) this.settings = { ...this.settings, pullRequestWatchPolicy: frame.pullRequestWatchPolicy };
+        if (frame.githubAccountChoicePatch !== undefined) {
+          const choices = { ...this.settings.githubAccountChoices };
+          for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {
+            if (login === null) delete choices[host]; else choices[host] = login;
+          }
+          this.settings = { ...this.settings, githubAccountChoices: choices };
+        }
+        if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
+        if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
+        if (frame.lanConnections !== undefined) {
+          this.settings = { ...this.settings, lanConnections: frame.lanConnections };
+          if (this.lanScene !== null) queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        }
+        if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
+        if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
+        if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
+        if (frame.mcpLazyStartServers !== undefined) this.settings = { ...this.settings, mcpLazyStartServers: frame.mcpLazyStartServers };
+        if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
+        if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
+        if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };
+        // v1 WORKTREE_CLEANUP_OFF (Turn off): with every worktree rule off, the pending preview goes.
+        if (frame.storageCleanup !== undefined) {
+          const rules = this.settings.storageCleanup;
+          if (rules.worktreeAfterDays === null && rules.worktreeSettledAfterDays === null && rules.worktreeKeepRecent === null && !rules.worktreeOnArchive && !rules.worktreeOnDelete && !rules.worktreeOnMerge && !rules.worktreeUnchanged) this.clearCleanupPreview();
+        }
+        if (frame.worktreeCleanup !== undefined) {
+          if (frame.worktreeCleanup === null) {
+            const { worktreeCleanup: _previous, ...remaining } = this.settings;
+            this.settings = remaining;
+          } else if (frame.worktreeCleanup.mode === "off") {
+            this.settings = { ...this.settings, worktreeCleanup: { mode: "off" } };
+          } else {
+            const current = this.settings.worktreeCleanup;
+            const global = this.settings.storageCleanup;
+            const source = current?.mode === "custom" ? current.rules : {
+              worktreeKeepWhen: global.worktreeKeepWhen, worktreeAfterDays: global.worktreeAfterDays,
+              worktreeSettledAfterDays: global.worktreeSettledAfterDays, worktreeOnMerge: global.worktreeOnMerge,
+              worktreeOnDelete: global.worktreeOnDelete, worktreeUnchanged: global.worktreeUnchanged,
+              worktreeOnArchive: global.worktreeOnArchive, worktreeSnapshotChanges: global.worktreeSnapshotChanges,
+              worktreeKeepRecent: global.worktreeKeepRecent,
+            };
+            this.settings = { ...this.settings, worktreeCleanup: { mode: "custom", rules: { ...source, ...frame.worktreeCleanup.rules } } };
+          }
+        }
+        if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
+        if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
+        if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
+        if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
+        if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
+        if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        if (frame.providerOrder !== undefined) this.settings = { ...this.settings, providerOrder: [...frame.providerOrder] };
+        if (frame.computerUseEnabled !== undefined) {
+          this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
+          if (this.computerUsePermissionsFixture !== null) {
+            this.computerUsePermissionsFixture = {
+              ...this.computerUsePermissionsFixture,
+              enabled: frame.computerUseEnabled,
+            };
+          }
+        }
+        if (frame.showAgentCursor !== undefined) {
+          this.settings = { ...this.settings, showAgentCursor: frame.showAgentCursor };
+        }
+        if (frame.cursorNameLabel !== undefined) {
+          this.settings = { ...this.settings, cursorNameLabel: frame.cursorNameLabel };
+        }
+        if (frame.cursorWindowBorder !== undefined) {
+          this.settings = { ...this.settings, cursorWindowBorder: frame.cursorWindowBorder };
+        }
+        if (frame.memoryEnabled !== undefined) {
+          this.settings = { ...this.settings, memoryEnabled: frame.memoryEnabled };
+        }
+        if (frame.memorySyncEnabled !== undefined) {
+          this.settings = { ...this.settings, memorySyncEnabled: frame.memorySyncEnabled };
+        }
+        this.memory?.applySettingsPatch({
+          ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
+          ...(frame.memorySyncEnabled !== undefined ? { memorySyncEnabled: frame.memorySyncEnabled } : {}),
+        });
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({});
+      }
+      case "upsert_mcp_server": {
+        if (frame.name.toLowerCase() === "goat") {
+          return this.fail("invalid_request", "The name 'goat' is reserved for GOAT's built-in MCP server.");
+        }
+        if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(frame.name)) {
+          return this.fail("invalid_request", "Name must start with a lowercase letter or number and contain at most 40 lowercase letters, numbers, or hyphens.");
+        }
+        const existing = this.settings.mcpServers[frame.name];
+        const stageSecrets = (
+          kind: "env" | "header",
+          entries: Record<string, { kind: "keep" } | { kind: "value"; value: string } | { kind: "reference"; reference: { provider: string; reference: string } }>,
+          existingSlots: Record<string, McpSecretSlot> | undefined,
+        ): Record<string, McpSecretSlot> | string => {
+          const slots: Record<string, McpSecretSlot> = {};
+          const keyRe = kind === "env" ? /^[A-Za-z_][A-Za-z0-9_]*$/ : /^[A-Za-z0-9-]{1,64}$/;
+          for (const [k, v] of Object.entries(entries)) {
+            if (!keyRe.test(k)) return `Invalid ${kind === "env" ? "environment variable" : "HTTP header"} name.`;
+            const storeKey = `${frame.name}:${kind}:${k}`;
+            if (v.kind === "keep" || (v.kind === "value" && v.value === "\u2022\u2022\u2022\u2022\u2022\u2022")) {
+              const prev = existingSlots?.[k];
+              if (!prev || !this.mcpSecrets.has(storeKey)) {
+                return `Cannot keep secret for '${k}': no existing secret is stored.`;
+              }
+              slots[k] = prev;
+            } else if (v.kind === "value") {
+              this.mcpSecrets.set(storeKey, v.value);
+              slots[k] = { hasValue: true, source: "stored" };
+            } else {
+              this.mcpSecrets.set(storeKey, JSON.stringify(v.reference));
+              slots[k] = { hasValue: true, source: "reference", referenceProvider: v.reference.provider };
+            }
+          }
+          return slots;
+        };
+        let nextConfig: McpServerConfig;
+        if (frame.server.transport === "stdio") {
+          if (!frame.server.command.trim()) return this.fail("invalid_request", "Command must not be empty.");
+          const existingSlots = existing?.transport === "stdio" ? existing.env : undefined;
+          const slots = stageSecrets("env", frame.server.env ?? {}, existingSlots);
+          if (typeof slots === "string") return this.fail("invalid_request", slots);
+          nextConfig = { transport: "stdio", enabled: frame.server.enabled ?? true, command: frame.server.command, args: frame.server.args ?? [], env: slots };
+        } else {
+          try {
+            const raw = frame.server.url;
+            const parsed = new URL(raw);
+            const loopback = parsed.hostname === "localhost" || parsed.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(parsed.hostname);
+            const hasUserAt = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(raw.trim().replace(/[\t\n\r]/g, "").replaceAll("\\", "/"));
+            if (!((parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback)) && !hasUserAt && !parsed.username && !parsed.password && !raw.includes("?") && !raw.includes("#"))) {
+              throw new Error("bad url");
+            }
+          } catch {
+            return this.fail("invalid_request", "URL must use HTTPS or loopback HTTP (localhost, 127.x.y.z, [::1]), without credentials, query, or fragment.");
+          }
+          const existingSlots = existing?.transport === "http" ? existing.headers : undefined;
+          const slots = stageSecrets("header", frame.server.headers ?? {}, existingSlots);
+          if (typeof slots === "string") return this.fail("invalid_request", slots);
+          nextConfig = { transport: "http", enabled: frame.server.enabled ?? true, url: frame.server.url, headers: slots };
+        }
+        // Delete stale in-memory secrets for removed keys or switched transport.
+        const activeKeys = new Set(
+          Object.keys(nextConfig.transport === "stdio" ? nextConfig.env : nextConfig.headers).map(
+            (k) => `${frame.name}:${nextConfig.transport === "stdio" ? "env" : "header"}:${k}`,
+          ),
+        );
+        for (const key of [...this.mcpSecrets.keys()]) {
+          if (key.startsWith(`${frame.name}:`) && !activeKeys.has(key)) this.mcpSecrets.delete(key);
+        }
+        this.settings = { ...this.settings, mcpServers: { ...this.settings.mcpServers, [frame.name]: nextConfig } };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({ mcpServer: nextConfig });
+      }
+      case "remove_mcp_server": {
+        if (frame.name.toLowerCase() === "goat") {
+          return this.fail("invalid_request", "The name 'goat' is reserved for GOAT's built-in MCP server.");
+        }
+        if (!(frame.name in this.settings.mcpServers)) {
+          return this.unavailable("mcp_server_not_found", "not_found", `No MCP server named '${frame.name}'.`);
+        }
+        const nextServers = { ...this.settings.mcpServers };
+        delete nextServers[frame.name];
+        for (const key of [...this.mcpSecrets.keys()]) {
+          if (key.startsWith(`${frame.name}:`)) this.mcpSecrets.delete(key);
+        }
+        this.settings = { ...this.settings, mcpServers: nextServers };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({});
+      }
+      case "patch_mcp_server": {
+        // On/off and dropped keys of an existing server (the host's patch_mcp_server).
+        const existing = this.settings.mcpServers[frame.name];
+        if (!existing) return this.unavailable("mcp_server_not_found", "not_found", `No MCP server named '${frame.name}'.`);
+        const removeKeys = frame.removeKeys ?? [];
+        const keep = <T,>(slots: Record<string, T>) => Object.fromEntries(Object.entries(slots).filter(([key]) => !removeKeys.includes(key)));
+        const enabled = frame.enabled ?? existing.enabled;
+        const next = existing.transport === "stdio"
+          ? { ...existing, enabled, env: keep(existing.env) }
+          : { ...existing, enabled, headers: keep(existing.headers) };
+        for (const key of removeKeys) {
+          this.mcpSecrets.delete(`${frame.name}:${existing.transport === "stdio" ? "env" : "header"}:${key}`);
+        }
+        this.settings = { ...this.settings, mcpServers: { ...this.settings.mcpServers, [frame.name]: next } };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({});
+      }
+      case "rescan_global_skills": {
+        if (frame.machine) {
+          const remote = this.world.remoteSkills?.[frame.machine.nodeId];
+          if (!remote) return this.fail("invalid_request", "Unsupported remote panel request");
+          return this.ok({ globalSkills: { globalSkillsDir: "", skills: remote } });
+        }
+        const disabled = new Set(this.settings.disabledGlobalSkills);
+        const goat = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        if (this.composerSkillRoots === null) {
+          return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills: goat } });
+        }
+        // Send-path precedence as goat2-host lists it: workspace (with threadId/cwd) > goat > user-global roots >
+        // built-ins (with includeBuiltIn), deduped by slug.
+        const roots = this.composerSkillRoots;
+        const scoped = frame.threadId !== undefined || frame.cwd !== undefined;
+        const ordered = [
+          ...(scoped ? roots.filter((s) => s.source === "workspace") : []),
+          ...goat,
+          ...roots.filter((s) => s.source !== "workspace" && s.source !== "builtin"),
+          ...(frame.includeBuiltIn === true ? roots.filter((s) => s.source === "builtin") : []),
+        ];
+        const seen = new Set<string>();
+        const skills = ordered.filter((s) => {
+          const slug = s.slug ?? s.name;
+          if (seen.has(slug)) return false;
+          seen.add(slug);
+          return true;
+        });
+        return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
+      }
+      case "remove_global_skill": {
+        const prefix = "goat:";
+        const folder = frame.name.startsWith(prefix) ? frame.name.slice(prefix.length) : "";
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(folder)) {
+          return this.fail("invalid_request", "Invalid global skill name");
+        }
+        const before = this.globalSkills.length;
+        this.globalSkills = this.globalSkills.filter((s) => s.name !== frame.name);
+        if (this.globalSkills.length === before) {
+          return this.unavailable("skill_not_found", "not_found", "Skill not found");
+        }
+        if (this.settings.disabledGlobalSkills.includes(frame.name)) {
+          this.settings = {
+            ...this.settings,
+            disabledGlobalSkills: this.settings.disabledGlobalSkills.filter((n) => n !== frame.name),
+          };
+          for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        }
+        const disabled = new Set(this.settings.disabledGlobalSkills);
+        const skills = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
+      }
+      case "answer_secret_request":
+        // Refused in command() before the dedupe cache; never reached.
+        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+      case "get_machine_new_thread_options": {
+        const options = this.world.machineOptions?.[frame.machine.nodeId];
+        if (options) return this.ok({ machineNewThreadOptions: options });
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      }
+      case "retry_thread":
+      case "approve_worktree_script":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "change_thread_workspace": {
+        if (frame.machine) return this.unavailable("remote_unsupported", "unavailable", "Changing a remote thread's workspace is not available.");
+        const thread = this.world.threads[frame.threadId];
+        if (!thread) return this.fail("thread_not_found", "No such thread.");
+        if (thread.card.archivedAt || this.activeRun(thread)) return this.fail("not_allowed", "Stop the thread before changing its worktree.");
+        const previous = thread.card.workspace;
+        if ((frame.expectedWorktreePath !== undefined && frame.expectedWorktreePath !== (previous?.worktreePath ?? null)) ||
+            (frame.expectedBranch !== undefined && frame.expectedBranch !== (previous?.branch ?? null))) return this.fail("invalid_request", "thread workspace changed; retry");
+        if (frame.workspaceStrategy.type !== "existing_worktree" && frame.workspaceStrategy.type !== "root") return this.fail("invalid_request", "select an existing worktree");
+        if (frame.workspaceStrategy.type === "existing_worktree") {
+          const { worktreePath, branch } = frame.workspaceStrategy;
+          const refs = this.world.refs?.[previous?.worktreePath ?? previous?.root ?? thread.card.engine.cwd]?.refs ?? [];
+          if (!refs.some((ref) => ref.worktreePath === worktreePath && (!branch || ref.name === branch))) return this.fail("invalid_request", "target is not a registered worktree of this repository");
+        }
+        const workspace = demoWorkspace(previous?.root ?? thread.card.engine.cwd, frame.workspaceStrategy, thread.card.id);
+        this.append(thread, { type: "thread.changed", workspace });
+        this.touch(thread, { workspace, effectiveCwd: workspace.worktreePath ?? workspace.root });
+        return this.ok({});
+      }
+      case "handoff_worktree":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
+      case "create_asset_url": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const asset = t.assets?.[frame.attachmentId];
+        if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
+        return this.ok({ assetUrl: { relativeUrl: asset.body.startsWith(`data:${asset.mime};base64,`) ? asset.body : `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      case "native_app_icon_url": {
+        const listing = this.desktopAppsListing ?? DEFAULT_FAKE_DESKTOP_APPS;
+        const appRef = frame.app;
+        if (appRef._tag === "app-path") {
+          const p = appRef.path;
+          if (!p.startsWith("/") || p.includes("..") || !p.toLowerCase().endsWith(".app")) {
+            return this.fail("invalid_request", "Invalid native app bundle path.");
+          }
+        }
+        const matched = listing.apps.find((entry) => {
+          if (appRef._tag === "app-path") return entry.path?.toLowerCase() === appRef.path.toLowerCase();
+          if (appRef._tag === "bundle-id") return entry.bundleId?.toLowerCase() === appRef.bundleId.toLowerCase() || entry.id.toLowerCase() === appRef.bundleId.toLowerCase();
+          if (appRef._tag === "app-id") return entry.bundleId?.toLowerCase() === appRef.appId.toLowerCase() || entry.id.toLowerCase() === appRef.appId.toLowerCase();
+          return (
+            entry.name.toLowerCase() === appRef.displayName.toLowerCase() ||
+            (entry.aliases?.some((a) => a.toLowerCase() === appRef.displayName.toLowerCase()) ?? false)
+          );
+        });
+        if (!matched) {
+          return this.unavailable("not_found", "not_found", "Native app icon was not found.");
+        }
+        const relativeUrl =
+          matched.iconUrl ??
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        return this.ok({ assetUrl: { relativeUrl, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      // P3-R serves this in the real host (McpApp rows); the demo host does not.
+      case "mcp_app_request":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "handoff_take_over":
+      {
+        // Checked like the real host (thread, open request, kind), then not available until a screen
+        // owner (P3-B tab, P3-U desktop) takes it.
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (!this.openRequestIds(t).has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
+        const opened = t.lines.find((l) => l.type === "request.opened" && l.requestId === frame.requestId);
+        if (opened?.type === "request.opened" && opened.kind !== "handoff") return this.fail("invalid_request", "Only a handoff request can be taken over.");
+        return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
+      }
+      case "mark_read":
+        // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
+        if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
+      case "list_bot_notes":
+      case "write_bot_notes":
+      case "work_stall_wait":
+      case "work_stall_stop":
+      case "list_bot_work":
+        // Not simulated: the demo host says so instead of pretending the command worked.
+        return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+      case "stop_computer_use": {
+        const nowMs = Date.parse(this.opts.now());
+        const stoppedAt = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const reason =
+          typeof frame.reason === "string" && frame.reason.trim().length > 0
+            ? frame.reason
+            : "Stopped computer use (Esc)";
+        this.emitComputerUseState({ emergencyStopped: true, reason, stoppedAt });
+        return this.ok({
+          computerUseState: { emergencyStopped: true, reason, stoppedAt },
+        });
+      }
+      case "resume_computer_use": {
+        this.emitComputerUseState({ emergencyStopped: false });
+        return this.ok({
+          computerUseState: { emergencyStopped: false },
+        });
+      }
+      case "memory_list_files":
+      case "memory_read_file":
+      case "memory_write_file":
+      case "memory_search":
+      case "memory_forget":
+      case "memory_sync_now":
+      case "memory_compact":
+      case "memory_rebuild_index":
+      case "memory_dream_now":
+      case "memory_cancel_dream":
+      case "memory_dream_pending":
+      case "memory_dream_resolve":
+      case "memory_turn_receipt":
+      case "memory_approve_pending_l1":
+      case "memory_reject_pending_l1":
+      case "memory_list_history_runs":
+      case "memory_revert_run":
+      case "memory_semantic_action":
+      case "memory_effective_prompt":
+      case "memory_remove_file":
+        if (this.memory) return this.memory.handleCommand(frame);
+        return this.unavailable("not_available", "unavailable", "Memory is not available on this host yet.");
+      case "list_scheduled_tasks":
+      case "create_scheduled_task":
+      case "update_scheduled_task":
+      case "delete_scheduled_task":
+      case "run_scheduled_task":
+        return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
+      case "list_secrets":
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        return this.ok({ secrets: this.managedSecrets.map((e) => ({ ...e })) });
+      case "create_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const name = frame.name.trim();
+        if (!name || !frame.value) {
+          return this.fail("invalid_request", "Secret name and value are required.");
+        }
+        if (this.managedSecrets.some((e) => e.name === name && e.scope === frame.scope)) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "conflict",
+              reason: "already_exists",
+              message: `Secret "${name}" already exists in scope "${frame.scope}".`,
+              retryable: false,
+            },
+          };
+        }
+        const entry: ManagedSecretEntry = {
+          id: `sec_fake_${++this.managedSecretSeq}`,
+          name,
+          scope: frame.scope,
+          ...(frame.domain ? { domain: frame.domain } : {}),
+          ...(frame.description ? { description: frame.description } : {}),
+          source: "local_vault",
+          createdAt: this.opts.now(),
+        };
+        this.managedSecrets.push(entry);
+        return this.ok({ secret: { ...entry } });
+      }
+      case "rotate_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const idx = this.managedSecrets.findIndex((e) => e.id === frame.id);
+        if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
+        const updated: ManagedSecretEntry = { ...this.managedSecrets[idx]!, rotatedAt: this.opts.now() };
+        this.managedSecrets[idx] = updated;
+        return this.ok({ secret: { ...updated } });
+      }
+      case "revoke_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const idx = this.managedSecrets.findIndex((e) => e.id === frame.id);
+        if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
+        this.managedSecrets.splice(idx, 1);
+        return this.ok({ revokedSecretId: frame.id });
+      }
+      case "slack_channel":
+        // The demo host never advertises host_status.slackChannel, so the web never sends this.
+        return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
+      case "import_from_dev": {
+        if (this.devImportStatus === null || !this.devImportStatus.available) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        const report: DevImportReport = this.devImportReport ?? {
+          settings: "imported",
+          providerInstances: "imported",
+          providerInstancesImported: 2,
+          projects: "imported",
+          projectsImported: 1,
+          projectsSkipped: 0,
+          approvedSetupScripts: "not_found",
+          approvedSetupScriptsImported: 0,
+        };
+        return this.ok({ devImport: { ...report } });
+      }
+      case "dismiss_dev_import_offer": {
+        if (this.devImportStatus === null) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        return this.ok({ accepted: true });
+      }
+    }
+  }
+}

@@ -273,11 +273,17 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
         None
     };
     let mut not_queried: usize = 0;
+    let mut hidden_hosts: Vec<Value> = Vec::new();
     if let Some(links) = pen_links {
-        let members: Vec<Member> = links
+        // A machine this hub hides (#4438) is neither asked nor ranked; it is only named in hiddenHosts.
+        let (hidden, members): (Vec<Member>, Vec<Member>) = links
             .bound_members()
             .into_iter()
             .filter(|(_, device_id, _)| local_status.machine.node_id != *device_id)
+            .partition(|(_, device_id, _)| links.machine_hidden(device_id));
+        hidden_hosts = hidden
+            .into_iter()
+            .map(|(_, device_id, name)| json!({ "host": device_id, "name": name }))
             .collect();
         // Placement order from the ranker itself, run over every member's last known status (online now per the
         // fleet snapshot; unlinked machines are probed every 15 s), so the live slots go to machines it would pick.
@@ -405,7 +411,14 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
         }
     }
 
-    build_response_with_truncation(entries, args.placement.as_ref(), not_queried)
+    let mut res = build_response_with_truncation(entries, args.placement.as_ref(), not_queried);
+    if !hidden_hosts.is_empty()
+        && let SurfaceResult::Ok { ref mut value, .. } = res
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert("hiddenHosts".into(), Value::Array(hidden_hosts));
+    }
+    res
 }
 
 async fn build_local_status(host: &Host) -> PeerHostStatus {
@@ -552,6 +565,13 @@ fn entry_from_peer_status(
     obj.insert("reachability".into(), json!("reachable"));
     obj.insert("serverVersion".into(), json!(status.server_version));
     obj.insert("drainState".into(), json!(drain_state.as_str()));
+    // The state the machine reports for itself (#4438), next to drainState, which also counts this host's own
+    // outbound exclusion: after an unknown drain outcome the two show whether the machine itself changed.
+    if host_id.is_some()
+        && let Some(reported) = status.drain_state
+    {
+        obj.insert("reportedDrainState".into(), json!(reported.as_str()));
+    }
     if let Some(ref relay) = relay_telemetry {
         obj.insert("relayTelemetry".into(), relay_telemetry_json(relay));
     }

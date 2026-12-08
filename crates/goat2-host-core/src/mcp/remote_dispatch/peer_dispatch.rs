@@ -294,6 +294,22 @@ pub(super) async fn handle_peer_rpc_body(
                 }
             }
         }
+        PeerRpcBody::MachineDrain { action, if_fence } => {
+            // Another machine sets this machine's own drain state (#4438): full peers only, the same trust as
+            // changing this machine's settings (checked again here for callers without the stream gate).
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may change this machine's drain state",
+                        false,
+                    ),
+                );
+            }
+            crate::control::machine::apply_peer_drain_action(host, action, if_fence.as_deref())
+        }
         PeerRpcBody::FleetUpdateApply {
             server_ids,
             runtime_ids,

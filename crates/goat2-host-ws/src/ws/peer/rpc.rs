@@ -48,6 +48,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "opencodex_child_sync",
     "fleet_update_report",
     "fleet_update_apply",
+    "machine_drain",
     "ui_attachment_offer",
     "ui_attachment_chunk",
     "ui_asset_open",
@@ -229,6 +230,8 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. }
+        // A drain transition persists once started (#4438): a closing stream never leaves it half done.
+        | PeerRpcBody::MachineDrain { .. }
         // Installs updates on this machine (an installer stopped midway can break the install): it finishes even if
         // the asking machine's stream closes.
         | PeerRpcBody::FleetUpdateApply { .. } => true,
@@ -395,6 +398,15 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                             {
                                 let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
                                     "not_allowed", goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED, false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
+                            // Likewise a drain change from a peer this machine does not trust with its settings
+                            // (#4438): a definite refusal, so the sender reports it instead of an unknown outcome.
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", "Only a full peer may change this machine's drain state", false);
                                 let Ok(encoded) = serde_json::to_string(&denied) else { break };
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;

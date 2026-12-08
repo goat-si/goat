@@ -810,7 +810,8 @@ function isRustOrWebProductionFile(file: string): boolean {
     if (isTestCode(norm) || norm.startsWith("apps/web/src/v1/") && !norm.startsWith("apps/web/src/v1/seam/")) {
       return false;
     }
-    if (norm === "apps/web/src/host/fakeHost.ts" || norm === "apps/web/src/host/demoWorld.ts") {
+    // The fake host (fakeHost.ts and its fake-host/ layers) and the demo world are demo fixtures, not production.
+    if (norm === "apps/web/src/host/fakeHost.ts" || norm.startsWith("apps/web/src/host/fake-host/") || norm === "apps/web/src/host/demoWorld.ts") {
       return false;
     }
     return true;

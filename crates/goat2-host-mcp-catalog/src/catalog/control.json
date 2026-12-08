@@ -601,15 +601,15 @@
     "path": "machine.cordon",
     "name": "goat_machine_cordon",
     "summary": "Cordon a machine to block new workload placements.",
-    "description": "Cordon a machine by nodeId while preserving active runs and open RPC streams. For this host (scope 'local'), refuses new incoming placements; for a remote nodeId (scope 'outbound_only'), excludes it from this host's placement ranking and outbound launches. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
-    "guide": "Mark a machine as cordoned so it stops admitting new placements while active runs and receipt replays continue cleanly. Targeting this host's nodeId (scope 'local') blocks new incoming placements on this host; targeting a remote nodeId (scope 'outbound_only') records local placement exclusion for outbound launches and ranking from this host. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "description": "Cordon a machine (nodeId or host): it refuses new placements while active runs continue. A bound remote machine cordons itself over Pen 2 (scope 'fleet') so every hub stops placing work there; an older or unreachable one is excluded by this host only (scope 'outbound_only', fleetWide false). Requires clientRequestId and settings.write. Reverse with machine.uncordon.",
+    "guide": "Mark a machine as cordoned so it stops admitting new placements while active runs and receipt replays continue cleanly. Name it by nodeId or host (device id, Pen node id or unique name). This host's own nodeId (scope 'local') blocks new incoming placements here. A bound remote machine that advertises fleet drain cordons itself (scope 'fleet', fleetWide true): its drainState rides host status to every hub, which all exclude it from placement and outbound launches. An older or unreachable machine gets this host's outbound-only exclusion instead (scope 'outbound_only', fleetWide false, fallbackReason remote_outdated or peer_unreachable); a lost answer is an unknown_outcome error: read host.status, whose reportedDrainState is the machine's own state, before retrying. Requires clientRequestId and settings.write authorization. machine.uncordon reverses it; host.status shows each machine's drainState.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
-    "reconcile": "machine.status",
+    "reconcile": "host.status",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -617,7 +617,13 @@
         "nodeId": {
           "type": "string",
           "minLength": 1,
-          "description": "Machine device identifier to cordon."
+          "description": "Machine device identifier to cordon (this machine or a bound remote machine); optional when host is given."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Authorized remote machine device id, Pen node id, or unique name (or 'local'). The machine changes its own state and every hub sees it. Use instead of nodeId, or name the same machine."
         },
         "clientRequestId": {
           "type": "string",
@@ -625,7 +631,7 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["nodeId", "clientRequestId"]
+      "required": ["clientRequestId"]
     },
     "examples": [
       {
@@ -633,6 +639,13 @@
         "args": {
           "nodeId": "mac-studio",
           "clientRequestId": "machine-cordon-1"
+        }
+      },
+      {
+        "title": "Cordon a remote VM fleet-wide",
+        "args": {
+          "host": "cc-11",
+          "clientRequestId": "machine-cordon-2"
         }
       }
     ],
@@ -646,15 +659,15 @@
     "path": "machine.uncordon",
     "name": "goat_machine_uncordon",
     "summary": "Uncordon a machine to resume workload placements.",
-    "description": "Uncordon a machine by nodeId back to active placement admission on this host (scope 'local' for this host, 'outbound_only' for a remote nodeId's local placement exclusion). Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
-    "guide": "Return a cordoned, draining, or drained machine back to active state in this host's drain registry (scope 'local' resumes incoming placements on this host; scope 'outbound_only' resumes outbound launches and ranking to that remote nodeId from this host). Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "description": "Return a cordoned, draining or drained machine (nodeId or host) to active placement. A bound remote machine resumes itself over Pen 2 (scope 'fleet') for every hub, and this host drops its own outbound exclusion; an older or unreachable one is resumed for this host only (scope 'outbound_only'). Requires clientRequestId and settings.write.",
+    "guide": "The reverse of machine.cordon, machine.drain and machine.complete_drain. Name the machine by nodeId or host. This host's own nodeId (scope 'local') resumes incoming placements here. A bound remote machine that advertises fleet drain returns itself to active (scope 'fleet', fleetWide true) and every hub resumes placing work there; this host also drops any outbound-only entry it held for it. An older or unreachable machine is resumed for this host only (scope 'outbound_only', fleetWide false, fallbackReason). Requires clientRequestId and settings.write authorization. host.status shows each machine's drainState.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
-    "reconcile": "machine.status",
+    "reconcile": "host.status",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -662,7 +675,13 @@
         "nodeId": {
           "type": "string",
           "minLength": 1,
-          "description": "Machine device identifier to uncordon."
+          "description": "Machine device identifier to uncordon (this machine or a bound remote machine); optional when host is given."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Authorized remote machine device id, Pen node id, or unique name (or 'local'). The machine changes its own state and every hub sees it. Use instead of nodeId, or name the same machine."
         },
         "clientRequestId": {
           "type": "string",
@@ -670,7 +689,7 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["nodeId", "clientRequestId"]
+      "required": ["clientRequestId"]
     },
     "examples": [
       {
@@ -678,6 +697,13 @@
         "args": {
           "nodeId": "mac-studio",
           "clientRequestId": "machine-uncordon-1"
+        }
+      },
+      {
+        "title": "Return a remote VM to active fleet-wide",
+        "args": {
+          "host": "cc-11",
+          "clientRequestId": "machine-uncordon-2"
         }
       }
     ],
@@ -691,15 +717,15 @@
     "path": "machine.drain",
     "name": "goat_machine_drain",
     "summary": "Begin draining active runs on a machine.",
-    "description": "Transition a machine by nodeId into draining (or drained immediately when zero active runs are known) while keeping active runs and RPC streams alive. Scope is 'local' for this host or 'outbound_only' for a remote nodeId's local exclusion. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
-    "guide": "Begin draining a machine so new placements are refused while active runs finish cleanly. Targeting this host (scope 'local') blocks new incoming placements; targeting a remote nodeId (scope 'outbound_only') excludes it from this host's outbound launches and ranking. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "description": "Drain a machine (nodeId or host): no new placements while active runs finish (drained at zero runs). A bound remote machine drains itself over Pen 2 (scope 'fleet') so every hub stops placing work there; an older or unreachable one is excluded by this host only (scope 'outbound_only', fleetWide false). Requires clientRequestId and settings.write. Reverse with machine.uncordon.",
+    "guide": "Begin draining a machine so new placements are refused while active runs finish cleanly; it turns drained by itself once its last run ends. Name it by nodeId or host (device id, Pen node id or unique name), for example host 'cc-11' before retiring that VM. This host (scope 'local') blocks new incoming placements here. A bound remote machine that advertises fleet drain drains itself (scope 'fleet', fleetWide true): every hub reads its drainState from host status and stops placing work there. An older or unreachable machine is excluded by this host only (scope 'outbound_only', fleetWide false, fallbackReason remote_outdated or peer_unreachable); a lost answer is an unknown_outcome error: read host.status, whose reportedDrainState is the machine's own state, before retrying. Requires clientRequestId and settings.write authorization. machine.uncordon reverses it; host.status shows each machine's drainState.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
-    "reconcile": "machine.status",
+    "reconcile": "host.status",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -707,7 +733,13 @@
         "nodeId": {
           "type": "string",
           "minLength": 1,
-          "description": "Machine device identifier to drain."
+          "description": "Machine device identifier to drain (this machine or a bound remote machine); optional when host is given."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Authorized remote machine device id, Pen node id, or unique name (or 'local'). The machine changes its own state and every hub sees it. Use instead of nodeId, or name the same machine."
         },
         "clientRequestId": {
           "type": "string",
@@ -715,7 +747,7 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["nodeId", "clientRequestId"]
+      "required": ["clientRequestId"]
     },
     "examples": [
       {
@@ -723,6 +755,13 @@
         "args": {
           "nodeId": "mac-studio",
           "clientRequestId": "machine-drain-1"
+        }
+      },
+      {
+        "title": "Drain a remote VM fleet-wide before retiring it",
+        "args": {
+          "host": "cc-11",
+          "clientRequestId": "machine-drain-2"
         }
       }
     ],
@@ -736,9 +775,67 @@
     "path": "machine.complete_drain",
     "name": "goat_machine_complete_drain",
     "summary": "Complete draining a machine once zero runs remain.",
-    "description": "Transition a draining machine by nodeId to drained in this host's registry (scope 'local' or 'outbound_only') when zero active runs remain; fails closed otherwise. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
-    "guide": "Finalize draining a machine in this host's drain registry once zero active runs remain; fails closed with failed_precondition otherwise. Scope is 'local' for this host or 'outbound_only' for a remote nodeId. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "description": "Mark a draining machine (nodeId or host) drained once zero active runs remain; fails closed otherwise. A bound remote machine checks its own runs and finishes on itself (scope 'fleet'); an older or unreachable one is finished in this host's registry only (scope 'outbound_only'). Requires clientRequestId and settings.write.",
+    "guide": "Finalize draining a machine once zero active runs remain; fails closed with failed_precondition otherwise. Name it by nodeId or host. This host (scope 'local') counts its own runs. A bound remote machine that advertises fleet drain counts its own runs and finishes on itself (scope 'fleet'); an older or unreachable machine is finished in this host's registry only (scope 'outbound_only', fleetWide false). Requires clientRequestId and settings.write authorization. host.status shows each machine's drainState.",
     "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "host.status",
+    "requires": "either",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine device identifier to finish draining (this machine or a bound remote machine); optional when host is given."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Authorized remote machine device id, Pen node id, or unique name (or 'local'). The machine changes its own state and every hub sees it. Use instead of nodeId, or name the same machine."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Complete draining a machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-complete-drain-1"
+        }
+      },
+      {
+        "title": "Finish draining a remote VM",
+        "args": {
+          "host": "cc-11",
+          "clientRequestId": "machine-complete-drain-2"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Complete draining a machine",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.hide",
+    "name": "goat_machine_hide",
+    "summary": "Hide a retired or offline machine from this host's fleet views.",
+    "description": "Hide a bound remote machine (nodeId) on this host: it leaves thread.list with allHosts (and unavailableHosts), host.status, placement and machine pickers; binding, history and drain state stay. machine.status still lists it with hidden true. Requires clientRequestId and settings.write. Reverse with machine.unhide.",
+    "guide": "Use for a VM that is powered off, seasonal or being retired, when forgetting it would lose its history or it may come back. Hiding is this host's view only and changes nothing on the machine. A hidden machine is not offered for placement; an explicit host on a call still reaches it. machine.status lists every machine with hidden true on hidden ones, and host.status names them in hiddenHosts so they can be found. machine.unhide shows it again; machine.forget drops the binding instead. Requires clientRequestId and settings.write authorization.",
+    "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
@@ -752,7 +849,7 @@
         "nodeId": {
           "type": "string",
           "minLength": 1,
-          "description": "Machine device identifier to finish draining."
+          "description": "Device id of a bound remote machine (machine.status lists them)."
         },
         "clientRequestId": {
           "type": "string",
@@ -760,20 +857,71 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["nodeId", "clientRequestId"]
+      "required": [
+        "nodeId",
+        "clientRequestId"
+      ]
     },
     "examples": [
       {
-        "title": "Complete draining a machine",
+        "title": "Hide a retired VM",
         "args": {
-          "nodeId": "mac-studio",
-          "clientRequestId": "machine-complete-drain-1"
+          "nodeId": "cc-11",
+          "clientRequestId": "machine-hide-1"
         }
       }
     ],
     "annotations": {
-      "title": "Complete draining a machine",
-      "idempotentHint": false,
+      "title": "Hide a machine",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.unhide",
+    "name": "goat_machine_unhide",
+    "summary": "Show a hidden machine in this host's fleet views again.",
+    "description": "Show a hidden bound remote machine (nodeId) again on this host: it returns to thread.list with allHosts, host.status, placement and machine pickers. Requires clientRequestId and settings.write authorization. Reverse of machine.hide; reconcile with machine.status.",
+    "guide": "Use when a hidden VM comes back. machine.status lists hidden machines with hidden true; host.status names them in hiddenHosts. Unhiding a machine that is not hidden succeeds and changes nothing. Requires clientRequestId and settings.write authorization.",
+    "effect": "write",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Device id of a bound remote machine (machine.status lists them)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "nodeId",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Show a VM again",
+        "args": {
+          "nodeId": "cc-11",
+          "clientRequestId": "machine-unhide-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Show a hidden machine",
+      "idempotentHint": true,
       "openWorldHint": false
     }
   },

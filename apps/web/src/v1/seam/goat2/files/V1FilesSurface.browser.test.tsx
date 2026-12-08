@@ -214,6 +214,8 @@ class ScriptedHost implements Transport {
   readonly state = "open" as const;
   private cbs = new Set<(frame: HostFrame) => void>();
   failRoot = false;
+  failDirectories = new Set<string>();
+  failAbsoluteDirectories = false;
   refuseWatch = false;
   threadScope = false;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
@@ -251,10 +253,13 @@ class ScriptedHost implements Transport {
     } else if (frame.type === "workspace_list_entries") {
       this.listFrames.push(frame);
       const entries = this.entriesByCwd.get(frame.cwd) ?? this.entries;
+      const directoryPath = frame.directoryPath ?? "";
       this.emit(
-        this.failRoot && frame.directoryPath === ""
+        this.failRoot && directoryPath === ""
           ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist", retryable: false } }
-          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries, truncated: false } } },
+          : this.failDirectories.has(directoryPath) || (this.failAbsoluteDirectories && directoryPath.startsWith("/"))
+            ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "outside_workspace", message: "Outside workspace", retryable: false } }
+            : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries, truncated: false } } },
       );
     } else if (frame.type === "workspace_read_file") {
       const file = this.files.get(frame.relativePath);
@@ -798,4 +803,33 @@ it("defaults writable Markdown files to Live WYSIWYG, switches Edit/Preview/Sour
   expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
   expect(wysiwygBtn()?.disabled).toBe(true);
   expect(previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("does not loop workspace_list_entries when an absolute or failing ancestor path is opened", async () => {
+  const host = new ScriptedHost();
+  host.failAbsoluteDirectories = true;
+  host.failDirectories.add("missing");
+  host.files.set("/external/docs/plan.md", "# External Plan\n");
+  host.files.set("missing/sub/file.ts", "export const x = 1;\n");
+
+  const box = mountScripted(host, { initialPath: "/external/docs/plan.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("External Plan");
+
+  const settleFrames = async () => {
+    for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  };
+
+  // Give effects and microtasks several frames to settle; an unstable `load` callback would spin endlessly here.
+  await settleFrames();
+  const absoluteListCalls = host.listFrames.filter((f) => (f.directoryPath ?? "").startsWith("/"));
+  expect(absoluteListCalls.length).toBe(0);
+
+  // A failing relative ancestor directory must also be requested at most once, never in a render loop.
+  box.rerender({ initialPath: "missing/sub/file.ts", initialRevealId: 2 });
+  await expect
+    .poll(() => host.listFrames.filter((f) => f.directoryPath === "missing").length, { timeout: 5_000 })
+    .toBe(1);
+  await settleFrames();
+  expect(host.listFrames.filter((f) => f.directoryPath === "missing").length).toBe(1);
 });

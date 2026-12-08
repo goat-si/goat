@@ -329,6 +329,9 @@ impl Service {
             "machine.complete_drain" => {
                 serde_json::from_value::<api::MachineCompleteDrainArgs>(args.clone()).map(|_| ())
             }
+            "machine.hide" | "machine.unhide" => {
+                serde_json::from_value::<api::MachineHideArgs>(args.clone()).map(|_| ())
+            }
             "machine.placement" => {
                 serde_json::from_value::<api::MachinePlacementArgs>(args.clone()).map(|_| ())
             }
@@ -860,8 +863,10 @@ impl Service {
                 if !valid_control_key(&decoded.client_request_id) {
                     return invalid(e, "clientRequestId is required".into());
                 }
-                if !crate::control::machine::validate_device_id(&decoded.node_id) {
-                    return invalid(e, "invalid nodeId".into());
+                if let Err(message) =
+                    drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
                 }
             }
             "machine.uncordon" => {
@@ -870,8 +875,10 @@ impl Service {
                 if !valid_control_key(&decoded.client_request_id) {
                     return invalid(e, "clientRequestId is required".into());
                 }
-                if !crate::control::machine::validate_device_id(&decoded.node_id) {
-                    return invalid(e, "invalid nodeId".into());
+                if let Err(message) =
+                    drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
                 }
             }
             "machine.drain" => {
@@ -880,12 +887,26 @@ impl Service {
                 if !valid_control_key(&decoded.client_request_id) {
                     return invalid(e, "clientRequestId is required".into());
                 }
-                if !crate::control::machine::validate_device_id(&decoded.node_id) {
-                    return invalid(e, "invalid nodeId".into());
+                if let Err(message) =
+                    drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
                 }
             }
             "machine.complete_drain" => {
                 let decoded: api::MachineCompleteDrainArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if let Err(message) =
+                    drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
+                }
+            }
+            "machine.hide" | "machine.unhide" => {
+                let decoded: api::MachineHideArgs =
                     serde_json::from_value(args.clone()).expect("decoded");
                 if !valid_control_key(&decoded.client_request_id) {
                     return invalid(e, "clientRequestId is required".into());
@@ -1138,6 +1159,8 @@ impl Service {
                 | "machine.uncordon"
                 | "machine.drain"
                 | "machine.complete_drain"
+                | "machine.hide"
+                | "machine.unhide"
                 | "appearance.theme_set"
                 | "machine.color_set"
         ) || control_extended::is_write_path(path)
@@ -1755,4 +1778,26 @@ impl Service {
         .await
         .0
     }
+}
+/// The machine a `machine.{cordon,uncordon,drain,complete_drain}` call names (#4438): `nodeId` and/or
+/// `host`, at least one; the handler resolves `host` and checks the two name the same machine.
+fn drain_target_args(node_id: Option<&str>, host: Option<&str>) -> Result<(), String> {
+    if node_id.is_none() && host.is_none() {
+        return Err("pass nodeId or host".into());
+    }
+    if let Some(id) = node_id
+        && !crate::control::machine::validate_device_id(id)
+    {
+        return Err("invalid nodeId".into());
+    }
+    if let Some(host) = host {
+        let trimmed = host.trim();
+        if trimmed.is_empty()
+            || trimmed.encode_utf16().count() > 256
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err("host must be a non-empty machine identifier".into());
+        }
+    }
+    Ok(())
 }

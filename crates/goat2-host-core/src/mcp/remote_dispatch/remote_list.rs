@@ -122,6 +122,29 @@ pub(super) struct FleetListCursor {
     cursors: std::collections::BTreeMap<String, String>,
 }
 
+/// The Pen nodes a `thread.list` with `allHosts` asks, sorted: every bound peer except one this hub hides
+/// (#4438), which is neither asked nor reported in `unavailableHosts`.
+pub fn all_hosts_peers(host: &Host) -> Vec<String> {
+    let mut peers = host
+        .inner
+        .remote_dispatch
+        .current_dialer()
+        .map(|d| d.bound_peers())
+        .unwrap_or_default();
+    peers.sort();
+    peers.dedup();
+    if let Some(links) = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        peers.retain(|peer| !links.node_hidden(peer));
+    }
+    peers
+}
+
 /// Merge bounded local and peer pages, retaining a per-host cursor for each consumed item.
 pub async fn thread_list_everywhere(
     host: &Host,
@@ -164,14 +187,7 @@ pub async fn thread_list_everywhere(
     let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
     args.all_hosts = None;
     args.all_projects = Some(true);
-    let mut peers = host
-        .inner
-        .remote_dispatch
-        .current_dialer()
-        .map(|d| d.bound_peers())
-        .unwrap_or_default();
-    peers.sort();
-    peers.dedup();
+    let peers = all_hosts_peers(host);
     if peers.len() > 32 || cursor.cursors.len() > 33 {
         return SurfaceResult::err(
             ErrorCode::ResourceExhausted,

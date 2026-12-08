@@ -25,6 +25,11 @@ export type FleetDrainMutationAction = "cordon" | "uncordon" | "drain" | "comple
 export interface FleetDrainMutationResult {
   readonly nodeId: string;
   readonly drainState: HostDrainState;
+  readonly scope?: "local" | "fleet" | "outbound_only";
+  readonly fleetWide?: boolean;
+  readonly fallbackReason?: "remote_outdated" | "peer_unreachable" | "unknown_outcome";
+  /** The machine itself changed, but this machine could not drop its own earlier exclusion of it (#4438). */
+  readonly localExclusionKept?: boolean;
 }
 
 type FetchLike = typeof fetch;
@@ -143,6 +148,17 @@ function extractMutationError(body: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+/** What a per-host notice says after a drain change only this machine applied (#4438). */
+export type FleetFallbackNotice = "older" | "unreachable" | "local_resume" | "local_kept";
+
+/** The notice for a drain answer: none when the machine itself changed; a hub-local resume says the rest of the fleet may still skip it. */
+export function fallbackNoticeOf(result: FleetDrainMutationResult): FleetFallbackNotice | undefined {
+  if (result.localExclusionKept === true) return "local_kept";
+  if (result.fleetWide !== false) return undefined;
+  if (result.drainState === "active") return "local_resume";
+  return result.fallbackReason === "remote_outdated" ? "older" : "unreachable";
+}
+
 /** Sends a UI-token-authenticated drain-state mutation to `POST /api/fleet/{cordon|uncordon|drain|complete-drain}`. */
 export async function mutateFleetDrainState(
   config: FleetHostHttpConfig,
@@ -181,13 +197,25 @@ export async function mutateFleetDrainState(
       (action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining");
     const resolvedNodeId =
       typeof payload.nodeId === "string" && payload.nodeId.trim().length > 0 ? payload.nodeId.trim() : nodeId;
-    return { nodeId: resolvedNodeId, drainState };
+    const scope = payload.scope === "local" || payload.scope === "fleet" || payload.scope === "outbound_only" ? payload.scope : undefined;
+    const fallbackReason = payload.fallbackReason === "remote_outdated" || payload.fallbackReason === "peer_unreachable" || payload.fallbackReason === "unknown_outcome" ? payload.fallbackReason : undefined;
+    return { nodeId: resolvedNodeId, drainState, ...(scope !== undefined ? { scope } : {}), ...(typeof payload.fleetWide === "boolean" ? { fleetWide: payload.fleetWide } : {}), ...(fallbackReason !== undefined ? { fallbackReason } : {}), ...(payload.localExclusionKept === true ? { localExclusionKept: true } : {}) };
   }
   return {
     nodeId,
     drainState:
       action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining",
   };
+}
+
+export async function mutateFleetVisibility(config: FleetHostHttpConfig, nodeId: string, hidden: boolean, fetchImpl: FetchLike = globalThis.fetch): Promise<void> {
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/${hidden ? "hide" : "unhide"}`, {
+    method: "POST", headers: authHeaders(config.token, true), body: JSON.stringify({ nodeId }),
+  });
+  const body: unknown = await res.json();
+  if (!res.ok || (body !== null && typeof body === "object" && ["error", "needs_human"].includes(String((body as Record<string, unknown>).status)))) {
+    throw new Error(extractMutationError(body, res.status));
+  }
 }
 
 const mergedSnapshotCache = new WeakMap<
@@ -221,6 +249,8 @@ export interface FleetControlSyncResult {
   readonly controlPlane: HostControlPlaneMetadata | null | undefined;
   readonly onCordonMachine: ((machineId: string, cordoned: boolean) => Promise<void>) | undefined;
   readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
+  readonly onHideMachine: ((machineId: string, hidden: boolean) => Promise<void>) | undefined;
+  readonly fallbackNotices: Readonly<Record<string, FleetFallbackNotice | undefined>>;
   /** Finishes a draining machine (`POST /api/fleet/complete-drain`); rejects with the host's reason when refused. */
   readonly onCompleteDrain: ((machineId: string) => Promise<void>) | undefined;
   readonly onRetryControlPlane: (() => void) | undefined;
@@ -240,6 +270,7 @@ export function useFleetControlSync(
   const [drainStates, setDrainStates] = useState<Readonly<Record<string, HostDrainState>> | null>(null);
   const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetFallbackNotice | undefined>>>({});
 
   const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
   const anyDraining = drainStates !== null && Object.values(drainStates).includes("draining");
@@ -290,6 +321,8 @@ export function useFleetControlSync(
       controlPlane: undefined,
       onCordonMachine: undefined,
       onDrainMachine: undefined,
+      onHideMachine: undefined,
+      fallbackNotices,
       onCompleteDrain: undefined,
       onRetryControlPlane: undefined,
     };
@@ -297,6 +330,7 @@ export function useFleetControlSync(
 
   const applyMutation = async (action: FleetDrainMutationAction, machineId: string): Promise<void> => {
     const result = await mutateFleetDrainState(httpConfig, action, machineId);
+    setFallbackNotices((current) => ({ ...current, [machineId]: fallbackNoticeOf(result) }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
       if (result.drainState === "active") {
@@ -326,6 +360,8 @@ export function useFleetControlSync(
     controlPlane,
     onCordonMachine,
     onDrainMachine,
+    onHideMachine: (machineId, hidden) => mutateFleetVisibility(httpConfig, machineId, hidden),
+    fallbackNotices,
     onCompleteDrain,
     onRetryControlPlane,
   };
