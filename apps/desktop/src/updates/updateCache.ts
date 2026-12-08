@@ -62,12 +62,23 @@ interface HandoffRecord {
 /**
  * Written right after a handoff whose installer reads the cached artifact after this process is gone. A GOAT started
  * while that helper still waits (for the old app, its host or another process in the install folder) never saw the
- * handoff in memory; this record keeps its prunes away from the file.
+ * handoff in memory; the record keeps its prunes away from the file. Handoffs can overlap (a GOAT started meanwhile
+ * hands a newer setup.exe to a second helper that waits on the first one's lock), so the record lists every handoff
+ * whose helper may still run.
  */
 export async function writeHandoffRecord(updatesDir: string, record: HandoffRecord): Promise<void> {
+  const live = await readLiveHandoffs(updatesDir, record.at);
+  await writeHandoffs(updatesDir, [...live.filter((entry) => entry.file !== record.file), record]);
+}
+
+async function writeHandoffs(updatesDir: string, handoffs: readonly HandoffRecord[]): Promise<void> {
   const target = join(updatesDir, HANDED_OFF_UPDATE_FILE);
+  if (handoffs.length === 0) {
+    await rm(target, { force: true });
+    return;
+  }
   const temp = target + "." + String(process.pid) + ".tmp";
-  await writeFile(temp, JSON.stringify(record) + "\n", { mode: 0o600 });
+  await writeFile(temp, JSON.stringify({ handoffs }) + "\n", { mode: 0o600 });
   await rename(temp, target);
 }
 
@@ -80,21 +91,29 @@ function helperAlive(pid: number): boolean {
   }
 }
 
-/** The handed-off artifact while its helper may still need it; a record past that is removed. */
-export async function liveHandoffArtifact(updatesDir: string, now: number): Promise<string | null> {
-  const path = join(updatesDir, HANDED_OFF_UPDATE_FILE);
-  let record: Partial<HandoffRecord>;
+function parseHandoff(raw: unknown): HandoffRecord | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const entry = raw as Partial<HandoffRecord>;
+  if (typeof entry.file !== "string" || entry.file.length === 0) return null;
+  const pid = typeof entry.helperPid === "number" && Number.isSafeInteger(entry.helperPid) && entry.helperPid > 0 ? entry.helperPid : null;
+  return { file: entry.file, helperPid: pid, at: typeof entry.at === "number" ? entry.at : 0 };
+}
+
+async function readLiveHandoffs(updatesDir: string, now: number): Promise<HandoffRecord[]> {
+  let raw: unknown;
   try {
-    record = JSON.parse(await readFile(path, "utf8")) as Partial<HandoffRecord>;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    await rm(path, { force: true }).catch(() => undefined);
-    return null;
+    raw = JSON.parse(await readFile(join(updatesDir, HANDED_OFF_UPDATE_FILE), "utf8"));
+  } catch {
+    return [];
   }
-  const pid = typeof record.helperPid === "number" && Number.isSafeInteger(record.helperPid) && record.helperPid > 0 ? record.helperPid : null;
-  const at = typeof record.at === "number" ? record.at : 0;
-  const live = pid !== null ? helperAlive(pid) : now - at < HANDOFF_WITHOUT_PID_KEEP_MS;
-  if (live && typeof record.file === "string" && record.file.length > 0) return record.file;
-  await rm(path, { force: true }).catch(() => undefined);
-  return null;
+  const list = typeof raw === "object" && raw !== null ? (raw as { handoffs?: unknown }).handoffs : undefined;
+  const entries = (Array.isArray(list) ? list : []).map(parseHandoff).filter((entry): entry is HandoffRecord => entry !== null);
+  return entries.filter((entry) => (entry.helperPid !== null ? helperAlive(entry.helperPid) : now - entry.at < HANDOFF_WITHOUT_PID_KEEP_MS));
+}
+
+/** Every handed-off artifact a helper may still need; handoffs that ended leave the record. */
+export async function liveHandoffArtifacts(updatesDir: string, now: number): Promise<string[]> {
+  const live = await readLiveHandoffs(updatesDir, now);
+  await writeHandoffs(updatesDir, live).catch(() => undefined);
+  return live.map((entry) => entry.file);
 }

@@ -22,7 +22,7 @@ import {
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
 import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
-import { liveHandoffArtifact, writeHandoffRecord } from "./updateCache.ts";
+import { liveHandoffArtifacts, writeHandoffRecord } from "./updateCache.ts";
 import {
   createFileUpdateStorage,
   readSavedChannelSync,
@@ -547,10 +547,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     onBeforeQuitAndInstall: () => {
       quittingForUpdate = true;
     },
-    protectedCacheFiles: async () => {
-      const file = await liveHandoffArtifact(updatesDir, Date.now());
-      return file === null ? [] : [file];
-    },
+    protectedCacheFiles: () => liveHandoffArtifacts(updatesDir, Date.now()),
     installUpdate: async (downloadedFile, info, request) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;

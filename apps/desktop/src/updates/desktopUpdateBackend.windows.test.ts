@@ -10,6 +10,7 @@ import { makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/f
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
 import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
 import type { UpdaterIpcEvent } from "./DesktopUpdaterIpc.ts";
+import { writeHandoffRecord } from "./updateCache.ts";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -136,6 +137,32 @@ describe("createDesktopUpdaterBackend on Windows", () => {
       const swept = await next.backend.sweepLeftovers();
       assert.deepEqual(swept.prunedCache, ["goat2-1.2.0-x64.exe"]);
       assert.equal((await readdir(join(w.dir, "userData", "updates"))).includes("handed-off-update.json"), false);
+    } finally {
+      next.backend.dispose();
+    }
+  });
+
+  it("overlapping handoffs: every setup.exe a live helper still waits to run stays", async () => {
+    // A helper waits for a host; a GOAT started meanwhile hands a newer setup.exe to a second helper (which waits on
+    // the first one's lock); a third start must still keep both files.
+    const w = await windowsBackend();
+    w.backend.dispose();
+    const updatesDir = join(w.dir, "userData", "updates");
+    const cache = join(updatesDir, "cache");
+    await mkdir(cache, { recursive: true });
+    const first = join(cache, "goat2-1.2.0-x64.exe");
+    const second = join(cache, "goat2-1.3.0-x64.exe");
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = join(cache, "goat2-1.1.0-x64.exe");
+    for (const file of [first, second, finished]) await writeFile(file, "setup");
+    await writeHandoffRecord(updatesDir, { file: finished, helperPid: ended, at: Date.now() });
+    await writeHandoffRecord(updatesDir, { file: first, helperPid: process.pid, at: Date.now() });
+    await writeHandoffRecord(updatesDir, { file: second, helperPid: process.pid, at: Date.now() });
+    const next = await windowsBackend({}, w.dir);
+    try {
+      const swept = await next.backend.sweepLeftovers();
+      assert.deepEqual(swept.prunedCache, ["goat2-1.1.0-x64.exe"], "only the finished helper's setup.exe goes");
+      assert.deepEqual((await readdir(cache)).sort(), ["goat2-1.2.0-x64.exe", "goat2-1.3.0-x64.exe"]);
     } finally {
       next.backend.dispose();
     }
