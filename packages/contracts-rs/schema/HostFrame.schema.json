@@ -29161,7 +29161,7 @@
           "type": "boolean"
         },
         "remoteProjects": {
-          "description": "This host reads another machine's project list, scripts included\n(`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the\nproject scripts of a thread on that machine. Clients send `machine` on it only when this is\ntrue: an older host drops the unknown field and answers with its own projects. Omitted when\nfalse.",
+          "description": "This host reads another machine's project list, scripts included\n(`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the\nproject scripts of a thread on that machine. Clients send `machine` on it only when this is\ntrue: an older host refuses the unknown field as `bad_frame`, so the client says to update\nit instead. Omitted when false.",
           "type": "boolean"
         },
         "remoteProviderFlows": {

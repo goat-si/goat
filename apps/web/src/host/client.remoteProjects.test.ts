@@ -55,7 +55,7 @@ describe("another machine's projects (watchProjects with machine)", () => {
     const other: unknown[] = [];
     const stop = client.watchProjects((feed) => seen.push(feed), STUDIO);
     const stopOther = client.watchProjects((feed) => other.push(feed), STUDIO);
-    // No status yet: nothing is sent (an older host would drop machine and answer with its own list).
+    // No status yet: nothing is sent (an older host would refuse machine as bad_frame).
     expect(projectSubs()).toEqual([]);
     hostStatus({ remoteProjects: true });
     expect(projectSubs()).toEqual([{ type: "subscribe_projects", subId: expect.any(String), machine: STUDIO }]);

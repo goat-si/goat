@@ -77,3 +77,24 @@ this branch's own uncommitted work, not the baseline (`origin/goat2` @ 542abc26a
 - `mcp_app_request` stays `no("Using app views of")` in `remoteThreadOps.ts` (P3-R: no host MCP app backend).
 - Scenes `remote-project-scripts` and `remote-project-scripts-outdated` (`?fake=`) serve the e2e and screenshots.
 
+## Check C1 (Grok, same reviewer): PASS
+No P0/P1. P3 fixed forward: the flag doc, feed header and test comment said an older host answers with its own
+projects; they now say `bad_frame`. P3 open: `useThreadTerminalCwd` still does not resolve a remote card without a
+folder against the owner's project root (`!card.machine`), so the header terminal toggle stays disabled there; script
+Run is unaffected (`scriptRunCwd` falls back to the owner's `workspaceRoot`).
+
+## Verification Proofs
+On 64fafa8580 plus the comment-only fix above:
+- Red first on the base UI/client (implementation files set aside through a patch): `client.remoteProjects.test.ts`
+  4/4 failed (subscribe_projects sent at once without machine, no state); `projectScripts.browser.test.tsx` 3 failed,
+  5 passed.
+- Green: `client.remoteProjects.test.ts` 4/4; unit set (client, client.remote, hostCapabilityHooks, remoteThreadOps,
+  projectScriptRun, c515-projects, i18n) 178/178 after the `MACHINE_SCOPED_BUT_REFUSED` fix (`remoteThreadOps.test.ts`
+  failed on `origin/goat2` since #4631 added `machine` to `mcp_app_request`); `projectScripts.browser.test.tsx` 8/8;
+  `e2e/remote-project-scripts.spec.ts` 2/2.
+- `pnpm -r --if-present typecheck` exit 0; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts` 0
+  findings; `python3 scripts/v1-lift.py --check` 0 problems; `cargo test -p goat2-contracts` exit 0;
+  `cargo check -p goat2-host-ws -p goat2-host --tests` exit 0; `cargo fmt --check` exit 0.
+NOT RUN: `cargo test` of goat2-host-ws / goat2-host (only the `HostStatus` field and its value changed; checked with
+`cargo check --tests`); a live two-machine Pen 2 run; macOS/Windows CI; mobile simulator (no `apps/mobile` change).
+

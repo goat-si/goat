@@ -1,7 +1,7 @@
 // Another machine's projects, scripts included (subscribe_projects with machine; #4631 relays it over Pen 2 as
 // PeerRpcBody::UiProjects, peer capability ui_remote_panels.projects/1), for the project scripts of a thread on that
 // machine. One subscription per machine however many views watch it, sent only while host_status.remoteProjects says
-// the connected host routes it (an older host drops the unknown machine and would answer with its own projects),
+// the connected host routes it (an older host refuses the unknown machine as bad_frame; the feed says to update it),
 // renewed once a new connection's host_status says so again. The host ends a feed with one error frame: an older owner
 // (remote_outdated), another refusal, or an owner unreachable for three reads in a row; that answer stays until the next
 // connection or until the machine's last watcher leaves.

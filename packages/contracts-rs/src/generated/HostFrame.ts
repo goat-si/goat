@@ -323,8 +323,8 @@ remoteSkills?: boolean,
  * This host reads another machine's project list, scripts included
  * (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
  * project scripts of a thread on that machine. Clients send `machine` on it only when this is
- * true: an older host drops the unknown field and answers with its own projects. Omitted when
- * false.
+ * true: an older host refuses the unknown field as `bad_frame`, so the client says to update
+ * it instead. Omitted when false.
  */
 remoteProjects?: boolean,
 /**
