@@ -205,6 +205,12 @@ type PreviewSubCounts =
 pub(crate) const MAX_PREVIEW_SUBS_PER_CONNECTION: usize = 4;
 /// Most live preview subscriptions across every connection of this host process.
 pub(crate) const MAX_PREVIEW_SUBS_PER_HOST: usize = 16;
+/// Error reason when a preview subscription would pass either viewer cap.
+pub(crate) const PREVIEW_VIEWER_LIMIT: &str = "preview_viewer_limit";
+pub(crate) const PREVIEW_CONNECTION_LIMIT_MESSAGE: &str =
+    "this connection already watches the most live views it may; close one first";
+pub(crate) const PREVIEW_HOST_LIMIT_MESSAGE: &str =
+    "this computer already streams the most live views it may; close one first";
 
 static LIVE_PREVIEW_SUBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -1708,11 +1714,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
                                 let guard_tid = thread_id.clone();
                                 if !preview_connection_has_room(&preview_sub_counts) {
-                                    error(&tx, Some(sub_id), None, "preview_viewer_limit", "this connection already watches the most live views it may; close one first");
+                                    error(&tx, Some(sub_id), None, PREVIEW_VIEWER_LIMIT, PREVIEW_CONNECTION_LIMIT_MESSAGE);
                                     continue;
                                 }
                                 let Some(host_slot) = PreviewHostSlot::acquire() else {
-                                    error(&tx, Some(sub_id), None, "preview_viewer_limit", "this computer already streams the most live views it may; close one first");
+                                    error(&tx, Some(sub_id), None, PREVIEW_VIEWER_LIMIT, PREVIEW_HOST_LIMIT_MESSAGE);
                                     continue;
                                 };
                                 if let Some(sub) = subscribe_preview_frames(

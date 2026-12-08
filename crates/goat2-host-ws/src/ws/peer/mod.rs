@@ -28,6 +28,7 @@ mod feeds;
 mod mux;
 mod panel;
 mod panel_stream;
+mod preview_viewers;
 mod rpc;
 mod thread;
 
@@ -35,6 +36,7 @@ use feeds::*;
 use mux::*;
 use panel::*;
 use panel_stream::*;
+use preview_viewers::*;
 use rpc::*;
 use thread::*;
 

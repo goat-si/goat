@@ -70,31 +70,17 @@ pub(super) async fn panel_stream_connection(
     };
     let peer_live_view_queue =
         crate::ws::LiveViewControlQueue::spawn(app.host.clone(), tx.clone(), live_control_conn_id);
-    // Active preview subscriptions on this peer stream (sub_id -> (thread_id, surface)) enforcing
+    // Active preview subscriptions on this peer stream, each holding a viewer slot under the same
+    // per-connection and host-wide caps as the local UI socket (Part 6A-4). They enforce
     // Privacy Rule 5 on the receiving host for both browser and desktop live views: remote
     // takeover/input requires an open preview stream for that exact surface and releases
-    // automatically when that subscription closes or is revoked.
-    let mut preview_subs: HashMap<
-        String,
-        (
-            goat2_contracts::ThreadId,
-            goat2_contracts::PreviewFrameSurface,
-        ),
-    > = HashMap::new();
-    let release_preview_sub = |subs_map: &mut HashMap<
-        String,
-        (
-            goat2_contracts::ThreadId,
-            goat2_contracts::PreviewFrameSurface,
-        ),
-    >,
+    // automatically when that subscription closes or is revoked. Dropped with the stream, which
+    // frees every slot it held.
+    let mut preview_subs = PeerPreviewViewers::new();
+    let release_preview_sub = |viewers: &mut PeerPreviewViewers,
                                queue: &crate::ws::LiveViewControlQueue,
                                sub_id: &str| {
-        if let Some((removed_tid, removed_surface)) = subs_map.remove(sub_id)
-            && !subs_map
-                .values()
-                .any(|(t, s)| t == &removed_tid && *s == removed_surface)
-        {
+        if let Some((removed_tid, removed_surface)) = viewers.remove(sub_id) {
             queue.release_thread_now(&removed_tid, removed_surface, None);
         }
     };
@@ -151,6 +137,7 @@ pub(super) async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             match app.host.watch_artifacts() {
                                 Some(rx) => {
                                     let tx = tx.for_subscription();
@@ -278,6 +265,13 @@ pub(super) async fn panel_stream_connection(
                             }
                             subs.remove(&sub_id);
                             release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
+                            let host_slot = match preview_subs.reserve() {
+                                Ok(slot) => slot,
+                                Err((reason, message)) => {
+                                    error(&tx, Some(sub_id), None, reason, message);
+                                    continue;
+                                }
+                            };
                             preview_keepalive = true;
                             let effective_surface =
                                 surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
@@ -287,7 +281,7 @@ pub(super) async fn panel_stream_connection(
                             ) {
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id.clone(), (sub, PeerCapability::ControlThreads));
-                                preview_subs.insert(sub_id, (sub_tid, effective_surface));
+                                preview_subs.insert(sub_id, sub_tid, effective_surface, host_slot);
                             }
                         }
                         Ok(ClientFrame::LiveViewTakeControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
@@ -297,10 +291,7 @@ pub(super) async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            if !preview_subs
-                                .values()
-                                .any(|(t, s)| t == &thread_id && *s == surface)
-                            {
+                            if !preview_subs.watches(&thread_id, surface) {
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_available", "Open remote live view before taking control.")));
                                 continue;
                             }
@@ -351,10 +342,7 @@ pub(super) async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            if !preview_subs
-                                .values()
-                                .any(|(t, s)| t == &thread_id && *s == surface)
-                            {
+                            if !preview_subs.watches(&thread_id, surface) {
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_available", "Open remote live view before sending input.")));
                                 continue;
                             }
