@@ -2391,6 +2391,7 @@ Lifted files: 1443. Bridges: 225. Externals: 56.
 | apps/web/src/components/chat/timelineRowContext.ts | ./V2LifecycleRow | BRIDGE | apps/web/src/components/chat/V2LifecycleRow.tsx |
 | apps/web/src/components/chat/timelineScrollAnchoring.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/timelineScrollAnchoring.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/components/chat/timelineScrollTarget.ts | ../../lib/observeResize | LIFT | apps/web/src/lib/observeResize.ts |
 | apps/web/src/components/chat/timelineSelection.ts | react | EXTERNAL | react |
 | apps/web/src/components/chat/timelineStreamingRows.ts | zustand/vanilla/shallow | EXTERNAL | zustand |
 | apps/web/src/components/chat/timelineStreamingRows.ts | ../../session-logic | LIFT | apps/web/src/session-logic.ts |
