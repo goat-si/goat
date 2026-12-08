@@ -100,7 +100,7 @@ pub(crate) async fn bot_chat_tab(
     })
 }
 
-#[allow(clippy::result_large_err)] // the contracts CommandError, as the other bot commands
+#[allow(clippy::result_large_err)] // reason: returns the contracts CommandError, like the other bot commands
 fn open(
     host: &Host,
     bot: &goat2_contracts::BotProfile,
@@ -208,7 +208,7 @@ fn open(
 
 /// Change a bot's chat tabs under the profile write lock; `change` returns None when the tab is
 /// not the bot's (answered `thread_not_found`).
-#[allow(clippy::result_large_err)] // the contracts CommandError, as the other bot commands
+#[allow(clippy::result_large_err)] // reason: returns the contracts CommandError, like the other bot commands
 fn update_tabs(
     host: &Host,
     bot_id: &BotId,
