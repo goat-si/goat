@@ -281,8 +281,7 @@ export const make = Effect.gen(function* () {
     });
     const { token, fingerprint } = yield* credential(host);
     const scope = yield* SourceControlRateLimit.CredentialScope;
-    // A refusal pauses the whole host, whichever quota it spent: the key PullRequestService
-    // records its own backoff under.
+    // Secondary refusals pause the credential on this host; primary refusals use a bucket key.
     const key = { provider: SourceControlProviderKind.make("github"), host };
 
     // Settlement annotates the request span with status and rate-limit attributes.
@@ -306,7 +305,7 @@ export const make = Effect.gen(function* () {
           const reportedResource = reported === "core" || reported === "graphql" || reported === "search" || reported === "code_search" ? reported : input.resource;
           const limitKey = primary ? { ...key, resource: reportedResource } : key;
           const lease = !primary ? leases.host : reportedResource === input.resource ? leases.bucket : yield* limits.check(limitKey, { allowPaused: true });
-          const recorded = yield* limits.recordRateLimit({ ...limitKey, lease, retryAt, ...(primary ? {} : { minimumCooldownMs: 60_000 }) });
+          const recorded = yield* limits.recordRateLimit({ ...limitKey, lease, retryAt, decayIntervalMs: 900_000, ...(primary ? {} : { minimumCooldownMs: 60_000 }) });
           const headerResource = answer.headers["x-ratelimit-resource"];
           const resource = headerResource === "core" || headerResource === "graphql" || headerResource === "search" || headerResource === "code_search" ? headerResource : "unknown";
           const rawOperation = input.operation;

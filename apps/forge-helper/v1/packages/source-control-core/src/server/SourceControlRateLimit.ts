@@ -68,7 +68,7 @@ export class SourceControlRateLimit extends Context.Service<
       options?: { readonly allowPaused: boolean },
     ) => Effect.Effect<number, SourceControlRateLimitPausedError>;
     readonly recordRateLimit: (
-      input: RateLimitLease & { readonly retryAt?: number | undefined; readonly minimumCooldownMs?: number },
+      input: RateLimitLease & { readonly retryAt?: number | undefined; readonly minimumCooldownMs?: number; readonly decayIntervalMs?: number },
     ) => Effect.Effect<{ readonly attempt: number; readonly retryAt: number }>;
     readonly recordSuccess: (input: RateLimitLease) => Effect.Effect<void>;
     readonly restore: (input: RateLimitKey & { readonly retryAt: number }) => Effect.Effect<void>;
@@ -139,8 +139,9 @@ export const make = Effect.gen(function* () {
         return [{ attempt: previous.attempt, retryAt }, next] as const;
       }
 
-      const decay = previous?.lastRefusalAt === undefined ? 0 : Math.floor(Math.max(0, now - previous.lastRefusalAt) / 900_000);
-      const attempt = Math.min(64, Math.max(0, (previous?.attempt ?? 0) - decay) + 1);
+      const decay = previous?.lastRefusalAt === undefined || !input.decayIntervalMs ? 0 : Math.floor(Math.max(0, now - previous.lastRefusalAt) / input.decayIntervalMs);
+      const uncappedAttempt = Math.max(0, (previous?.attempt ?? 0) - decay) + 1;
+      const attempt = input.decayIntervalMs ? Math.min(6, uncappedAttempt) : uncappedAttempt;
       const proposedRetryAt =
         input.retryAt !== undefined && input.retryAt > now
           ? input.retryAt

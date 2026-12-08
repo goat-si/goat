@@ -77,7 +77,7 @@ test("a restore never replaces a balance this helper saw on GitHub", async () =>
 test("a GraphQL primary refusal does not pause a core issue read", async () => {
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const h = harness((request) => request.url.endsWith("/graphql")
-    ? { status: 403, headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) }, body: { message: "API rate limit exceeded" } }
+    ? { status: 403, headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) }, body: { message: "API rate limit exceeded" } }
     : { body: { number: 7, html_url: "https://github.com/acme/web/issues/7", title: "Issue", state: "open", state_reason: null, body: "", comments: 0, user: null, labels: [], assignees: [] } });
   try {
     const adapter = await makeGitHubAdapter(h.runtime); const owner = credential("canary-rl");
@@ -85,13 +85,13 @@ test("a GraphQL primary refusal does not pause a core issue read", async () => {
     const issue = await adapter.getIssue!(key, owner, signal());
     assert.equal(issue.number, 7); assert.equal(h.requests.length, 2);
     const pauses = await adapter.pauseUpdates(owner, signal());
-    assert.deepEqual(pauses, [{ mechanism: "primary-graphql", until: reset * 1000 }]);
+    assert.deepEqual(pauses, [{ mechanism: "reserve-graphql", until: reset * 1000 }, { mechanism: "primary-graphql", until: reset * 1000 }]);
     const restarted = harness(() => ({ body: { number: 7, html_url: "https://github.com/acme/web/issues/7", title: "Issue", state: "open", state_reason: null, body: "", comments: 0, user: null, labels: [], assignees: [] } }));
     try {
       const fresh = await makeGitHubAdapter(restarted.runtime); await fresh.restorePauses(owner, pauses, signal());
       assert.equal((await fresh.getIssue!(key, owner, signal())).number, 7);
       await assert.rejects(fresh.writePullRequest!("pr.watch_fingerprints", key, { items }, owner, signal()), (error: any) => error.code === "rate_limited");
-      assert.equal(restarted.requests.length, 1);
+      assert.deepEqual(restarted.requests.map((request) => new URL(request.url).pathname), ["/repos/acme/web/issues/7", "/rate_limit"]);
     } finally { await restarted.runtime.dispose(); }
   } finally { await h.runtime.dispose(); }
 });
@@ -127,14 +127,23 @@ test("secondary backoff escalates and decays after a quiet period", async (t) =>
   const source = { provider: SourceControlProviderKind.make("github"), host: "github.com" };
   await Effect.runPromise(Effect.gen(function* () {
     const policy = yield* SourceControlRateLimit.SourceControlRateLimit;
-    const first = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000 });
+    const first = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000, decayIntervalMs: 900_000 });
     assert.equal(first.attempt, 1); assert.equal(first.retryAt, 61_000);
     t.mock.timers.tick(61_000);
-    const second = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000 });
+    const second = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000, decayIntervalMs: 900_000 });
     assert.equal(second.attempt, 2);
     t.mock.timers.tick(3_600_000);
-    const afterQuiet = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000 });
+    const afterQuiet = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000, decayIntervalMs: 900_000 });
     assert.equal(afterQuiet.attempt, 1);
+    let attempt = afterQuiet.attempt;
+    for (let n = 0; n < 12; n++) {
+      const lease = yield* policy.check(source, { allowPaused: true });
+      attempt = (yield* policy.recordRateLimit({ ...source, lease, minimumCooldownMs: 60_000, decayIntervalMs: 900_000 })).attempt;
+    }
+    assert.equal(attempt, 6);
+    t.mock.timers.tick(1_800_000);
+    const decayed = yield* policy.recordRateLimit({ ...source, lease: yield* policy.check(source), minimumCooldownMs: 60_000, decayIntervalMs: 900_000 });
+    assert.ok(decayed.attempt < 6);
   }).pipe(Effect.provide(SourceControlRateLimit.layer)));
 });
 

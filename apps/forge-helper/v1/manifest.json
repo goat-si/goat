@@ -536,7 +536,7 @@
       "path": "packages/source-control-core/src/server/SourceControlRateLimit.ts",
       "upstream": "packages/source-control-core/src/server/SourceControlRateLimit.ts",
       "upstreamSha256": "e4e0b658e94efbfd2417cb27569723ce0953c11d3367a2062f6f2b81033f558d",
-      "sha256": "6a6ea94dcbda105fbc507789ca9d49d0fe7df478b52149f54ef478a7eca63b5d",
+      "sha256": "fa4302f5720034d3aba2c7d0170f9047b67b8fedd0c40c71f7dce0175e434b45",
       "kind": "adapted",
       "adaptation": "WP2-08: restore host-owned credential-scoped pause without shortening an existing pause. RL-A: scope rate-limit state by resource and decay attempts; expose resulting deadline."
     },
@@ -1197,7 +1197,7 @@
       "path": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstreamSha256": "e78b16fe23b1ac9024a970005da9158906e3f6580c0fdbbd461d55e4c95f932f",
-      "sha256": "95b40dedebde6aa94f8f5db942fbc298608ce1aa06b297f9db57c306f71b8aa3",
+      "sha256": "70090bc16231466f212429a5abcdb9eeaf8aa57cef9fbda8a6d66202074b64a9",
       "kind": "adapted",
       "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata."
     },
