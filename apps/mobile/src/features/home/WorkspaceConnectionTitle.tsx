@@ -166,6 +166,7 @@ function StatusFadeIn(props: {
         alignItems: "center",
         flexDirection: "row",
         flexShrink: 1,
+        minWidth: 0,
         opacity: animate ? opacity : 1,
       }}
     >
@@ -204,7 +205,7 @@ export function WorkspaceConnectionTitle(props: {
         props.grow ? { flex: 1, minWidth: 0 } : null,
       ]}
     >
-      {props.brand}
+      <View style={{ flexShrink: 0 }}>{props.brand}</View>
       {status !== null && translatedLabel !== null ? (
         <StatusFadeIn animate={status.fadeIn}>
           <Pressable

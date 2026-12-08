@@ -60,6 +60,8 @@ export function MobileBotTemplateSheet(props: {
   return (
     <Modal
       visible
+      statusBarTranslucent
+      navigationBarTranslucent
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={() => {

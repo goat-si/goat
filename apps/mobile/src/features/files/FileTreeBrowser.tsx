@@ -227,7 +227,10 @@ export function FileTreeBrowser(props: {
       recycleItems
       maintainVisibleContentPosition
       extraData={extraData}
-      contentContainerStyle={{ paddingTop: 8, paddingBottom: 8 }}
+      contentContainerStyle={{
+        paddingTop: 8,
+        paddingBottom: Platform.OS === "android" ? insets.bottom + 8 : 56 + 8,
+      }}
       refreshControl={
         <RefreshControl refreshing={props.isRefreshing} onRefresh={props.onRefresh} />
       }

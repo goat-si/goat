@@ -33,6 +33,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { mobileBotHomeListShown, pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { MobileBotStatusCard } from "./MobileBotStatusCard";
+import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 import { mobileBotChannelItems } from "./mobileBotChannelItems";
 import { mobileBotComputerItems } from "./mobileBotComputerItems";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
@@ -865,6 +866,8 @@ export function MobileBotWork(props: {
       ) : null}
       <Modal
         visible={open}
+        statusBarTranslucent
+        navigationBarTranslucent
         animationType={reduceMotion ? "none" : "slide"}
         presentationStyle="pageSheet"
         allowSwipeDismissal
@@ -872,7 +875,8 @@ export function MobileBotWork(props: {
         // iOS calls this when the sheet is swiped away; Android when back leaves a peek first.
         onRequestClose={Platform.OS === "android" ? goBack : closeSheet}
       >
-        <View className="flex-1 bg-screen px-4 pt-4" style={sheetTop}>
+        <MobileSheetSafeArea>
+          <View className="flex-1 bg-screen px-4 pt-4" style={sheetTop}>
           <View className="flex-row items-center justify-between">
             <Pressable
               accessibilityRole="button"
@@ -969,7 +973,8 @@ export function MobileBotWork(props: {
               />
             </View>
           ) : null}
-        </View>
+          </View>
+        </MobileSheetSafeArea>
       </Modal>
     </>
   );

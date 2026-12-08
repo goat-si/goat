@@ -1,4 +1,5 @@
 import { Host, ModalBottomSheet, RNHostView } from "@expo/ui/jetpack-compose";
+import { useState } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { withUniwind } from "uniwind";
 import { AndroidSheetHeader } from "../../components/ui/AndroidScreenHeader";
@@ -10,6 +11,7 @@ const NativeBottomSheet = withUniwind(ModalBottomSheet, {
 
 export function WorktreeSetupSheet({ children, height, onClose }: WorktreeSetupSheetProps) {
   const window = useWindowDimensions();
+  const [headerHeight, setHeaderHeight] = useState(64);
   return (
     <Host style={{ position: "absolute", width: 0, height: 0 }}>
       <NativeBottomSheet
@@ -21,16 +23,23 @@ export function WorktreeSetupSheet({ children, height, onClose }: WorktreeSetupS
           <View
             style={{
               width: Math.min(window.width, 640),
-              height: Math.min((height || 360) + 64, window.height * 0.85),
+              height: Math.min((height || 360) + headerHeight, window.height * 0.85),
             }}
           >
-            <AndroidSheetHeader
-              title="Worktree setup"
-              actions={[
-                { accessibilityLabel: "Close setup details", icon: "xmark", onPress: onClose },
-              ]}
-            />
-            {children}
+            <View
+              onLayout={(event) => {
+                const measured = Math.ceil(event.nativeEvent.layout.height);
+                if (measured > 0 && measured !== headerHeight) setHeaderHeight(measured);
+              }}
+            >
+              <AndroidSheetHeader
+                title="Worktree setup"
+                actions={[
+                  { accessibilityLabel: "Close setup details", icon: "xmark", onPress: onClose },
+                ]}
+              />
+            </View>
+            <View style={{ flex: 1 }}>{children}</View>
           </View>
         </RNHostView>
       </NativeBottomSheet>

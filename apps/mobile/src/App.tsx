@@ -5,7 +5,7 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Platform, StatusBar } from "react-native";
+import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -211,14 +211,21 @@ function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
 
-  // oxlint-disable-next-line goat/react-effect-budget -- synchronize the Android navigation bar with the app theme
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronize the Android navigation bar with the app theme and retry when activity becomes active
   useEffect(() => {
     if (Platform.OS !== "android") return;
-    void requireNativeModule<{ setNavigationBarStyle(light: boolean): Promise<void> }>(
-      "GoatNativeControls",
-    )
-      .setNavigationBarStyle(themeAppearance === "light")
-      .catch(() => {});
+    const syncNavigationBarStyle = () => {
+      void requireNativeModule<{ setNavigationBarStyle(light: boolean): Promise<void> }>(
+        "GoatNativeControls",
+      )
+        .setNavigationBarStyle(themeAppearance === "light")
+        .catch(() => {});
+    };
+    syncNavigationBarStyle();
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") syncNavigationBarStyle();
+    });
+    return () => subscription.remove();
   }, [themeAppearance]);
 
   return (

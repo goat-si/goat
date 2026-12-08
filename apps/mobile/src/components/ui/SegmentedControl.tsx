@@ -25,13 +25,13 @@ export function SegmentedControl<Value extends string | number>(
   }));
   const dark = colorScheme === "dark";
   const trackColor = colors[dark ? "--color-screen" : "--color-grouped-card"];
-  const selectedColor = colors[dark ? "--color-secondary" : "--color-screen"];
+  const selectedColor = colors[dark ? "--color-prominent-action" : "--color-secondary"];
   const selectedTextColor = themeColorWithContrast(
-    colors["--color-secondary-foreground"],
+    colors[dark ? "--color-prominent-action-foreground" : "--color-secondary-foreground"],
     selectedColor,
   );
   const mutedColor = themeColorWithContrast(colors["--color-foreground-muted"], trackColor);
-  const minHeight = props.size === "compact" ? 32 : Platform.OS === "android" ? 40 : 36;
+  const minHeight = props.size === "compact" ? 32 : Platform.OS === "android" ? 48 : 36;
 
   return (
     <View collapsable={false} className={props.className}>

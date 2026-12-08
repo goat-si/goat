@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -47,7 +47,11 @@ function ImagePreviewHeader(header: { readonly imageIndex: number }) {
           accessibilityRole="button"
           accessibilityLabel="Close image"
           onPress={props.onRequestClose}
-          className="min-h-11 min-w-11 items-center justify-center"
+          className={
+            Platform.OS === "android"
+              ? "min-h-[48px] min-w-[48px] items-center justify-center"
+              : "min-h-11 min-w-11 items-center justify-center"
+          }
         >
           <SymbolView name="xmark" size={20} tintColor="#ffffff" type="monochrome" />
         </Pressable>

@@ -94,6 +94,8 @@ export function useBotFileOpener(
   const viewer = (
     <Modal
       visible={preview !== null}
+      statusBarTranslucent
+      navigationBarTranslucent
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={closePreview}

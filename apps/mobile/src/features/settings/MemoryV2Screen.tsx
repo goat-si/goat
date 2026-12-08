@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Modal, Platform, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -858,9 +859,14 @@ function MemoryV2ConnectedScreen({
             {!undo.queued ? <Text textRole="footnote" className="text-foreground-muted">{gt("To restore it later, open GOAT on {Machine}.", { Machine: deviceLabel || gt("your computer") })}</Text> : null}
           </View>
         ) : null;
+  const insets = useSafeAreaInsets();
+  const scrollBottomPadding = Platform.OS === "android" ? insets.bottom + 24 : undefined;
   if (!online) {
     return (
-      <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+      <ScreenScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        bottomPadding={scrollBottomPadding}
+      >
         <View className="gap-3 px-4 py-4">
           {notice ? <Text textRole="footnote" className="text-foreground">{notice}</Text> : null}
           {undoToast}
@@ -870,7 +876,10 @@ function MemoryV2ConnectedScreen({
   }
   return (
     <View className="relative flex-1">
-    <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+    <ScreenScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      bottomPadding={scrollBottomPadding}
+    >
       <View className="gap-4 px-4 py-4">
         <View className="gap-1">
           <Text textRole="title" className="font-goat-semibold text-foreground">{gt("Memory · {device}", { device: deviceLabel })}</Text>
@@ -1406,7 +1415,15 @@ function MemoryV2ConnectedScreen({
         </Modal>
       ) : null}
     </ScreenScrollView>
-    {undoToast ? <View pointerEvents="box-none" className="absolute bottom-4 left-4 right-4">{undoToast}</View> : null}
+    {undoToast ? (
+      <View
+        pointerEvents="box-none"
+        className="absolute left-4 right-4"
+        style={{ bottom: insets.bottom + 16 }}
+      >
+        {undoToast}
+      </View>
+    ) : null}
     </View>
   );
 }

@@ -58,6 +58,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: vi.fn() }),
+  useIsFocused: () => true,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,

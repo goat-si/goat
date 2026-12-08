@@ -1,7 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import { videoMimeType } from "@goat/shared/video";
 import { useEffect, useEffectEvent, useState } from "react";
-import { Keyboard, Modal, Pressable, View } from "react-native";
+import { Keyboard, Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "./ui/AppActivityIndicator";
@@ -165,7 +165,11 @@ function OpenVideoPreviewModal(props: {
             accessibilityRole="button"
             accessibilityLabel={gt("Close video")}
             onPress={props.onRequestClose}
-            className="size-12 items-center justify-center"
+            className={
+              Platform.OS === "android"
+                ? "min-h-[48px] min-w-[48px] items-center justify-center"
+                : "size-12 items-center justify-center"
+            }
           >
             <SymbolView name="xmark" size={20} tintColor="#ffffff" type="monochrome" />
           </Pressable>
@@ -198,7 +202,11 @@ function OpenVideoPreviewModal(props: {
           accessibilityLabel={gt("Save or share video")}
           disabled={playback.uri === null || mediaActions.sharing}
           onPress={mediaActions.share}
-          className="mx-4 my-3 min-h-12 items-center justify-center rounded-xl bg-white/15 px-4"
+          className={
+            Platform.OS === "android"
+              ? "mx-4 my-3 min-h-[48px] items-center justify-center rounded-xl bg-white/15 px-4"
+              : "mx-4 my-3 min-h-12 items-center justify-center rounded-xl bg-white/15 px-4"
+          }
         >
           <AppText className="font-goat-medium text-base text-white">
             {mediaActions.sharing ? gt("Opening share sheet...") : gt("Save or share video")}

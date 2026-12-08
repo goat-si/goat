@@ -61,6 +61,7 @@ import {
   WorkspaceTabHeaderButton,
   WorkspaceTabHeaderTitle,
 } from "./WorkspaceTabHeader";
+import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
@@ -299,12 +300,14 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const summary = useAtomValue(decisionInbox.summaryAtom);
   const demo = useMobilePreviewDemoState();
 
+  const floatingDockClearance = useWorkspaceFloatingDockClearance();
   const bottomClearance =
     Platform.OS === "android"
       ? resolveWorkspaceTabBottomClearance({
           platform: Platform.OS,
           bottomInset: insets.bottom,
           showsComposer: false,
+          workspaceBottomClearance: floatingDockClearance,
         })
       : museDockBottomClearance({
           bottomInset: insets.bottom,

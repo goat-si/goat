@@ -18,8 +18,10 @@ export type AppTextProps = RNTextProps & {
 };
 
 const TABULAR_NUMS_STYLE = { fontVariant: ["tabular-nums"] } as const;
+const ANDROID_TEXT_STYLE = { includeFontPadding: false } as const;
 
 export function AppText({ className, textRole, tabular, style, ...props }: AppTextProps) {
+  const androidStyle = Platform.OS === "android" ? ANDROID_TEXT_STYLE : undefined;
   return (
     <RNText
       className={cn(
@@ -28,7 +30,9 @@ export function AppText({ className, textRole, tabular, style, ...props }: AppTe
         className,
       )}
       selectionColorClassName={Platform.OS === "android" ? "accent-focus/32" : undefined}
-      style={tabular ? [TABULAR_NUMS_STYLE, style] : style}
+      style={
+        tabular || androidStyle ? [androidStyle, tabular && TABULAR_NUMS_STYLE, style] : style
+      }
       {...props}
     />
   );

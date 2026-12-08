@@ -225,6 +225,7 @@ const SHEET_GLASS_HEADER_OPTIONS: AppScreenOptions = {
 
 const LEGAL_DOCUMENT_HEADER_OPTIONS: AppScreenOptions = {
   ...SHEET_SOLID_HEADER_OPTIONS,
+  headerShown: Platform.OS !== "android",
   headerBackVisible: false,
   headerLeft: SettingsLegalDocumentCloseHeaderButton,
   headerRight: () => <SettingsLegalDocumentExternalHeaderButton />,
@@ -638,6 +639,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: {
         ...GLASS_HEADER_OPTIONS,
         ...FIXED_DUO_HEADER,
+        headerShown: Platform.OS !== "android",
         contentStyle: { backgroundColor: "transparent" },
         headerBackVisible: false,
         ...getCompactBrandHeaderOptions(),

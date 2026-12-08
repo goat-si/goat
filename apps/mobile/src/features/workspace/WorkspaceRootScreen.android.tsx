@@ -5,6 +5,7 @@ import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
@@ -12,14 +13,16 @@ import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
-import { AndroidWorkspaceNavigation } from "./AndroidWorkspaceNavigation";
 import { BotsTabScreen } from "./BotsTabScreen";
+import { ThreadsTabHeader } from "./ThreadsTabHeader";
+import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
+import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-clearance-context";
+import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
 import type { WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../lib/backHandler";
-import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useConnectionSurfaceTab } from "./connection-surface";
 
@@ -46,20 +49,23 @@ export function WorkspaceRootScreen(props: {
   const { themeAppearance, themeId, systemColorsActive } = useAppearancePreferences();
   const themeResetKey = `${themeAppearance}:${themeId}:${systemColorsActive ? "1" : "0"}`;
   const insets = useSafeAreaInsets();
-  const { fabClearance } = useAndroidControlSizing();
+  const keyboardVisible = useKeyboardState((keyboard) => keyboard.isVisible);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const openAccountMenu = useCallback(() => setAccountMenuOpen(true), []);
   const closeAccountMenu = useCallback(() => setAccountMenuOpen(false), []);
-  const floatsButtons = workspace.state.selectedTab === "threads";
+  const tab = workspace.state.selectedTab;
+  const showsComposer = !workspace.settingsOpen && (tab === "bots" || tab === "threads");
+  const bottomClearance = keyboardVisible
+    ? 16
+    : museDockBottomClearance({ bottomInset: insets.bottom, showsComposer });
   const context = useMemo(
     () => ({
       ...workspace,
-      bottomClearance: floatsButtons ? fabClearance + 16 : 16,
+      bottomClearance,
       bottomSafeArea: insets.bottom,
     }),
-    [workspace, fabClearance, floatsButtons, insets.bottom],
+    [workspace, bottomClearance, insets.bottom],
   );
-  const tab = workspace.state.selectedTab;
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
   const selectTab = useSelectWorkspaceTab();
   const fallbackBackTab = androidFallbackBackTab(enabled, tab);
@@ -99,9 +105,9 @@ export function WorkspaceRootScreen(props: {
 
   return (
     <WorkspaceTabsContext value={context}>
-      <View className="flex-1 bg-header">
-        <NativeStackScreenOptions options={{ headerShown: false }} />
-        <SafeAreaInsetsContext value={{ ...insets, bottom: 0 }}>
+      <WorkspaceFloatingDockClearanceContext value={bottomClearance}>
+        <View className="flex-1 bg-screen">
+          <NativeStackScreenOptions options={{ headerShown: false }} />
           {enabled.length === 0 ? (
             <WorkspaceNoTabs />
           ) : (
@@ -113,17 +119,25 @@ export function WorkspaceRootScreen(props: {
                 currentTab === "bots" ? (
                   <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
                 ) : currentTab === "threads" ? (
-                  <HomeRouteScreen />
+                  <View className="flex-1">
+                    <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
+                    {/* The header above already takes the top safe area. */}
+                    <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
+                      <WorkspaceTabHeaderAboveContext value>
+                        <HomeRouteScreen />
+                      </WorkspaceTabHeaderAboveContext>
+                    </SafeAreaInsetsContext>
+                  </View>
                 ) : (
                   <WorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
                 )
               }
             />
           )}
-        </SafeAreaInsetsContext>
-        <AndroidWorkspaceNavigation onNewThread={startNewTask} />
-        <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
-      </View>
+          <WorkspaceMuseDock onNewTask={startNewTask} />
+          <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
+        </View>
+      </WorkspaceFloatingDockClearanceContext>
     </WorkspaceTabsContext>
   );
 }

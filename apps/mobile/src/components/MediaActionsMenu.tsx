@@ -2,6 +2,7 @@ import { MenuView } from "@react-native-menu/menu";
 import type { ReactElement } from "react";
 import { Platform, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 
+import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import type { useMediaActions } from "../state/mediaActions";
 import { SymbolView } from "./ui/AppSymbol";
 import { Menu } from "./ui/Menu";
@@ -12,6 +13,7 @@ export function MediaActionsMenu(props: {
   readonly children?: ReactElement<PressableProps>;
   readonly style?: StyleProp<ViewStyle>;
 }) {
+  const { themeAppearance } = useAppearancePreferences();
   if (props.media.actions.length === 0) return props.children ?? null;
   // Android's normal anchored menu lives in the app-root portal, behind native modals.
   const nativeAndroidMenu = props.inModal && Platform.OS === "android";
@@ -20,6 +22,7 @@ export function MediaActionsMenu(props: {
     <MediaMenu
       title={props.media.title}
       style={props.style}
+      themeVariant={nativeAndroidMenu ? themeAppearance : undefined}
       shouldOpenOnLongPress={props.children !== undefined}
       actions={props.media.actions.map(({ id, title, disabled }) => ({
         id,
@@ -35,7 +38,11 @@ export function MediaActionsMenu(props: {
           accessible
           accessibilityRole="button"
           accessibilityLabel="Media actions"
-          className="min-h-11 min-w-11 items-center justify-center rounded-md bg-black/60"
+          className={
+            Platform.OS === "android"
+              ? "min-h-[48px] min-w-[48px] items-center justify-center rounded-md bg-black/60"
+              : "min-h-11 min-w-11 items-center justify-center rounded-md bg-black/60"
+          }
         >
           <SymbolView name="ellipsis" size={20} tintColor="#ffffff" type="monochrome" />
         </View>
