@@ -741,7 +741,11 @@ refreshUpstream?: boolean,
 /**
  * Request PR templates from this base branch; an empty string selects the default base.
  */
-prTemplatesBase?: string, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string,
+prTemplatesBase?: string,
+/**
+ * Explicitly read the primary GitHub remote's fork parent.
+ */
+includeRepositoryParent?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string,
 /**
  * Committed GitHub template path selected from the PR base tree.
  */

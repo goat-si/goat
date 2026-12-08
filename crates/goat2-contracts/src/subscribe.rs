@@ -590,6 +590,10 @@ pub struct MachineNewThreadOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub pr_templates: bool,
+    /// The target peer accepts on-demand repository parent reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub repository_parent: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).

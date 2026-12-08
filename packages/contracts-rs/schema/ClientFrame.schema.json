@@ -9871,6 +9871,10 @@
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
         },
+        "includeRepositoryParent": {
+          "description": "Explicitly read the primary GitHub remote's fork parent.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },

@@ -1,11 +1,12 @@
 import { isIssueResult, isIssueCommentPage, isIssueSearchPage, validIssueCreatedSince, validIssueAccountId } from "./drivers/github-issue.ts";
+import { isRepositoryParent } from "./drivers/github-repository-parent.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
   type CredentialSnapshot, type PullRequestKey,
   type QuotaReport,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest, parseRepositoryParentRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
@@ -377,6 +378,21 @@ export function createServer(options: ServerOptions) {
           return result;
         });
       }
+      case "repository.parent": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parseRepositoryParentRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = driver?.getRepositoryParent?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (!isRepositoryParent(result, key.repository) || containsCredential(result, context.credential)) throw new ForgeError("transport");
+          return result;
+        });
+      }
       case "pr.checkout_info": {
         if (driver === undefined) throw new ForgeError("bad_request");
         const checkoutDriver = driver;
@@ -585,7 +601,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["issue.get", "issue.comments", "issue.search", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["issue.get", "issue.comments", "issue.search", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info", "repository.parent"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

@@ -556,6 +556,11 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "String", length(max = 256))]
                 pr_templates_base: Option<String>,
+                /// Explicitly read the primary GitHub remote's fork parent.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                include_repository_parent: Option<bool>,
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

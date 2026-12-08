@@ -67,6 +67,8 @@ pub(crate) async fn ui_new_thread_options(
         client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
     let supports_pr_templates =
         client.supports_ui_remote_panels && client.supports_ui_remote_pr_templates;
+    let supports_repository_parent =
+        client.supports_ui_remote_panels && client.supports_ui_remote_repository_parent;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -99,6 +101,7 @@ pub(crate) async fn ui_new_thread_options(
     // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
     options.pr_worktree_checkout = supports_pr_worktree;
     options.pr_templates = supports_pr_templates;
+    options.repository_parent = supports_repository_parent;
     Ok(options)
 }
 

@@ -134,6 +134,7 @@ pub(super) type GitStatusFields = (
     Option<bool>,
     Option<bool>,
     Option<String>,
+    Option<bool>,
     Option<crate::MachineRef>,
 );
 pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
@@ -157,6 +158,8 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         refresh_upstream: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_templates_base: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_repository_parent: Option<bool>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
@@ -176,6 +179,7 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         r.include_branch_changes,
         r.refresh_upstream,
         r.pr_templates_base,
+        r.include_repository_parent,
         r.machine,
     ))
 }

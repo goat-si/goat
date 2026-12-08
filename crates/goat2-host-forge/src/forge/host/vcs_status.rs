@@ -212,6 +212,56 @@ impl ForgeHost {
         Ok(status)
     }
 
+    /// Read the primary remote's authoritative GitHub fork parent on demand.
+    pub async fn git_repository_parent(
+        &self,
+        cwd: &Path,
+    ) -> Result<(String, Option<String>), ForgeHostError> {
+        let remotes = crate::forge::git_actions::list_remotes(&self.git, cwd).await?;
+        let remote = crate::worktree::default_branch::resolve_primary_remote(&remotes)
+            .ok_or(ForgeError::NoRepository)?;
+        let url = self
+            .git
+            .stdout(
+                "repository parent remote",
+                cwd,
+                &["remote", "get-url", remote],
+            )
+            .await
+            .map_err(|_| ForgeError::NoRepository)?;
+        let (host, repository) = parse_origin(&url).ok_or(ForgeError::NoRepository)?;
+        let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
+        let request = crate::forge::RepositoryRef {
+            cwd: cwd.to_path_buf(),
+            host,
+            repository,
+        };
+        let read = if service.is_scoped() {
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(&request.repository))
+                .await?;
+            service
+                .read_repository_parent_scoped(
+                    request,
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                        operation: ForgeOperation::RepositoryParent,
+                    },
+                    source,
+                )
+                .await
+        } else {
+            service.read_repository_parent_fake(request).await
+        };
+        match read {
+            Ok(ForgeRead::RepositoryParent(result)) => Ok((result.repository, result.parent)),
+            Ok(_) => Err(ForgeHostError::Failed(
+                "unexpected repository parent response".into(),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Resolve the actual checkout containing a Git command's working directory.
     pub async fn git_worktree_root(&self, cwd: &Path) -> Result<PathBuf, ForgeHostError> {
         Ok(ensure_repo_root(&self.git, cwd).await?)
