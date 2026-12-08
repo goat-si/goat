@@ -26,7 +26,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, collectAcceptedClientRequestIds, extractRemoteHostCapabilities, isStaleCardUpdate, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
+import { MachineInterestCoordinator, collectAcceptedClientRequestIds, createMachineCounterStore, extractRemoteHostCapabilities, isStaleCardUpdate, orderFleetMachines, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -476,6 +476,8 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  /** Host ThreadCounters order (#4495) of the fleet feed: every snapshot passes it before it is published. */
+  private readonly fleetCounters = createMachineCounterStore();
   private inboxWatchers = new Set<(feed: InboxFeed) => void>();
   private inboxSubId: string | null = null;
   private lastInbox: InboxFeed | null = null;
@@ -1570,7 +1572,10 @@ export class HostClient {
     }
     if (frame.type === "fleet") {
       if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
-      this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
+      // A machine's counters never step back to an older (storeEpoch, counterSeq) the host already moved past.
+      const machines = orderFleetMachines(this.fleetCounters, frame.snapshot.machines, Date.now());
+      const snapshot = machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] };
+      this.publishFleet({ snapshot, unavailable: null });
       return;
     }
     // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.

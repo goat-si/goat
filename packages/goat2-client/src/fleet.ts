@@ -1,7 +1,7 @@
 // Platform-neutral fleet summary/delta reducer and machine-visibility selection helpers.
 // Consumed by Mobile runtime (fleetFeed.ts, fleetInterest.ts) and ready for any GOAT 2 client.
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
-import { MACHINE_COUNTER_FIELDS, machineCounterFields } from "./fleetCounters.ts";
+import { sameThreadCounters, threadCountersOf } from "./fleetCounters.ts";
 
 /** A host with the summary feed answers at once; past this a client falls back to the whole-fleet feed. */
 export const FLEET_SUMMARY_FIRST_FRAME_MS = 5_000;
@@ -15,14 +15,16 @@ export const VISIBLE_MACHINES_MAX = 128;
 /**
  * Projects a compact `FleetMachineSummary` into the `FleetMachine` shape read by fleet consumers.
  * The host's `running`/`waiting` counts become `work` so busy machines rank first in
- * `visibleFleetMachines` and phone rows show them; with neither count on the wire `work` stays omitted, never a
- * fabricated measured 0. The host sends both counts or neither (feeds_fleet.rs `project_fleet_summary`); a lone count
- * from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
- * holds no rows. The Plane ① counter fields (`machineCounterFields`: completed counts, storeEpoch, counterSeq) ride
- * along on `work` when the host sends them, so the client's counter reducer can order the host's updates.
+ * `visibleFleetMachines` and phone rows show them; with neither count nor counters on the wire `work` stays omitted,
+ * never a fabricated measured 0. The host sends both counts or neither (feeds_fleet.rs `project_fleet_summary`); a lone
+ * count from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
+ * holds no rows. The host's authoritative `ThreadCounters` (#4495, `summary.counters`) ride along as `work.counters`
+ * when valid, and their running/attention are the work's counts, so the client's counter reducer orders the host's
+ * updates by `(storeEpoch, counterSeq)`.
  */
 export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
-  const workKnown = summary.running !== undefined || summary.waiting !== undefined;
+  const counters = threadCountersOf(summary);
+  const workKnown = counters !== undefined || summary.running !== undefined || summary.waiting !== undefined;
   return {
     status: {
       machine: summary.machine,
@@ -35,10 +37,10 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
     ...(workKnown
       ? {
           work: {
-            running: summary.running ?? 0,
-            attention: summary.waiting ?? 0,
+            running: counters?.running ?? summary.running ?? 0,
+            attention: counters?.attention ?? summary.waiting ?? 0,
             agents: [],
-            ...machineCounterFields(summary),
+            ...(counters !== undefined ? { counters } : {}),
           },
         }
       : {}),
@@ -137,7 +139,7 @@ export function visibleFleetMachines(
 }
 
 /**
- * Compares the visible fleet membership, online state, work/busy counts and Plane ① counter fields of two machine
+ * Compares the visible fleet membership, online state, work/busy counts and `ThreadCounters` of two machine
  * lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary republishes. A counter-order change
  * with the same counts still compares changed: dropping it would let a later stale frame look newer.
  */
@@ -157,17 +159,11 @@ export function sameFleetMembers(
       left?.state !== right?.state ||
       leftMachine?.work?.running !== rightMachine?.work?.running ||
       leftMachine?.work?.attention !== rightMachine?.work?.attention ||
-      !sameCounterFields(leftMachine?.work, rightMachine?.work) ||
+      !sameThreadCounters(leftMachine?.work?.counters, rightMachine?.work?.counters) ||
       (leftMachine !== undefined && rightMachine !== undefined && fleetMachineBusy(leftMachine) !== fleetMachineBusy(rightMachine))
     ) {
       return false;
     }
   }
   return true;
-}
-
-function sameCounterFields(left: object | undefined, right: object | undefined): boolean {
-  const a = left as Readonly<Record<string, unknown>> | undefined;
-  const b = right as Readonly<Record<string, unknown>> | undefined;
-  return MACHINE_COUNTER_FIELDS.every((field) => a?.[field] === b?.[field]);
 }

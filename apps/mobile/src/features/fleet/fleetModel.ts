@@ -33,6 +33,9 @@ export interface FleetMachineSummary {
   readonly runningCount: number;
   /** The counts are the host's (Plane ① authoritative counts); cached or loaded counts must not replace them. */
   readonly hostCounted?: true;
+  /** The host's whole tally behind `runningCount`/`waitingCount` (its `ThreadCounters` when it sends them), with
+   * `hostCounted` only. */
+  readonly hostCounts?: FleetHostCounts;
   readonly displayUrl?: string;
   readonly isEnabled?: boolean;
 }
@@ -470,7 +473,7 @@ export function buildFleetMachineSummaries(
       status,
       waitingCount: counts.attention,
       runningCount: counts.running,
-      ...(source === "host" ? { hostCounted: true as const } : {}),
+      ...(source === "host" && env.hostCounts ? { hostCounted: true as const, hostCounts: env.hostCounts } : {}),
       ...(env.displayUrl !== undefined ? { displayUrl: env.displayUrl } : {}),
       ...(env.isEnabled !== undefined ? { isEnabled: env.isEnabled } : {}),
     };
