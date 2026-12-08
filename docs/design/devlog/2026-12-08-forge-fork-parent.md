@@ -93,3 +93,7 @@ of the fix is in progress.
 The focused parent-dispatch test then failed to compile with `E0063: missing field restored`
 in its fake helper generation. The fixture now initializes the new per-generation state;
 the focused test will be rerun.
+On `8b7c015b73`, the first full forge run passed 428 tests and failed
+`cli_git_stage_commit_and_branch_checkout_stream_status_and_branch` while waiting 30 seconds
+for `VcsStatusUpdate`; isolated and full reruns are in progress. The parent dispatch focused
+test passed after the `restored` fixture fix.
