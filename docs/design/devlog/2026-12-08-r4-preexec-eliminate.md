@@ -54,6 +54,9 @@ Baseline `origin/goat2` 5e589ef96 (2026-12-08).
   one. `.uid(..)`, `.gid(..)`, `.groups(..)`, `.chroot(..)` and `.setsid(..)` with an argument count under the
   same ratchet, with no allowlist (0 in production today). The PATH case cannot be caught by a text ratchet. It
   is held by fork-counting tests at each site instead.
+- Independent review (Codex `gpt-6.1-terra`, xhigh, read-only, on 2de6a051a): no P0/P1. Fixed forward: the
+  fork-only option check no longer matches inside string literals and now catches `CommandExt::uid(&mut c, 0)`.
+  It agrees that keeping the login-shell and sign-in PTY hooks is justified.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -76,6 +79,18 @@ NOT RUN: macOS. The fork-counting tests are Unix-wide (the fallback rule is the 
 NOT RUN: Windows build (the changed code is a no-op there; push CI has no Windows job).
 
 ## Open Gaps
+- P2: `resolve_program` takes the first executable PATH hit without trying exec, so a script whose interpreter
+  is missing fails where `execvp` would go on to later entries, and there is no ENOEXEC `/bin/sh` fallback. This
+  is the same known gap as the engine copies (`goat2-engine-acp` `process.rs`).
+- P2: the forge no-fork test drives a missing `gh`, because the driver reads the host's PATH and a test cannot
+  change that safely. It proves the resolve step runs before any spawn (it failed on the old code), but there is
+  no positive launch of a bare `gh` in a test.
+- P2: conditional fork paths the review found, outside this lane's two sites: `crates/goat2-host-cli/src/cli/slot.rs`
+  (a relative program with a `/` plus `current_dir`, Apple only), `crates/goat2-host-screen/src/screen/browser_helper.rs`
+  (only when the node override or PATH holds relative entries) and `crates/goat2-host-forge/src/forge/cli_credentials.rs`
+  (only when a configured `gh_program` is bare or relative). Next step: route each through
+  `goat2_engine_api::path_env::resolve_program` with a fork-counting test.
+- P3: allowlist exactness is a per-file hook count, not the identity of each hook.
 - P3: four copies of `resolve_program` in the engine crates could delegate to `goat2_engine_api::path_env`.
 - P2: a bare name plus a PATH change has no static guard. Each fixed site has its own fork-counting test, and a
   new site needs one too.

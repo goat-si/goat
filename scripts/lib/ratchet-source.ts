@@ -125,15 +125,25 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   const hooks: RatchetFinding[] = [];
   addMatches(hooks, file, rustProductionMask(text), /\bpre_exec\s*\(/gu, "production-pre-exec");
   findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
-  addMatches(findings, file, rustProductionMask(text, true), FORK_ONLY_COMMAND_OPTION, "production-pre-exec");
+  findings.push(...forkOnlyCommandOptions(file, rustProductionMask(text)));
   findings.push(...unlockedSpawnSites(file, rustProductionMask(text)).slice(SPAWN_GUARD_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
   return findings;
 }
 
 // Other Command options that make std 1.95 fork and exec instead of posix_spawn (sys/process/unix/unix.rs):
-// uid, gid, groups and chroot everywhere, setsid off Linux glibc. Only calls with an argument count, so
-// MetadataExt::uid() and the like stay out.
-const FORK_ONLY_COMMAND_OPTION = /\.\s*(?:uid|gid|groups|chroot|setsid)\s*\(\s*[^)\s]/gu;
+// uid, gid, groups and chroot everywhere, setsid off Linux glibc. Method calls and CommandExt::<option>(..) calls
+// count when they pass an argument, so MetadataExt::uid() and the like stay out. Strings and comments are masked.
+const FORK_ONLY_COMMAND_OPTION = /(?:\.\s*|\bCommandExt\s*::\s*)(?:uid|gid|groups|chroot|setsid)\s*\(/gu;
+function forkOnlyCommandOptions(file: string, code: string): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const m of code.matchAll(FORK_ONLY_COMMAND_OPTION)) {
+    const end = (m.index ?? 0) + m[0].length;
+    // A getter is called as `()`; a masked string argument is blank but not empty, so it still counts.
+    if (code[end] === ")") continue;
+    findings.push({ ratchet: "production-pre-exec", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
+  }
+  return findings;
+}
 
 /**
  * One finding per PRE_EXEC_ALLOWLIST entry whose file is gone or holds fewer production pre_exec hooks than its

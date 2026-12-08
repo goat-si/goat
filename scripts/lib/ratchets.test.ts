@@ -117,8 +117,8 @@ test('pre_exec hooks count in production Rust outside the allowlist cap, never i
 test('fork-only Command options count like pre_exec hooks; metadata getters and tests do not', () => {
   const hooks = (file: string, text: string) =>
     analyzeRustSource(file, text).filter(x => x.ratchet === 'production-pre-exec').map(x => x.line);
-  const text = 'cmd.uid(0);\ncmd.gid(g);\ncmd . groups(&[1]);\ncmd.chroot("/x");\ncmd.setsid(true);\nlet u = meta.uid();\nif cred.gid() == 0 {}\n';
-  assert.deepEqual(hooks('crates/a/src/lib.rs', text), [1, 2, 3, 4, 5]);
+  const text = 'cmd.uid(0);\ncmd.gid(g);\ncmd . groups(&[1]);\ncmd.chroot("/x");\ncmd.setsid(true);\nlet u = meta.uid();\nif cred.gid() == 0 {}\nlet s = "cmd.uid(0)"; // cmd.gid(1)\nstd::os::unix::process::CommandExt::uid(&mut c, 0);\n';
+  assert.deepEqual(hooks('crates/a/src/lib.rs', text), [1, 2, 3, 4, 5, 9]);
   assert.deepEqual(hooks('crates/a/tests/spawn.rs', text), []);
   assert.deepEqual(hooks('crates/goat2-engine-acp/src/sign_in.rs', 'cmd.uid(0);\n'), [1]);
 });
