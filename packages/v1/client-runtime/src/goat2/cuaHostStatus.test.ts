@@ -81,29 +81,46 @@ const stepState = (status: CuaHostStatus, id: string) =>
   stepsFor(status).steps.find((step) => step.id === id)?.state;
 
 describe("GOAT 2 computer use host status readiness", () => {
+  it("shows a ready Mac host as rechecking before the next agent, not as needing attention", async () => {
+    const status = await checkComputerUse(permissions({ platform: "macos" }));
+    expect(status).toMatchObject({ platform: "darwin", running: true, tools: "available" });
+    expect(status.readiness).toMatchObject({
+      grants: { accessibility: "granted", screenCapture: "granted" },
+      helper: "unauthenticated",
+      capture: "pending",
+      tree: "unavailable",
+      input: "unavailable",
+      blockers: [],
+    });
+    const result = stepsFor(status);
+    expect(result.ready).toBe(false);
+    expect(result.rechecksWithNextTurn).toBe(true);
+    expect(stepState(status, "grants")).toBe("ok");
+    for (const id of ["helper", "capture"]) expect(stepState(status, id)).toBe("pending");
+    expect(result.steps.some((step) => step.state === "blocked" || step.state === "unsupported")).toBe(false);
+  });
+
   it.each([
     ["macos", "darwin"],
     ["linux", "linux"],
     ["windows", "win32"],
-  ] as const)("reports every step ready for a ready %s host", async (platform, v1Platform) => {
+  ] as const)("claims no capture, tree or helper proof a ready %s host did not report", async (platform, v1Platform) => {
     const status = await checkComputerUse(permissions({ platform }));
-    expect(status).toMatchObject({ platform: v1Platform, running: true, tools: "available" });
-    expect(status.readiness).toMatchObject({
-      helper: "authenticated",
-      capture: "ready",
-      tree: "ready",
-      input: "background",
-      blockers: [],
-    });
-    expect(stepsFor(status).ready).toBe(true);
+    expect(status.platform).toBe(v1Platform);
+    const result = stepsFor(status);
+    expect(result.ready).toBe(false);
+    for (const id of ["helper", "capture"]) {
+      expect(stepState(status, id)).not.toBe("ok");
+      expect(stepState(status, id)).not.toBe("unsupported");
+    }
   });
 
-  it("treats a grant the platform does not have as no gate on a ready host", async () => {
+  it("keeps a grant the host could not determine unchecked on a ready host", async () => {
     const status = await checkComputerUse(
       permissions({ platform: "linux", accessibility: "granted", screenRecording: "unknown" }),
     );
-    expect(status.readiness?.grants).toEqual({ accessibility: "granted", screenCapture: "granted" });
-    expect(stepsFor(status).ready).toBe(true);
+    expect(status.readiness?.grants).toEqual({ accessibility: "granted", screenCapture: "unknown" });
+    expect(stepState(status, "grants")).toBe("unknown");
   });
 
   it("is not ready when the host has computer use turned off", async () => {

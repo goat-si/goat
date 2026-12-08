@@ -203,12 +203,14 @@ export function useGoat2PhoneCapabilities(
       };
     }
     setState({ envId: environmentId, value: UNLOADED_CAPABILITIES_STATE });
+    // Cleared on cleanup, so a read still in flight after unmount neither sets state nor retries.
+    let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
       void readCapsRef
         .current({ environmentId, input: {} })
         .then((result) => {
-          if (seqRef.current !== seq) return;
+          if (!active || seqRef.current !== seq) return;
           // No session yet: stay unloaded and look again until the connection exists.
           if (AsyncResult.isSuccess(result) && result.value === null) {
             retry = setTimeout(read, SESSION_RETRY_MS);
@@ -226,7 +228,7 @@ export function useGoat2PhoneCapabilities(
           });
         })
         .catch(() => {
-          if (seqRef.current !== seq) return;
+          if (!active || seqRef.current !== seq) return;
           setState({
             envId: environmentId,
             value: { loaded: true, capabilities: EMPTY_CAPABILITIES },
@@ -235,6 +237,7 @@ export function useGoat2PhoneCapabilities(
     };
     read();
     return () => {
+      active = false;
       if (retry !== undefined) clearTimeout(retry);
     };
   }, [environmentId, enabled, canSubscribeReactive]);

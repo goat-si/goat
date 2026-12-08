@@ -320,5 +320,32 @@ describe("useGoat2PhoneCapabilities before the session exists (non-reactive read
 
     act(() => root.unmount());
   });
+
+  it("stops looking for a session once the screen unmounts with a read in flight", async () => {
+    let calls = 0;
+    let answer: ((result: AsyncResult.AsyncResult<unknown, unknown>) => void) | undefined;
+    mocks.readCaps = () => {
+      calls += 1;
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    };
+    function Probe() {
+      useGoat2PhoneCapabilities(EnvironmentId.make("env-unmounted"), true);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => {
+      root.render(<Probe />);
+    });
+    expect(calls).toBe(1);
+    act(() => root.unmount());
+    // The in-flight read answers "no session" only after the screen is gone.
+    await act(async () => {
+      answer?.(AsyncResult.success(null));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(calls).toBe(1);
+  });
 });
 

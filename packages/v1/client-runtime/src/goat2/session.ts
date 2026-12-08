@@ -569,48 +569,40 @@ function toV1CuaHostStatus(permissions: ComputerUsePermissions | undefined): Cua
   });
 }
 
-function toV1CuaGrant(grant: ComputerUsePermissions["accessibility"], ready: boolean) {
+function toV1CuaGrant(grant: ComputerUsePermissions["accessibility"]) {
   if (grant === "granted") return "granted" as const;
   if (grant === "missing") return "denied" as const;
-  // The host reports unknown for a grant the platform does not have. A ready answer means the
-  // driver found nothing missing, so that grant gates nothing; otherwise it stays unchecked.
-  return ready ? ("granted" as const) : ("unknown" as const);
+  return "unknown" as const;
 }
 
+/** Why a ready host's capture and tree steps stay unproven. */
+const GOAT2_CUA_READY_UNPROVEN =
+  "This host reports its computer use permissions in place. It does not report a real window capture or accessibility tree read.";
+
 /**
- * The v1 readiness steps from the host's permissions answer. A ready answer proves every step.
- * Any other answer proves only the grants it names: the helper, capture, tree and input stay
- * unconfirmed, which setup shows as checked once the helper is confirmed, never as ready or
- * unsupported.
+ * The v1 readiness steps from the host's permissions answer. That answer proves only the grants
+ * it names: a ready host found nothing missing when its driver answered a permissions probe, and
+ * no answer reports a real capture, tree read or input check. So the helper stays unconfirmed and
+ * capture, tree and input stay unchecked, which setup shows as pending or checked once the helper
+ * is confirmed, never as ready or unsupported. A ready answer marks capture as waiting for its
+ * proof (on a Mac with both grants on, setup says it rechecks before the next agent uses it).
  */
 function toV1CuaReadiness(
   permissions: ComputerUsePermissions,
   ready: boolean,
   reason: string | undefined,
 ): NonNullable<CuaHostStatus["readiness"]> {
-  const grants = {
-    accessibility: toV1CuaGrant(permissions.accessibility, ready),
-    screenCapture: toV1CuaGrant(permissions.screenRecording, ready),
-  };
-  if (ready) {
-    return {
-      grants,
-      helper: "authenticated",
-      capture: "ready",
-      tree: "ready",
-      input: "background",
-      blockers: [],
-      reasons: [],
-    };
-  }
   return {
-    grants,
+    grants: {
+      accessibility: toV1CuaGrant(permissions.accessibility),
+      screenCapture: toV1CuaGrant(permissions.screenRecording),
+    },
     helper: "unauthenticated",
-    capture: "unavailable",
+    capture: ready ? "pending" : "unavailable",
     tree: "unavailable",
     input: "unavailable",
     blockers: [],
-    reasons: reason !== undefined ? [reason] : [],
+    reasons: ready ? [GOAT2_CUA_READY_UNPROVEN] : reason !== undefined ? [reason] : [],
   };
 }
 
