@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Why a session is retired before a turn when an interrupt sent to it out of band was never
+/// answered within the stop grace ([Actor::on_permit]).
+const STALE_INTERRUPT_RESTART: &str =
+    "an interrupt sent to the engine was never answered: starting a fresh engine session";
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
@@ -182,7 +187,28 @@ impl Actor {
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
         let memory_withdrawn = self.session_memory_withdrawn();
-        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed || memory_withdrawn)
+        // An interrupt sent out of band for a stopped start of this session names no turn, and the
+        // engine applies it to whatever it dispatches when it lands: a turn on this session waits
+        // for it, at most the stop grace. One the engine never answered retires the session, and
+        // the turn starts on a fresh one, which that interrupt (bound to the old one) cannot reach.
+        let stale_interrupt = match self.session.as_ref().map(|s| s.pgen) {
+            Some(pgen) => {
+                !self
+                    .host
+                    .start_interrupts_settled(
+                        &self.id,
+                        pgen,
+                        self.host.inner.opts.stop_unresponsive_after,
+                    )
+                    .await
+            }
+            None => false,
+        };
+        if (rotate.is_some()
+            || pending_handoff_fresh
+            || session_cwd_changed
+            || memory_withdrawn
+            || stale_interrupt)
             && self.session.is_some()
         {
             let reason = match rotate {
@@ -191,6 +217,7 @@ impl Actor {
                     "pending provider handoff requires a fresh session".to_owned()
                 }
                 None if memory_withdrawn => MEMORY_WITHDRAWN_RESTART.to_owned(),
+                None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
             self.stop_session(&reason).await;

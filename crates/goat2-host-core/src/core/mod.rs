@@ -318,87 +318,134 @@ impl std::fmt::Debug for PendingStart {
 }
 
 /// A stop or cancel that found no start of its thread registered and asked the actor instead
-/// ([Runtime::stop_requests]). While `armed`, a start that registers takes it and registers
-/// already stopped with its `cause`; the actor disarms it when it handles the matching message,
-/// and its requester withdraws it once answered.
-#[derive(Debug, Clone)]
+/// ([Runtime::stop_requests]). While armed, a start that registers takes it and registers already
+/// stopped with its cause, but only while the request's own actor message is still unanswered
+/// (`answer`): once the actor answered (or dropped) that message, the request stops nothing, and
+/// no other message can retire it. Its requester withdraws it once answered.
+#[derive(Clone)]
 pub(crate) struct StopRequest {
     pub(crate) token: u64,
     pub(crate) cause: StartStopCause,
     /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
     pub(crate) deadline: Option<goat2_host_ports::brain_deadline::BrainDeadline>,
     pub(crate) armed: bool,
+    /// Whether the request's own actor message was answered yet.
+    pub(crate) answer: Arc<dyn StopAnswer>,
     /// The run whose start this request stopped at registration.
     pub(crate) stopped_run: Option<RunId>,
 }
 
-/// Counts a thread's out-of-band interrupts still on their way to the engine
-/// ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one until dropped.
+impl std::fmt::Debug for StopRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StopRequest")
+            .field("token", &self.token)
+            .field("cause", &self.cause)
+            .field("deadline", &self.deadline)
+            .field("armed", &self.armed)
+            .field("answered", &self.answer.answered())
+            .field("stopped_run", &self.stopped_run)
+            .finish()
+    }
+}
+
+/// The answer state of a stop request's own actor message ([StopRequest::answer]).
+pub(crate) trait StopAnswer: Send + Sync {
+    /// The actor answered the message, or dropped it unanswered.
+    fn answered(&self) -> bool;
+}
+
+/// Counts out-of-band interrupts still on their way to the engine, per engine session (process
+/// generation) of a thread ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one
+/// until dropped. Such an interrupt names no turn and reaches only its own session.
 #[derive(Clone, Default)]
 pub(crate) struct StartInterruptFence(Arc<StartInterruptFenceState>);
 
 #[derive(Default)]
 struct StartInterruptFenceState {
-    outstanding: std::sync::atomic::AtomicUsize,
+    outstanding: Mutex<HashMap<u64, usize>>,
     settled: tokio::sync::Notify,
 }
 
 impl StartInterruptFence {
-    /// Counts one interrupt until the returned guard is dropped (delivered or abandoned).
-    pub(crate) fn arm(&self) -> StartInterruptGuard {
-        self.0
+    /// Counts one interrupt to session `process_generation` until the returned guard is dropped
+    /// (delivered or abandoned).
+    pub(crate) fn arm(&self, process_generation: u64) -> StartInterruptGuard {
+        *self
+            .0
             .outstanding
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        StartInterruptGuard(self.clone())
+            .lock()
+            .expect("start interrupts")
+            .entry(process_generation)
+            .or_default() += 1;
+        StartInterruptGuard {
+            fence: self.clone(),
+            process_generation,
+        }
     }
 
-    /// Waits until no interrupt is outstanding, or until `stopped` is set (`stop_notify` wakes
-    /// the wait for it).
-    pub(crate) async fn settled_or_stopped(
+    fn outstanding(&self, process_generation: u64) -> usize {
+        self.0
+            .outstanding
+            .lock()
+            .expect("start interrupts")
+            .get(&process_generation)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Waits until no interrupt to session `process_generation` is outstanding, at most
+    /// `bound`; false when one still is.
+    pub(crate) async fn settled_within(
         &self,
-        stopped: &std::sync::atomic::AtomicBool,
-        stop_notify: &tokio::sync::Notify,
-    ) {
-        loop {
-            let settled = self.0.settled.notified();
-            tokio::pin!(settled);
-            settled.as_mut().enable();
-            let stop = stop_notify.notified();
-            tokio::pin!(stop);
-            stop.as_mut().enable();
-            if self.0.outstanding.load(std::sync::atomic::Ordering::SeqCst) == 0
-                || stopped.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return;
+        process_generation: u64,
+        bound: std::time::Duration,
+    ) -> bool {
+        let settled = async {
+            loop {
+                let notified = self.0.settled.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.outstanding(process_generation) == 0 {
+                    return;
+                }
+                notified.await;
             }
-            tokio::select! {
-                () = &mut settled => {}
-                () = &mut stop => {}
-            }
-        }
+        };
+        tokio::time::timeout(bound, settled).await.is_ok()
     }
 }
 
 impl std::fmt::Debug for StartInterruptFence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let outstanding = self
+            .0
+            .outstanding
+            .lock()
+            .map(|map| map.clone())
+            .unwrap_or_default();
         f.debug_struct("StartInterruptFence")
-            .field(
-                "outstanding",
-                &self.0.outstanding.load(std::sync::atomic::Ordering::SeqCst),
-            )
+            .field("outstanding", &outstanding)
             .finish()
     }
 }
 
 /// One outstanding out-of-band interrupt ([StartInterruptFence::arm]).
-pub(crate) struct StartInterruptGuard(StartInterruptFence);
+pub(crate) struct StartInterruptGuard {
+    fence: StartInterruptFence,
+    process_generation: u64,
+}
 
 impl Drop for StartInterruptGuard {
     fn drop(&mut self) {
-        let state = &(self.0).0;
-        state
-            .outstanding
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let state = &self.fence.0;
+        if let Ok(mut outstanding) = state.outstanding.lock()
+            && let Some(count) = outstanding.get_mut(&self.process_generation)
+        {
+            *count -= 1;
+            if *count == 0 {
+                outstanding.remove(&self.process_generation);
+            }
+        }
         state.settled.notify_waiters();
     }
 }

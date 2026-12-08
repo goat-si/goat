@@ -196,14 +196,6 @@ impl Actor {
                     let _ = reply.send(result);
                 }
                 Msg::Stop { hold, reply } => {
-                    // The actor does this stop itself now: a stop request armed for it no longer
-                    // stops a later start.
-                    let cause = if hold {
-                        crate::core::StartStopCause::Person
-                    } else {
-                        crate::core::StartStopCause::Stop
-                    };
-                    self.host.stop_request_handled(&self.id, &cause);
                     if let Some(refused) = brain_refusal() {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(refused));
@@ -248,13 +240,6 @@ impl Actor {
                     stopped_by,
                     reply,
                 } => {
-                    self.host.stop_request_handled(
-                        &self.id,
-                        &crate::core::StartStopCause::Cancel {
-                            reason: reason.clone(),
-                            stopped_by: stopped_by.clone(),
-                        },
-                    );
                     // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
                     let outcome = self.cancel_task(reason, stopped_by).await;
                     let _ = reply.send(outcome);
@@ -320,13 +305,6 @@ impl Actor {
                     let _ = reply.send(had_session);
                 }
                 Msg::StopForCapabilityChange(reason, reply) => {
-                    self.host.stop_request_handled(
-                        &self.id,
-                        &crate::core::StartStopCause::Cancel {
-                            reason: Some(reason.clone()),
-                            stopped_by: Some(goat2_contracts::StoppedBy::CapabilitiesChanged),
-                        },
-                    );
                     let result = self
                         .cancel_task(
                             Some(reason.clone()),

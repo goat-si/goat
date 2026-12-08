@@ -193,16 +193,18 @@ impl Host {
         } else {
             StartStopCause::Stop
         };
-        let request = match self.admit_stop(id, cause, Msg::Stop { hold, reply: None }) {
+        let (reply, slot) = ReplySlot::channel();
+        let follow_up = Msg::Stop { hold, reply: None };
+        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
             StopAdmission::Done(stopped) => return stopped.map(Some),
             StopAdmission::Ask(request) => request,
         };
         self.stop_request_armed(id).await;
-        let answer = commands::ask(self, id, |reply| Msg::Stop {
+        let message = Msg::Stop {
             hold,
             reply: Some(reply),
-        })
-        .await;
+        };
+        let answer = self.ask_through(id, &slot, message).await;
         match request.and_then(StopRequestGuard::finish) {
             Some(run_id) => Ok(Some(run_id)),
             None => answer,
@@ -234,17 +236,18 @@ impl Host {
             status: "cancelled",
             stopped_run_id: Some(run_id),
         };
-        let request = match self.admit_stop(id, cause, follow_up) {
+        let (reply, slot) = ReplySlot::channel();
+        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
             StopAdmission::Done(stopped) => return stopped.map(cancelled),
             StopAdmission::Ask(request) => request,
         };
         self.stop_request_armed(id).await;
-        let answer = commands::ask(self, id, |reply| Msg::CancelTask {
+        let message = Msg::CancelTask {
             reason,
             stopped_by,
             reply,
-        })
-        .await;
+        };
+        let answer = self.ask_through(id, &slot, message).await;
         match request.and_then(StopRequestGuard::finish) {
             Some(run_id) => Ok(cancelled(run_id)),
             None => answer,
@@ -267,18 +270,24 @@ impl Host {
         };
         let (reply, _unawaited) = oneshot::channel();
         let follow_up = Msg::StopForCapabilityChange(reason.clone(), reply);
-        let request = match self.admit_stop(id, cause, follow_up) {
+        let (reply, slot) = ReplySlot::channel();
+        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
             StopAdmission::Done(stopped) => return stopped.map(|_| ()),
             StopAdmission::Ask(request) => request,
         };
         self.stop_request_armed(id).await;
-        let answer = commands::ask(self, id, |reply| {
-            Msg::StopForCapabilityChange(reason, reply)
-        })
-        .await;
+        let message = Msg::StopForCapabilityChange(reason, reply);
+        let answer = self.ask_through(id, &slot, message).await;
         match request.and_then(StopRequestGuard::finish) {
             Some(_) => Ok(()),
             None => answer,
+        }
+    }
+
+    /// Test seam: the hook awaited between arming a stop request and sending its message.
+    async fn stop_request_armed(&self, id: &ThreadId) {
+        if let Some(hook) = self.inner.opts.after_stop_request_armed_hook.clone() {
+            hook(id).await;
         }
     }
 
@@ -295,14 +304,13 @@ impl Host {
     /// - otherwise the caller asks the actor, with a stop request armed meanwhile
     ///   ([Runtime::stop_requests]): a start that registers before the actor takes the message
     ///   registers already stopped, so the ask never waits on the engine.
-    /// Test seam: the hook awaited between arming a stop request and sending its message.
-    async fn stop_request_armed(&self, id: &ThreadId) {
-        if let Some(hook) = self.inner.opts.after_stop_request_armed_hook.clone() {
-            hook(id).await;
-        }
-    }
-
-    fn admit_stop(&self, id: &ThreadId, cause: StartStopCause, follow_up: Msg) -> StopAdmission {
+    fn admit_stop(
+        &self,
+        id: &ThreadId,
+        cause: StartStopCause,
+        follow_up: Msg,
+        answer: Arc<dyn StopAnswer>,
+    ) -> StopAdmission {
         if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
             return StopAdmission::Done(Err(actor::Refusal::new(
                 crate::api::Reason::BrainFenced,
@@ -320,6 +328,7 @@ impl Host {
             let Some(cause) = cause.take() else {
                 return;
             };
+            let process_generation = rt.process_generation;
             match rt.pending_start.as_mut() {
                 Some(pending) => {
                     // The first stop decides what the run records.
@@ -346,7 +355,8 @@ impl Host {
                     admitted = Admitted::InFlight {
                         run_id: pending.run_id.clone(),
                         session: pending.session.clone(),
-                        interrupt: should_interrupt.then(|| rt.start_interrupts.arm()),
+                        interrupt: should_interrupt
+                            .then(|| rt.start_interrupts.arm(process_generation)),
                     };
                     rt.stopping = true;
                 }
@@ -356,6 +366,7 @@ impl Host {
                         cause,
                         deadline,
                         armed: true,
+                        answer: answer.clone(),
                         stopped_run: None,
                     });
                     admitted = Admitted::Requested;
@@ -429,35 +440,52 @@ impl Host {
         })
     }
 
-    /// Waits, inside begin_run right before a start dispatches, until the out-of-band interrupts
-    /// sent for older starts of the thread were delivered or abandoned (they name no turn, so
-    /// one landing during this dispatch would cancel it); a stop of this start ends the wait.
-    pub(crate) async fn await_start_interrupts(
+    /// Whether the out-of-band interrupts sent to session process_generation of the thread were
+    /// delivered or abandoned within bound (on_permit waits for them before a turn on that
+    /// session: they name no turn, so one landing during its dispatch would cancel it).
+    pub(crate) async fn start_interrupts_settled(
         &self,
         id: &ThreadId,
-        stopped: &std::sync::atomic::AtomicBool,
-        stop_notify: &tokio::sync::Notify,
-    ) {
+        process_generation: u64,
+        bound: std::time::Duration,
+    ) -> bool {
         let fence = {
             let guard = self.inner.runtime.lock().expect("runtime");
             guard.get(id).map(|rt| rt.start_interrupts.clone())
         };
-        if let Some(fence) = fence {
-            fence.settled_or_stopped(stopped, stop_notify).await;
+        match fence {
+            Some(fence) => fence.settled_within(process_generation, bound).await,
+            None => true,
         }
     }
 
-    /// The actor took a Msg::Stop, Msg::CancelTask or Msg::StopForCapabilityChange: the oldest
-    /// armed stop request of the same cause no longer stops a later start (the actor does the
-    /// stop itself now).
-    pub(crate) fn stop_request_handled(&self, id: &ThreadId, cause: &StartStopCause) {
-        let mut guard = self.inner.runtime.lock().expect("runtime");
-        if let Some(request) = guard.get_mut(id).and_then(|rt| {
-            rt.stop_requests
-                .iter_mut()
-                .find(|request| request.armed && request.cause == *cause)
-        }) {
-            request.armed = false;
+    /// Sends a stop's own message, carrying the call's brain deadline as [commands::ask] does, and
+    /// waits for its answer through slot, the reply its stop request watches ([StopRequest::answer]).
+    async fn ask_through<T: Send + 'static>(
+        &self,
+        id: &ThreadId,
+        slot: &Arc<Mutex<ReplySlot<T>>>,
+        message: Msg,
+    ) -> Result<T, actor::Refusal> {
+        let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
+        if !self.send(id, commands::with_call_deadline(message)) {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                format!("thread {id} not found"),
+            ));
+        }
+        match ReplySlot::wait(slot).await {
+            Some(answer) => answer,
+            // Dropped unanswered: taken after the deadline, or the actor stopped.
+            None => Err(match deadline {
+                Some(deadline) if deadline.passed() => actor::Refusal::new(
+                    crate::api::Reason::BrainFenced,
+                    commands::BRAIN_PERMIT_RAN_OUT,
+                ),
+                _ => {
+                    actor::Refusal::new(crate::api::Reason::Internal, "the thread's actor stopped")
+                }
+            }),
         }
     }
 
@@ -560,7 +588,10 @@ impl Host {
                             .stopped_by_person
                             .load(std::sync::atomic::Ordering::SeqCst)
                     {
-                        reinterrupt = Some((pending.session.clone(), rt.start_interrupts.arm()));
+                        reinterrupt = Some((
+                            pending.session.clone(),
+                            rt.start_interrupts.arm(process_generation),
+                        ));
                         if rt.start_hold.take().is_some() {
                             changed = true;
                         }
@@ -1084,7 +1115,9 @@ fn take_stop_requests(rt: &mut Runtime, run: &RunId) -> Option<StartStopCause> {
     let mut cause = None;
     for request in rt.stop_requests.iter_mut().filter(|request| request.armed) {
         request.armed = false;
-        if request.deadline.is_some_and(|deadline| deadline.passed()) {
+        // Its own message was answered (or dropped): the stop is done, and a later start is not
+        // its to stop. Past its call's brain deadline it stops nothing either.
+        if request.answer.answered() || request.deadline.is_some_and(|deadline| deadline.passed()) {
             continue;
         }
         request.stopped_run = Some(run.clone());
@@ -1133,5 +1166,64 @@ impl StopRequestGuard {
 impl Drop for StopRequestGuard {
     fn drop(&mut self) {
         let _ = self.withdraw();
+    }
+}
+
+/// The answer of a stop's own actor message, shared by its requester, who waits for it, and its
+/// stop request, which start registration takes only while the message is unanswered.
+enum ReplySlot<T> {
+    Waiting(oneshot::Receiver<Result<T, actor::Refusal>>),
+    /// Seen by [StopAnswer::answered] before the requester took it (None: dropped unanswered).
+    Answered(Option<Result<T, actor::Refusal>>),
+    Taken,
+}
+
+impl<T: Send + 'static> ReplySlot<T> {
+    fn channel() -> (actor::Reply<T>, Arc<Mutex<Self>>) {
+        let (reply, answer) = oneshot::channel();
+        (reply, Arc::new(Mutex::new(Self::Waiting(answer))))
+    }
+
+    /// The answer, or None when the actor dropped the message unanswered.
+    async fn wait(slot: &Mutex<Self>) -> Option<Result<T, actor::Refusal>> {
+        std::future::poll_fn(|cx| {
+            let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &mut *slot {
+                Self::Waiting(answer) => match std::pin::Pin::new(answer).poll(cx) {
+                    std::task::Poll::Ready(answer) => {
+                        *slot = Self::Taken;
+                        std::task::Poll::Ready(answer.ok())
+                    }
+                    std::task::Poll::Pending => std::task::Poll::Pending,
+                },
+                Self::Answered(answer) => {
+                    let answer = answer.take();
+                    *slot = Self::Taken;
+                    std::task::Poll::Ready(answer)
+                }
+                Self::Taken => std::task::Poll::Ready(None),
+            }
+        })
+        .await
+    }
+}
+
+impl<T: Send + 'static> StopAnswer for Mutex<ReplySlot<T>> {
+    fn answered(&self) -> bool {
+        let mut slot = self.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &mut *slot {
+            ReplySlot::Waiting(answer) => match answer.try_recv() {
+                Ok(value) => {
+                    *slot = ReplySlot::Answered(Some(value));
+                    true
+                }
+                Err(oneshot::error::TryRecvError::Empty) => false,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    *slot = ReplySlot::Answered(None);
+                    true
+                }
+            },
+            ReplySlot::Answered(_) | ReplySlot::Taken => true,
+        }
     }
 }
