@@ -22,7 +22,6 @@ import {
 } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
 import {
-  collectKnownRemoteNodeIds,
   matchesThreadParent,
   resolveParentScope,
   threadKey,
@@ -268,11 +267,9 @@ export function isDirectOrDelegatedChild(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
-  knownRemoteNodes?: ReadonlySet<string>,
 ): boolean {
   return matchesThreadParent(child, parentThreadId, cards, {
     parentCard,
-    knownRemoteNodes,
     matchMode: "direct_or_delegated",
   });
 }
@@ -296,8 +293,6 @@ export function derivePendingBackgroundWorkTasks(input: {
 
   const tasks: OrchestrationV2PendingBackgroundTask[] = [];
   const seenChildIds = new Set<string>();
-  const knownRemoteNodes = collectKnownRemoteNodeIds(input.cards);
-
   const childCards = Object.values(input.cards)
     .filter(
       (candidate) =>
@@ -306,7 +301,6 @@ export function derivePendingBackgroundWorkTasks(input: {
           input.parentThreadId,
           input.cards,
           input.parentCard,
-          knownRemoteNodes,
         ) && isActiveBackgroundChildCard(candidate),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -415,10 +409,9 @@ export function deriveRemoteBackgroundStopCards(
   parentCard?: ThreadCard | null,
 ): ReadonlyArray<ThreadCard> {
   const parentScope = resolveParentScope(parentThreadId, cards, parentCard);
-  const knownRemoteNodes = collectKnownRemoteNodeIds(cards);
   return Object.values(cards)
     .filter((child) => {
-      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard, knownRemoteNodes)) return false;
+      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard)) return false;
       if (!isActiveBackgroundChildCard(child)) return false;
       const sameMachineDirectWithRun =
         child.parent?.threadId === parentScope.rawId &&
@@ -480,11 +473,9 @@ function isChildOrLaunchedThread(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
-  knownRemoteNodes?: ReadonlySet<string>,
 ): boolean {
   return matchesThreadParent(card, parentThreadId, cards, {
     parentCard,
-    knownRemoteNodes,
     matchMode: "any",
   });
 }
@@ -510,12 +501,10 @@ export function deriveChildInputShells(input: {
 }): ReadonlyArray<ChildInputShellEntry> {
   const entriesByKey = new Map<string, ChildInputShellEntry>();
   const envId = EnvironmentId.make(GOAT2_ENVIRONMENT_ID);
-  const knownRemoteNodes = collectKnownRemoteNodeIds(input.cards);
-
   const matchingCards = Object.values(input.cards)
     .filter(
       (card) =>
-        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard, knownRemoteNodes) &&
+        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard) &&
         cardNeedsUserInput(card),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));

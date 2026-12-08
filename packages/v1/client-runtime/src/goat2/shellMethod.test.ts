@@ -1277,7 +1277,9 @@ describe("GOAT 2 shell stream", () => {
       yield* Fiber.interrupt(fiber);
       return { before, after };
     })).pipe(Effect.timeout("3 seconds")));
-    expect(result.before).toMatchObject({ threadId: "thr_lidge_lane" });
+    // Before the launcher's card arrives its unknown id is unplaced: it keeps the id the host sent, naming no row here
+    // (never this host's thread).
+    expect(result.before).toMatchObject({ threadId: encodeRemoteMachineThreadId("lidge-pen-base32-id", "thr_lidge_lane") });
     expect(result.after).toMatchObject({ threadId: encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane") });
   });
 
@@ -1366,7 +1368,8 @@ describe("GOAT 2 shell stream", () => {
       }
     })).pipe(Effect.timeout("3 seconds")));
     expect(result.before).toMatchObject({ threadId: encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane") });
-    expect(result.after).toMatchObject({ threadId: "thr_lidge_lane" });
+    // Once the launcher's card leaves, its unknown id is unplaced again: the id the host sent, never this host's thread.
+    expect(result.after).toMatchObject({ threadId: encodeRemoteMachineThreadId("lidge-pen-base32-id", "thr_lidge_lane") });
   });
 
   it("folds a remote card nowhere when its unknown launcher id is held here and on another machine", () => {

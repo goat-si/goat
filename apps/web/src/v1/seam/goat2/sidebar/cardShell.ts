@@ -38,7 +38,7 @@ import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { extractThreadGoal } from "../composer/threadComposerBanners.ts";
 import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import { resolveLauncherOwnerNode, threadKey } from "../../../../host/threadIdentity.ts";
 import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
 import { folderPlacementOf } from "@goat2/contracts-rs";
 
@@ -277,22 +277,30 @@ function resolveLauncher(
   if (!LAUNCHER_KINDS.has(launcher.kind) || nonEmptyTrimmed(launcher.threadId) === null) return null;
   const rawEnvId = nonEmptyTrimmed(launcher.environmentId);
   const cardEnvId = cardEnvironmentId(card);
-  const launcherCard = rawEnvId === null
-    ? cards[threadKey(launcher.threadId, card.machine)] ?? cards[launcher.threadId]
-    : cards[threadKey(launcher.threadId, { nodeId: rawEnvId })] ?? cards[launcher.threadId];
   if (rawEnvId === null) {
+    const launcherCard = cards[threadKey(launcher.threadId, card.machine)] ?? cards[launcher.threadId];
     const sameEnvCard = launcherCard && cardEnvironmentId(launcherCard) === cardEnvId ? launcherCard : undefined;
     return { environmentId: null, threadTitle: sameEnvCard?.title };
   }
-  // Cross-environment launch: if the launcher card lives in this host's local cards (`machine == null`),
-  // its shell uses GOAT2_ENVIRONMENT_ID rather than this machine's mesh nodeId, so map to GOAT2_ENVIRONMENT_ID
-  // so v1's launch fold matches `scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, launcher.threadId))`.
-  if (launcherCard && cardEnvironmentId(launcherCard) === GOAT2_ENVIRONMENT_ID) {
-    return { environmentId: GOAT2_ENVIRONMENT_ID, threadTitle: launcherCard.title };
+  // Cross-environment launch: the launcher's machine as this map holds it (threadIdentity resolveLauncherOwnerNode),
+  // so v1's launch fold matches `scopedThreadKey(scopeThreadRef(<launcher shell environmentId>, launcher.threadId))`
+  // on every machine: a launcher in this host's local cards (`machine == null`) is GOAT2_ENVIRONMENT_ID, a remote one
+  // its machine's node id, even when the child's host named that machine by its Pen 2 node id (a third machine
+  // viewing a launch between two others). An unplaceable launcher keeps the id the host sent, which names no row.
+  const owner = resolveLauncherOwnerNode(card, launcher, cards);
+  if (owner === undefined) return { environmentId: rawEnvId, threadTitle: undefined };
+  if (owner === null) {
+    const localCard = cards[launcher.threadId];
+    return localCard && cardEnvironmentId(localCard) === GOAT2_ENVIRONMENT_ID
+      ? { environmentId: GOAT2_ENVIRONMENT_ID, threadTitle: localCard.title }
+      : { environmentId: rawEnvId, threadTitle: undefined };
   }
-  const matchingRemoteCard =
-    launcherCard && cardEnvironmentId(launcherCard) === rawEnvId ? launcherCard : undefined;
-  return { environmentId: rawEnvId, threadTitle: matchingRemoteCard?.title };
+  // A map that holds the remote launcher under its raw id (no machine-scoped key) still names it.
+  const rawCard = cards[launcher.threadId];
+  const remoteCard =
+    cards[threadKey(launcher.threadId, { nodeId: owner })] ??
+    (rawCard && cardEnvironmentId(rawCard) === owner ? rawCard : undefined);
+  return { environmentId: owner, threadTitle: remoteCard?.title };
 }
 
 function wireLaunchedBy(

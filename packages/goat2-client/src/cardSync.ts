@@ -243,7 +243,8 @@ type HeldCard = Pick<ThreadCard, "id"> & { readonly machine?: Pick<MachineRef, "
 export interface LauncherOwnerIndex {
   /**
    * The node id of the machine that holds the launcher thread; null for the host this client is connected to;
-   * undefined when the launcher's machine is unknown and its thread id is held on more than one machine.
+   * undefined when the launcher's machine is unknown and its thread id is held on more than one machine, or on none
+   * (an id this client cannot place is never taken for this host).
    */
   readonly ownerOf: (
     ref: LauncherRef,
@@ -301,7 +302,7 @@ export function makeLauncherOwnerIndex(
       if (!built) build();
       if (cardsByNode.has(env)) return env;
       const holders = remoteHolders.get(ref.threadId);
-      if (holders === undefined) return null;
+      if (holders === undefined) return localIds.has(ref.threadId) ? null : undefined;
       if (holders.size > 1 || localIds.has(ref.threadId)) return undefined;
       return holders.values().next().value;
     },

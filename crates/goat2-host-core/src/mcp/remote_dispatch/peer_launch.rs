@@ -548,6 +548,10 @@ pub(super) async fn execute_remote_launch(
             );
         }
     };
+    // The launcher's machine as every client holds its cards: the device id bound to the authenticated Pen node
+    // (else the Pen node id). Routing and authorization keep using the binding's `origin_peer_node_id`.
+    let origin_env_id = bound_origin_environment_id(&host.inner.pen_links, &peer.node_id)
+        .unwrap_or(origin_peer_env_id);
     let origin_peer_name = if peer.name.is_empty() {
         peer.node_id.clone()
     } else {
@@ -583,7 +587,7 @@ pub(super) async fn execute_remote_launch(
         // from payload metadata.
         kind: LaunchLineageKind::Launch,
         thread_id: origin_thread,
-        environment_id: Some(origin_peer_env_id),
+        environment_id: Some(origin_env_id),
         environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
         thread_title: origin_thread_title.clone(),
         via: Some(derived_via),

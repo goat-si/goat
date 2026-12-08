@@ -1329,6 +1329,19 @@ impl Inner {
             card.repository_key = self.repository_keys.key_for(&card);
             card.checkout = self.repository_keys.checkout_for(&card);
         }
+        // A launch from another machine recorded before the device-id fix names its launcher by the Pen 2 node id;
+        // served, it names it by the device id this host bound to that node, the id every client holds the
+        // launcher's cards by (never stored; routing reads the stored card and the origin binding).
+        if card.machine.is_none()
+            && let Some(by) = card.launched_by.as_mut()
+            && let Some(env) = by.environment_id.as_ref()
+            && let Some(device) = crate::mcp::remote_dispatch::bound_origin_environment_id(
+                &self.pen_links,
+                env.as_str(),
+            )
+        {
+            by.environment_id = Some(device);
+        }
         card
     }
 

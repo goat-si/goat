@@ -299,6 +299,24 @@ fn report_replay(
     })))
 }
 
+/// The id a launched card's `launched_by.environment_id` names its launching machine by: the device id this host has
+/// bound to that peer's Pen-authenticated node (trust on first use, the `pen_links` bindings), which is the id every
+/// client holds the launcher's cards by (`MachineRef.node_id`), so a third machine viewing a launch between two others
+/// finds the launcher. None without a binding (the caller keeps the Pen node id). Only lineage display reads it:
+/// routing and authorization use `RemoteOriginBinding::origin_peer_node_id`, and launch identity checks the Pen node.
+/// Also overlaid on stored cards when they are served (`Inner::with_fence`), for launches recorded before.
+pub(crate) fn bound_origin_environment_id(
+    pen_links: &Mutex<Option<Arc<PenLinks>>>,
+    peer_node_id: &str,
+) -> Option<ProjectText> {
+    let links = pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()?;
+    let device = links.bound_device_for_node(peer_node_id)?;
+    ProjectText::parse(&device).ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteOriginBinding {
@@ -1479,7 +1497,11 @@ impl RemoteDispatchService {
                 let lineage = LaunchLineage {
                     kind: LaunchLineageKind::Launch,
                     thread_id,
-                    environment_id: ProjectText::parse(&binding.origin_peer_node_id).ok(),
+                    environment_id: bound_origin_environment_id(
+                        &host.inner.pen_links,
+                        &binding.origin_peer_node_id,
+                    )
+                    .or_else(|| ProjectText::parse(&binding.origin_peer_node_id).ok()),
                     environment_label: (!binding.origin_peer_name.is_empty())
                         .then(|| binding.origin_peer_name.clone()),
                     thread_title: binding
