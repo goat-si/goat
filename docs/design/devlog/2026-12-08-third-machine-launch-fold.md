@@ -43,11 +43,29 @@ Baseline `origin/goat2` 4ff50f2b10 (2026-12-08).
 | goat2_fix_3rd_machine_launch_fold | FIX-3RD-MACHINE-LAUNCH-FOLD | web + shared client + host | see PR (2026-12-08) |
 
 ## Verification Proofs
+On ffb2a511f2 unless noted (2026-12-08):
 - `apps/web` `vitest run src/v1/seam/goat2/sidebar/launchFoldThirdMachine.test.ts` before the web fix: 2 failed
   (child left in roots, no background task); after: passes.
 - `cargo test -p goat2-host --test remote_dispatch_pen2 remote_launch` with the peer_launch change removed: the new
-  test failed (stored the Pen id); with it: passes.
+  test failed (stored the Pen id); with the change: 14 passed, 0 failed.
+- `apps/web` vitest over the 115 files that touch the changed modules: 115 files, 821 tests passed.
+- `packages/goat2-client` vitest: 13 files, 92 tests passed. `packages/v1/client-runtime` `vp test run src/goat2`:
+  65 files, 512 tests passed. `apps/mobile` `src/features/threads`: 166 files passed under vitest, the other 2
+  pass under the package runner `vp test run`.
+- `pnpm run typecheck` in apps/web, packages/goat2-client, packages/v1/client-runtime, apps/mobile: exit 0.
+- `cargo fmt --all -- --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`: exit 0.
+- `cargo clippy -p goat2-host-core --all-targets -- -D warnings` and
+  `cargo clippy -p goat2-host --test remote_dispatch_pen2 -- -D warnings`: exit 0.
+- Independent review (Codex gpt-6.1-terra xhigh, one round): no P0/P1; two P2 recorded below.
+- NOT RUN: full `cargo test --workspace`, Playwright e2e, a live three-machine check in the packaged app.
 
 ## Open Gaps
+- P2 (review): a viewer that holds the launcher thread id both locally and on the launcher's machine folds a legacy
+  Pen-id child under its local thread (the web keeps its local preference because it does not know its own host ids;
+  thread ids are 128-bit random, so this needs copied data). Next step: give the web its host's node and device ids
+  and drop the local preference.
+- P2 (review): a binding learned after a card was served changes the served lineage without a card refresh, so a
+  subscriber keeps the Pen id until the card changes or resets (clients still place it by the unique holder).
+  Next step: refresh cards whose stored lineage names a node when its binding is first made.
 - A launcher thread id held on two machines, or one no client holds, never folds (by design).
 
