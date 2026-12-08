@@ -117,3 +117,8 @@ On integration `183d04a2d7`, workspace typecheck, ratchets, v1-lift, formatting,
 clippy, the host-core/host test-target check, all 419 forge tests, all 71 host wiring tests,
 the peer handshake, 52 fake-host/port unit tests, and 14 picker browser tests passed. The
 full host-core and host-mesh suites remain NOT RUN for the previously recorded reasons.
+
+Rebased onto integration `8d524eb7b6` with the issue-read contract and template capability
+both preserved. Generated-contract checks passed all six tests; the focused fake-host/port
+unit suite passed 54 tests, and both picker browser suites passed 14. Formatting and
+`git diff --check` passed. The refreshed workspace and remaining Rust gates are in progress.
