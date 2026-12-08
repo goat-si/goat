@@ -316,3 +316,27 @@ fn usage_fan_out_orders_members_by_last_known_work() {
     );
     assert_eq!(list[10].1, "m000");
 }
+
+/// Review r1 (P2): a member whose only work is a person waiting outranks idle ones in the usage fan-out order.
+#[test]
+fn a_member_waiting_on_a_person_counts_as_work() {
+    let status = |waiting: u32| -> PeerHostStatus {
+        let mut status: PeerHostStatus = serde_json::from_value(json!({
+            "machine": {"nodeId": "x", "name": "x"},
+            "serverVersion": "x", "protocolVersion": 1, "minProtocolVersion": 1, "capabilities": [],
+            "platform": "linux", "arch": "x86_64", "collectedAt": "2026-12-08T00:00:00Z",
+            "threads": {"running": 0, "waiting": 0, "queued": 0, "subagentsRunning": 0},
+            "providers": []
+        }))
+        .expect("peer status");
+        status.threads.waiting = waiting;
+        status
+    };
+    let mut list = members(40);
+    order_members_by_work(&mut list, |device| {
+        Some(status(u32::from(device == "m039")))
+    });
+    assert_eq!(list[0].1, "m039");
+    let listed = listed_entry("m039", "Worker 039", Some(&status(2)));
+    assert_eq!(listed.json["needsYou"], 2);
+}

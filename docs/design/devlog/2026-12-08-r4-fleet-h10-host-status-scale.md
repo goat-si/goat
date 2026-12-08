@@ -2,8 +2,8 @@
 
 ## Goal
 An agent that calls `host.status` on a fleet of 100 machines sees every machine, sees the machines that matter
-(the local host, machines with work or waiting on a person, the best placement candidates) first and in full detail,
-and still sees name, reachability, work counts, free disk and load for the rest, inside the caller's MCP byte cap
+(the local host, machines with work or waiting on a person, the best placement candidates) first and with the most
+detail, and still sees name, work, free disk and load for as many of the rest as the caller's MCP byte cap allows
 (32 KiB default, 8 KiB Antigravity). `environment.usage { fleet: true }` picks its 32 live members by work, not by
 node-id order.
 
@@ -12,41 +12,72 @@ Baseline `569536851` (goat2, 2026-12-08). Inferred from reading code unless mark
 
 - The lane brief predates `371096d00` (F5 in docs/lanes/goat2_fleet_scale_100.md): `host.status` already queries the
   busiest (or placement-eligible on cached status) 32 members live and lists the other 68 as `not_queried`
-  (crates/goat2-host-core/src/mcp/host_status.rs:58-92, :365-369). No host is dropped; `notQueriedHosts` counts the
-  listed ones. The 32-host truncation by node-id order at crates/goat2-host-core/src/core/mcp_ops/environment.rs:212-215
-  is the `environment.usage` fleet rollup (F6 "usage.status rollup later"), not `host.status`.
-- Remaining `host.status` gaps:
-  1. The MCP-edge compaction (crates/goat2-host-ports/src/mcp/outbound.rs:117) is all-or-nothing: once over the cap,
-     every entry drops to the same tier, the local host and the recommended placement host included. At 8 KiB and
-     100 hosts every entry is an id only (no name, no disk, no load).
-  2. Its summary and minimal tiers drop free disk and load, the two numbers "which host is free" needs.
-  3. The final `hosts` order is the fan-out plan order (cached status), never re-ranked on the live answers:
-     an unreachable queried member can sit above a reachable one with work.
-- GOAT 1 compacts by byte budget instead of dropping hosts (v1 apps/server/src/mcp/hostStatusBudget.ts:16-44, as cited
-  by the fleet doc; that source is not in this repository).
+  (crates/goat2-host-core/src/mcp/host_status.rs:58-92 at the baseline). No host was dropped; `notQueriedHosts` counts
+  the listed ones. The 32-host truncation by node-id order in crates/goat2-host-core/src/core/mcp_ops/environment.rs
+  (baseline :212-215) is the `environment.usage` fleet rollup (F6 "usage.status rollup later"), not `host.status`.
+- Remaining `host.status` gaps at the baseline:
+  1. The MCP-edge compaction (crates/goat2-host-ports/src/mcp/outbound.rs:117 at the baseline) was all-or-nothing:
+     once over the cap every entry dropped to the same tier. Observed (red run of the new tests against the baseline
+     function): at 8 KiB, 0 of 100 hosts kept a name, free disk or load (all ids only); at 32 KiB, every host at the
+     minimal tier with no free disk or load; 300 hosts at 8 KiB serialized to 14,674 B, so the generic truncation
+     envelope replaced the whole answer.
+  2. Compact tiers dropped free disk and load and ignored threads waiting on a person (`metrics.threads.waiting`).
+  3. The `hosts` order was the fan-out plan order (cached status), never re-ranked on the live answers.
+- GOAT 1 compacts by byte budget instead of dropping hosts (v1 apps/server/src/mcp/hostStatusBudget.ts:16-44, cited
+  by the fleet doc; that source is not in this repository, so not compared line by line).
 
 ## Decisions
-- **Rank the answer** (host_status.rs, after the fan-out, before the response): local first; then live reachable
-  members with work (running + waiting, most first); then, with `placement`, the live eligible ones in the ranker's
-  order (recommended first); without it, idle reachable ones by headroom (lowest load per core, then most free
-  disk); then other reachable ones (skipped by placement); then unsupported/unreachable; then `not_queried` members
-  (last known work first). Ties by host id. Every rank key is deterministic.
-- **Tiered compaction** (outbound.rs): tiers full > summary > minimal > id. Find the richest tier that fits for
-  every host (today's behaviour), then upgrade entries top-down in answer order to the richest tier that still fits.
-  The answer order carries the priority, so the top hosts keep full detail and the tail stays visible. Byte
-  accounting uses each entry's serialized size (array elements serialize independently), and the final result is
-  re-measured; a mismatch falls back to the uniform tier.
-- Summary and minimal tiers keep `freeGb` (disk available, GB, 1 decimal) and `loadPerCore` (2 decimals) when known.
-  Id tier unchanged. Notes `omittedMetrics` / `hostsCompact` appear when any entry is below full / at id.
-- Wire compatibility: no field removed from a full entry; single-host and `local: true` answers never compacted;
-  `notQueriedHosts` unchanged.
-- `environment.usage { fleet: true }`: members sorted by last known work (cached host status, most first, then device
-  id) before the 32 cap; `omittedHosts` stays accurate. Listing omitted members needs a contract field (not here).
+- **Rank the answer** (`rank_entries` in crates/goat2-host-core/src/mcp/host_status.rs): local first; with `placement`
+  the eligible hosts in the ranker's order (so `hosts` agrees with `placement.recommended`), without it the live hosts
+  with work (running + queued + needs you, most first) then idle live hosts by headroom (lowest load per core, then most
+  free disk); then other live hosts by work; then unsupported/unreachable; then `not_queried` members (last known work
+  first). Ties by host id; nothing depends on answer arrival order.
+- **Listed members keep their last known headroom**: `listed_entry` adds `freeGb`, `loadPerCore` and `needsYou` from
+  the cached status (plan audit P1).
+- **Tiered compaction** (new crates/goat2-host-ports/src/mcp/host_status_budget.rs, re-exported as
+  `outbound::compact_host_status`): tiers full > detail (full without the protocol capability list, a count instead,
+  and without relay telemetry) > summary > minimal (host, name, reachability, running/waiting/needsYou, freeGb,
+  loadPerCore) > id. The richest tier every host fits at is the base; at id tier the placement block keeps its
+  recommendation and top 5. Then upgrades in answer order: every host to minimal, the top four to detail, every host
+  to summary, then detail, then full; a pass stops at the first host that does not fit, so detail never grows down
+  the list. Byte accounting: the base answer already carries every notice, and an upgrade changes one compact JSON
+  array element (or drops a notice), so the sum never under-counts; the result is measured again and upgrades are
+  given back from the tail if it ever disagrees.
+- **Id tier**: a host known to be idle (counts reported and zero, needs you included) that is reachable, or inside the
+  closing run of `not_queried` entries, is the bare id string; `notQueriedFrom` gives the index where that run starts
+  (review P1). Unknown counts or needs-you keep an object entry.
+- **Overflow**: if id-only entries plus the trimmed placement still do not fit, the lowest-ranked hosts are left out and
+  counted in `omittedHosts` (`notQueriedFrom` is dropped if the whole listed run was cut), instead of the generic
+  truncation envelope replacing the answer (plan audit P1).
+- `environment.usage { fleet: true }`: members ordered by last known work (`order_members_by_work`, needs you included)
+  before the 32 cap; `omittedHosts` unchanged. Listing the omitted members needs a contract field (not here).
+- Wire compatibility: full entries gain only `needsYou`/`freeGb`/`loadPerCore` on listed members; single-host and
+  `local: true` answers are never compacted; compacted answers gain `notQueriedFrom`, bare id strings and, past the id
+  budget, `omittedHosts`/`omittedHostsNote`. No in-repo parser of compacted `hosts` entries was found (plan audit and
+  review both searched apps/, packages/, crates/).
 
-## Verification plan
-Red first: outbound test with the real fan-out shape (local + 32 full entries with the real capability list + 67
-listed) at 8 KiB and 32 KiB asserting the local and top-ranked hosts keep detail and every host keeps `freeGb` where
-the budget allows; host_status ranking test with working/best placement hosts at the tail of id order; usage member
-ranking test. Gates: `cargo test -p goat2-host-core --lib`, `cargo test -p goat2-host-ports --lib`, clippy on both,
-`cargo check --workspace --tests`, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`,
-`python3 scripts/check-layers.py --manifests`.
+## Audit & review
+- Plan audit, codex gpt-6.1-terra xhigh: two P1 (listed entries discarded cached headroom; overflow past the id tier
+  fell to generic truncation) and two P2 (placement order vs busy-first; notices in byte accounting): all four fixed.
+- Code review round 1, codex gpt-6.1-terra xhigh at `a4d3329fc`: P1 needs-you ignored by compact tiers (a waiting host
+  could render as an idle bare id); P1 live and listed hosts indistinguishable as bare ids; P2 usage ordering ignored
+  needs you; P2 a single entry larger than the cap still falls to generic truncation. First three fixed with tests;
+  the last is fix-forward (an id-only entry is about 50 B, far under any cap).
+
+## Verification (observed on this branch)
+- `cargo test -p goat2-host-ports --lib`: pass. Measured: 100 hosts at 8 KiB 113,590 B -> 8,183 B with the top 24 hosts
+  keeping name, work, free disk and load (baseline 0); at 32 KiB 32,728 B with the top 4 at detail, 48 at summary,
+  48 at minimal, all with free disk and load (baseline: none with free disk or load); 300 hosts at 8 KiB: 157 kept
+  and 143 counted in `omittedHosts`, 8,168 B (baseline 14,674 B, generic truncation).
+- Red runs: the 8 KiB, 32 KiB and overflow tests fail against the baseline function; the two ranking tests fail with
+  `rank_entries` disabled (answer `local, m000, m001, ...` against `local, m099, m098, m097, m090, m096, m039`).
+- `cargo test -p goat2-host-core --lib`: 1345 passed, 1 failed, 3 ignored. The failure,
+  `control::tests::setting_descriptors_match_all_host_settings_fields_with_zero_drift` (41 descriptors, test expects
+  40), is in settings code this branch does not touch and is unchanged on origin/goat2 `6cc02e892`: base red, not this
+  change.
+- `cargo clippy -p goat2-host-core -p goat2-host-ports --tests --no-deps -- -D warnings`, `cargo check --workspace --tests`,
+  `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`,
+  `python3 scripts/check-layers.py --manifests`: pass.
+
+NOT RUN: a real 100-machine fleet (synthetic fixtures only); Windows/macOS builds; an end-to-end MCP call through
+`goat2-host-mcp` with the Antigravity cap (the edge call sites are unchanged and call the same function).

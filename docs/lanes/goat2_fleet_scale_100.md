@@ -111,6 +111,7 @@ below.
 | F3 inbox | InboxBridge.test.tsx 205 local + 100 remote waiting | 200 listed, 105 missing | 305 counted / listed; first render 13.8 ms (before 14.9 ms) |
 | F4 phone | fleetInterest.test.ts 12 busy machines past the 8th | 8 idle machines held | the 12 busy ones held; counts 0 -> host counts |
 | F5 host.status | host_status/outbound tests | 32 queried, 68 dropped | 32 queried + 68 listed; 97,397 B -> 30,941 B at 32 KiB, 7,979 B at 8 KiB |
+| F5b host.status tiers (R4-FLEET-H10) | host_status_budget_tests.rs, host_status_tests.rs | 8 KiB: 0 of 100 hosts with name/free disk/load; 300 hosts overflow to generic truncation | answer ranked (local, placement pick or work first); 8 KiB: top 24 with name, work, free disk, load, all 100 listed; 32 KiB: top 4 detail, all with free disk and load; 300 hosts: 157 kept + omittedHosts 143 |
 | F7 probes | pen_links_tests.rs at_100_machines_a_machine_that_starts_work_is_linked_within_one_interval_plus_one_sweep (virtual time, 300 ms dials, 15 s probe, 4 slots) | not measured | linked 8.4-13.8 s after its work starts; bound one interval plus one sweep = 22.6 s |
 
 ## NOT RUN

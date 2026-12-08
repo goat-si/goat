@@ -12,7 +12,7 @@ use crate::api::SurfaceResult;
 const HOST_STATUS_OMITTED_METRICS: &str = "Per-host metrics omitted to fit the response budget; call host.status with host (or local:true) for one host's full metrics.";
 
 /// Shown when some entries carry only the host id.
-const HOST_STATUS_IDS_ONLY: &str = "a host given as a plain id string is idle (no running or waiting threads) and reachable or listed without a live query (listed hosts come last; notQueriedHosts counts them); in an object entry reachability absent means reachable and running/waiting absent means 0";
+const HOST_STATUS_IDS_ONLY: &str = "a host given as a plain id string has no running, waiting or needsYou threads and is reachable, or, at index notQueriedFrom or later, listed from its last known status without a live query; in an object entry reachability absent means reachable and running/waiting/needsYou absent means 0";
 
 /// Shown when even id-only entries do not fit and the lowest-ranked hosts are left out (`omittedHosts` counts them).
 const HOST_STATUS_OMITTED_HOSTS: &str = "The lowest-ranked hosts were left out to fit the response budget; call host.status with host to query one.";
@@ -28,8 +28,8 @@ enum Tier {
     Summary,
     /// host, machine name, reachability, running/waiting, freeGb, loadPerCore.
     Minimal,
-    /// The host id, with reachability and running/waiting only where they are not "reachable" and zero; an idle
-    /// host that is reachable or listed (not queried live) is the bare id string.
+    /// The host id, with reachability and running/waiting/needsYou only where they are not "reachable" and zero;
+    /// a host known to be idle that is reachable (or listed inside the not-queried tail) is the bare id string.
     Id,
 }
 
@@ -53,14 +53,23 @@ fn rounded(x: f64, places: i32) -> Value {
     json!((x * scale).round() / scale)
 }
 
-/// Running and waiting counts from a listed entry's top level or a queried entry's admission metrics.
+/// Running, waiting (admission queue) and needsYou (threads waiting on a person) counts from a listed entry's top
+/// level or a queried entry's metrics; a count that is not reported is left out (unknown, never zero).
 fn insert_counts(entry: &Value, out: &mut Map<String, Value>) {
     let admission = entry.pointer("/metrics/admission");
-    for key in ["running", "waiting"] {
-        if let Some(n) = entry
+    let threads = entry.pointer("/metrics/threads");
+    let sources = [
+        ("running", "running", "running"),
+        ("waiting", "waiting", "queued"),
+        ("needsYou", "", "waiting"),
+    ];
+    for (key, admission_key, threads_key) in sources {
+        let n = entry
             .get(key)
-            .or_else(|| admission.and_then(|a| a.get(key)))
-        {
+            .or_else(|| admission.and_then(|a| a.get(admission_key)))
+            .or_else(|| threads.and_then(|t| t.get(threads_key)))
+            .filter(|n| n.is_u64());
+        if let Some(n) = n {
             out.insert(key.into(), n.clone());
         }
     }
@@ -91,7 +100,8 @@ fn insert_headroom(entry: &Value, out: &mut Map<String, Value>) {
     }
 }
 
-fn render(entry: &Value, tier: Tier) -> Value {
+/// in_listed_tail: the entry sits in the contiguous run of not-queried entries that ends the answer (notQueriedFrom).
+fn render(entry: &Value, tier: Tier, in_listed_tail: bool) -> Value {
     let mut out = Map::new();
     match tier {
         Tier::Full => return entry.clone(),
@@ -153,14 +163,20 @@ fn render(entry: &Value, tier: Tier) -> Value {
             }
             let mut work = Map::new();
             insert_counts(entry, &mut work);
+            let known_idle =
+                work.contains_key("running") && work.values().all(|n| n.as_u64() == Some(0));
             for (key, n) in work {
                 if n.as_u64() != Some(0) {
                     out.insert(key, n);
                 }
             }
-            if let Some(Value::String(id)) = out.get("host")
-                && (out.len() == 1
-                    || (out.len() == 2 && out.get("reachability") == Some(&json!("not_queried"))))
+            let bare_reachability = match out.get("reachability") {
+                None => true,
+                Some(r) => in_listed_tail && *r == "not_queried",
+            };
+            if known_idle
+                && bare_reachability
+                && let Some(Value::String(id)) = out.get("host")
             {
                 return Value::String(id.clone());
             }
@@ -256,10 +272,24 @@ pub fn compact_host_status(result: &mut SurfaceResult, max_bytes: usize) {
         return;
     }
     let n = hosts.len();
+    // The answer lists not-queried members last; when they form one run that ends the answer, its start is given
+    // once (notQueriedFrom) and its idle members can be bare ids without losing that they were not asked live.
+    let listed_from = hosts
+        .iter()
+        .rposition(|h| h.get("reachability") != Some(&json!("not_queried")))
+        .map_or(0, |last_other| last_other + 1);
+    let listed_tail = listed_from < n
+        && !hosts[..listed_from]
+            .iter()
+            .any(|h| h.get("reachability") == Some(&json!("not_queried")));
     let rendered: Vec<[Value; 5]> = hosts
         .iter()
-        .map(|entry| TIERS.map(|tier| render(entry, tier)))
+        .enumerate()
+        .map(|(i, entry)| TIERS.map(|tier| render(entry, tier, listed_tail && i >= listed_from)))
         .collect();
+    if listed_tail && let Some(obj) = ok_value(result).and_then(Value::as_object_mut) {
+        obj.insert("notQueriedFrom".into(), json!(listed_from));
+    }
     let sizes: Vec<[usize; 5]> = rendered
         .iter()
         .map(|r| r.each_ref().map(byte_len))
@@ -341,6 +371,14 @@ fn omit_tail(result: &mut SurfaceResult, max_bytes: usize) {
             hosts.truncate(kept);
         }
         value["omittedHosts"] = json!(total - kept);
+        if value
+            .get("notQueriedFrom")
+            .and_then(Value::as_u64)
+            .is_some_and(|from| from >= kept as u64)
+            && let Some(obj) = value.as_object_mut()
+        {
+            obj.remove("notQueriedFrom");
+        }
     }
 }
 

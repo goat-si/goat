@@ -259,7 +259,7 @@ fn at_8_kib_the_top_ranked_hosts_keep_name_and_headroom_and_every_host_stays() {
 
 /// Under the 32 KiB cap every host keeps free disk and load and the top four keep their metrics (detail tier).
 #[test]
-fn at_32_kib_the_local_host_stays_full_and_every_host_keeps_headroom() {
+fn at_32_kib_the_top_four_keep_metrics_and_every_host_keeps_headroom() {
     let mut result = fleet_of_100();
     compact_host_status(&mut result, DEFAULT_MCP_RESULT_MAX_BYTES);
     let bytes = serde_json::to_vec(&result).unwrap().len();
@@ -302,4 +302,94 @@ fn past_the_id_budget_the_tail_is_left_out_and_counted() {
     assert_eq!(value["omittedHosts"], 300 - kept);
     assert_eq!(host_id(&value["hosts"][0]), id(0));
     assert_eq!(host_id(&value["hosts"][kept - 1]), id(kept - 1));
+}
+
+/// Review r1 (P1): a host whose only work is a person waiting (metrics.threads.waiting) or whose counts are unknown is
+/// never a bare id (which says idle); needs-you is kept at every compact tier.
+#[test]
+fn needs_you_and_unknown_counts_never_collapse_to_a_bare_id() {
+    let waiting_on_a_person = json!({"host": id(1), "reachability": "reachable",
+        "metrics": {"admission": {"running": 0, "waiting": 0, "maxRuns": 4},
+            "threads": {"running": 0, "waiting": 2, "queued": 0, "subagentsRunning": 0}}});
+    let unknown = json!({"host": id(2), "reachability": "reachable"});
+    let idle = json!({"host": id(3), "reachability": "reachable", "metrics": {"admission": {"running": 0, "waiting": 0}}});
+    assert_eq!(
+        render(&waiting_on_a_person, Tier::Id, false),
+        json!({"host": id(1), "needsYou": 2})
+    );
+    assert_eq!(
+        render(&waiting_on_a_person, Tier::Minimal, false)["needsYou"],
+        2
+    );
+    assert_eq!(
+        render(&waiting_on_a_person, Tier::Summary, false)["needsYou"],
+        2
+    );
+    assert_eq!(render(&unknown, Tier::Id, false), json!({"host": id(2)}));
+    assert_eq!(render(&idle, Tier::Id, false), json!(id(3)));
+    let listed = json!({"host": id(4), "reachability": "not_queried", "lastKnown": true, "running": 0, "waiting": 0, "needsYou": 0});
+    assert_eq!(render(&listed, Tier::Id, true), json!(id(4)));
+    assert_eq!(
+        render(&listed, Tier::Id, false),
+        json!({"host": id(4), "reachability": "not_queried"}),
+        "outside the listed tail a not-queried host keeps its reachability"
+    );
+}
+
+/// Review r1 (P1): live and listed hosts stay distinguishable when compacted (notQueriedFrom marks where the listed
+/// tail starts) and that marker stays true when the tail is cut.
+#[test]
+fn not_queried_from_marks_the_listed_tail_and_survives_omission() {
+    let mut result = fleet_of_100();
+    compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+    let SurfaceResult::Ok { value, .. } = &result else {
+        panic!()
+    };
+    assert_eq!(
+        value["notQueriedFrom"], 33,
+        "local + 32 queried, then the listed ones"
+    );
+
+    let mut hosts: Vec<Value> = (0..150)
+        .map(|i| json!({"host": id(i), "reachability": "reachable", "metrics": {"admission": {"running": 0, "waiting": 0}}}))
+        .collect();
+    hosts.extend((150..300).map(|i| json!({"host": id(i), "reachability": "not_queried", "lastKnown": true, "running": 0, "waiting": 0})));
+    let mut result = SurfaceResult::ok(json!({ "hosts": hosts, "notQueriedHosts": 150 }));
+    compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+    let SurfaceResult::Ok { value, .. } = &result else {
+        panic!()
+    };
+    let kept = value["hosts"].as_array().unwrap().len();
+    assert!(kept < 300 && kept > 1, "{kept}");
+    assert_eq!(value["omittedHosts"], 300 - kept);
+    match value.get("notQueriedFrom") {
+        Some(from) => assert!(from.as_u64().unwrap() < kept as u64 && from == 150),
+        None => assert!(
+            kept <= 150,
+            "the marker is dropped only when the whole listed tail was cut"
+        ),
+    }
+
+    // Not-queried hosts that are not one closing run give no marker and keep their reachability.
+    let mixed: Vec<Value> = (0..120)
+        .map(|i| {
+            let reachability = if i % 2 == 0 { "reachable" } else { "not_queried" };
+            json!({"host": id(i), "reachability": reachability, "running": 0, "waiting": 0, "needsYou": 0})
+        })
+        .collect();
+    let mut result = SurfaceResult::ok(json!({ "hosts": mixed }));
+    compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+    let SurfaceResult::Ok { value, .. } = &result else {
+        panic!()
+    };
+    assert!(value.get("notQueriedFrom").is_none());
+    for entry in value["hosts"].as_array().unwrap() {
+        let n: usize = usize::from_str_radix(&host_id(entry)[..8], 16).unwrap();
+        if n % 2 == 1 {
+            assert!(
+                entry.is_object() && entry["reachability"] == "not_queried",
+                "{entry}"
+            );
+        }
+    }
 }

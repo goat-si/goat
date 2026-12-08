@@ -44,15 +44,17 @@ pub(crate) fn order_members_by_work(
     });
 }
 
-/// Threads running plus waiting on a member's last known status; None when it was never seen.
+/// Threads running, queued and waiting on a person on a member's last known status; None when it was never seen.
 fn member_load(cached: Option<&PeerHostStatus>) -> Option<u32> {
     cached.map(|status| {
         let (running, waiting) = status
             .admission
             .as_ref()
             .map(|a| (a.running, a.waiting))
-            .unwrap_or((status.threads.running, status.threads.waiting));
-        running.saturating_add(waiting)
+            .unwrap_or((status.threads.running, status.threads.queued));
+        running
+            .saturating_add(waiting)
+            .saturating_add(status.threads.waiting)
     })
 }
 
@@ -683,9 +685,10 @@ fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> E
             .admission
             .as_ref()
             .map(|a| (a.running, a.waiting))
-            .unwrap_or((status.threads.running, status.threads.waiting));
+            .unwrap_or((status.threads.running, status.threads.queued));
         obj.insert("running".into(), json!(running));
         obj.insert("waiting".into(), json!(waiting));
+        obj.insert("needsYou".into(), json!(status.threads.waiting));
         obj.insert("serverVersion".into(), json!(status.server_version));
         // Last known headroom, so "which host is free" can be read for a machine that was not asked live.
         let (disk_available_bytes, load_per_core) = headroom(status);
@@ -852,7 +855,7 @@ fn entry_work(entry: &EvaluatedEntry) -> u64 {
             + u64::from(entry.candidate.pending)
             + u64::from(entry.attention)
     } else {
-        ["running", "waiting"]
+        ["running", "waiting", "needsYou"]
             .iter()
             .filter_map(|k| entry.json.get(*k).and_then(Value::as_u64))
             .sum()
