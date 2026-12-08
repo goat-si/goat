@@ -67,6 +67,41 @@ pnpm --filter @goat/mobile run ios:testflight
 pnpm --filter @goat/mobile run ios:simulator-release
 ```
 
+## Simulator boot gate before every upload (mandatory)
+
+Build 29945313 reached TestFlight with a Hermes crash on the splash screen (#4433, an
+`Intl.PluralRules` call in `apps/mobile/src/i18n/safeGT.ts`). Debug builds and Metro did not show
+it, because only the Release Hermes bundle ran that code path. Before every TestFlight upload, build the
+same head as an unsigned Release simulator app, boot it, and confirm it gets past the splash screen
+into the live UI with 0 JS errors. If the gate fails, do not upload.
+
+```bash
+BUILD=<N>                                   # pin the build number so the output path is known
+node scripts/mobile-testflight.ts --simulator --build-number "$BUILD"
+SIM="GOAT Dev iPhone"                       # or "iPhone 17e"; never create a per-task simulator
+APP=$(ls -d apps/mobile/.testflight/production-"$BUILD"/DerivedData/Build/Products/Release-iphonesimulator/*.app | head -n 1)
+xcrun simctl boot "$SIM" || true            # already booted is fine
+xcrun simctl install "$SIM" "$APP"
+xcrun simctl spawn "$SIM" log stream --level error \
+  --predicate 'subsystem == "com.facebook.react.log"' > /tmp/goat2-sim-js-errors.log &
+LOG_PID=$!
+xcrun simctl launch "$SIM" si.goat.goat2.mobile
+sleep 20                                    # cold Hermes start, then the first screen
+xcrun simctl io "$SIM" screenshot /tmp/goat2-sim-release.png
+kill "$LOG_PID"
+cat /tmp/goat2-sim-js-errors.log            # must be empty: no JS errors, no red box
+xcrun simctl shutdown all
+```
+
+The gate passes only when the screenshot shows the live app UI (the splash screen gone) and the error
+log is empty. For the preview variant pass `--variant preview` and launch
+`si.goat.goat2.mobile.preview`. Attach the screenshot to the release PR or the upload report with
+`scripts/pr-evidence-upload.sh <pr-number> /tmp/goat2-sim-release.png`; never commit it.
+
+The same rule applies to every mobile PR: the PR Evidence check
+(`.github/workflows/pr-evidence.yml`) fails a PR that changes production code under `apps/mobile/`
+until its description embeds an iOS Simulator screenshot taken past the splash screen.
+
 ### Build numbers and archive verification
 
 - `CURRENT_PROJECT_VERSION` (`CFBundleVersion`) defaults to minutes since the Unix epoch. Two runs

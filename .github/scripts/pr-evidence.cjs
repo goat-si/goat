@@ -6,12 +6,23 @@ const UI_ROOTS = ["apps/web/", "apps/desktop/", "apps/mobile/", "packages/bot-fa
 const FENCE = /(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*(?=\n|$)/gm;
 const COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const OVERRIDE = /\b(?:no|not|doesn'?t|does not|never|without)\b[^.!?\n]{0,40}?\b(?:gui|ui)\b/i;
+const WAIVER_LABEL = "ui-screenshot-waived";
 
-function uiPathsChanged(paths) {
-  return paths.some(path => UI_ROOTS.some(root => path.startsWith(root)) &&
-    !/(?:^|\/)(?:e2e|__snapshots__|snapshots)\//.test(path) &&
+// Tests, fixtures, docs and the gomobile Go bridge never change what the app renders or boots.
+function isProductionUiPath(path) {
+  return UI_ROOTS.some(root => path.startsWith(root)) &&
+    !/(?:^|\/)(?:e2e|__snapshots__|snapshots|__tests__|__mocks__)\//.test(path) &&
     !/\.go$/.test(path) && !/^apps\/mobile\/modules\/[^/]+\/go\//.test(path) &&
-    !/\.test\.[cm]?[jt]sx?$/.test(path) && !/\.snap$/.test(path));
+    !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.snap$/.test(path) && !/\.mdx?$/i.test(path);
+}
+function uiPathsChanged(paths) {
+  return paths.some(isProductionUiPath);
+}
+// Every production file under apps/mobile (src, modules, plugins, app.config, index, assets,
+// package and build config), not only JSX and CSS: #4433 shipped a splash-screen crash from
+// apps/mobile/src/i18n/safeGT.ts, a non-TSX i18n runtime file.
+function mobileProductionPathsChanged(paths) {
+  return paths.some(path => path.startsWith("apps/mobile/") && isProductionUiPath(path));
 }
 function isChangedFileListTruncated(count, length, headMatches = true) {
   return !headMatches || !Number.isInteger(count) || count < 0 || count > length;
@@ -37,7 +48,26 @@ function hasOverride(comments, author) {
 }
 function assess({ paths, listedLength = paths.length, count, headMatches, body, labels, comments, author }) {
   if (isChangedFileListTruncated(count, listedLength, headMatches)) return "incomplete_files";
-  if (!uiPathsChanged(paths) || labels.includes("ui-screenshot-waived") || hasOverride(comments, author) || hasScreenshotEvidence(body)) return null;
-  return "missing_screenshot";
+  if (!uiPathsChanged(paths) || labels.includes(WAIVER_LABEL) || hasScreenshotEvidence(body)) return null;
+  // A "no UI change" comment cannot waive mobile: runtime and startup changes crash before any UI.
+  if (mobileProductionPathsChanged(paths)) return "missing_mobile_simulator_screenshot";
+  return hasOverride(comments, author) ? null : "missing_screenshot";
 }
-module.exports = { uiPathsChanged, isChangedFileListTruncated, stripNonRenderedRegions, hasRenderableReferenceImage, hasScreenshotEvidence, hasOverride, assess };
+const MESSAGES = {
+  incomplete_files: {
+    heading: "UI screenshot evidence required",
+    reason: "The changed-file list was incomplete or the PR changed during this check. Re-run the job on the current head.",
+  },
+  missing_screenshot: {
+    heading: "UI screenshot evidence required",
+    reason: `Drag an image or short video of the UI change into the PR description, or upload it with scripts/pr-evidence-upload.sh <pr-number> <file>. Never commit screenshots to the branch. A maintainer may apply the ${WAIVER_LABEL} label or comment “no UI change”; after a comment, re-run this job.`,
+  },
+  missing_mobile_simulator_screenshot: {
+    heading: "iOS Simulator screenshot evidence required (mobile production change)",
+    reason: `This PR changes production code under apps/mobile/. Boot the iOS Simulator (GOAT Dev iPhone or iPhone 17e) with the Hermes build of this head, confirm the app gets past the splash screen into the live UI with no JS errors, capture a screenshot (xcrun simctl io booted screenshot shot.png), and embed it with scripts/pr-evidence-upload.sh <pr-number> shot.png. Never commit screenshots to the branch. A "no UI change" comment does not waive mobile: runtime, i18n and startup files can crash before any UI renders (#4433). The ${WAIVER_LABEL} label is only for test or refactor PRs with zero runtime change.`,
+  },
+};
+function evidenceMessage(result) {
+  return MESSAGES[result];
+}
+module.exports = { uiPathsChanged, mobileProductionPathsChanged, isChangedFileListTruncated, stripNonRenderedRegions, hasRenderableReferenceImage, hasScreenshotEvidence, hasOverride, assess, evidenceMessage };

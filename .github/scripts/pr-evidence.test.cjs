@@ -29,7 +29,7 @@ test("native Go bridge changes do not require screenshots, but UI changes do", (
   assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-pen/go/go.mod"]), false);
   for (const path of ["apps/mobile/src/App.tsx", "apps/mobile/modules/goat-review-diff/ios/GoatReviewDiffView.swift", "apps/mobile/modules/goat-review-diff/android/GoatReviewDiffView.kt", "apps/mobile/assets/icon.png", "apps/mobile/src/style.css", "apps/mobile/modules/other/gopher/view.tsx"]) {
     assert.equal(e.uiPathsChanged([path]), true, path);
-    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1}), "missing_screenshot", path);
+    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1}), "missing_mobile_simulator_screenshot", path);
   }
 });
 test("file list fails closed on missing counts, truncation and head mismatch", () => {
@@ -53,4 +53,58 @@ test("decision enforces completeness before evidence or waiver", () => {
   assert.equal(e.assess({...input, labels:["ui-screenshot-waived"]}), null);
   assert.equal(e.assess({...input, paths:["docs/a.md"]}), null);
   assert.equal(e.assess({...input, headMatches:false, labels:["ui-screenshot-waived"]}), "incomplete_files");
+});
+
+const mobileInput = {count: 1, headMatches: true, body: "", labels: [], comments: [], author: "author"};
+const reviewerNoUi = [{author_association: "MEMBER", user: {login: "reviewer"}, body: "No UI change"}];
+
+test("any production mobile file, not just JSX or CSS, needs iOS Simulator evidence", () => {
+  // #4433: a non-TSX i18n runtime file crashed the Hermes splash screen in TestFlight.
+  for (const path of [
+    "apps/mobile/src/i18n/safeGT.ts", "apps/mobile/src/lib/startup.js", "apps/mobile/index.ts", "apps/mobile/index.js",
+    "apps/mobile/app.config.ts", "apps/mobile/app.config.js", "apps/mobile/plugins/withGoatPen.js",
+    "apps/mobile/modules/goat-pen/ios/GoatPenModule.swift", "apps/mobile/modules/goat-pen/src/index.ts",
+    "apps/mobile/package.json", "apps/mobile/metro.config.js",
+  ]) {
+    assert.equal(e.mobileProductionPathsChanged([path]), true, path);
+    assert.equal(e.assess({...mobileInput, paths: [path]}), "missing_mobile_simulator_screenshot", path);
+  }
+  const message = e.evidenceMessage("missing_mobile_simulator_screenshot");
+  assert.match(message.heading, /iOS Simulator/);
+  for (const needle of [/boot the iOS Simulator/i, /GOAT Dev iPhone/, /Hermes/, /splash screen/i, /scripts\/pr-evidence-upload\.sh/, /Never commit screenshots/, /ui-screenshot-waived/, /zero runtime change/i]) {
+    assert.match(message.reason, needle);
+  }
+});
+
+test("mobile tests, fixtures, docs and the Go bridge need no screenshot", () => {
+  for (const path of [
+    "apps/mobile/src/i18n/safeGT.test.ts", "apps/mobile/src/components/Row.test.tsx", "apps/mobile/src/__tests__/boot.ts",
+    "apps/mobile/src/lib/__mocks__/storage.ts", "apps/mobile/e2e/boot.spec.ts", "apps/mobile/README.md",
+    "apps/mobile/docs/release.md", "apps/mobile/modules/goat-pen/go/direct.go",
+  ]) {
+    assert.equal(e.mobileProductionPathsChanged([path]), false, path);
+    assert.equal(e.uiPathsChanged([path]), false, path);
+    assert.equal(e.assess({...mobileInput, paths: [path]}), null, path);
+  }
+  // Only Markdown is documentation; a component in a folder named docs still ships.
+  assert.equal(e.assess({...mobileInput, paths: ["apps/mobile/src/docs/HelpScreen.tsx"]}), "missing_mobile_simulator_screenshot");
+  assert.equal(e.assess({...mobileInput, paths: ["apps/web/src/docs/Page.tsx"]}), "missing_screenshot");
+});
+
+test("mobile evidence accepts an embedded image or the waiver label, never a no-UI comment", () => {
+  const input = {...mobileInput, paths: ["apps/mobile/src/i18n/safeGT.ts"]};
+  assert.equal(e.assess({...input, body: "![iPhone 17e past the splash](https://example.com/a.png)"}), null);
+  assert.equal(e.assess({...input, body: "https://github.com/user-attachments/assets/123-abc"}), null);
+  assert.equal(e.assess({...input, labels: ["ui-screenshot-waived"]}), null);
+  assert.equal(e.assess({...input, comments: reviewerNoUi}), "missing_mobile_simulator_screenshot");
+  assert.equal(e.assess({...input, body: "```\n![x](url)\n```"}), "missing_mobile_simulator_screenshot");
+  assert.equal(e.assess({...input, headMatches: false, body: "![x](url)"}), "incomplete_files");
+  // Mixed PRs: the mobile rule wins over the desktop/web rule.
+  assert.equal(e.assess({...input, paths: ["apps/web/src/App.tsx", "apps/mobile/src/i18n/safeGT.ts"], count: 2}), "missing_mobile_simulator_screenshot");
+  // Web and desktop keep the reviewer comment waiver and the generic message.
+  const web = {...mobileInput, paths: ["apps/web/src/App.tsx"]};
+  assert.equal(e.assess({...web, comments: reviewerNoUi}), null);
+  assert.equal(e.assess(web), "missing_screenshot");
+  assert.doesNotMatch(e.evidenceMessage("missing_screenshot").reason, /iOS Simulator/);
+  assert.match(e.evidenceMessage("incomplete_files").reason, /Re-run the job on the current head/);
 });
