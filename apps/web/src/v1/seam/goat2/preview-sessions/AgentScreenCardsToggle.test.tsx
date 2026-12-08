@@ -196,3 +196,14 @@ it("syncs aria-pressed with narrow-viewport auto-hide and opens on a single clic
   expect(usePreviewSessionStack.getState().shown.one).toBe(true);
   expect(host.querySelector("[data-agent-screen-toggle]")?.getAttribute("aria-pressed")).toBe("true");
 });
+
+it("Stop all in a remote thread stops that machine's desktop and never this host's", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const key = ':remote:["mac-studio","rt"]';
+  state.cards = [{ ...card, id: "remote-app", threadId: key, keepLive: true, runId: "r", machine } as never];
+  state.desktopActive = false;
+  await act(async () => root.render(<AgentScreenCardsToggle threadId={key} />));
+  await click('[aria-label="Stop desktop computer use"]');
+  expect(state.stop).not.toHaveBeenCalled();
+  expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+});

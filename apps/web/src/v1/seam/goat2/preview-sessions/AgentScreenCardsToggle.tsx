@@ -1,4 +1,5 @@
 // Adapted from GOAT 1 AgentScreenCardsToggle.tsx @916b5ccc1b2; GOAT 2 session adapter.
+import type { MachineRef } from "@goat2/contracts-rs";
 import { ListIcon, SquareIcon } from "../../../components/solar/index.tsx";
 import { toastManager } from "../../../components/ui/toast";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -33,10 +34,16 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
   const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
   const hasDevice = deviceSessions.length > 0;
+  // This host's desktop: its own cards only. A desktop card of another machine is stopped on that machine below.
+  const localCards = cards.filter((card) => !card.machine);
   const hasDesktopActive =
     !stopped &&
-    ((desktopActive ?? cards.some((card) => card.kind === "desktop" && card.status !== "stopped")) ||
-      cards.some((card) => card.kind === "desktop" && card.keepLive === true && !!card.runId));
+    ((desktopActive ?? localCards.some((card) => card.kind === "desktop" && card.status !== "stopped")) ||
+      localCards.some((card) => card.kind === "desktop" && card.keepLive === true && !!card.runId));
+  const remoteDesktopMachines = new Map<string, MachineRef>();
+  for (const card of own) {
+    if (card.kind === "desktop" && card.machine && card.status !== "stopped") remoteDesktopMachines.set(card.machine.nodeId, card.machine);
+  }
   const activeBrowserCards = cards.filter((card) => {
     if (card.kind !== "browser") return false;
     if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
@@ -60,7 +67,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   }
   const hasActiveBrowser = activeBrowserCards.length > 0;
   const hasActiveDevice = activeDeviceTargets.size > 0;
-  const canStop = hasDesktopActive || hasActiveBrowser || hasActiveDevice;
+  const canStop = hasDesktopActive || remoteDesktopMachines.size > 0 || hasActiveBrowser || hasActiveDevice;
   const hasNonDesktop = hasActiveBrowser || hasActiveDevice;
   const stopLabel = hasNonDesktop
     ? t("previewSessions.stopAllSessions")
@@ -79,6 +86,9 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const handleStopAll = () => {
     if (hasDesktopActive) {
       stopDesktopComputerUse(client, "Stopped by user", reportStopError);
+    }
+    for (const machine of remoteDesktopMachines.values()) {
+      stopDesktopComputerUse(client, "Stopped by user", reportStopError, machine);
     }
     for (const browserCard of activeBrowserCards) {
       stopBrowserCard(browserCard, client, reportStopError);

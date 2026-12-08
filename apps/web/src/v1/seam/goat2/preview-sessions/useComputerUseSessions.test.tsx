@@ -32,9 +32,10 @@ it("matches a full ordered active-card rebuild across direct, skipped and reset 
     state = { ...state, cards };
     if (step % 17 === 0) continue; // The subscriber missed a generation.
     const actual = project({ state });
-    const expected = Object.values(cards).filter((entry) => entry.activeRunId && entry.archivedAt === null && !entry.fenced && !entry.machine);
+    // Remote active cards are projected too (their machine relays the live picture); only local ones are watched (ids).
+    const expected = Object.values(cards).filter((entry) => entry.activeRunId && entry.archivedAt === null && !entry.fenced);
     expect(actual.cards).toEqual(expected);
-    expect(actual.ids).toBe(expected.map((entry) => entry.id).sort().join("\0"));
+    expect(actual.ids).toBe(expected.filter((entry) => !entry.machine).map((entry) => entry.id).sort().join("\0"));
     expect(actual.runs).toBe(expected.map((entry) => JSON.stringify([entry.id, entry.activeRunId])).sort().join("\0"));
   }
 });
@@ -805,4 +806,61 @@ it("preserves PiP card order in place when a card upgrades from domain-only to t
       useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
     });
   }
+});
+
+// H6 UI: a thread on another machine that runs screen.app() gets a live desktop card routed to that machine.
+const REMOTE = { nodeId: "mac-studio", name: "Mac Studio" };
+function remoteScreenState(at: string) {
+  const key = threadKey("rt", REMOTE);
+  const state = emptyState();
+  state.cards[key] = { ...thread_card__example, id: "rt", title: "Remote task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: REMOTE } as never;
+  const app = item(key, "r", "app-call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }] } } });
+  const tab = item(key, "r", "tab-call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com", tabId: "tab-1" }] } } });
+  state.threads[key] = { ...emptyThread(key, null), running: { "app-call": app, "tab-call": tab } };
+  return { key, state };
+}
+
+it("collects a remote thread's running screen.app() as a desktop card keyed to its machine, local stop state untouched", () => {
+  const at = "2026-12-09T00:00:00.000Z";
+  const { key, state } = remoteScreenState(at);
+  const cards = collectComputerUseSessions(state, [], Date.parse(at));
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({ kind: "desktop", threadId: key, target: "Notes", bundleId: "com.apple.Notes", status: "working", machine: REMOTE });
+  // The local emergency-stop coordinator only ever reacts to this machine's desktop.
+  expect(hasActiveDesktopControl(state, [{ threadId: key, runId: "r", targetId: "app:Notes", phase: "acting" }])).toBe(false);
+});
+
+it("keeps a remote active card in the projection without watching it again", () => {
+  const at = "2026-12-09T00:00:00.000Z";
+  const { key, state } = remoteScreenState(at);
+  state.cards.local = { ...thread_card__example, id: "local", activeRunId: "lr", archivedAt: null, fenced: null, machine: null } as never;
+  const active = createActiveProjection()({ state });
+  expect(active.cards.map((card) => card.id).sort()).toEqual(["local", "rt"]);
+  expect(active.state.threads[key]).toBe(state.threads[key]);
+  expect(active.ids).toBe("local");
+});
+
+it("useComputerUseSessions shows the remote desktop card and never subscribes the remote thread itself", async () => {
+  const at = "2026-12-09T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const { key, state } = remoteScreenState(at);
+  const watchThread = vi.fn(() => () => {});
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state, connection: "open", computerUseState: { emergencyStopped: true } }),
+    subscribe: () => () => {},
+    watchThread,
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let result: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { result = useComputerUseSessions(); return null; }
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>));
+    expect(result?.cards).toEqual([expect.objectContaining({ kind: "desktop", threadId: key, machine: REMOTE })]);
+    expect(watchThread).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
 });
