@@ -49,26 +49,32 @@ function DecommissionPillTag({ record }: { readonly record: MachineDecommissionR
         ? webT(pill.key, { reason: pill.reason })
         : webT(pill.key);
   return (
-    <span
-      role="status"
-      title={label}
-      data-decommission-pill={record?.state}
-      style={{
-        ...text(11, 14, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
-        borderRadius: 6,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-        // Shrinks before the machine's name does.
-        flexShrink: 4,
-        maxWidth: 96,
-        minWidth: 0,
-        overflow: "hidden",
-        paddingInline: 6,
-        textOverflow: "ellipsis",
-        whiteSpace: "nowrap",
-      }}
-    >
-      {label}
-    </span>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="status"
+            data-decommission-pill={record?.state}
+            style={{
+              ...text(11, 14, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
+              borderRadius: 6,
+              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              // Shrinks before the machine's name does; the tooltip shows the whole line.
+              flexShrink: 4,
+              maxWidth: 96,
+              minWidth: 0,
+              overflow: "hidden",
+              paddingInline: 6,
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          />
+        }
+      >
+        {label}
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
   );
 }
 
