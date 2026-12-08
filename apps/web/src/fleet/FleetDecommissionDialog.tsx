@@ -99,18 +99,20 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
     setPreview(null);
   };
 
-  const call = async (action: DecommissionAction) => {
+  const call = (action: DecommissionAction): Promise<void> => {
     setBusy(true);
     setError(null);
-    try {
-      const answer = await onRequest(options, action);
-      if (action.kind === "preview") setPreview(answer);
-      else setStarted(answer);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    return onRequest(options, action).then(
+      (answer) => {
+        if (action.kind === "preview") setPreview(answer);
+        else setStarted(answer);
+        setBusy(false);
+      },
+      (err: unknown) => {
+        setError(err instanceof Error ? err.message : String(err));
+        setBusy(false);
+      },
+    );
   };
 
   const canRun = preview !== null && confirm === machineId && !busy;
