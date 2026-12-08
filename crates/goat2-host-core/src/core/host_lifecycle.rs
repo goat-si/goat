@@ -491,16 +491,18 @@ pub(crate) fn kill_engine_group(group: i32) {
         "engine did not stop in time; killing its process group"
     );
     #[cfg(test)]
-    if test_groups::intercept(group) {
-        return;
-    }
+    let intercepted = test_groups::intercept(group);
+    #[cfg(not(test))]
+    let intercepted = false;
     #[cfg(unix)]
-    if group > 1 {
+    if !intercepted && group > 1 {
         // SAFETY: a negative pid signals that process group; errors are ignored.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
     }
+    #[cfg(not(unix))]
+    let _ = intercepted;
 }
 
 /// Tests: process group ids that stand for a fake engine's process. [kill_engine_group] records a

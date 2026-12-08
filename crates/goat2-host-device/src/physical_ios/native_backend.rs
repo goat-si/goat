@@ -392,7 +392,7 @@ impl NativeRustIosBackend {
     }
 
     /// Service lease tasks still running (idle waits and release retries).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn service_lease_tasks(&self) -> usize {
         Arc::strong_count(&self.fences) - 1
     }

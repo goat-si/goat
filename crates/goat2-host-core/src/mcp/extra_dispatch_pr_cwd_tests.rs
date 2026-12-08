@@ -269,9 +269,10 @@ async fn explicit_url_reads_from_a_foreign_thread_folder_use_the_host_context() 
 
 #[tokio::test]
 async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
-    let mut stored = vec!["".to_owned(), "repo/x".to_owned(), absent_folder()];
-    #[cfg(unix)]
-    stored.push(r"C:\Users\x\repo".to_owned());
+    let stored: Vec<String> = ["".to_owned(), "repo/x".to_owned(), absent_folder()]
+        .into_iter()
+        .chain(cfg!(unix).then(|| r"C:\Users\x\repo".to_owned()))
+        .collect();
     for (index, bad) in stored.into_iter().enumerate() {
         for thread_is_local in [true, false] {
             let forge = Forge::new(PullRequestState::Open);
@@ -444,9 +445,10 @@ fn watch_failures(host: &Host) -> Vec<(u64, bool)> {
 
 #[tokio::test]
 async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
-    let mut legacy = vec!["repo/x".to_owned(), absent_folder()];
-    #[cfg(unix)]
-    legacy.push(r"C:\Users\x\repo".to_owned());
+    let legacy: Vec<String> = ["repo/x".to_owned(), absent_folder()]
+        .into_iter()
+        .chain(cfg!(unix).then(|| r"C:\Users\x\repo".to_owned()))
+        .collect();
     for (index, bad) in legacy.into_iter().enumerate() {
         let forge = Forge::new(PullRequestState::Open);
         let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
