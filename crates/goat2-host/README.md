@@ -35,8 +35,11 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
   digest BEFORE executing the staged binary's `version` check. It then stages its version and
   switches installer-owned launchers after any service update succeeds.
   Builds that carry the ML-DSA-65 release key (`crates/goat2-host-service/src/update/pq.rs`) also
-  require `SHA256SUMS.mldsa65.sig` (or `--mldsa65-signature FILE`) to verify over the same
-  `SHA256SUMS`; stable builds without that key refuse to update. `--mldsa65-public-key FILE` (or
+  check `SHA256SUMS.mldsa65.sig` (or `--mldsa65-signature FILE` with `--archive`) over the same
+  `SHA256SUMS`: a signature that is there must verify. `--mldsa65-policy prefer|require` (or
+  `GOAT2_RELEASE_MLDSA65_POLICY`) decides a missing one: `prefer` (nightly and local default)
+  accepts Ed25519 alone, `require` (always on stable) refuses. Stable refuses `prefer`, and
+  `require` without a built-in key refuses to update. `--mldsa65-public-key FILE` (or
   `GOAT2_RELEASE_MLDSA65_PUBLIC_KEY_PATH`) works only on local builds.
   Pass `--stage-only` (mutually exclusive with `--yes`) to download, verify, and publish into
   `<prefix>/versions/<version>` without switching launchers or restarting any running service.

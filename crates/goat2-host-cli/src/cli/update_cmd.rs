@@ -342,6 +342,39 @@ async fn execute_apply(
     stage_only: bool,
     yes: bool,
 ) -> CliOutcome {
+    // GOAT2_RELEASE_MLDSA65_POLICY applies here as it does to `goat2-host update`: an opt-in
+    // require must never fall back to the build's prefer default, and a malformed value stops here.
+    let mldsa65_policy = match crate::update::pq::policy_from_env() {
+        Ok(policy) => policy,
+        Err(err) => return CliOutcome::error("invalid_mldsa65_policy", err),
+    };
+    execute_apply_with_policy(
+        data_dir,
+        archive,
+        sha256,
+        base_url,
+        version,
+        prefix_arg,
+        stage_only,
+        yes,
+        mldsa65_policy,
+    )
+    .await
+}
+
+/// [execute_apply] with the ML-DSA-65 policy already read from the environment.
+#[allow(clippy::too_many_arguments)] // reason: execute_apply's arguments plus the policy it read, split so tests pass it
+async fn execute_apply_with_policy(
+    data_dir: &Path,
+    archive: Option<&Path>,
+    sha256: Option<&str>,
+    base_url: Option<&str>,
+    version: Option<&str>,
+    prefix_arg: Option<&Path>,
+    stage_only: bool,
+    yes: bool,
+    mldsa65_policy: Option<crate::update::pq::Policy>,
+) -> CliOutcome {
     if stage_only && yes {
         return CliOutcome::error(
             "invalid_arguments",
@@ -427,6 +460,7 @@ async fn execute_apply(
         public_key: None,
         mldsa65_signature: None,
         mldsa65_public_key: None,
+        mldsa65_policy,
         base_url: validated_base,
         version: target_version,
         prefix: prefix.clone(),
@@ -504,6 +538,50 @@ mod tests {
         let bytes = fs::read(&archive).unwrap();
         let sha = format!("{:x}", Sha256::digest(&bytes));
         (archive, sha)
+    }
+
+    /// R4-UPDATE-MLDSA review: `goat2 update apply` honours GOAT2_RELEASE_MLDSA65_POLICY. Under
+    /// require this test build (no built-in ML-DSA-65 key) refuses before any signature check; under
+    /// the default prefer the same archive fails on its missing Ed25519 signature instead.
+    #[tokio::test]
+    async fn update_apply_carries_the_ml_dsa_policy_into_the_update() {
+        use crate::update::pq::Policy;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let prefix = dir.path().join("prefix");
+        fs::create_dir_all(&data_dir).unwrap();
+        let (archive, sha) = make_test_archive(dir.path(), "2.4.1");
+        let apply = |policy: Option<Policy>| {
+            let (archive, sha, data_dir, prefix) = (
+                archive.clone(),
+                sha.clone(),
+                data_dir.clone(),
+                prefix.clone(),
+            );
+            async move {
+                execute_apply_with_policy(
+                    &data_dir,
+                    Some(&archive),
+                    Some(&sha),
+                    None,
+                    None,
+                    Some(&prefix),
+                    true,
+                    false,
+                    policy,
+                )
+                .await
+            }
+        };
+        let message = |outcome: &CliOutcome| match outcome {
+            CliOutcome::Error { code, message, .. } if code == "update_failed" => message.clone(),
+            other => panic!("expected update_failed, got {other:?}"),
+        };
+        let required = message(&apply(Some(Policy::Require)).await);
+        assert!(required.contains("ML-DSA-65"), "{required}");
+        let preferred = message(&apply(None).await);
+        assert!(!preferred.contains("ML-DSA-65"), "{preferred}");
+        assert!(!prefix.join("versions/2.4.1/goat2-host").exists());
     }
 
     #[tokio::test]

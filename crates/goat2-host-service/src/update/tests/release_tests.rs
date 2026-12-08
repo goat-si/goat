@@ -52,6 +52,14 @@ fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -
                             );
                             let _ = stream.write_all(header.as_bytes());
                         }
+                        // A route whose body is "STATUS <code>" answers that status, empty.
+                        Some(body) if body.starts_with(b"STATUS ") => {
+                            let code = String::from_utf8_lossy(&body[7..]).into_owned();
+                            let header = format!(
+                                "HTTP/1.1 {code} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                        }
                         Some(body) => {
                             let header = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -169,6 +177,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         public_key,
         mldsa65_signature: None,
         mldsa65_public_key: None,
+        mldsa65_policy: None,
         base_url: Some(base_url),
         version: "latest".into(),
         prefix: dir.join("prefix"),
@@ -301,12 +310,14 @@ fn a_curlrc_cannot_turn_redirects_back_on() {
     );
 }
 
-/// A host that requires ML-DSA-65 fetches SHA256SUMS.mldsa65.sig beside SHA256SUMS (host feed and
-/// plain release base alike) and refuses a release whose mirror strips it, inflates it, or serves
-/// another release's signature.
+/// A host that trusts an ML-DSA-65 key fetches SHA256SUMS.mldsa65.sig beside SHA256SUMS (host feed
+/// and plain release base alike). Only an HTTP 404 (also after an allowed redirect) is "absent":
+/// prefer then stages on Ed25519 alone and require refuses. An inflated, empty or foreign signature,
+/// a server error and a redirect off the allowed hosts are refused under both policies.
 #[test]
-fn a_pq_host_downloads_and_requires_the_ml_dsa_signature() {
-    type MakeSig<'a> = &'a dyn Fn(&[u8]) -> Vec<u8>;
+fn a_pq_host_downloads_the_ml_dsa_signature_under_both_policies() {
+    type MakeSig<'a> = &'a dyn Fn(&[u8], std::net::SocketAddr) -> Vec<u8>;
+    use crate::update::pq::Policy;
     use crate::update::pq::tests::TestSigner;
     let tag = "goat2-v0.2.0-nightly.20261204.1";
     let release = format!("/goat-si/goat2-releases/releases/download/{tag}");
@@ -315,7 +326,7 @@ fn a_pq_host_downloads_and_requires_the_ml_dsa_signature() {
     let nightly = Some(release_source::Channel::Nightly);
 
     // mldsa: None strips the file, Some(body) serves body.
-    let run = |mldsa: Option<MakeSig>, via_feed: bool| {
+    let run = |mldsa: Option<MakeSig>, via_feed: bool, policy: Policy| {
         let dir = tempfile::tempdir().unwrap();
         let (keypair, key_path) = generate_ed25519_keypair(dir.path(), "nightly");
         let mirror = mirror(|addr| {
@@ -326,7 +337,10 @@ fn a_pq_host_downloads_and_requires_the_ml_dsa_signature() {
                 .map(|(_, body)| body.clone())
                 .unwrap();
             if let Some(make) = mldsa {
-                routes.push((format!("{release}/{}", pq::SIGNATURE_FILE), make(&sums)));
+                routes.push((
+                    format!("{release}/{}", pq::SIGNATURE_FILE),
+                    make(&sums, addr),
+                ));
             }
             routes.push(("/base/latest".to_owned(), format!("{tag}\n").into_bytes()));
             let served: Vec<(String, Vec<u8>)> = routes
@@ -354,27 +368,62 @@ fn a_pq_host_downloads_and_requires_the_ml_dsa_signature() {
         } else {
             format!("http://{}/base/", mirror.addr)
         };
-        let opts = options(dir.path(), base, Some(key_path));
+        let mut opts = options(dir.path(), base, Some(key_path));
+        opts.mldsa65_policy = Some(policy);
         let result = stage_and_publish_trusting(&opts, nightly, Some(&pem));
         let published = dir.path().join("prefix/versions").join(tag).exists();
         (result, published)
     };
 
-    let good = |sums: &[u8]| signer.sign_sums(sums).into_bytes();
-    let other_release = |_: &[u8]| signer.sign_sums(b"ffff  older.tar.gz\n").into_bytes();
-    let oversized = |_: &[u8]| vec![b'A'; pq::MAX_SIGNATURE_FILE_BYTES as usize + 1];
+    let good = |sums: &[u8], _| signer.sign_sums(sums).into_bytes();
+    let other_release = |_: &[u8], _| signer.sign_sums(b"ffff  older.tar.gz\n").into_bytes();
+    let oversized = |_: &[u8], _| vec![b'A'; pq::MAX_SIGNATURE_FILE_BYTES as usize + 1];
+    let empty = |_: &[u8], _| Vec::new();
+    let server_error = |_: &[u8], _| b"STATUS 500".to_vec();
+    let forbidden = |_: &[u8], _| b"STATUS 403".to_vec();
+    let off_host = |_: &[u8], _| b"REDIRECT http://example.invalid/SHA256SUMS.mldsa65.sig".to_vec();
+    // An allowed redirect (same loopback mirror) whose target is missing: absent, like a plain 404.
+    let to_missing = |_: &[u8], addr: std::net::SocketAddr| {
+        format!("REDIRECT http://{addr}/nothing/here.sig").into_bytes()
+    };
     for via_feed in [true, false] {
-        let (ok, published) = run(Some(&good), via_feed);
-        assert_eq!(ok.unwrap().version, tag, "feed={via_feed}");
-        assert!(published);
+        for policy in [Policy::Prefer, Policy::Require] {
+            let (ok, published) = run(Some(&good), via_feed, policy);
+            assert_eq!(ok.unwrap().version, tag, "feed={via_feed} {policy:?}");
+            assert!(published);
+            for (label, case) in [
+                ("other release", &other_release as MakeSig),
+                ("oversized", &oversized as MakeSig),
+                ("empty", &empty as MakeSig),
+                ("HTTP 500", &server_error as MakeSig),
+                ("HTTP 403", &forbidden as MakeSig),
+                ("redirect off host", &off_host as MakeSig),
+            ] {
+                let (result, published) = run(Some(case), via_feed, policy);
+                assert!(result.is_err(), "{label} feed={via_feed} {policy:?}");
+                assert!(
+                    !published,
+                    "{label} feed={via_feed} {policy:?} must publish nothing"
+                );
+            }
+        }
         for (label, case) in [
-            ("stripped", None),
-            ("other release", Some(&other_release as MakeSig)),
-            ("oversized", Some(&oversized as MakeSig)),
+            ("404", None),
+            ("404 after a redirect", Some(&to_missing as MakeSig)),
         ] {
-            let (result, published) = run(case, via_feed);
-            assert!(result.is_err(), "{label} feed={via_feed}");
-            assert!(!published, "{label} feed={via_feed} must publish nothing");
+            let (ok, published) = run(case, via_feed, Policy::Prefer);
+            assert_eq!(ok.unwrap().version, tag, "{label} feed={via_feed} prefer");
+            assert!(published);
+            let (result, published) = run(case, via_feed, Policy::Require);
+            let err = result.unwrap_err();
+            assert!(
+                err.contains(pq::SIGNATURE_FILE),
+                "{label} feed={via_feed}: {err}"
+            );
+            assert!(
+                !published,
+                "{label} feed={via_feed} require must publish nothing"
+            );
         }
     }
 }

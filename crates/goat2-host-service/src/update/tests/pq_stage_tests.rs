@@ -59,6 +59,7 @@ impl Release {
             public_key: Some(self.ed_key.clone()),
             mldsa65_signature: None,
             mldsa65_public_key: None,
+            mldsa65_policy: None,
             base_url: None,
             version: "latest".into(),
             prefix: self.dir.path().join("prefix"),
@@ -75,8 +76,22 @@ impl Release {
     fn ran(&self) -> bool {
         self.sentinel.exists()
     }
-    /// Stages as a nightly build carrying this release's ML-DSA-65 key; asserts a refusal never ran
-    /// the staged binary.
+    /// Stages as a nightly build carrying this release's ML-DSA-65 key under `policy`; asserts a
+    /// refusal never ran the staged binary.
+    fn stage_as(&self, options: &Options, policy: pq::Policy) -> Result<StagedRelease, String> {
+        let pem = self.signer.public_key_pem();
+        let mut options = options.clone();
+        options.mldsa65_policy = Some(policy);
+        let result = stage_and_publish_trusting(&options, Some(Channel::Nightly), Some(&pem));
+        if result.is_err() {
+            assert!(
+                !self.ran(),
+                "refused update must never run the staged binary"
+            );
+        }
+        result
+    }
+    /// [Release::stage_as] under the build's default policy (nightly: prefer).
     fn stage_pq(&self, options: &Options) -> Result<StagedRelease, String> {
         let pem = self.signer.public_key_pem();
         let result = stage_and_publish_trusting(options, Some(Channel::Nightly), Some(&pem));
@@ -88,25 +103,83 @@ impl Release {
         }
         result
     }
+    /// Asserts `options` is refused under prefer AND require, and returns require's error.
+    fn refused_in_both(&self, options: &Options, label: &str) -> String {
+        let prefer = self.stage_as(options, pq::Policy::Prefer);
+        assert!(prefer.is_err(), "{label}: prefer must refuse");
+        self.stage_as(options, pq::Policy::Require)
+            .expect_err(&format!("{label}: require must refuse"))
+    }
 }
 
 #[test]
-fn both_signatures_valid_stages_and_runs_the_binary() {
-    let r = release();
-    let staged = r.stage_pq(&r.options()).unwrap();
-    assert_eq!(staged.version, "9.9.9");
-    assert!(r.ran());
+fn both_signatures_valid_stages_and_runs_the_binary_under_both_policies() {
+    for policy in [pq::Policy::Prefer, pq::Policy::Require] {
+        let r = release();
+        let staged = r.stage_as(&r.options(), policy).unwrap();
+        assert_eq!(staged.version, "9.9.9", "{policy:?}");
+        assert!(r.ran(), "{policy:?}");
+    }
 }
 
+/// Phase 1 accepts a release without the ML-DSA-65 file on Ed25519 alone; phase 2 refuses it.
 #[test]
-fn a_stripped_ml_dsa_signature_is_refused() {
+fn an_ed25519_only_release_passes_prefer_and_fails_require() {
     let r = release();
     fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
-    let err = r.stage_pq(&r.options()).unwrap_err();
+    let err = r.stage_as(&r.options(), pq::Policy::Require).unwrap_err();
     assert!(err.contains("ML-DSA-65"), "{err}");
-    // Empty is the same as missing.
+    // An empty file is there, so it is checked and refused, whatever the policy.
     fs::write(r.path(pq::SIGNATURE_FILE), b"").unwrap();
-    assert!(r.stage_pq(&r.options()).is_err());
+    r.refused_in_both(&r.options(), "empty");
+    // A directory or a dangling symlink in the slot is there too, never "absent".
+    fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
+    fs::create_dir(r.path(pq::SIGNATURE_FILE)).unwrap();
+    r.refused_in_both(&r.options(), "directory");
+    fs::remove_dir(r.path(pq::SIGNATURE_FILE)).unwrap();
+    std::os::unix::fs::symlink(r.path("nowhere"), r.path(pq::SIGNATURE_FILE)).unwrap();
+    r.refused_in_both(&r.options(), "dangling symlink");
+    fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
+    // A path given by hand must exist.
+    let mut explicit = r.options();
+    explicit.mldsa65_signature = Some(r.path("missing.sig"));
+    r.refused_in_both(&explicit, "explicit missing path");
+    // Truly absent: prefer stages on Ed25519 alone (the default for a nightly too).
+    let staged = r.stage_as(&r.options(), pq::Policy::Prefer).unwrap();
+    assert_eq!(staged.version, "9.9.9");
+    assert!(r.ran());
+    let r = release();
+    fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
+    r.stage_pq(&r.options()).unwrap();
+}
+
+/// An unreadable folder around the sibling slot is an error, never "absent" (plan audit P1).
+#[test]
+fn a_sibling_that_cannot_be_checked_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = release();
+    let sub = r.path("locked");
+    fs::create_dir(&sub).unwrap();
+    for name in ["release.tar.gz", "SHA256SUMS", "SHA256SUMS.sig"] {
+        fs::copy(r.path(name), sub.join(name)).unwrap();
+    }
+    let mut options = r.options();
+    options.archive = Some(sub.join("release.tar.gz"));
+    // Search permission off: stat of anything inside fails with EACCES (root ignores it; skip then).
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o600)).unwrap();
+    let blocked = fs::symlink_metadata(sub.join(pq::SIGNATURE_FILE))
+        .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+    if blocked {
+        let err = sibling_signature_if_present(&sub.join(pq::SIGNATURE_FILE)).unwrap_err();
+        assert!(err.contains("cannot check"), "{err}");
+        r.refused_in_both(&options, "unreadable folder");
+    }
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        sibling_signature_if_present(&sub.join(pq::SIGNATURE_FILE))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -139,14 +212,14 @@ fn a_corrupt_oversized_or_foreign_ml_dsa_signature_is_refused() {
     ];
     for (label, bytes) in cases {
         fs::write(r.path(pq::SIGNATURE_FILE), bytes).unwrap();
-        assert!(r.stage_pq(&r.options()).is_err(), "{label}");
+        r.refused_in_both(&r.options(), label);
     }
     // A symlink to a good signature is not a regular file.
     let real = r.path("real.mldsa65.sig");
     fs::write(&real, &good).unwrap();
     fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
     std::os::unix::fs::symlink(&real, r.path(pq::SIGNATURE_FILE)).unwrap();
-    assert!(r.stage_pq(&r.options()).is_err(), "symlink");
+    r.refused_in_both(&r.options(), "symlink");
 }
 
 #[test]
@@ -165,17 +238,17 @@ fn tampered_sums_or_archive_fail_with_both_signatures_present() {
     let r = release();
     let original = fs::read(&r.sums).unwrap();
     fs::write(&r.sums, format!("{}  release.tar.gz\n", "0".repeat(64))).unwrap();
-    assert!(r.stage_pq(&r.options()).is_err(), "tampered sums");
+    r.refused_in_both(&r.options(), "tampered sums");
     fs::write(&r.sums, &original).unwrap();
     let mut archive = fs::read(&r.archive).unwrap();
     let last = archive.len() - 1;
     archive[last] ^= 0xff;
     fs::write(&r.archive, archive).unwrap();
-    assert!(r.stage_pq(&r.options()).is_err(), "tampered archive");
+    r.refused_in_both(&r.options(), "tampered archive");
 }
 
 #[test]
-fn the_per_archive_ed25519_mode_is_refused_when_ml_dsa_is_required() {
+fn the_per_archive_ed25519_mode_passes_prefer_and_is_refused_under_require() {
     let r = release();
     // Only <archive>.sig beside the archive: the Ed25519-only direct mode.
     let solo = r.path("solo");
@@ -189,9 +262,15 @@ fn the_per_archive_ed25519_mode_is_refused_when_ml_dsa_is_required() {
     options.sha256 = Some(digest(&archive).unwrap());
     options.archive = Some(archive);
     options.public_key = Some(ed_key);
-    let err = r.stage_pq(&options).unwrap_err();
+    let err = r.stage_as(&options, pq::Policy::Require).unwrap_err();
     assert!(err.contains("ML-DSA-65"), "{err}");
-    // The same release is fine for a nightly without an ML-DSA key (the mode still exists there).
+    // A path given by hand is never silently ignored: this mode has no SHA256SUMS to check it over.
+    let mut explicit = options.clone();
+    explicit.mldsa65_signature = Some(r.path(pq::SIGNATURE_FILE));
+    let err = r.refused_in_both(&explicit, "explicit signature in direct mode");
+    assert!(err.contains("--mldsa65-signature"), "{err}");
+    // Prefer has no ML-DSA-65 signature to check here: Ed25519 alone, key or not.
+    r.stage_as(&options, pq::Policy::Prefer).unwrap();
     assert!(stage_and_publish_trusting(&options, Some(Channel::Nightly), None).is_ok());
 }
 
@@ -202,7 +281,15 @@ fn an_explicit_ml_dsa_signature_path_is_honoured() {
     fs::rename(r.path(pq::SIGNATURE_FILE), &moved).unwrap();
     let mut options = r.options();
     options.mldsa65_signature = Some(moved);
-    r.stage_pq(&options).unwrap();
+    r.stage_as(&options, pq::Policy::Require).unwrap();
+    // A download fetches the file itself; a hand-given path there is refused, never ignored.
+    let r = release();
+    let mut download = r.options();
+    download.archive = None;
+    download.base_url = Some("https://example.com/releases/".into());
+    download.mldsa65_signature = Some(r.path(pq::SIGNATURE_FILE));
+    let err = r.refused_in_both(&download, "explicit signature on a download");
+    assert!(err.contains("--archive"), "{err}");
 }
 
 #[test]
@@ -212,6 +299,16 @@ fn channel_policy_holds_end_to_end() {
     // Stable without a built-in key: refused before anything runs, even with valid signatures.
     let err = stage_and_publish_trusting(&r.options(), Some(Channel::Stable), None).unwrap_err();
     assert!(err.contains("stable"), "{err}");
+    assert!(!r.ran());
+    // Stable never lowers to prefer, from the variable or the flag (both land in mldsa65_policy).
+    let mut lowered = r.options();
+    lowered.mldsa65_policy = Some(pq::Policy::Prefer);
+    let err = stage_and_publish_trusting(&lowered, Some(Channel::Stable), Some(&pem)).unwrap_err();
+    assert!(err.contains("stable"), "{err}");
+    // A nightly without a key cannot honour require: refused, never Ed25519 alone.
+    let mut required = r.options();
+    required.mldsa65_policy = Some(pq::Policy::Require);
+    assert!(stage_and_publish_trusting(&required, Some(Channel::Nightly), None).is_err());
     assert!(!r.ran());
     // A release build ignores no override: it refuses one.
     let key_file = r.path("override.pem");
@@ -228,8 +325,10 @@ fn channel_policy_holds_end_to_end() {
     stray.mldsa65_signature = Some(r.path(pq::SIGNATURE_FILE));
     assert!(stage_and_publish_trusting(&stray, Some(Channel::Nightly), None).is_err());
     assert!(!r.ran());
-    // A local build may pin a key by hand, and then requires it: strip the signature and it refuses.
+    // A local build may pin a key by hand: with the signature stripped, require refuses (prefer
+    // would accept Ed25519 alone, checked below on a nightly).
     fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
+    overridden.mldsa65_policy = Some(pq::Policy::Require);
     assert!(stage_and_publish_trusting(&overridden, None, None).is_err());
     assert!(!r.ran());
     // A nightly without an ML-DSA key updates on Ed25519 alone (the transition before the key ships).
