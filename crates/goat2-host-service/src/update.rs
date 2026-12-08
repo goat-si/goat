@@ -45,6 +45,11 @@ pub struct Options {
     /// host's admission hold, which outlasts this deadline, never lapses while this process may
     /// still stop the server.
     pub not_after_ms: Option<u64>,
+    /// `--go-file <path>`: the update switches launchers or stops or restarts a server only once this
+    /// file exists (it waits, at most [GO_FILE_MAX_WAIT]). The Update dialog's apply passes it and its
+    /// host writes the file only after the apply answered, so that answer leaves this host before the
+    /// restart it reports.
+    pub go_file: Option<PathBuf>,
 }
 
 impl Options {
@@ -83,6 +88,7 @@ impl Options {
             stage_only: false,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
@@ -97,6 +103,9 @@ impl Options {
                         raw.parse()
                             .map_err(|_| format!("--not-after-ms: not a time: {raw}"))?,
                     );
+                }
+                "--go-file" => {
+                    o.go_file = Some(args.next().ok_or("--go-file needs a value")?.into());
                 }
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())
@@ -1788,6 +1797,9 @@ pub fn run(options: &Options) -> Result<String, String> {
             target.display()
         ));
     }
+    if let Some(go) = &options.go_file {
+        wait_for_go(|| go.exists(), std::thread::sleep);
+    }
     #[cfg(unix)]
     let bin = crate::config::home_dir()
         .ok_or("no HOME for launchers")?
@@ -1999,6 +2011,26 @@ fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Result<(), St
             "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
         ),
         _ => Ok(()),
+    }
+}
+
+/// The longest `--go-file` makes an update wait: a host that never writes it (it stopped or crashed)
+/// has nothing left to answer, so the update goes on.
+pub const GO_FILE_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Waits (with `sleep`) until `go()` holds, at most [GO_FILE_MAX_WAIT]; true when it did.
+fn wait_for_go(go: impl Fn() -> bool, mut sleep: impl FnMut(std::time::Duration)) -> bool {
+    let step = std::time::Duration::from_millis(250);
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        if go() {
+            return true;
+        }
+        if waited >= GO_FILE_MAX_WAIT {
+            return false;
+        }
+        sleep(step);
+        waited += step;
     }
 }
 
@@ -2379,6 +2411,35 @@ mod unmanaged_tests {
         ])
         .unwrap();
         assert_eq!(parsed.not_after_ms, Some(1_796_452_286_577));
+    }
+
+    /// The Update dialog's apply: the restart waits for its host's go (written after the apply
+    /// answered), never longer than the bound.
+    #[test]
+    fn an_update_waits_for_its_go_file_and_never_long() {
+        let polls = std::cell::Cell::new(0u32);
+        let mut slept = std::time::Duration::ZERO;
+        let go = wait_for_go(
+            || {
+                polls.set(polls.get() + 1);
+                polls.get() > 3
+            },
+            |d| slept += d,
+        );
+        assert!(go);
+        assert_eq!(slept, std::time::Duration::from_millis(750));
+        let mut slept = std::time::Duration::ZERO;
+        assert!(!wait_for_go(|| false, |d| slept += d));
+        assert_eq!(slept, GO_FILE_MAX_WAIT);
+        let parsed = Options::parse(vec![
+            "--yes".into(),
+            "--go-file".into(),
+            "/tmp/go".into(),
+            "--base-url".into(),
+            "https://example.com/releases/".into(),
+        ])
+        .unwrap();
+        assert!(parsed.go_file.as_deref().is_some_and(|p| p.ends_with("go")));
     }
 }
 
@@ -2959,6 +3020,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
 
         let staged = stage_and_publish(&opts).unwrap();
@@ -2991,6 +3053,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         let err = stage_and_publish(&bad_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -3071,6 +3134,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         assert!(stage_and_publish(&missing_key).is_err());
         assert!(
@@ -3134,6 +3198,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         assert!(stage_and_publish(&unsigned_opts).is_err());
         assert!(
@@ -3167,6 +3232,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -3201,6 +3267,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         assert!(stage_and_publish(&tampered_sums_opts).is_err());
         assert!(
@@ -3225,6 +3292,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         };
         let staged = stage_and_publish(&valid_opts).unwrap();
         assert_eq!(staged.version, "9.9.9");
@@ -3434,6 +3502,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         })
         .unwrap();
         assert_eq!(staged.version, "1");
@@ -3482,6 +3551,7 @@ mod tests {
                 stage_only: true,
                 restart_unmanaged: false,
                 not_after_ms: None,
+                go_file: None,
             })
             .is_err()
         );
@@ -3670,6 +3740,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         })
         .unwrap();
         assert_eq!(staged.version, release_tag);
@@ -3726,6 +3797,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         })
         .unwrap_err();
         assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -3747,6 +3819,7 @@ mod tests {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         })
         .unwrap_err();
         assert!(

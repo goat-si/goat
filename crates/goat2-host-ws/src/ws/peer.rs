@@ -2255,6 +2255,7 @@ const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_provider_flow",
     "opencodex_child_sync",
     "fleet_update_report",
+    "fleet_update_apply",
     "ui_attachment_offer",
     "ui_attachment_chunk",
     "ui_asset_open",
@@ -2432,7 +2433,10 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         // An artifact chunk writes into its put session's part file (lane AT PR 4): it finishes.
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
-        | PeerRpcBody::OpencodexChildSync { .. } => true,
+        | PeerRpcBody::OpencodexChildSync { .. }
+        // Installs updates on this machine (an installer stopped midway can break the install): it finishes even if
+        // the asking machine's stream closes.
+        | PeerRpcBody::FleetUpdateApply { .. } => true,
         PeerRpcBody::UiThreadPanel { frame, .. } => super::remote_panel::is_mutating_panel_frame(frame),
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
