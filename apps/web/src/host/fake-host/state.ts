@@ -71,6 +71,8 @@ export abstract class FakeHostState {
   protected deletedProviders = new Set<string>();
   protected settingsSubs = new Set<string>();
   protected projectSubs = new Set<string>();
+  /** subscribe_projects with machine: subId -> that machine's nodeId. */
+  protected remoteProjectSubs = new Map<string, string>();
   protected projectCloneSubs = new Set<string>();
   protected projectClones: ProjectCloneSnapshot[] = [];
   projectCloneHandler: ((frame: Extract<ClientFrame, { type: "clone_project" }>) => Omit<CommandResult, "reqId">) | null = null;

@@ -141,6 +141,17 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "project_clones", subId: frame.subId, clones: this.projectClones });
         return;
       case "subscribe_projects":
+        if (frame.machine) {
+          const remote = this.world.remoteProjects?.[frame.machine.nodeId];
+          if (!remote) {
+            const label = frame.machine.name.trim() || frame.machine.nodeId;
+            this.emit({ type: "error", subId: frame.subId, code: "remote_outdated", message: label + " runs an older GOAT 2 that cannot show its projects on another machine; update it from Fleet" });
+            return;
+          }
+          this.remoteProjectSubs.set(frame.subId, frame.machine.nodeId);
+          this.emit({ type: "projects", subId: frame.subId, projects: remote.filter((p) => p.deletedAt === null) });
+          return;
+        }
         if (this.world.projectsRefused !== undefined) {
           this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
           return;

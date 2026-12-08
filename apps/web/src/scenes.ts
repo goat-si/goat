@@ -1,5 +1,6 @@
 // Verification scenes (?fake=<board id>): the UI state each Paper board shows. Fake host only.
 import type { UiState } from "./ui-state/uiState.ts";
+import { threadKey } from "./host/threadIdentity.ts";
 
 const base: Partial<UiState> = { mode: "bots", botId: "reviewer", sidebarOpen: true, panelOpen: true, panelThreadId: null, pinned: ["main", "ci", "release"], railBots: [] };
 export function sceneUi(scene: string): Partial<UiState> {
@@ -25,6 +26,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "artifacts": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // goat2_ts_agents_panel_render verification scenes (not boards): subagents panel with app_owned + provider_native rows.
     case "agents-running": case "agents-native": return { ...base, mode: "threads", threadId: "t-coordinator" };
+    // #4631 follow-up (not boards): t-copy runs on Studio Mac; its ≡ details show Studio Mac's project scripts, or why not.
+    case "remote-project-scripts": case "remote-project-scripts-outdated": return { ...base, mode: "threads", threadId: threadKey("t-copy", { nodeId: "peer-studio" }) };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };

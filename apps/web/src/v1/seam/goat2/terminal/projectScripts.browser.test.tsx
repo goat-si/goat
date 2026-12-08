@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import { HostClient } from "../../../../host/client.ts";
-import { demoWorld, withProjectScripts, withRefusedProjects } from "../../../../host/demoWorld.ts";
+import { demoWorld, REMOTE_SCRIPTS_MACHINE, withProjectScripts, withRefusedProjects, withRemoteProjectScripts } from "../../../../host/demoWorld.ts";
 import { FakeHost, type FakeWorld } from "../../../../host/fakeHost.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
@@ -147,6 +147,57 @@ it("draws nothing for a thread whose project the host does not list", async () =
   await expect.poll(() => box.querySelector("[data-thread-terminal-drawer], [data-project-scripts]")).not.toBeNull();
   expect(box.querySelectorAll("[data-project-scripts] button")).toHaveLength(0);
 });
+
+it("a thread on another machine shows that machine's scripts, follows a change there and runs one in its terminal there", async () => {
+  // This host's web-dashboard (same id) has Dev server and Test; Studio Mac's has Serve. Only Studio Mac's may show.
+  const { fake, opens, inputs, button, box } = await mount(withRemoteProjectScripts(demoWorld()), "t-copy");
+  await expect.poll(() => button("Run Serve")).not.toBeNull();
+  expect(button("Run Dev server")).toBeNull();
+  expect(fake.received.filter((frame) => frame.type === "subscribe_projects" && frame.machine !== undefined))
+    .toEqual([expect.objectContaining({ machine: REMOTE_SCRIPTS_MACHINE })]);
+  expect(box.querySelector("[data-remote-project-scripts]")).toBeNull();
+  // Studio Mac's project changed: the control follows its feed.
+  fake.replaceRemoteProjects(REMOTE_SCRIPTS_MACHINE.nodeId, [{
+    id: "web-dashboard", title: "web-dashboard", workspaceRoot: "~/Developer/web-dashboard", defaultModelSelection: null,
+    scripts: [{ id: "build", name: "Build", command: "pnpm build", icon: "build", runOnWorktreeCreate: false }],
+    createdAt: "2026-11-28T09:00:00.000Z", updatedAt: "2026-11-28T09:05:00.000Z", deletedAt: null,
+  }]);
+  await expect.poll(() => button("Run Build")).not.toBeNull();
+  expect(button("Run Serve")).toBeNull();
+  // Run: the drawer terminal opens on Studio Mac (terminal_open names the thread's machine) in the thread's folder.
+  await userEvent.click(button("Run Build")!);
+  await expect.poll(() => inputs().length).toBe(1);
+  expect(opens().map(({ threadId, cwd, machine }) => ({ threadId, cwd, machine })))
+    .toEqual([{ threadId: "t-copy", cwd: "~/Developer/web-dashboard", machine: REMOTE_SCRIPTS_MACHINE }]);
+});
+
+it("changing a project on another machine is refused here and never reaches this host's project with the same id", async () => {
+  const world = withRemoteProjectScripts(demoWorld());
+  world.threads["t-copy"]!.card = { ...world.threads["t-copy"]!.card, projectId: "api-server" };
+  const { fake, button } = await mount(world, "t-copy");
+  await expect.poll(() => button("Add action")).not.toBeNull();
+  await userEvent.click(button("Add action")!);
+  await saveAction("Lint", "pnpm lint");
+  await expect.poll(() => document.querySelector('[role="dialog"]')?.textContent ?? "")
+    .toContain("Change the project actions of Studio Mac in GOAT 2 on that machine.");
+  expect(fake.received.filter((frame) => frame.type === "update_project")).toEqual([]);
+});
+
+it("an older machine or an older connected host says why in one line and offers nothing to run", async () => {
+  const outdated = await mount(withRemoteProjectScripts(demoWorld(), "outdated"), "t-copy");
+  await expect.poll(() => outdated.box.querySelector("[data-remote-project-scripts]")?.textContent ?? "")
+    .toBe("Studio Mac runs an older GOAT 2 that cannot show its projects on another machine; update it from Fleet");
+  expect(outdated.box.querySelectorAll("[data-project-scripts] button")).toHaveLength(0);
+  for (const cleanup of cleanups.splice(0)) cleanup();
+
+  const hostOutdated = await mount(withRemoteProjectScripts(demoWorld(), "host-outdated"), "t-copy");
+  await expect.poll(() => hostOutdated.box.querySelector("[data-remote-project-scripts]")?.textContent ?? "")
+    .toBe("Update GOAT 2 on the connected host to show the project scripts of Studio Mac.");
+  expect(hostOutdated.box.querySelectorAll("[data-project-scripts] button")).toHaveLength(0);
+  // Nothing naming Studio Mac was sent: the older host would refuse the field.
+  expect(hostOutdated.fake.received.some((frame) => frame.type === "subscribe_projects" && frame.machine !== undefined)).toBe(false);
+});
+
 
 async function saveAction(name: string, command: string) {
   await expect.poll(() => document.querySelector('[role="dialog"] #script-name')).not.toBeNull();
