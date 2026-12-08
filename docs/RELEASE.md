@@ -211,7 +211,7 @@ Always run from a clean checkout at the exact commit you are releasing (`git fet
 
 ### 0. Full CI before a release
 
-A push to `goat2` runs only the fast CI checks (Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+A push or merge to `goat2` runs no CI (each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash
 scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there

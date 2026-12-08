@@ -1,5 +1,5 @@
 # CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
-# * Owner and contributor pull requests AND pushes to goat2/main run only the fast subset by default: Repo Hygiene,
+# * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
 #   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets) and changed-crate-scoped
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
@@ -8,23 +8,21 @@
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
+# * No push trigger (owner, 2026-12-08): a PR lands only after its fast CI is green on its exact head, so a merge or
+#   force push to goat2/main runs nothing automatically. Run CI on a landed tip by hand (workflow_dispatch).
 # * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
-#   refreshes the hosted `shared-key: fast-check` cache on goat2 pushes touching Rust manifests/lockfile so fork PRs
-#   restore warm dependencies instead of compiling 48 crates cold.
+#   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
+#   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Cross-platform: Windows cross-lint,
 #   Windows unit tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
-#   goat2-release.yml prepare require those exact job names, which PR/push runs never emit. Routine: docs/RELEASE.md
+#   goat2-release.yml prepare require those exact job names, which PR runs never emit. Routine: docs/RELEASE.md
 #   "Full CI before a release" (scripts/ci-full.sh <sha>).
 name: CI
 run-name: CI ${{ github.event_name == 'workflow_dispatch' && format('lane={0}{1}', inputs.lane, inputs.crates != '' && format(' crates={0}', inputs.crates) || '') || (github.event_name == 'pull_request' && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full') && 'draft-skip' || 'fast') }} ${{ github.ref_name }}
 
 on:
-  push:
-    branches:
-      - goat2
-      - main
   pull_request:
     branches:
       - goat2
@@ -46,13 +44,10 @@ permissions:
   contents: read
 
 concurrency:
-  # A dispatched run is a group of its own (keyed on run_id): a later push or another dispatch never cancels the
+  # A dispatched run is a group of its own (keyed on run_id): a later PR run or another dispatch never cancels the
   # evidence someone asked for (OpenCodex #5037: a merge cancelled the requested full lane in the second it started).
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
-  # Pull requests: a new push cancels the running check. Branch pushes (goat2): the running CI always finishes and
-  # only the newest push waits behind it (GitHub replaces an older waiting run), so landed heads get a finished
-  # result at the cost of at most one run in flight. Cancelling on goat2 pushes left 49 of 60 runs unfinished
-  # (2026-12-03, pushes every 5.8 min against a 27-min Rust job).
+  # Pull requests: a new push to the PR branch cancels the running check. Dispatched runs always finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -1120,13 +1115,13 @@ jobs:
           cargo xwin check --target x86_64-pc-windows-msvc --locked --all-targets "${cargo_args[@]}"
 
   # Keeps the hosted ubuntu-latest `shared-key: fast-check` cache warm when goat2 runs on self-hosted `lidge`
-  # (Ubuntu 26.04 glibc != ubuntu-latest glibc). Without this job, no goat2 push writes the hosted cache and every
-  # contributor fork PR compiles 48 crates cold on 4-vCPU ubuntu-latest. Runs only on goat2 pushes touching Rust
-  # manifests/lockfile/toolchain (or manual lane=warm-hosted-cache) and never on lane=full release runs.
+  # (Ubuntu 26.04 glibc != ubuntu-latest glibc). Without this job nothing writes the hosted cache and every
+  # contributor fork PR compiles 48 crates cold on 4-vCPU ubuntu-latest. Runs only on manual lane=warm-hosted-cache
+  # (dispatch it on goat2 after Rust manifests/lockfile/toolchain change) and never on lane=full release runs.
   warm-hosted-rust-cache:
     name: Warm hosted Rust cache
     needs: [changes]
-    if: ${{ !failure() && !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/goat2' && vars.LIDGE_RUNNERS == 'on' && needs.changes.outputs.rust_deps_changed == 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'warm-hosted-cache')) }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.lane == 'warm-hosted-cache' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

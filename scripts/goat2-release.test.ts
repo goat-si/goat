@@ -774,7 +774,10 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
     NodeAssert.ok(jobs.has(fast), `ci.yml has no job named ${fast}`);
     NodeAssert.ok(!(REQUIRED_CI_JOBS as readonly string[]).includes(fast));
   }
-  // Owner rule: the PR Fast Gate and every job it waits on run on hosted ubuntu-latest, never on self-hosted lidge.
+  // Owner rule: the PR Fast Gate and every job it waits on run on hosted ubuntu-latest. The one exception is the
+  // FAST_CI_LIDGE switch (#4511), which moves them to lidge only for same-repository PRs; fork PRs stay hosted.
+  const fastLidgeRunsOn =
+    "\n    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"lidge\"]') || 'ubuntu-latest' }}\n";
   const gate = jobs.get("PR Fast Gate");
   NodeAssert.ok(gate, "ci.yml has no job named PR Fast Gate");
   const gateNeeds = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(",").map((id) => id.trim()) ?? [];
@@ -782,7 +785,10 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
   for (const id of [...gateNeeds, "ci-pr-gate"]) {
     const block = blocks.find((candidate) => candidate.startsWith(`  ${id}:\n`));
     NodeAssert.ok(block, `ci.yml has no job id ${id}`);
-    NodeAssert.match(block, /\n    runs-on: ubuntu-latest\n/, `${id} must run on ubuntu-latest`);
+    NodeAssert.ok(
+      block.includes("\n    runs-on: ubuntu-latest\n") || block.includes(fastLidgeRunsOn),
+      `${id} must run on ubuntu-latest (or lidge only behind FAST_CI_LIDGE for same-repository PRs)`,
+    );
   }
   NodeAssert.match(ciYml, /group: .*github\.event_name == 'workflow_dispatch' && github\.run_id/);
 
