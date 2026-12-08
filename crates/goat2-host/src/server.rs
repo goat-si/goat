@@ -684,8 +684,10 @@ async fn start_inner(
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
     let mesh_test = crate::remote_links::test_switch();
-    // Remote card links: the hub every includeRemote subscription reads (empty until a machine links).
-    let links = crate::remote_links::RemoteLinks::new();
+    // Hydrate the hub before starting any remote links; cache failure must not block host startup.
+    let links = crate::remote_links::RemoteLinks::with_cache_or_default(
+        &data_dir.join("remote_cards.sqlite"),
+    );
     for (machine, source) in test_remotes {
         links
             .add(machine, source, goat2_mesh::connect::DialRank::Direct)

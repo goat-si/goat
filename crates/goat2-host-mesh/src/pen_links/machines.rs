@@ -221,6 +221,24 @@ impl PenLinks {
                 unique.len()
             };
             self.links.gate().resize(slots_for_mesh_size(peer_count));
+            // `sync` is called only with a Pen member snapshot. Before the first snapshot, an
+            // empty in-memory members map is not evidence that a cached machine has left.
+            // Compare only known persisted bindings so test remotes and unknown devices survive.
+            let member_ids: HashSet<&str> = members.iter().map(|m| m.node_id.as_str()).collect();
+            let absent: Vec<String> = self
+                .bindings
+                .lock()
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.extra.get("enabled") == Some(&serde_json::Value::Bool(false))
+                        || !member_ids.contains(b.pen_node_id.as_str())
+                })
+                .map(|b| b.device_id.clone())
+                .collect();
+            for device in absent {
+                self.links.remove(&device);
+            }
             let (gone, rotated, current_nodes) = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let now: HashMap<&str, &SnapshotMember> = members

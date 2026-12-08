@@ -40,6 +40,31 @@ pub enum CardChange {
     },
 }
 
+/// Source-numbered changes to be persisted by the owning host.
+#[derive(Debug, Clone)]
+pub enum MirrorChange {
+    Snapshot {
+        machine: MachineRef,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+    },
+    Delta {
+        machine: MachineRef,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+        removals: Vec<(ThreadId, u64)>,
+    },
+    Detached {
+        node_id: String,
+        at_ms: i64,
+    },
+    Purge {
+        node_id: String,
+    },
+}
+
 /// A client cursor this projection cannot serve: another generation, ahead of it, or older than its removals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unservable;
@@ -125,6 +150,9 @@ pub struct MachineCards {
     /// Replays committed for this machine since the projection began (owner 2026-11-30, perf.md #14: a machine that
     /// replays more than a few times an hour means the cap needs a bounded keep-list of the best left-out cards).
     replays: u64,
+    mirror_enabled: bool,
+    mirror_seq: u64,
+    mirror_pending: Vec<MirrorChange>,
 }
 
 fn new_generation() -> Epoch {
@@ -198,6 +226,55 @@ impl MachineCards {
             rejected: false,
             refill: false,
             replays: 0,
+            mirror_enabled: false,
+            mirror_seq: 0,
+            mirror_pending: Vec::new(),
+        }
+    }
+
+    /// Restore source-numbered cards into a fresh hub-local projection.
+    pub fn hydrated(
+        machine: MachineRef,
+        cap: NonZeroUsize,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+    ) -> Self {
+        let mut result = Self::new(machine, cap);
+        result.begin_replay();
+        for card in cards {
+            result.changed(card);
+        }
+        result.caught_up(epoch, seq);
+        result
+    }
+
+    pub(crate) fn enable_mirror(&mut self) {
+        self.mirror_enabled = true;
+        self.mirror_seq = self.remote.as_ref().map_or(0, |(_, seq)| *seq);
+    }
+
+    pub(crate) fn set_machine(&mut self, machine: MachineRef) {
+        self.machine = machine;
+    }
+
+    pub(crate) fn take_mirror(&mut self) -> Vec<MirrorChange> {
+        std::mem::take(&mut self.mirror_pending)
+    }
+
+    fn mirror_delta(&mut self, seq: u64, cards: Vec<ThreadCard>, removals: Vec<(ThreadId, u64)>) {
+        if !self.mirror_enabled {
+            return;
+        }
+        if let Some((epoch, caught_up)) = &self.remote {
+            self.mirror_seq = self.mirror_seq.max(*caught_up).max(seq);
+            self.mirror_pending.push(MirrorChange::Delta {
+                machine: self.machine.clone(),
+                epoch: epoch.clone(),
+                seq: self.mirror_seq,
+                cards,
+                removals,
+            });
         }
     }
 
@@ -315,9 +392,15 @@ impl MachineCards {
                     .get(&card.id)
                     .is_some_and(|h| !same(&h.card, &card))
             {
+                if self.mirror_enabled {
+                    self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
+                }
                 return self.apply(card);
             }
             return Vec::new();
+        }
+        if self.mirror_enabled {
+            self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
         }
         self.apply(card)
     }
@@ -336,6 +419,9 @@ impl MachineCards {
         }
         if !self.fences.admit(&thread_id, remote_seq) {
             return Vec::new();
+        }
+        if self.mirror_enabled {
+            self.mirror_delta(remote_seq, vec![], vec![(thread_id.clone(), remote_seq)]);
         }
         self.fences.removed(&thread_id, remote_seq);
         self.omitted.remove(&thread_id);
@@ -359,7 +445,10 @@ impl MachineCards {
             // live: the machine's epoch can only change through a replay; anything else is a stream to refuse
             match &self.remote {
                 Some((e, _)) if *e != epoch => self.reject(),
-                _ => self.remote = Some((epoch, remote_seq)),
+                _ => {
+                    self.remote = Some((epoch, remote_seq));
+                    self.mirror_delta(remote_seq, vec![], vec![]);
+                }
             }
             return Vec::new();
         };
@@ -373,7 +462,16 @@ impl MachineCards {
         // late card at or below that cursor (published before the snapshot, delivered after it) is stale (review
         // of 4171b1f63b3, P2 1).
         self.fences.floor = self.fences.floor.max(remote_seq);
-        self.remote = Some((epoch, remote_seq));
+        self.remote = Some((epoch.clone(), remote_seq));
+        if self.mirror_enabled {
+            self.mirror_seq = remote_seq;
+            self.mirror_pending.push(MirrorChange::Snapshot {
+                machine: self.machine.clone(),
+                epoch,
+                seq: remote_seq,
+                cards: st.cards.values().cloned().collect(),
+            });
+        }
         let out = self.commit(st.cards);
         self.replays += 1;
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)
