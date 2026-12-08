@@ -13,9 +13,11 @@ export const VISIBLE_MACHINES_MAX = 128;
 
 /**
  * Projects a compact `FleetMachineSummary` into the `FleetMachine` shape read by fleet consumers.
- * The host's `running`/`waiting` counts become `work` (an absent one reads 0) so busy machines rank first in
+ * The host's `running`/`waiting` counts become `work` so busy machines rank first in
  * `visibleFleetMachines` and phone rows show them; with neither count on the wire `work` stays omitted, never a
- * fabricated measured 0. The summary carries only an agent count, so `work.agents` holds no rows.
+ * fabricated measured 0. The host sends both counts or neither (feeds_fleet.rs `project_fleet_summary`); a lone count
+ * from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
+ * holds no rows.
  */
 export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
   const workKnown = summary.running !== undefined || summary.waiting !== undefined;
