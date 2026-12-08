@@ -36,7 +36,10 @@ mod uds;
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
-use uds::{map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied, uds_roundtrip};
+use uds::{
+    map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied, uds_roundtrip,
+    wait_for_sidecar_ready,
+};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -586,6 +589,9 @@ impl SidecarTransport {
         owner: Option<&str>,
         expected_epoch: Option<u64>,
     ) -> Result<u64, ControlLockDenied> {
+        if owner.is_some_and(|o| o.trim().is_empty()) {
+            return Err(ControlLockDenied::InvalidOwner);
+        }
         let mut params = json!({ "action": "release", "deviceId": device_id });
         if let Some(map) = params.as_object_mut() {
             if let Some(o) = owner {
@@ -601,11 +607,34 @@ impl SidecarTransport {
             .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
         let val = if resp.ok {
             resp.result.unwrap_or(Value::Null)
-        } else if resp
-            .error
-            .as_ref()
-            .is_some_and(|e| matches!(e.code.as_str(), "method_not_found" | "unimplemented"))
-        {
+        } else if resp.error.as_ref().is_some_and(|e| {
+            matches!(
+                e.code.as_str(),
+                "method_not_found" | "unimplemented" | "invalid_argument"
+            )
+        }) {
+            let lock = self
+                .lock_state(device_id)
+                .await
+                .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
+            if lock.allow_control {
+                if let Some(expected_owner) = owner
+                    && lock.owner.as_deref() != Some(expected_owner)
+                {
+                    return Err(ControlLockDenied::OwnerMismatch {
+                        device_id: device_id.to_owned(),
+                    });
+                }
+                if let Some(exp_epoch) = expected_epoch
+                    && lock.control_epoch != exp_epoch
+                {
+                    return Err(ControlLockDenied::StaleControlEpoch {
+                        device_id: device_id.to_owned(),
+                        expected: exp_epoch,
+                        current: lock.control_epoch,
+                    });
+                }
+            }
             return self
                 .revoke_control(device_id)
                 .await
@@ -942,38 +971,4 @@ fn default_data_dir() -> PathBuf {
         return PathBuf::from(home).join(".goat2");
     }
     std::env::temp_dir().join("goat2")
-}
-
-async fn wait_for_sidecar_ready(
-    child: &mut tokio::process::Child,
-    socket_path: &Path,
-) -> Result<(), PhoneError> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let Some(stdout) = child.stdout.take() else {
-        return Err(PhoneError::Transport(
-            "sidecar stdout pipe unavailable".to_owned(),
-        ));
-    };
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    match tokio::time::timeout(SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
-        Ok(Ok(0)) => Err(PhoneError::Transport(
-            "agent-iphone sidecar exited before reporting ready".to_owned(),
-        )),
-        Ok(Ok(_)) => {
-            if std::fs::symlink_metadata(socket_path).is_ok() {
-                Ok(())
-            } else {
-                Err(PhoneError::Transport(
-                    "agent-iphone sidecar reported ready without binding UDS socket".to_owned(),
-                ))
-            }
-        }
-        Ok(Err(e)) => Err(PhoneError::Transport(format!(
-            "failed reading sidecar readiness line: {e}"
-        ))),
-        Err(_) => Err(PhoneError::Transport(
-            "timed out waiting for agent-iphone sidecar readiness".to_owned(),
-        )),
-    }
 }

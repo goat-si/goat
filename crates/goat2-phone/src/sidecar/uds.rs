@@ -310,3 +310,37 @@ pub(super) fn phone_err_to_lock_denied(
         },
     }
 }
+
+pub(super) async fn wait_for_sidecar_ready(
+    child: &mut tokio::process::Child,
+    socket_path: &Path,
+) -> Result<(), PhoneError> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let Some(stdout) = child.stdout.take() else {
+        return Err(PhoneError::Transport(
+            "sidecar stdout pipe unavailable".to_owned(),
+        ));
+    };
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(0)) => Err(PhoneError::Transport(
+            "agent-iphone sidecar exited before reporting ready".to_owned(),
+        )),
+        Ok(Ok(_)) => {
+            if std::fs::symlink_metadata(socket_path).is_ok() {
+                Ok(())
+            } else {
+                Err(PhoneError::Transport(
+                    "agent-iphone sidecar reported ready without binding UDS socket".to_owned(),
+                ))
+            }
+        }
+        Ok(Err(e)) => Err(PhoneError::Transport(format!(
+            "failed reading sidecar readiness line: {e}"
+        ))),
+        Err(_) => Err(PhoneError::Transport(
+            "timed out waiting for agent-iphone sidecar readiness".to_owned(),
+        )),
+    }
+}

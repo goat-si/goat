@@ -327,6 +327,7 @@ async fn concurrent_serials_all_land_in_the_persisted_records() {
         Arc::new(move || {
             let now = concurrent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             max_seen.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+            // discipline-allow: test-fixed-sleep deliberate 1ms hold inside store-commit probe to expose concurrent lock violations; moved verbatim from android_keep_awake.rs
             std::thread::sleep(Duration::from_millis(1));
             concurrent.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         })

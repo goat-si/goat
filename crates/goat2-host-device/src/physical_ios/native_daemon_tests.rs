@@ -2115,3 +2115,158 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
         "method_not_found on screenshot must fall back to observe"
     );
 }
+
+/// Review R1 regressions:
+/// - Neon P1-1: resuming one physical iOS device on a shared daemon does NOT clear `global_curtain`
+///   prematurely; `Goat2PhoneAdapter::resume_device_best_effort` demotes `global_curtain` onto
+///   other still-stopped devices (such as a simulator).
+/// - Terra P1-2: conflicting top-level `true` vs `detail` `false` security/lock flags in
+///   `daemon_capture_png` fail closed with `DeviceLocked`.
+#[tokio::test]
+async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_rejects_flag_conflicts() {
+    use base64::Engine as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    // 1. Shared daemon single-device resume keeps global_curtain until authoritative adapter demotes.
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Arc::new(test_daemon(
+        &PathBuf::from("/nonexistent/agent-iphone"),
+        dir.path(),
+    ));
+    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
+        daemon.clone(),
+        dir.path().to_path_buf(),
+    ));
+    let cfg = goat2_phone::Goat2PhoneConfig {
+        privacy_curtain: Some(daemon.privacy_curtain()),
+        ..Default::default()
+    };
+    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::new(cfg));
+    let sim_driver = Arc::new(goat2_phone::MockPhoneDriver::new("sim-still-stopped"));
+    phone_adapter
+        .register_device_driver(sim_driver.descriptor(), sim_driver)
+        .await;
+
+    let _ = phone_adapter.emergency_stop_all().await;
+    assert!(daemon.privacy_curtain().is_global_curtain());
+
+    // PhysicalIosService::resume clears ONLY the physical iPhone curtain, NOT global_curtain.
+    let shared_service = PhysicalIosService::new(phys_backend);
+    shared_service.resume(NATIVE_UDID).await.unwrap();
+    assert!(
+        daemon.privacy_curtain().is_global_curtain(),
+        "shared PhysicalIosService::resume must not prematurely drop global_curtain"
+    );
+    assert!(
+        phone_adapter.is_device_stopped("sim-still-stopped"),
+        "unresumed simulator must remain stopped"
+    );
+
+    // Authoritative adapter resume demotes global_curtain onto sim-still-stopped and unblocks NATIVE_UDID.
+    phone_adapter
+        .resume_device_best_effort(NATIVE_UDID)
+        .await
+        .unwrap();
+    assert!(!daemon.privacy_curtain().is_global_curtain());
+    assert!(!daemon.privacy_curtain().is_active(NATIVE_UDID));
+    assert!(
+        daemon.privacy_curtain().is_active("sim-still-stopped"),
+        "unresumed simulator must stay curtained after demotion"
+    );
+
+    // 2. Conflicting top-level `secureScreenDetected: true` vs `detail.secureScreenDetected: false`
+    // and top-level `locked: true` vs `detail.locked: false` MUST fail closed in daemon_capture_png.
+    let sock_path = dir.path().join("conflict-shot.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let mode_srv = Arc::clone(&mode);
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(FAKE_PNG);
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "lock_state" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "state": "unlocked" }
+                }),
+                "screenshot" => match mode_srv.load(Ordering::SeqCst) {
+                    0 => json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "secureScreenDetected": true,
+                            "privacyCurtainActive": false,
+                            "locked": false,
+                            "detail": {
+                                "secureScreenDetected": false,
+                                "privacyCurtainActive": false,
+                                "locked": false
+                            },
+                            "pngBase64": png_b64
+                        }
+                    }),
+                    _ => json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "locked": true,
+                            "detail": {
+                                "secureScreenDetected": false,
+                                "privacyCurtainActive": false,
+                                "locked": false
+                            },
+                            "pngBase64": png_b64
+                        }
+                    }),
+                },
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let mut conflict_cfg = goat2_phone::Goat2PhoneConfig::default();
+    conflict_cfg.sidecar.socket_path = Some(sock_path.clone());
+    conflict_cfg.sidecar.attach_existing_socket = true;
+    let conflict_backend = NativeRustIosBackend::with_config(conflict_cfg);
+    assert_eq!(
+        conflict_backend
+            .daemon_capture_png(NATIVE_UDID)
+            .await
+            .unwrap_err(),
+        PhysicalIosError::DeviceLocked,
+        "top-level secureScreenDetected:true must win over detail false"
+    );
+    mode.store(1, Ordering::SeqCst);
+    assert_eq!(
+        conflict_backend
+            .daemon_capture_png(NATIVE_UDID)
+            .await
+            .unwrap_err(),
+        PhysicalIosError::DeviceLocked,
+        "top-level locked:true must win over detail false"
+    );
+    server.abort();
+}

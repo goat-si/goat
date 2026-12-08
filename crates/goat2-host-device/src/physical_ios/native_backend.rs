@@ -195,6 +195,10 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| udid.to_owned())
     }
 
+    pub(super) fn cached_device_ids(&self) -> Vec<String> {
+        self.lock_state().udid_map.values().cloned().collect()
+    }
+
     /// Ready to serve a request: not shutting down, and the supervised daemon (if any) running.
     pub(super) async fn ready(&self) -> Result<(), PhysicalIosError> {
         self.ensure_not_shutting_down()?;

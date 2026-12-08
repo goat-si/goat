@@ -122,7 +122,12 @@ impl NativeRustIosBackend {
         }
     }
 
-    /// Clears the shared privacy curtain and resumes the device on the adapter/daemon.
+    /// Clears this device's privacy curtain and resumes it on the adapter/daemon.
+    ///
+    /// When sharing a host-supervised [`NativeDaemon`] with `Goat2PhoneEngine`, only the
+    /// per-device curtain and sidecar pause are cleared here; `Goat2PhoneEngine` owns global
+    /// curtain demotion across all managed devices so resuming one physical iPhone never
+    /// uncurtains other still-stopped simulators, emulators, or phones.
     pub(crate) async fn native_resume_device(&self, udid: &str) -> Result<(), PhysicalIosError> {
         let alive = self.daemon_alive().await;
         let dev_id = if alive {
@@ -130,6 +135,24 @@ impl NativeRustIosBackend {
         } else {
             self.cached_device_id(udid)
         };
+        let shared = matches!(
+            &self.link,
+            Some(super::native_backend::DaemonLink::Supervised(d)) if d.is_shared()
+        );
+        if shared {
+            if alive {
+                match self.adapter().sidecar_transport().resume(&dev_id).await {
+                    Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
+                    Err(err) => return Err(map_phone_error(err)),
+                }
+            }
+            let curtain = self.adapter().privacy_curtain();
+            curtain.set_device_curtain(&dev_id, false);
+            if dev_id != udid {
+                curtain.set_device_curtain(udid, false);
+            }
+            return Ok(());
+        }
         if !alive {
             let curtain = self.adapter().privacy_curtain();
             curtain.set_device_curtain(&dev_id, false);
@@ -137,6 +160,12 @@ impl NativeRustIosBackend {
                 curtain.set_device_curtain(udid, false);
             }
             if curtain.is_global_curtain() {
+                // Demote global curtain onto any other tracked physical devices before clearing.
+                for other in self.cached_device_ids() {
+                    if !other.eq_ignore_ascii_case(&dev_id) && !other.eq_ignore_ascii_case(udid) {
+                        curtain.set_device_curtain(&other, true);
+                    }
+                }
                 curtain.set_global_curtain(false);
             }
             return Ok(());
@@ -237,32 +266,44 @@ impl NativeRustIosBackend {
             self.physical_lock_state(dev_id),
         );
         if let Some(resp) = shot_res? {
-            let meta = resp
-                .get("detail")
-                .filter(|v| v.is_object())
-                .unwrap_or(&resp);
-            let flag_false = |k: &str| {
-                meta.get(k).or_else(|| resp.get(k)).and_then(Value::as_bool) == Some(false)
+            let detail = resp.get("detail").filter(|v| v.is_object());
+            // Fail closed on any conflict between top-level and `detail` flags: neither layer may
+            // assert `true` or a non-boolean value, and at least one must explicitly prove `false`.
+            let flag_unambiguously_false = |k: &str| {
+                let top = resp.get(k);
+                let nested = detail.and_then(|d| d.get(k));
+                let no_conflict =
+                    |v: Option<&Value>| v.is_none_or(|val| val.as_bool() == Some(false));
+                no_conflict(top)
+                    && no_conflict(nested)
+                    && (top.and_then(Value::as_bool) == Some(false)
+                        || nested.and_then(Value::as_bool) == Some(false))
             };
-            if !(flag_false("secureScreenDetected")
-                && flag_false("privacyCurtainActive")
-                && elements_clear_if_present(meta, false))
+            let elements_ok = elements_clear_if_present(&resp, false)
+                && detail.is_none_or(|d| elements_clear_if_present(d, false));
+            if !(flag_unambiguously_false("secureScreenDetected")
+                && flag_unambiguously_false("privacyCurtainActive")
+                && elements_ok)
             {
                 return Err(PhysicalIosError::DeviceLocked);
             }
-            let combined = if meta.get("locked").is_some() {
-                combine_lock_state(meta, daemon_lock)
-            } else {
-                combine_lock_state(&resp, daemon_lock)
-            };
-            if combined != LockStateReport::Unlocked {
+            let top_has_lock = resp.get("locked").is_some();
+            let nested_has_lock = detail.is_some_and(|d| d.get("locked").is_some());
+            let lock_ok = (top_has_lock || nested_has_lock)
+                && (!top_has_lock
+                    || combine_lock_state(&resp, daemon_lock) == LockStateReport::Unlocked)
+                && detail.is_none_or(|d| {
+                    !nested_has_lock
+                        || combine_lock_state(d, daemon_lock) == LockStateReport::Unlocked
+                });
+            if !lock_ok {
                 return Err(PhysicalIosError::DeviceLocked);
             }
             let b64 = resp
                 .get("pngBase64")
                 .or_else(|| resp.get("screenshotBase64"))
-                .or_else(|| meta.get("pngBase64"))
-                .or_else(|| meta.get("screenshotBase64"));
+                .or_else(|| detail.and_then(|d| d.get("pngBase64")))
+                .or_else(|| detail.and_then(|d| d.get("screenshotBase64")));
             return decode_png_base64(b64);
         }
 

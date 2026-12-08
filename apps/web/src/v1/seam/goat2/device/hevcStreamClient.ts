@@ -410,7 +410,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   const maxQueue = () => Math.max(1, options.maxDecodeQueueSize ?? 8);
   const keyframeWaitMs = () => options.keyframeWaitTimeoutMs ?? 3_000;
   const decoderStallMs = () => options.decoderStallTimeoutMs ?? 3_000;
-  const firstFrameMs = () => options.firstFrameTimeoutMs ?? 12_000;
+  const firstFrameMs = () => options.firstFrameTimeoutMs ?? 16_000;
   const clearWatchdogs = () => {
     if (keyframeWaitTimer !== null) { clearTimeout(keyframeWaitTimer); keyframeWaitTimer = null; }
     if (decoderStallTimer !== null) { clearTimeout(decoderStallTimer); decoderStallTimer = null; }
@@ -703,6 +703,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       return;
     }
     const pendingBuffer = data.arrayBuffer();
+    void pendingBuffer.catch(() => {});
     consumeChain = consumeChain.then(async () => {
       try {
         let buffer: ArrayBuffer;

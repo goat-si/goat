@@ -2098,3 +2098,165 @@ async fn h2_05_07_09_and_h3_06_claim_release_curtain_batch_and_swipe_epoch_secur
 
     server.abort();
 }
+
+/// Review R1 regressions:
+/// - Neon P1-3: `release_control` on legacy daemon returning `invalid_argument` verifies
+///   `owner` and `expected_epoch` via `lock_state` before calling `revoke_control`.
+/// - Neon P1-2: `resume_all` fails closed (keeps `global_curtain` raised and returns `Err`)
+///   when an active sidecar fails `list_devices` / `resume_all` with transport error.
+/// - Neon P2-6: `act_batch` marks `adapter_tainted` when sidecar returns `Ok` with a tainting step.
+#[cfg(unix)]
+#[tokio::test]
+async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_taint() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("r1-regressions.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_srv = Arc::clone(&calls);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_srv
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                // Older daemon rejects unknown `control.action: "release"` with `invalid_argument`.
+                "control" if params["action"] == "release" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "invalid_argument", "message": "unknown control action" }
+                }),
+                "control" if params["action"] == "status" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "deviceId": params["deviceId"],
+                        "allowControl": true,
+                        "paused": false,
+                        "owner": "owner-a",
+                        "controlEpoch": 9
+                    }
+                }),
+                "control" if params["action"] == "revoke" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "controlEpoch": 10 }
+                }),
+                "revoke_control" | "lock_state" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+                "batch" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "completedSteps": 0,
+                        "totalSteps": 1,
+                        "halted": true,
+                        "finalVerdict": "unverifiable",
+                        "receipts": [{
+                            "verdict": "unverifiable",
+                            "effect": "unknown",
+                            "errorCode": "hid_timeout",
+                            "nothingSent": false,
+                            "detail": { "method": "phone.button" }
+                        }]
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "internal_error", "message": "simulated transport failure" }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+
+    // 1. Legacy release rejects wrong owner and stale epoch without calling revoke!
+    let wrong_owner = adapter
+        .release_control("legacy-dev", Some("owner-b"), Some(9))
+        .await
+        .expect_err("wrong owner must be rejected on legacy fallback");
+    assert_eq!(wrong_owner.error_code(), "control_lock_denied");
+
+    let stale_epoch = adapter
+        .release_control("legacy-dev", Some("owner-a"), Some(8))
+        .await
+        .expect_err("stale epoch must be rejected on legacy fallback");
+    assert_eq!(stale_epoch.error_code(), "stale_control_epoch");
+
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p)| m == "control" && p["action"] == "revoke"),
+        "rejected legacy releases must never call revoke"
+    );
+
+    // Matching owner + epoch succeeds via revoke fallback.
+    let new_epoch = adapter
+        .release_control("legacy-dev", Some("owner-a"), Some(9))
+        .await
+        .expect("matching owner + epoch must succeed via legacy revoke fallback");
+    assert_eq!(new_epoch, 10);
+
+    // 2. act_batch returning Ok with ActionEffect::Unknown marks adapter_tainted.
+    let batch_res = adapter
+        .act_batch(
+            CommandTarget::with_epoch("legacy-dev", 10),
+            BatchActionRequest {
+                steps: vec![PhoneCommand::Button {
+                    button: "home".to_owned(),
+                }],
+                stop_on_failure: true,
+            },
+        )
+        .await;
+    assert_eq!(batch_res.final_verdict, CommandVerdict::Unverifiable);
+    assert!(
+        adapter.is_tainted("legacy-dev").await.unwrap(),
+        "batch with ActionEffect::Unknown must taint adapter"
+    );
+
+    // 3. resume_all fails closed when sidecar list_devices/resume_all errors on empty targets.
+    let empty_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    empty_adapter.privacy_curtain().set_global_curtain(true);
+    let err = empty_adapter
+        .resume_all()
+        .await
+        .expect_err("sidecar failure during resume_all must not silently clear global_curtain");
+    assert!(matches!(err, PhoneError::Transport(_)));
+    assert!(
+        empty_adapter.is_emergency_stopped(),
+        "global_curtain must stay raised on sidecar resume_all failure"
+    );
+
+    server.abort();
+}

@@ -132,11 +132,8 @@ fn is_ephemeral_emulator_serial(serial: &str) -> bool {
 fn is_gone_emulator_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("not found")
-        || lower.contains("offline")
-        || lower.contains("closed")
         || lower.contains("no emulators found")
         || lower.contains("no devices")
-        || lower.contains("disconnected")
         || lower.contains("no such file or directory")
         || lower.contains("cannot find the file")
 }

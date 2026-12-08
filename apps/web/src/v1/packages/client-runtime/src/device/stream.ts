@@ -1721,6 +1721,7 @@ export function createDeviceStreamClient(
         const nextCodec = avcCodecString(scanned.sps);
         if (lastAndroidCodecConfig && lastAndroidCodecConfig.codec !== nextCodec) {
           lastAndroidCodecConfig = null;
+          configuring = false;
           clearGopBuffer();
           closeDecoder();
         }

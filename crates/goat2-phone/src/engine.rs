@@ -830,8 +830,10 @@ impl CommandEngine {
         state.emergency_stopped = false;
     }
 
-    /// Resumes every local paused or emergency-stopped device and clears global/per-device curtains.
-    pub async fn resume_all(&self) -> usize {
+    /// Resumes every local paused or emergency-stopped device and clears their per-device curtains
+    /// without touching the shared global privacy curtain (used by [`Goat2PhoneAdapter::resume_all`]
+    /// so the global curtain stays raised until sidecar resumes finish).
+    pub async fn resume_all_local(&self) -> usize {
         let mut state = self.state.lock().await;
         let ids: Vec<String> = state.sessions.keys().cloned().collect();
         let mut resumed = 0usize;
@@ -849,6 +851,12 @@ impl CommandEngine {
             }
         }
         state.emergency_stopped = false;
+        resumed
+    }
+
+    /// Resumes every local paused or emergency-stopped device and clears global/per-device curtains.
+    pub async fn resume_all(&self) -> usize {
+        let resumed = self.resume_all_local().await;
         self.privacy_curtain.set_global_curtain(false);
         resumed
     }

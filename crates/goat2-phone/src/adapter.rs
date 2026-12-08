@@ -429,12 +429,16 @@ impl Goat2PhoneAdapter {
                 && self.has_active_sidecar().await
                 && let Ok(listed) = self.sidecar.list_devices().await
             {
+                // Update known_sidecar_devices BEFORE locking sidecar_stopped_devices so locks
+                // are never nested in inverted order across concurrent single/global resumes.
+                for dev in &listed {
+                    self.note_sidecar_device(&dev.device_id);
+                }
                 let mut stopped = self
                     .sidecar_stopped_devices
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 for dev in listed {
-                    self.note_sidecar_device(&dev.device_id);
                     if !dev.device_id.eq_ignore_ascii_case(device_id) {
                         stopped.insert(dev.device_id.clone());
                         remaining_sidecar.push(dev.device_id);
@@ -458,9 +462,11 @@ impl Goat2PhoneAdapter {
                         .set_device_curtain(&dev.device_id, true);
                 }
             }
-            self.engine.demote_global_emergency_stop().await;
             self.privacy_curtain.set_global_curtain(false);
         }
+        // Always demote CommandEngine's global emergency-stop flag onto remaining paused local
+        // devices even if a shared curtain gate was already demoted earlier.
+        self.engine.demote_global_emergency_stop().await;
     }
 
     /// Resumes `device_id` without triggering unsolicited sidecar spawning when no sidecar is active.
@@ -485,29 +491,43 @@ impl Goat2PhoneAdapter {
 
     /// Resumes all paused or emergency-stopped devices across local drivers and any active sidecar.
     pub async fn resume_all(&self) -> Result<usize, PhoneError> {
-        let mut resumed = self.engine.resume_all().await;
-        let mut sidecar_targets: BTreeSet<String> = {
-            let known = self
-                .known_sidecar_devices
+        // Keep the global privacy curtain raised until sidecar resume completes.
+        let mut resumed = self.engine.resume_all_local().await;
+        let mut sidecar_targets: BTreeSet<String> = self
+            .known_sidecar_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        sidecar_targets.extend(
+            self.sidecar_stopped_devices
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let stopped = self
-                .sidecar_stopped_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            known.union(&stopped).cloned().collect()
-        };
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
         let mut first_err: Option<PhoneError> = None;
         let mut failed_ids: Vec<String> = Vec::new();
+        let mut sidecar_global_failed = false;
         if self.has_active_sidecar().await {
-            if let Ok(listed) = self.sidecar.list_devices().await {
-                for dev in listed {
-                    self.note_sidecar_device(&dev.device_id);
-                    sidecar_targets.insert(dev.device_id);
+            match self.sidecar.list_devices().await {
+                Ok(listed) => {
+                    for dev in listed {
+                        self.note_sidecar_device(&dev.device_id);
+                        sidecar_targets.insert(dev.device_id);
+                    }
+                }
+                Err(err) => {
+                    sidecar_global_failed = true;
+                    first_err = Some(err);
                 }
             }
             if let Err(err) = self.sidecar.resume_all().await {
-                first_err = Some(err);
+                sidecar_global_failed = true;
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
             }
             for id in &sidecar_targets {
                 match self.sidecar.resume(id).await {
@@ -540,9 +560,16 @@ impl Goat2PhoneAdapter {
                 self.privacy_curtain.set_device_curtain(id, true);
             }
         }
+        if sidecar_global_failed && failed_ids.is_empty() {
+            // Sidecar discovery or global resume failed before all sidecar devices were verified:
+            // fail closed by keeping the global curtain raised and surfacing the transport error.
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+        }
         self.privacy_curtain.set_global_curtain(false);
         if let Some(err) = first_err
-            && !failed_ids.is_empty()
+            && (!failed_ids.is_empty() || sidecar_global_failed)
         {
             return Err(err);
         }
@@ -1016,7 +1043,12 @@ impl Goat2PhoneAdapter {
                 };
             }
             let mut batch = match self.sidecar.batch(&target, &request).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    if has_mutating && r.receipts.iter().any(|s| s.effect.is_tainting()) {
+                        self.mark_adapter_tainted(&target.device_id);
+                    }
+                    r
+                }
                 Err(err) => {
                     if has_mutating && matches!(err, PhoneError::Transport(_)) {
                         self.mark_adapter_tainted(&target.device_id);
