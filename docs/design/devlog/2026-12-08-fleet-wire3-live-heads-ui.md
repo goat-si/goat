@@ -77,3 +77,6 @@ NOT RUN: Web `--project browser` suite, simulator or device runs, the cross-plat
 2. A pending Web thread opened from a live row names its machine by node id until a card of that machine arrives
    (`keyMachine` reads names from loaded cards, not the fleet feed).
 3. Heads carry no project, so a project scope hides them on Web and Mobile.
+4. Mobile counts a loaded shell against a head when Home's archive and machine filters list it; Home's other hiding
+   rules (subagents outside coding bots, side chats, hidden bot threads; threadListV2.ts) are not modeled, so such a
+   loaded but unlisted shell still hides its head (narrow verification after review round 2, approve).
