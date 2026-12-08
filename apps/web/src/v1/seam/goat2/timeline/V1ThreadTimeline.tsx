@@ -180,6 +180,13 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
 }
 export { renderComputerUseHistoryEntry };
 
+/** The list's inline padding in a chat canvas (v1-entry.css `.messages-timeline-scroll`, less the scrollbar gutter
+ *  these rows do not have), for rows drawn above the list. */
+const CHAT_LANE_PADDING = {
+  paddingInlineStart: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-start, 0px))",
+  paddingInlineEnd: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-end, 0px))",
+} as const;
+
 /** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { body, conversationLinkContext } = useStableTimelineProps(props);
@@ -834,9 +841,11 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
-          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div> : null}
+          {/* These two sit above the scrolling list, so they take its gutter and lane insets themselves (CHAT_LANE_PADDING)
+              and the rows' .chat-content-lane, as v1's parent divider does inside the list (MessagesTimeline.tsx). */}
+          {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
-            <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
+            <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
               <TimelineSystemDivider
                 label={webT("timeline.forkedFrom")}
                 detail={forkedFromLink.title}
@@ -844,7 +853,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
                 actionLabel={webT("timeline.openParentThread")}
                 onAction={() => onOpenThread(forkedFromLink.threadId)}
               />
-            </div>
+            </div></div>
           ) : null}
           <MessagesTimeline
             isWorking={isWorking}
@@ -907,7 +916,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
                 <>
                   {checkpointLoadError !== null ? <div data-checkpoint-load-error="" role="status" className="text-xs text-muted-foreground">{tr("rollback.checkpoints.failed")} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
                   {visibleUndoState !== null ? (
-                    <div role="status" data-checkpoint-undo-banner="" className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
+                    <div role="status" data-checkpoint-undo-banner="" className="mx-auto mb-2 flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
                       <span>{visibleUndoState.label ? tr("rollback.strip.restored", { target: visibleUndoState.label }) : tr("rollback.strip.restoredFallback")}</span>
                       <div className="flex shrink-0 items-center gap-2">
                         <button type="button" data-checkpoint-undo-action="" disabled={isRevertingCheckpoint || isWorking} onClick={handleUndoRollback} className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50">
