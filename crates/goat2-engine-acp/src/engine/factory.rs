@@ -268,6 +268,31 @@ impl EngineFactory for AcpEngineFactory {
         crate::probe::probe_instance_full(self, target, options).await
     }
 
+    /// The flavor's `$` skills for `cwd` ([AcpFlavor::workspace_skills], e.g. fx's v1
+    /// `discoverFxSkills`), read off the runtime. A flavor without workspace discovery answers
+    /// `Unsupported`, so the host keeps the machine inventory. Slash commands stay the machine's.
+    async fn probe_workspace(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        let flavor = self.for_target(Some(target))?.flavor.clone();
+        let target = target.clone();
+        let cwd = std::path::PathBuf::from(cwd);
+        let skills = tokio::task::spawn_blocking(move || flavor.workspace_skills(&target, &cwd))
+            .await
+            .map_err(|error| {
+                EngineError::Unavailable(format!("workspace skill discovery: {error}"))
+            })?
+            .ok_or_else(|| EngineError::Unsupported("probe_workspace".into()))?;
+        Ok(goat2_engine_api::WorkspaceProbeResult {
+            slash_commands: None,
+            slash_commands_pending: false,
+            skills: Some(skills),
+            checked_at: crate::probe::checked_at_now(),
+        })
+    }
+
     async fn generate_text(
         &self,
         target: &goat2_engine_api::ProviderTarget,
