@@ -3,6 +3,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
+import { useFocusedForegroundInterval } from "../../../lib/useForegroundInterval";
 import { usePullRequestConnected } from "../usePullRequestConnected";
 import { composerPullRequests } from "../../../state/pull-requests";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -34,12 +35,14 @@ export function useReviewGuide(params: PullRequestParams, visible = true) {
   const pending = useRef(false);
   const running = starting || query.data?.run?._tag === "Running";
   const refresh = query.refresh;
+  // Focus rereads an idle guide, and so does a run that ends. A running guide is reread whenever
+  // polling starts (the run starting, focus, the return to the app) and every 5 s after that.
   useFocusEffect(() => {
-    if (!enabled || !visible) return;
+    if (!enabled || !visible || running) return;
     refresh();
-    if (!running) return;
-    const timer = setInterval(refresh, 5_000);
-    return () => clearInterval(timer);
+  });
+  useFocusedForegroundInterval(refresh, 5_000, enabled && visible && running, {
+    runOnStart: true,
   });
   const write = async () => {
     if (!enabled || !canWrite || running || pending.current) return;

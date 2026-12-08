@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   botSupported: false,
   compactTabs: false,
   bottomInsets: [] as number[],
+  selectedTargets: [] as Array<{ environmentId: string; entry: { target: { _tag: string } } }>,
 }));
 
 vi.mock("react-native", () => ({
@@ -46,7 +47,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
-    selectedTargets: [],
+    selectedTargets: mocks.selectedTargets,
     projectGroups: [],
     selectedProjectKey: null,
   }),
@@ -91,7 +92,14 @@ vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: (props: { title: string }) => <p>{props.title}</p>,
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("./SettingsMemoryRouteScreen", () => ({ MemoryEnvironmentEntry: () => null }));
+// The real entry hides itself when the host cannot open Memory; here it always shows.
+vi.mock("./SettingsMemoryRouteScreen", () => ({
+  MemoryEnvironmentEntry: (props: { environmentId: string }) => (
+    <button type="button">
+      <span data-role="label">{`Memory · ${props.environmentId}`}</span>
+    </button>
+  ),
+}));
 vi.mock("./components/SettingsScreen", () => ({
   SettingsScreen: (props: { children?: ReactNode }) => <>{props.children}</>,
 }));
@@ -166,6 +174,7 @@ describe("Settings root list", () => {
     mocks.gt = catalogTranslate(en);
     mocks.savedConnectionsById = {};
     mocks.botSupported = false;
+    mocks.selectedTargets = [];
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -185,6 +194,21 @@ describe("Settings root list", () => {
     mocks.savedConnectionsById = { a: {}, b: {} };
     render();
     expect(sections()[0]?.rows[0]).toBe("Machines · 2");
+  });
+
+  it("offers Memory for a GOAT 2 host under Projects & threads", () => {
+    mocks.selectedTargets = [
+      { environmentId: "goat2-mac", entry: { target: { _tag: "Goat2PenConnectionTarget" } } },
+    ];
+    render();
+    expect(sections().find((section) => section.title === "Projects & threads")?.rows).toEqual([
+      "Project grouping",
+      "Thread behavior",
+      "Follow-ups",
+      "Archived threads",
+      "Memory · goat2-mac",
+    ]);
+    expect(sections().some((section) => section.title === "Server settings")).toBe(false);
   });
 
   it("lists every page by the name its own page uses, in sentence case", () => {

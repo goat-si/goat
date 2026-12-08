@@ -43,8 +43,19 @@ const state = vi.hoisted(() => ({
   updateSettings: vi.fn(),
   setOptIn: vi.fn(),
   completeChild: vi.fn(),
+  appState: "active",
+  appStateListeners: new Set<() => void>(),
 }));
 vi.mock("react-native", () => ({
+  AppState: {
+    get currentState() {
+      return state.appState;
+    },
+    addEventListener: (_event: string, listener: () => void) => {
+      state.appStateListeners.add(listener);
+      return { remove: () => state.appStateListeners.delete(listener) };
+    },
+  },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: (props: {
     children?: ReactNode;
@@ -151,9 +162,14 @@ vi.mock("../../state/session", async () => {
     },
   };
 });
-vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: state.navigate }),
-}));
+vi.mock("@react-navigation/native", async () => {
+  const { useEffect } = await import("react");
+  return {
+    useNavigation: () => ({ navigate: state.navigate }),
+    // The settings screen stays focused for these tests.
+    useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]),
+  };
+});
 
 import { SettingsHubNodesRouteScreen } from "./SettingsHubNodesRouteScreen";
 
@@ -187,6 +203,8 @@ beforeEach(() => {
   state.selectedTargets = [first, second];
   state.selectedIds = null;
   state.sessionPermissions = null;
+  state.appState = "active";
+  state.appStateListeners.clear();
   state.navigate.mockReset();
   state.hosts = [];
   state.hostsError = null;
@@ -393,6 +411,62 @@ it("rereads host status every 15 s while a setup runs, and every minute once non
     // A CLI that appears or vanishes there still shows while the screen stays open.
     act(() => vi.advanceTimersByTime(1));
     expect(state.refreshHosts).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function setAppState(next: string) {
+  act(() => {
+    state.appState = next;
+    for (const listener of state.appStateListeners) listener();
+  });
+}
+
+it("stops rereading host status while the app is in the background, and resumes on return", async () => {
+  state.environments = [first];
+  state.selectedTargets = [first];
+  state.hosts = [
+    { host: "lab", reachability: "ok", opencodexChild: { state: "child", checkedAt: 1 } },
+  ];
+  vi.useFakeTimers();
+  try {
+    await render();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(state.refreshHosts).toHaveBeenCalledOnce();
+    setAppState("background");
+    act(() => vi.advanceTimersByTime(180_000));
+    expect(state.refreshHosts).toHaveBeenCalledOnce();
+    setAppState("active");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(state.refreshHosts).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops rereading host status on a host that has no host status method", async () => {
+  state.environments = [first];
+  state.selectedTargets = [first];
+  state.query.mockImplementation((target: object) =>
+    "machines" in target
+      ? { data: { machines: [] }, error: null, refresh: vi.fn() }
+      : "hostStatus" in target
+        ? {
+            data: null,
+            error: 'Method "server.getHostStatus" is not supported by this host',
+            cause: new Error("Unknown request tag: server.getHostStatus"),
+            isSuccess: false,
+            refresh: state.refreshHosts,
+          }
+        : { data: { nodes: [device], notices: [] }, error: null, cause: null },
+  );
+  vi.useFakeTimers();
+  try {
+    await render();
+    act(() => vi.advanceTimersByTime(300_000));
+    expect(state.refreshHosts).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Lab server");
   } finally {
     vi.useRealTimers();
   }

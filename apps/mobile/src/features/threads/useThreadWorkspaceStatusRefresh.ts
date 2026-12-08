@@ -1,7 +1,8 @@
 import type { ScopedThreadRef } from "@goat/contracts";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { AppState } from "react-native";
 
+import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useQuietThreadShell } from "../../state/entities";
 
 const ATTENTION_REFRESH_MS = 30_000;
@@ -10,6 +11,7 @@ const ATTENTION_REFRESH_MS = 30_000;
  * Keeps a thread's workspace status current, by the rules of web's useThreadWorkspaceStatus: on
  * each run; and while the worktree needs attention, on returning to the app, every half minute,
  * and on new thread items (a terminal that restored the folder starts no run but leaves a notice).
+ * The half-minute timer stops while the app is backgrounded or the thread screen is not focused.
  */
 export function useThreadWorkspaceStatusRefresh(
   threadRef: ScopedThreadRef,
@@ -38,7 +40,7 @@ export function useThreadWorkspaceStatusRefresh(
     onRefresh();
   }, [itemCount]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- follows the app's foreground state and a timer while attention is needed
+  // oxlint-disable-next-line goat/react-effect-budget -- rereads on returning to the app while attention is needed
   useEffect(() => {
     if (!needsAttention) return;
     let appState = AppState.currentState;
@@ -47,12 +49,11 @@ export function useThreadWorkspaceStatusRefresh(
       appState = next;
       if (returned) onRefresh();
     });
-    const timer = setInterval(() => {
-      if (appState === "active") onRefresh();
-    }, ATTENTION_REFRESH_MS);
-    return () => {
-      subscription.remove();
-      clearInterval(timer);
-    };
+    return () => subscription.remove();
   }, [needsAttention]);
+
+  const refreshWhileActive = useCallback(() => {
+    if (AppState.currentState === "active") refresh();
+  }, [refresh]);
+  useFocusedForegroundInterval(refreshWhileActive, ATTENTION_REFRESH_MS, needsAttention);
 }
