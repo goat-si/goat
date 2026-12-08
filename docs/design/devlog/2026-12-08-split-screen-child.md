@@ -44,8 +44,9 @@ Observed on code head `353810909981` (macOS arm64):
 - Whitespace-insensitive diff of the pristine line-range extraction against the edited handlers: only the edits listed
   under Decisions.
 - Independent review (Codex gpt-6.1-terra, xhigh): PASS, no P0/P1.
+- Reported by the Linux test task on a Linux lane host, code head `353810909981`: sorted `--list` 302 on base `75ade9b03c` and 302 on head, identical (24 are the Linux-only `screen::child::tests`); `RUST_TEST_THREADS=4 cargo test -p goat2-host-screen` -> 301 + 1 passed, 0 failed.
 
-NOT RUN: Linux tests, including the Linux-only `child/tests.rs` (the cc-04 run was abandoned when the host went offline; GitHub Actions Linux CI covers them); Windows build (`cargo check --target x86_64-pc-windows-msvc` stops in the `libsqlite3-sys` build script on
+NOT RUN: Windows build (`cargo check --target x86_64-pc-windows-msvc` stops in the `libsqlite3-sys` build script on
 macOS before this crate compiles; the `cfg(windows)` change is two type aliases matching the existing `ScreenChild`
 fields); `cargo test --workspace`.
 
