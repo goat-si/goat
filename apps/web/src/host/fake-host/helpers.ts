@@ -1,6 +1,6 @@
 // FakeHost's module-level helpers: log line and card builders, frame redaction, demo defaults and shared counters.
 import type { ThreadWorkspace,WorkspaceStrategy } from "@goat2/contracts-rs";
-import type { ClientFrame,HostSettings,LogLine,ThreadCard,TurnItem } from "../wire.ts";
+import type { ClientFrame,DiffList,HostSettings,LogLine,ThreadCard,TurnItem } from "../wire.ts";
 import { type Ev } from "./types.ts";
 
 
@@ -107,6 +107,24 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
 
 export function line(seq: number, at: string, ev: Ev): LogLine {
   return { v: 1, seq, at, ...ev } as LogLine;
+}
+
+/** The remote-checkpoints scene's `vcs_diff` turn list: turn 0 before the first run, then one per finished run, each
+ * with one changed file; the shown turn is `runId`'s, else the latest. */
+export function demoTurnCheckpoints(lines: readonly LogLine[], runId: string | undefined): DiffList {
+  const runs = lines.flatMap((l) => (l.type === "run.finished" ? [l.runId] : []));
+  const file = (n: number) => ({ path: `src/fleet-load-${n}.ts`, previousPath: null, changeType: "modified", additions: 12, deletions: 3 });
+  const turns = [
+    { turn: 0, runId: null, status: "ready", capturedAt: lines[0]?.at ?? "", files: { count: 0, additions: 0, deletions: 0 } },
+    ...runs.map((id, i) => ({ turn: i + 1, runId: id, status: "ready", capturedAt: lines[0]?.at ?? "", files: { count: 1, additions: 12, deletions: 3 } })),
+  ];
+  const shown = runId !== undefined && runs.includes(runId) ? runs.indexOf(runId) + 1 : runs.length;
+  return {
+    scope: "turn", state: "ready", turn: shown, ...(shown > 0 ? { runId: runs[shown - 1] } : {}),
+    from: "1".repeat(40), to: "2".repeat(40), files: shown > 0 ? [file(shown)] : [],
+    totals: shown > 0 ? { count: 1, additions: 12, deletions: 3 } : { count: 0, additions: 0, deletions: 0 },
+    turns, restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
+  } as DiffList;
 }
 
 export function item(threadId: string, runId: string, id: string, at: string, body: Record<string, unknown> & { type: TurnItem["type"] }): TurnItem {

@@ -199,6 +199,7 @@ export abstract class FakeHostScenes extends FakeHostState {
           }
         : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
+      ...(this.remoteCheckpointsServed ? { remotePanels: true, remoteThreadCommands: true, remoteSideChatFork: true } : {}),
       ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
