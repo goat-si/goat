@@ -58,7 +58,7 @@ Baseline `025fedd378` (`origin/goat2`, 2026-12-08).
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_wave_k_ios273_android_host_fixes` | host phone/device lane | host fixes above | see the PR (2026-12-08) |
-| `goat2_wave_k_android_ax_dedupe` | same lane | mobile, PR #4573 | `f1952c1579` (2026-12-08) |
+| `goat2_wave_k_android_ax_dedupe` | same lane | mobile, PR #4573 | landed `b7174228fd` (2026-12-08) |
 
 ## Verification Proofs
 
