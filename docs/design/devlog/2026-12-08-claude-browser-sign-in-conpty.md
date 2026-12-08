@@ -70,3 +70,8 @@ Ratchets fixed on the way: `ProviderDetail.tsx` back under 1,000 lines (terminal
 Verification on macOS (this lane): `cargo test -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-api`, clippy `-D warnings` on those crates, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-web-i18n.ts`, `node scripts/check-discipline.ts`, `python3 scripts/check-layers.py --manifests`, the web provider tests and `tsc --noEmit`. Windows type-check: `cargo clippy --target x86_64-pc-windows-msvc --tests` on the three crates (C build scripts stubbed; no linking).
 
 NOT RUN: the `#[cfg(windows)]` ConPTY tests and the Claude/ACP sign-in flow on real Windows (handed to the coordinator's Windows x64 run); a real Claude Code login end to end; a cross-host (remote viewer) sign-in.
+
+Code review round 2 (final, Terra xhigh, BLOCK on two P1), fixed without a third round:
+
+1. An echo split by a console line wrap or an escape sequence was not matched: `TypedInput::mask` now matches over printable characters only (escapes and control characters skipped), whole copies and an unfinished echo at the end (`an_echo_broken_by_a_wrap_or_an_escape_is_still_masked`).
+2. Backspace forgot erased characters and "nothing typed" could become true again: what a line held before each backspace is kept as a value, and the typed flag never resets (`erased_characters_stay_masked_and_typing_is_never_forgotten`). The reviewer reproduced both cases on the round-1 code; the new tests use the same inputs.

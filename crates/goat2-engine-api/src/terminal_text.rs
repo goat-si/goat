@@ -47,19 +47,22 @@ pub fn strip_ansi(input: &str) -> String {
 }
 
 /// What the person typed into a sign-in terminal, whole lines or one key at a time, each value with
-/// the terminal output's running offset (UTF-16 units) when typing it began. Backspace removes the
-/// last character; escape sequences (arrow keys) and other control characters are left out.
+/// the terminal output's running offset (UTF-16 units) when typing it began. Escape sequences (arrow
+/// keys) and other control characters are left out. Backspace edits the line being typed, but what
+/// it held before is kept too: a terminal may echo characters before it applies the backspace.
 ///
 /// [TypedInput::mask] replaces every typed value, whatever its length, and an unfinished echo of one
 /// at the end (any prefix, so an echo split across reads is masked from its first character), but
 /// only in output written after the value was typed: a short answer such as `1` never masks the text
-/// (a sign-in link) that was on screen before it.
+/// (a sign-in link) that was on screen before it. Matching looks at printable characters only, so a
+/// console line wrap or an escape sequence inside an echo does not hide it from the mask.
 #[derive(Debug, Default, Clone)]
 pub struct TypedInput {
     values: Vec<(String, u64)>,
     pending: String,
     pending_from: u64,
     escape: Escape,
+    typed: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,14 +86,12 @@ impl TypedInput {
                     }
                 }
                 (Escape::None, '\x1b') => self.escape = Escape::Start,
-                (Escape::None, '\r' | '\n') => {
-                    let line = std::mem::take(&mut self.pending);
-                    if !line.is_empty() {
-                        self.values.push((line, self.pending_from));
-                    }
-                }
+                (Escape::None, '\r' | '\n') => self.finish_line(),
                 (Escape::None, '\x7f' | '\x08') => {
-                    self.pending.pop();
+                    if !self.pending.is_empty() {
+                        self.keep(self.pending.clone(), self.pending_from);
+                        self.pending.pop();
+                    }
                 }
                 (Escape::None, c) if c.is_control() => {}
                 (Escape::None, c) => {
@@ -98,14 +99,29 @@ impl TypedInput {
                         self.pending_from = at;
                     }
                     self.pending.push(c);
+                    self.typed = true;
                 }
             }
         }
     }
 
-    /// True until the person typed a character (an Enter alone does not count).
+    fn finish_line(&mut self) {
+        let line = std::mem::take(&mut self.pending);
+        if !line.is_empty() {
+            self.keep(line, self.pending_from);
+        }
+    }
+
+    fn keep(&mut self, value: String, from: u64) {
+        if !self.values.iter().any(|(v, f)| *v == value && *f == from) {
+            self.values.push((value, from));
+        }
+    }
+
+    /// True until the person typed a character (an Enter alone does not count); once false it stays
+    /// false, whatever was erased since.
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.pending.is_empty()
+        !self.typed
     }
 
     /// The transcript, whose last character ends at running offset `end`, with typed values
@@ -124,17 +140,42 @@ impl TypedInput {
             }
             transcript.len()
         };
+        let visible = printable(transcript);
         let mut hidden = vec![false; transcript.len()];
         let pending = (!self.pending.is_empty()).then(|| (self.pending.clone(), self.pending_from));
         for (value, from) in self.values.iter().cloned().chain(pending) {
             let region = index(from);
-            for (at, found) in transcript[region..].match_indices(value.as_str()) {
-                hidden[region + at..region + at + found.len()].fill(true);
+            let value: Vec<char> = value.chars().collect();
+            let start = visible.partition_point(|(i, _)| *i < region);
+            let seen = &visible[start..];
+            // Whole copies.
+            let mut at = 0;
+            while at + value.len() <= seen.len() {
+                if seen[at..at + value.len()]
+                    .iter()
+                    .map(|(_, c)| *c)
+                    .eq(value.iter().copied())
+                {
+                    for (i, _) in &seen[at..at + value.len()] {
+                        hidden[*i] = true;
+                    }
+                    at += value.len();
+                } else {
+                    at += 1;
+                }
             }
-            for (cut, _) in value.char_indices().skip(1) {
-                let prefix = &value[..cut];
-                if transcript.ends_with(prefix) && transcript.len() - prefix.len() >= region {
-                    hidden[transcript.len() - prefix.len()..].fill(true);
+            // An unfinished echo at the end.
+            for cut in (1..value.len()).rev() {
+                if cut <= seen.len()
+                    && seen[seen.len() - cut..]
+                        .iter()
+                        .map(|(_, c)| *c)
+                        .eq(value[..cut].iter().copied())
+                {
+                    for (i, _) in &seen[seen.len() - cut..] {
+                        hidden[*i] = true;
+                    }
+                    break;
                 }
             }
         }
@@ -148,6 +189,48 @@ impl TypedInput {
         }
         out
     }
+}
+
+/// The printable characters of terminal output with their byte indexes: escape sequences (CSI, OSC
+/// and two-character escapes) and control characters (line breaks included) left out.
+fn printable(text: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().map(|(_, n)| *n) {
+                Some('[') => {
+                    chars.next();
+                    for (_, ch) in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some((_, ch)) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek().map(|(_, n)| *n) == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if !c.is_control() {
+            out.push((i, c));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -227,5 +310,31 @@ mod tests {
         later.push("abc\r", 1_003);
         // "abcabc" ends at 1,006, so its first copy (from 1,000) was on screen before the typing.
         assert_eq!(later.mask("abcabc", 1_006), "abc***");
+    }
+
+    /// Review round 2: a console line wrap or an escape sequence inside an echo.
+    #[test]
+    fn an_echo_broken_by_a_wrap_or_an_escape_is_still_masked() {
+        let mut typed = TypedInput::default();
+        typed.push("secret\r", 0);
+        assert_eq!(typed.mask("sec\r\nret", 8), "***\r\n***");
+        assert_eq!(typed.mask("se\x1b[1Ccret", 10), "**\x1b[1C****");
+        assert_eq!(
+            typed.mask("x sec\r\nr", 8),
+            "x ***\r\n*",
+            "an unfinished wrapped echo"
+        );
+    }
+
+    /// Review round 2: erased characters are kept (a terminal may echo them before the erase), and
+    /// once something was typed the input never reads as empty again.
+    #[test]
+    fn erased_characters_stay_masked_and_typing_is_never_forgotten() {
+        let mut typed = TypedInput::default();
+        typed.push("abc\x7f\x7f\x7f", 0);
+        assert!(!typed.is_empty());
+        assert_eq!(typed.mask("abc", 3), "***");
+        typed.push("\r", 3);
+        assert!(!typed.is_empty());
     }
 }
