@@ -128,7 +128,7 @@ declare const screen: {
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
   phone(q?: string | { deviceId?: string; device_id?: string; target?: string }): Promise<Phone>; // physical iPhone (USB/Wi-Fi), iOS Simulator, Android/foldable; read-only until claimControl() (0 args)
   launch(q: { bundle_id?: string; bundleId?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
-  menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS)
+  menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS, read-only)
   tab(q: string | { tabId?: string; url?: string; mentionId?: string; identity?: string } | object): Promise<Tab>; // accepts a listTabs() summary entry directly; reuse a matching open tab
   openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
   listTabs(): Promise<object[]>; // lists live browser tabs without listing desktop apps
@@ -215,7 +215,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Bind newly opened windows from res.note ("windows opened [...]"), cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
 // Foreground: ONLY App.press supports delivery_mode / deliveryMode: "foreground" (and NOT with send: true); click/type/setValue/drag/menu reject it unsent. For all other actions or when a covered Chromium/Electron window stops painting its webview, call await app.bringToFront(), act, then await app.endForeground() (request foreground:true via computer_use.request only if strict guards require approval).
 // Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Set macOS pop-up buttons via setValue rather than clicking them open in background. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with app.bringToFront() when permitted).
-// screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS).
+// screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS, read-only; clicking menu bar extras is refused).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
 // App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
 

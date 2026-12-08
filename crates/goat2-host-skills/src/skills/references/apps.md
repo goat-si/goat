@@ -1,6 +1,6 @@
 # Computer use guide and per-app runtime notes (ComputerUseGuide)
 
-Runtime patterns and per-app notes for driving admitted desktop application windows through `goat_screen_run` (`screen.app()`, `screen.launch()`, `screen.discover()`, `screen.menuBarExtras()`).
+Runtime patterns and per-app notes for driving admitted desktop application windows through `goat_screen_run` (`screen.app()`, `screen.launch()`, `screen.discover()`, and read-only macOS `screen.menuBarExtras()`).
 
 ## Native apps vs browser windows and dialogs
 

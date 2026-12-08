@@ -78,7 +78,7 @@ pub fn select_text_args(
     Ok(forwarded)
 }
 
-// GOAT 2 excludes menu_bar_extras from its manifest; list_menu_bar_extras is NotSent.
+// GOAT 2 restricts menu_bar_extras in its manifest to read-only system/list queries; list_menu_bar_extras is NotSent.
 // serde_json::Map uses sorted keys without preserve_order, so the first of multiple
 // unknown options can differ from JavaScript insertion order.
 use super::driver_replies::{
