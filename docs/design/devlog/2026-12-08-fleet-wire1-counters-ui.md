@@ -34,6 +34,12 @@ Baseline `origin/goat2` `c8001b1a3a` (#4495 landed as `8e7c7ba2d2`, #4492's clie
 - Host counts cover every thread of that machine (pinned, snoozed and subagent children included), so a host-counted
   header can be higher than the rows listed under it; that is the authoritative count the request asked for.
 
+- Review round 1 (Codex gpt-6.1-terra xhigh, approve, no P0/P1, 2 P2):
+  - P2 fixed (red first): a legacy or malformed frame between two sequenced ones erased the sequence, so a delayed
+    lower `counterSeq` of the same epoch won again. The counter store now keeps each key's highest
+    `(storeEpoch, counterSeq)` apart from the held counts.
+  - P2 left as an open gap (below): host counts are machine-wide, sidebar sections list unpinned, unsnoozed roots.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
