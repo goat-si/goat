@@ -1,6 +1,11 @@
 import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
 import { machineInterestSinkFromTransport } from "@goat2/client";
-import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
+import {
+  clearRemotePanelCapability,
+  clearRemoteSideChatForkCapability,
+  setRemotePanelCapability,
+  setRemoteSideChatForkCapability,
+} from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -884,8 +889,8 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
-      // One host_status subscription per identified session feeds the remote panel capability
-      // (remotePanels), Pull (gitPull) and automatic commit/branch/PR text (gitTextGeneration). Probe sessions
+      // One host_status subscription per identified session feeds the remote panel and fork capabilities
+      // (remotePanels, remoteSideChatFork), Pull (gitPull) and automatic commit/branch/PR text (gitTextGeneration). Probe sessions
       // (recordIdentity false) subscribe to neither.
       const gitTextOwner = {};
       if (target.environmentId) {
@@ -901,10 +906,12 @@ export const makeGoat2RpcSession = (
           yield* Effect.sync(() => beginGitTextGeneration(hello.environmentId, gitTextOwner));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(hello.environmentId, gitTextOwner)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire)));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteSideChatForkCapability(hello.environmentId, wire)));
           yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
               setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
+              setRemoteSideChatForkCapability(hello.environmentId, wire, frame.remoteSideChatFork === true);
               setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
               setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
             })),

@@ -299,8 +299,7 @@ pub async fn acp_initialize_only(
     // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
     let (resolved, lead_args) = crate::process::resolve_launch(
         program,
-        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
-        crate::probe::support::env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
         cwd,
     )
     .map_err(|e| format!("spawn: {e}"))?;

@@ -66,6 +66,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestAssigneeCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::IssueGet { machine, .. }
+        | ClientFrame::IssueComments { machine, .. }
+        | ClientFrame::IssueSearch { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }
         | ClientFrame::PullRequestDeployments { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }

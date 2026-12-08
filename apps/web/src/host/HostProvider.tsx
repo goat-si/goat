@@ -257,6 +257,13 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
+/** The same host context with another client for one subtree (a page scoped to another machine), without the
+ * mounted host's side effects (wake, visibility, the active client). */
+export function ScopedClientProvider({ client, children }: { readonly client: HostClient; readonly children: ReactNode }) {
+  const outer = useHostContext();
+  return <Ctx.Provider value={{ ...outer, client }}>{children}</Ctx.Provider>;
+}
+
 function hasOwnKeys(record: Record<string, unknown>): boolean {
   for (const _ in record) return true;
   return false;

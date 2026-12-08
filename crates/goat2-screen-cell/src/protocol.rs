@@ -3515,4 +3515,63 @@ mod tests {
             "{out}"
         );
     }
+
+    #[test]
+    fn screen_phone_tap_and_type_accept_element_ref_and_estop_supports_all_option() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let replies = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            json!({"t":"reply","cellId":"c-dx","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}}),
+            json!({"t":"reply","cellId":"c-dx","callId":2,"result":{"v":{"deviceId":"sim-1","snapshotId":"snap-1","elements":[{"elementRef":{"snapshotId":"snap-1","refId":"@e6"},"role":"button","label":"General"}]}}}),
+            json!({"t":"reply","cellId":"c-dx","callId":3,"result":{"v":{"verdict":"confirmed","refId":"@e6"}}}),
+            json!({"t":"reply","cellId":"c-dx","callId":4,"result":{"v":{"verdict":"confirmed","refId":"@e6","textLength":5}}}),
+            json!({"t":"reply","cellId":"c-dx","callId":5,"result":{"v":{"stoppedDevices":1,"scope":"device","privacyCurtainActive":true}}}),
+            json!({"t":"reply","cellId":"c-dx","callId":6,"result":{"v":{"stoppedDevices":2,"privacyCurtainActive":true}}}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-dx",
+            "code": r#"
+                const phone = await screen.phone('sim-1');
+                const obs = await phone.observe();
+                const el = obs.elements[0];
+                const tapElRef = await phone.tap(el.elementRef);
+                const typeElRef = await phone.type(el.elementRef, 'hello');
+                let conflictErr = null;
+                try { await phone.tap({ ref: '@e1', refId: '@e6' }); }
+                catch (e) { conflictErr = { code: e.code, nothingSent: e.nothingSent }; }
+                const estopDev = await phone.emergencyStop();
+                const estopAll = await phone.emergencyStop({ all: true });
+                return { tapElRef, typeElRef, conflictErr, estopDev, estopAll };
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(out["value"]["tapElRef"]["refId"], json!("@e6"));
+        assert_eq!(out["value"]["typeElRef"]["refId"], json!("@e6"));
+        assert_eq!(
+            out["value"]["conflictErr"],
+            json!({ "code": "invalid_argument", "nothingSent": true })
+        );
+        assert_eq!(out["value"]["estopDev"]["stoppedDevices"], json!(1));
+        assert_eq!(out["value"]["estopAll"]["stoppedDevices"], json!(2));
+    }
 }

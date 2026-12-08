@@ -206,6 +206,8 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
         crate::api::Command::IssueGet { .. } => "IssueGet",
+        crate::api::Command::IssueComments { .. } => "IssueComments",
+        crate::api::Command::IssueSearch { .. } => "IssueSearch",
         crate::api::Command::PullRequestWorkflowRuns { .. } => "PullRequestWorkflowRuns",
         crate::api::Command::PullRequestDeployments { .. } => "PullRequestDeployments",
         crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",
@@ -273,6 +275,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ComputerUsePermissions { .. } => "ComputerUsePermissions",
         crate::api::Command::ListComputerUseApps { .. } => "ListComputerUseApps",
         crate::api::Command::DeviceSettings { .. } => "DeviceSettings",
+        crate::api::Command::ListBots { .. } => "ListBots",
         crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",
         crate::api::Command::RevokeComputerUseApp { .. } => "RevokeComputerUseApp",
         crate::api::Command::StopComputerUse { .. } => "StopComputerUse",

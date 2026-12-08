@@ -6,13 +6,13 @@ Use this playbook for Chromium/Electron desktop shells (Slack, Discord, VS Code,
 - Electron windows expose a large embedded document subtree (`AXWebArea` on macOS, `Document`/`WebArea` on Windows UIA and Linux AT-SPI).
 - Avoid unfiltered full-tree dumps on first read: start with `await app.observe({ depth: 3 })` or `await app.observe({ interactiveOnly: true })`, or search directly with `await app.observe({ query: { role, name, text, id } })`.
 
-## 2. Click-focus & 0-char readback
-- Many contenteditable composers and custom inputs in Electron report an empty `value` (`""`, 0-char readback) or ignore background `setValue`.
-- Standard pattern when `setValue` returns `not_editable`, `control_unsupported`, or `suspected_noop`:
+## 2. Background `setValue()` first, then click-focus & readback
+- **Try background `await app.setValue(ref, text)` first** (zero focus steal) on Electron `AXWebArea` `AXTextArea` / `AXTextField` nodes that support `AXValue`, then verify with `await app.observe({ query: ... })`. On macOS Electron apps, background `setValue(ref, text)` often succeeds cleanly even when background or foreground `click` + `type` refuses with `not_editable`.
+- Some custom contenteditable composers ignore `AXValue` or report empty `value` (`""`, 0-char readback). Only when `setValue` returns `not_editable`, `control_unsupported`, or unchanged readback (`suspected_noop`), fall back to click-then-type:
   1. Click the input control directly (`await app.click(target)` or `{ id }`) to focus the webview editor.
   2. Select existing content if replacing (`cmd+a` on macOS, `ctrl+a` on Windows/Linux).
   3. Insert text with `await app.type(text)` (without embedded `\n` unless submit is intended).
-  4. **Readback Honesty**: `verdict: "unverifiable"` is never confirmation that text landed. Call `await app.observe({ query: ... })` or `await app.screenshot()` to verify the text actually rendered in the field before pressing Enter or claiming success.
+  4. **Readback Honesty**: `verdict: "unverifiable"` is never confirmation that text landed. Call `await app.observe({ query: ... })` or return `await app.screenshot()` (`const shot = await app.screenshot(); return { shot };`) to verify the text actually rendered in the field before pressing Enter or claiming success.
 
 ## 3. Tier 2 adaptation & covered paint-freeze
 - **Covered background paint-freeze**: covered or background Chromium/Electron windows (or windows on another macOS Space / minimized on Windows/Linux) can update their title/URL while their embedded webview (`AXWebArea` on macOS) freezes painting until brought to front or uncovered. Call `await app.bringToFront()` (or ask the user to uncover the window), re-observe or screenshot, and release afterward with `await app.endForeground()`. Do **not** repeat error-free actions just because a deferred refresh notice hasn't painted yet — bring the window forward and inspect first.

@@ -6,6 +6,7 @@ import {
   forkChoices,
   forkEntryChoice,
   forkWorkspaceForMenuEvent,
+  remoteThreadForkAllowed,
   responseForkChoice,
 } from "./threadForkChoices";
 
@@ -107,5 +108,22 @@ describe("fork entry choice", () => {
       "current",
       "worktree",
     ]);
+  });
+});
+
+describe("fork of a thread on another machine", () => {
+  const remoteId = "goat2-remote:peer-1:thread-1";
+
+  it("forks a local thread whatever the paired host supports", () => {
+    expect(remoteThreadForkAllowed({ remote: false, threadId: "thread-1", remoteForkSupported: false })).toBe(true);
+  });
+
+  it("forks a remote thread only through a host with remoteSideChatFork", () => {
+    expect(remoteThreadForkAllowed({ remote: true, threadId: remoteId, remoteForkSupported: true })).toBe(true);
+    expect(remoteThreadForkAllowed({ remote: true, threadId: remoteId, remoteForkSupported: false })).toBe(false);
+  });
+
+  it("keeps a remote thread without a machine-scoped id unforkable, since the wire cannot address its machine", () => {
+    expect(remoteThreadForkAllowed({ remote: true, threadId: "thread-1", remoteForkSupported: true })).toBe(false);
   });
 });

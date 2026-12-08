@@ -558,6 +558,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestAssigneeCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
             | ClientFrame::IssueGet { .. }
+            | ClientFrame::IssueComments { .. }
+            | ClientFrame::IssueSearch { .. }
             | ClientFrame::PullRequestWorkflowRuns { .. }
             | ClientFrame::PullRequestDeployments { .. }
             | ClientFrame::PullRequestTimeline { .. }

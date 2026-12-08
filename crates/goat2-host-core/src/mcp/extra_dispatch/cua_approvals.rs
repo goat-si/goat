@@ -199,6 +199,22 @@ pub(super) async fn caller_person_started(host: &Host, caller: &Caller) -> bool 
     }
 }
 
+pub(super) async fn current_thread_mentioned_app(
+    host: &Host,
+    thread_id: &ThreadId,
+    app: &str,
+) -> bool {
+    if let Some(desk) = host.cua_desk() {
+        return desk.thread_mentioned_app(thread_id, app).await;
+    }
+    match read_thread_log_events(host, thread_id).await {
+        Ok(events) => {
+            crate::cua::desk::mentioned_app_admitted_in(events.iter(), thread_id, app).is_some()
+        }
+        Err(_) => false,
+    }
+}
+
 pub(super) async fn current_app_answer(
     host: &Host,
     caller: &Caller,
@@ -237,7 +253,9 @@ pub(super) fn revoke_app_without_desk(
         cua_request_state_in(events(), &base, Some(&revoke_base)),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow)
     );
-    if !is_always && !is_run_allowed {
+    let is_mentioned =
+        crate::cua::desk::mentioned_app_admitted_in(events(), thread_id, &app.app).is_some();
+    if !is_always && !is_run_allowed && !is_mentioned {
         return Ok(());
     }
     let next_attempt = events()

@@ -50,6 +50,7 @@ import type {
 export interface ComposerTriggerMenuProps {
   readonly open: boolean;
   readonly triggerKind: ComposerTriggerKind | null;
+  readonly issueSearchAvailable?: boolean;
   readonly items: ReadonlyArray<ComposerTriggerItem>;
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
@@ -94,6 +95,7 @@ function skillSourceLabel(source: SkillSourceKind, t: ReturnType<typeof useWebT>
 function menuAriaLabel(
   kind: ComposerTriggerKind | null,
   t: ReturnType<typeof useWebT>,
+  hasIssues: boolean,
 ): string {
   switch (kind) {
     case "path":
@@ -103,7 +105,7 @@ function menuAriaLabel(
     case "slash-command":
       return t("composer.slashCommands");
     case "pull-request":
-      return t("composer.pr.ariaLabel");
+      return t(hasIssues ? "composer.pr.issuesAriaLabel" : "composer.pr.ariaLabel");
     default:
       return t("composer.suggestions");
   }
@@ -111,7 +113,7 @@ function menuAriaLabel(
 
 function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
   const keys = {
-    "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
+    "Issues": "pullRequestPanel.issues", "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
     "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
@@ -218,6 +220,8 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       return <TerminalIcon className={iconClass} aria-hidden="true" />;
     case "provider-slash-command":
       return <TerminalIcon className={iconClass} aria-hidden="true" />;
+    case "issue":
+      return <InfoIcon className={iconClass} aria-hidden="true" />;
     case "pull-request":
       return <GitPullRequestArrowIcon className={iconClass} aria-hidden="true" />;
   }
@@ -307,6 +311,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   const {
     open,
     triggerKind,
+    issueSearchAvailable = false,
     items,
     highlightedIndex,
     isLoading,
@@ -464,7 +469,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         <div
           id={listboxId}
           role="listbox"
-          aria-label={menuAriaLabel(triggerKind, t)}
+          aria-label={menuAriaLabel(triggerKind, t, issueSearchAvailable)}
           className="max-h-64 overflow-y-auto p-1.5"
         >
           {items.length === 0 ? (

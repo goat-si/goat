@@ -85,6 +85,14 @@ struct Desk {
     not_person: std::sync::atomic::AtomicBool,
     /// Whether the thread is configured in `RuntimeMode::FullAccess`.
     full_access: std::sync::atomic::AtomicBool,
+    /// Whether foreground control was explicitly approved for this run.
+    foreground_allowed: std::sync::atomic::AtomicBool,
+    /// Whether foreground control was explicitly declined for this run.
+    foreground_denied: std::sync::atomic::AtomicBool,
+    /// App keys explicitly mentioned by the person on a thread (`(thread_id, app_key)`).
+    thread_mentioned_apps: std::sync::Mutex<HashSet<(String, String)>>,
+    /// Whether `desk.ask(...)` should fail (simulating unable to surface an approval prompt).
+    ask_fails: std::sync::atomic::AtomicBool,
     /// Revokes waiting for the engine.
     revoked: std::sync::Mutex<Vec<(ThreadId, String)>>,
     audit_records: std::sync::Mutex<Vec<serde_json::Value>>,
@@ -113,11 +121,28 @@ impl ApprovalDesk for Desk {
         self.full_access.load(std::sync::atomic::Ordering::SeqCst)
     }
     async fn ask(&self, _: &ThreadId, _: &RunId, app: &str) -> Result<(), ()> {
+        if self.ask_fails.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(());
+        }
         self.asked.lock().unwrap().push(app.to_owned());
         Ok(())
     }
     async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
         *self.answer.lock().unwrap()
+    }
+    async fn foreground_allowed(&self, _: &ThreadId, _: &RunId) -> bool {
+        self.foreground_allowed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn foreground_denied(&self, _: &ThreadId, _: &RunId) -> bool {
+        self.foreground_denied
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn thread_mentioned_app(&self, thread: &ThreadId, app: &str) -> bool {
+        self.thread_mentioned_apps
+            .lock()
+            .unwrap()
+            .contains(&(thread.as_str().to_owned(), app_key(app)))
     }
     async fn ask_resume(&self, _: &ThreadId, _: &RunId, paused_at: i64) -> Result<(), ()> {
         self.resume_asked.lock().unwrap().push(paused_at);

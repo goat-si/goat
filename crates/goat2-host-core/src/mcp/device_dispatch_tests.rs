@@ -65,7 +65,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
             tools: None,
             tool_inspection_error: None,
             hub_installed: true,
-            agent_device_installed: true,
+            agent_device_installed: false,
         }],
         host_status: DeviceHostStatus::Ready,
         host_status_detail: None,
@@ -202,14 +202,12 @@ impl DeviceBackend for MockBackend {
             self.access_allowed.store(false, Ordering::SeqCst);
         }
         Ok(AgentDeviceTargetInfo {
-            command: "/tmp/agent-device".to_owned(),
-            target_args: vec![
-                "--platform".to_owned(),
-                platform.as_str().to_owned(),
-                "--udid".to_owned(),
-                device_id.to_owned(),
-            ],
-            quick_start: "Use /tmp/agent-device".to_owned(),
+            command: String::new(),
+            target_args: Vec::new(),
+            quick_start: format!(
+                "Drive {device_id} ({}) with screen.phone() inside goat_screen_run.",
+                platform.as_str()
+            ),
         })
     }
 }
@@ -544,4 +542,59 @@ async fn device_open_refuses_paused_device_before_opening() {
     .clone();
     assert_eq!(err.reason, "device_paused");
     assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn and01_mcp_device_open_and_screenshot_resolve_android_avd_alias() {
+    let caller = test_caller("thr-and01");
+    let mut emu = sample_device("emulator-5554", "local", DevicePlatform::Android, true);
+    emu.name = "goat-dev".to_owned();
+    let backend = MockBackend::new(
+        true,
+        vec![emu],
+        vec![DeviceSession {
+            thread_id: "thr-and01".to_owned(),
+            host_id: "local".to_owned(),
+            device_id: "emulator-5554".to_owned(),
+            platform: DevicePlatform::Android,
+            opened_at: "2026-12-08T00:00:00Z".to_owned(),
+        }],
+    );
+
+    // Warm device.open({ deviceId: "goat-dev" }) resolves booted emulator-5554.
+    let open_res = handle_with_backend(
+        &backend,
+        &caller,
+        "device.open",
+        json!({ "deviceId": "goat-dev" }),
+    )
+    .await;
+    match &open_res {
+        SurfaceResult::Ok { value, .. } => {
+            assert!(
+                value.get("agentDevice").is_none(),
+                "retired external CLI agentDevice object must be omitted for simulators/emulators: {value}"
+            );
+            assert!(
+                value["quickStart"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("screen.phone()")),
+                "quickStart must guide screen.phone(): {value}"
+            );
+        }
+        other => panic!("warm device.open('goat-dev') must succeed: {other:?}"),
+    }
+
+    // device.screenshot({ deviceId: "goat-dev" }) finds the open emulator-5554 session.
+    let shot_res = handle_with_backend(
+        &backend,
+        &caller,
+        "device.screenshot",
+        json!({ "deviceId": "goat-dev" }),
+    )
+    .await;
+    assert!(
+        shot_res.error().is_none(),
+        "device.screenshot('goat-dev') must resolve open emulator-5554 session: {shot_res:?}"
+    );
 }

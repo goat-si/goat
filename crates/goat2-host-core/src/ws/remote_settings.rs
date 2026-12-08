@@ -528,6 +528,27 @@ pub(crate) async fn execute_peer_settings_frame(
     }
     | ClientFrame::MemoryEffectivePrompt {
         client_request_id, ..
+    }
+    | ClientFrame::ListBots {
+        client_request_id, ..
+    }
+    | ClientFrame::CreateBot {
+        client_request_id, ..
+    }
+    | ClientFrame::UpdateBot {
+        client_request_id, ..
+    }
+    | ClientFrame::ArchiveBot {
+        client_request_id, ..
+    }
+    | ClientFrame::RestoreBot {
+        client_request_id, ..
+    }
+    | ClientFrame::DeleteBot {
+        client_request_id, ..
+    }
+    | ClientFrame::SlackChannel {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -719,6 +740,19 @@ pub(crate) async fn execute_peer_settings_frame(
                 run_filtered(host, &filter, own).await
             }
             own @ (ClientFrame::MemoryListFiles { .. } | ClientFrame::MemoryReadFile { .. } | ClientFrame::MemorySearch { .. } | ClientFrame::MemoryForget { .. } | ClientFrame::MemorySyncNow { .. } | ClientFrame::MemoryCompact { .. } | ClientFrame::MemoryRebuildIndex { .. } | ClientFrame::MemoryDreamNow { .. } | ClientFrame::MemoryCancelDream { .. } | ClientFrame::MemoryDreamPending { .. } | ClientFrame::MemoryDreamResolve { .. } | ClientFrame::MemoryListHistoryRuns { .. } | ClientFrame::MemoryRevertRun { .. } | ClientFrame::MemoryRemoveFile { .. } | ClientFrame::MemorySemanticAction { .. } | ClientFrame::MemoryEffectivePrompt { .. }) => run_filtered(host, &filter, own).await,
+            // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
+            // channel as the person's own commands. Slack tokens typed at home are stored here only
+            // (write-only: the settings reply carries no token); every string of a reply is filtered.
+            own @ ClientFrame::UpdateBot { .. } => {
+                refuse_hidden_bot_overwrite(host, &filter, &own).map_err(|e| *e)?;
+                run_filtered(host, &filter, own).await
+            }
+            own @ (ClientFrame::ListBots { .. }
+            | ClientFrame::CreateBot { .. }
+            | ClientFrame::ArchiveBot { .. }
+            | ClientFrame::RestoreBot { .. }
+            | ClientFrame::DeleteBot { .. }
+            | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = Box::pin(WsHost::command(host, own)).await?;
                 value.mcp_server = value
@@ -1125,6 +1159,61 @@ async fn refuse_hidden_memory_overwrite(
         Reason::NotAllowed,
         "This memory page holds a value that is kept hidden from other machines; edit it on the machine it is on",
     ))
+}
+
+/// Another machine sees this machine's bots through the filter, so a value kept from it shows
+/// there as `[REDACTED]` in a bot's name, purpose or instructions; saving that field from there
+/// would write the mark over the value. A remote edit of such a field is refused unless it repeats
+/// the field's current text (a retry of a save that already landed replays).
+fn refuse_hidden_bot_overwrite(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    frame: &ClientFrame,
+) -> Result<(), Box<CommandError>> {
+    let ClientFrame::UpdateBot {
+        bot_id,
+        name,
+        purpose,
+        instructions,
+        ..
+    } = frame
+    else {
+        return Ok(());
+    };
+    let Some(current) = host
+        .inner
+        .bots
+        .lock()
+        .expect("bots")
+        .iter()
+        .find(|b| &b.bot_id == bot_id)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let hidden = |now: &str| {
+        let mut seen = Value::String(now.to_owned());
+        crate::control::redact_host_value(host, &mut seen);
+        filter.redact_value_strings(&mut seen);
+        seen.as_str() != Some(now)
+    };
+    let fields = [
+        (name.as_deref(), Some(current.name.as_str())),
+        (purpose.as_deref(), Some(current.purpose.as_str())),
+        (instructions.as_deref(), current.instructions.as_deref()),
+    ];
+    for (next, now) in fields {
+        if let (Some(next), Some(now)) = (next, now)
+            && next != now
+            && hidden(now)
+        {
+            return Err(Box::new(command_error(
+                Reason::NotAllowed,
+                "This bot's text holds a value that is kept hidden from other machines; edit it on the machine it is on",
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Runs a frame as this host's own command and passes every string of the reply through the

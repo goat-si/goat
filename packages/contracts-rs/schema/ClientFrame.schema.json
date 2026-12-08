@@ -1233,6 +1233,57 @@
       ],
       "type": "object"
     },
+    "IssueSearchInput": {
+      "additionalProperties": false,
+      "description": "Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.",
+      "properties": {
+        "assignedToMe": {
+          "type": "boolean"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "offset": {
+          "description": "Offset inside a search page when its response exceeded the frame budget.",
+          "format": "uint8",
+          "maximum": 29,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint16",
+          "maximum": 34,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/IssueState"
+        }
+      },
+      "required": [
+        "state",
+        "query",
+        "labels",
+        "assignedToMe",
+        "page"
+      ],
+      "type": "object"
+    },
+    "IssueState": {
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
@@ -7000,6 +7051,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7087,6 +7142,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "name": {
           "type": [
             "string",
@@ -7140,6 +7199,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7169,6 +7232,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
         },
         "reqId": {
           "maxLength": 256,
@@ -7200,6 +7267,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7215,6 +7286,36 @@
         "reqId",
         "clientRequestId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Settings > Bots & Channels on another Pen-linked machine (only sent with `machine`, when\n`host_status.remoteBots`): that machine's bots, archived ones included. Answer:\n`command_result` with `bots`. A read. Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },
@@ -12982,6 +13083,10 @@
         "face": {
           "$ref": "#/$defs/BotFace"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots`): that machine's bots and channels answer."
+        },
         "modelSelection": {
           "$ref": "#/$defs/ModelSelection"
         },
@@ -16128,6 +16233,97 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read one bounded page of issue comments through the selected host.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/IssueRef"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "page": {
+          "format": "uint16",
+          "maximum": 15000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "issue_comments",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "issue",
+        "page"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Search issues in the workspace's origin repository.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/IssueSearchInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "issue_search",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "input"
       ],
       "type": "object"
     }

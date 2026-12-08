@@ -232,6 +232,12 @@ remoteDevices?: boolean,
  */
 remoteMemory?: boolean,
 /**
+ * This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,
+ * `restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer
+ * (Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.
+ */
+remoteBots?: boolean,
+/**
  * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
  * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
  * the named Pen peer. Clients send those frames with `machine` only

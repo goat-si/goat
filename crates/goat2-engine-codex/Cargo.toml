@@ -21,6 +21,9 @@ url = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["ApplicationModel"] }
+
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }

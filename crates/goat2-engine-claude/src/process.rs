@@ -269,6 +269,7 @@ pub struct ChildProcess {
     reaped: Option<ExitStatus>,
     group_gone: bool,
     /// Exact `GOAT2_CLAUDE_CLI_MARKER=<id>` entry injected into this child's environment.
+    #[cfg(unix)]
     detached_marker: Option<String>,
 }
 
@@ -323,14 +324,12 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
-        let detached_marker = launch
-            .detached_marker
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .map(|marker| {
-                command.env(CLAUDE_CLI_MARKER_ENV, marker);
-                format!("{CLAUDE_CLI_MARKER_ENV}={marker}")
-            });
+        let marker = launch.detached_marker.as_deref().filter(|m| !m.is_empty());
+        if let Some(marker) = marker {
+            command.env(CLAUDE_CLI_MARKER_ENV, marker);
+        }
+        #[cfg(unix)]
+        let detached_marker = marker.map(|marker| format!("{CLAUDE_CLI_MARKER_ENV}={marker}"));
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
@@ -386,6 +385,7 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             reaped: None,
             group_gone: false,
+            #[cfg(unix)]
             detached_marker,
         })
     }

@@ -1373,7 +1373,7 @@ pub struct IssueDetail {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<String>")]
     pub state_reason: Option<String>,
-    #[schemars(length(max = 65536))]
+    #[schemars(length(max = 4096))]
     pub body: String,
     pub comment_count: u32,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
@@ -1383,8 +1383,17 @@ pub struct IssueDetail {
     pub labels: Vec<IssueLabel>,
     #[schemars(length(max = 100))]
     pub assignees: Vec<IssueActor>,
+    /// The body is a bounded prefix; open the issue on its forge for the full text.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub body_truncated: Option<bool>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum IssueState {
     Open,
@@ -1409,4 +1418,122 @@ pub struct IssueLabel {
     pub name: String,
     #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
     pub color: String,
+}
+
+/// One bounded, repository-scoped issue comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueComment {
+    pub id: u64,
+    #[schemars(length(max = 2048))]
+    pub url: String,
+    #[schemars(length(max = 4096))]
+    pub body: String,
+    #[schemars(length(max = 64))]
+    pub created_at: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<IssueActor>")]
+    pub author: Option<IssueActor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub truncated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueCommentPage {
+    #[schemars(length(max = 20))]
+    pub items: Vec<IssueComment>,
+    pub has_older: bool,
+    /// Actual server page; required for a request for the current last page (`page: 0`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u16", range(min = 1, max = 15000))]
+    pub page: Option<u16>,
+}
+
+/// Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueSearchInput {
+    pub state: IssueState,
+    #[schemars(length(max = 256))]
+    pub query: String,
+    #[schemars(length(max = 10))]
+    pub labels: Vec<String>,
+    pub assigned_to_me: bool,
+    #[schemars(range(min = 1, max = 34))]
+    pub page: u16,
+    /// Offset inside a search page when its response exceeded the frame budget.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u8", range(max = 29))]
+    pub offset: Option<u8>,
+}
+
+/// Search row intentionally omits the issue body; opening it performs a detail read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueListItem {
+    #[schemars(length(min = 1, max = 255))]
+    pub host: String,
+    #[schemars(length(min = 3, max = 512))]
+    pub repository: String,
+    pub number: NonZeroU32,
+    #[schemars(length(min = 1, max = 2048))]
+    pub url: String,
+    #[schemars(length(min = 1, max = 1024))]
+    pub title: String,
+    pub state: IssueState,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub state_reason: Option<String>,
+    pub comment_count: u32,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<IssueActor>")]
+    pub author: Option<IssueActor>,
+    #[schemars(length(max = 100))]
+    pub labels: Vec<IssueLabel>,
+    #[schemars(length(max = 100))]
+    pub assignees: Vec<IssueActor>,
+    #[schemars(length(max = 64))]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueSearchPage {
+    #[schemars(length(max = 30))]
+    pub items: Vec<IssueListItem>,
+    pub has_more: bool,
+    pub incomplete: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u16", range(min = 1, max = 34))]
+    pub next_page: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u8", range(max = 29))]
+    pub next_offset: Option<u8>,
 }
