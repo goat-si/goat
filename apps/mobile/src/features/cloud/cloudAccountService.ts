@@ -1,5 +1,5 @@
-import type { getClerkInstance } from "@clerk/expo";
 import {
+  type CloudAccountSource,
   createCloudAccountService,
   invalidateManagedRelaySessionToken,
   managedRelaySessionAtom,
@@ -36,7 +36,11 @@ import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
-type ClerkInstance = ReturnType<typeof getClerkInstance>;
+export interface CloudAuthClient extends CloudAccountSource {
+  readonly session?: {
+    readonly getToken: (options?: Record<string, unknown>) => Promise<string | null>;
+  } | null;
+}
 
 function hasActiveKeptSummaryAccount(): boolean {
   const persistence = getKeptSummaryPersistence(appAtomRegistry);
@@ -65,13 +69,13 @@ export function activateCloudRelayAccount(
   });
 }
 
-function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
+function clerkTokenReader(clerk: CloudAuthClient): () => Promise<string | null> {
   return async () =>
     clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
 }
 
 const cleanUpCloudAccount = async (
-  clerk: ClerkInstance,
+  clerk: CloudAuthClient,
   accountId: string | null,
   wasActive: boolean,
 ) => {
@@ -101,7 +105,7 @@ const cleanUpCloudAccount = async (
   }
 };
 
-export const cloudAccountService = createCloudAccountService<ClerkInstance>({
+export const cloudAccountService = createCloudAccountService<CloudAuthClient>({
   deactivate: deactivateCloudRelayAccount,
   // Detaching is not a sign-out: the user is usually still signed in, so keep
   // lock-screen activities and the persisted registration for the next attach.

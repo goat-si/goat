@@ -22,8 +22,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { MemoryEnvironmentEntry } from "./SettingsMemoryRouteScreen";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
 import type { GoatSettingsPageTarget } from "./components/goat-settings-page-targets";
-import { useAuth, useUser } from "@clerk/expo";
-import { useNavigation, useNavigationState } from "@react-navigation/native";
+import { useNavigationState } from "@react-navigation/native";
 import { use, useMemo, type ComponentProps, type ReactNode } from "react";
 import { Linking, Platform, View } from "react-native";
 import { useWorkspaceSurface } from "../workspace/useWorkspaceSurface";
@@ -86,11 +85,7 @@ export function SettingsRouteScreen() {
       }),
     [environments, selectedTargets],
   );
-  const content = visibility.showAccountRow ? (
-    <ConfiguredSettingsRouteScreen visibility={visibility} />
-  ) : (
-    <LocalSettingsRouteScreen visibility={visibility} />
-  );
+  const content = <LocalSettingsRouteScreen visibility={visibility} />;
 
   return (
     <SettingsSidebarContext value={sidebar}>
@@ -134,40 +129,6 @@ interface SettingsListSection {
   readonly rows: readonly SettingsListRow[];
 }
 
-function ConfiguredSettingsRouteScreen(props: {
-  readonly visibility: SettingsSurfaceVisibility;
-}) {
-  const gt = useGT();
-  const navigation = useNavigation();
-  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
-  const { user } = useUser();
-  const { savedConnectionsById } = useSavedRemoteConnections();
-  const accountLabel = !isLoaded
-    ? gt("Checking")
-    : !isSignedIn
-      ? gt("Sign in")
-      : (user?.primaryEmailAddress?.emailAddress ?? gt("Signed in"));
-
-  return (
-    <SettingsList
-      visibility={props.visibility}
-      connections={[
-        {
-          id: "account",
-          icon: "person.crop.circle",
-          label: gt("GOAT Account"),
-          value: accountLabel,
-          disabled: !isLoaded,
-          onPress: () => navigation.navigate("SettingsAuth"),
-        },
-        ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
-        machinesRow(gt, Object.keys(savedConnectionsById).length),
-        ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
-      ]}
-    />
-  );
-}
-
 function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceVisibility }) {
   const gt = useGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -175,10 +136,10 @@ function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceV
     <SettingsList
       visibility={props.visibility}
       connections={[
-        ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
+        ...(props.visibility.showHubDevicesRow ? [hubDevicesRow(gt)] : []),
         machinesRow(gt, Object.keys(savedConnectionsById).length),
         ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
-        ...(props.visibility.showGoatConnectComingSoonRow ? [goatConnectComingSoonRow] : []),
+        ...(props.visibility.showGoatConnectComingSoonRow ? [goatConnectComingSoonRow(gt)] : []),
       ]}
     />
   );
@@ -193,25 +154,29 @@ function notificationsRow(label: string): SettingsListRow {
   };
 }
 
-const hubDevicesRow: SettingsListRow = {
-  id: "SettingsHubNodes",
-  icon: "desktopcomputer",
-  label: "Hub devices",
-  target: "SettingsHubNodes",
-};
+function hubDevicesRow(gt: ReturnType<typeof useGT>): SettingsListRow {
+  return {
+    id: "SettingsHubNodes",
+    icon: "desktopcomputer",
+    label: gt("Hub devices"),
+    target: "SettingsHubNodes",
+  };
+}
 
-const goatConnectComingSoonRow: SettingsListRow = {
-  id: "goat-connect",
-  icon: "globe",
-  label: `${GOAT_CONNECT_COMING_SOON.title} · ${GOAT_CONNECT_COMING_SOON.status}`,
-  value: GOAT_CONNECT_COMING_SOON.description,
-  valuePosition: "below",
-  onPress: () => {
-    void Linking.openURL(GOAT_CONNECT_COMING_SOON.guideUrl).catch(() => {
-      Dialog.alert("Could not open guide", "Try opening the Tailscale guide again.");
-    });
-  },
-};
+function goatConnectComingSoonRow(gt: ReturnType<typeof useGT>): SettingsListRow {
+  return {
+    id: "goat-connect",
+    icon: "globe",
+    label: `${GOAT_CONNECT_COMING_SOON.title} · ${GOAT_CONNECT_COMING_SOON.status}`,
+    value: GOAT_CONNECT_COMING_SOON.description,
+    valuePosition: "below",
+    onPress: () => {
+      void Linking.openURL(GOAT_CONNECT_COMING_SOON.guideUrl).catch(() => {
+        Dialog.alert(gt("Could not open guide"), gt("Try opening the Tailscale guide again."));
+      });
+    },
+  };
+}
 
 /** Paired machines, named as GOAT 2 names them everywhere else; "None" before the first pairing. */
 function machinesRow(gt: ReturnType<typeof useGT>, count: number): SettingsListRow {

@@ -2,15 +2,22 @@
 import { EnvironmentId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import { hashSource } from "generaltranslation/id";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import ja from "../../i18n/translations/ja.json";
+import ko from "../../i18n/translations/ko.json";
+
+const CATALOGS: Readonly<Record<string, Readonly<Record<string, string>>>> = { ko, ja };
 
 const mocks = vi.hoisted(() => ({
   loadSnapshot: vi.fn(),
   readFile: vi.fn(),
   loadCmd: Symbol("loadCmd"),
   readCmd: Symbol("readCmd"),
+  locale: "en" as "en" | "ko" | "ja",
 }));
 
 vi.mock("react-native", () => ({
@@ -37,12 +44,17 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
 }));
 vi.mock("../../i18n/safeGT", () => ({
-  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
-    vars
-      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) => {
+    const catalog = CATALOGS[mocks.locale];
+    const template = catalog
+      ? (catalog[hashSource({ source, dataFormat: "ICU" })] ?? source)
+      : source;
+    return vars
+      ? template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
           vars[key] === undefined ? match : String(vars[key]),
         )
-      : source,
+      : template;
+  },
 }));
 vi.mock("@goat/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
@@ -63,7 +75,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 import { HostMemoryBrowser } from "./HostMemoryBrowser";
-import { isHostMemoryUnavailableError } from "./hostMemoryClient";
+import { HostMemoryLocalError, isHostMemoryUnavailableError } from "./hostMemoryClient";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -355,5 +367,41 @@ describe("HostMemoryBrowser readable labels and reader", () => {
     expect(body).toContain("• [2026-11-20] Waited for full CI.2026-11-20Replaced 2026-12-06user");
     expect(body).toContain("<!-- literal in code -->");
     unmount();
+  });
+
+  it("translates typed local memory errors in ko and ja while preserving arbitrary host error details", async () => {
+    try {
+      mocks.locale = "ko";
+      mocks.loadSnapshot.mockResolvedValue(
+        AsyncResult.failure(Cause.fail(new HostMemoryLocalError("not_connected"))),
+      );
+      const koView = await renderBrowser();
+      expect(koView.host.querySelector('[data-testid="host-memory-error"]')?.textContent).toContain(
+        "머신이 연결되어 있지 않습니다.",
+      );
+      koView.unmount();
+
+      mocks.locale = "ja";
+      mocks.loadSnapshot.mockResolvedValue(
+        AsyncResult.failure(Cause.fail(new HostMemoryLocalError("not_connected"))),
+      );
+      const jaView = await renderBrowser();
+      expect(jaView.host.querySelector('[data-testid="host-memory-error"]')?.textContent).toContain(
+        "マシンが接続されていません。",
+      );
+      jaView.unmount();
+
+      mocks.locale = "ko";
+      mocks.loadSnapshot.mockResolvedValue(
+        AsyncResult.failure(Cause.fail(new Error("EACCES: custom host detail"))),
+      );
+      const rawView = await renderBrowser();
+      expect(rawView.host.querySelector('[data-testid="host-memory-error"]')?.textContent).toContain(
+        "EACCES: custom host detail",
+      );
+      rawView.unmount();
+    } finally {
+      mocks.locale = "en";
+    }
   });
 });

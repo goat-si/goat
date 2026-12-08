@@ -10,9 +10,17 @@ export type {
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,
   DiffFileChangeType, DiffFileContents, DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint, CheckpointRevertResult, CheckpointRestoreSafety,
 } from "@goat2/contracts-rs";
-import type { ClientFrame, HostFrame, LogLine } from "@goat2/contracts-rs";
+import type { ClientFrame } from "@goat2/contracts-rs";
+import type { FrameOf } from "@goat2/client";
+export {
+  TERMINAL_INPUT_OVERFLOW,
+  type CommandResult,
+  type FrameOf,
+  type LineOf,
+  type LogType,
+  type TerminalFrame,
+} from "@goat2/client";
 
-export type FrameOf<U, T extends string> = Extract<U, { type: T }>;
 export type CommandFrame = Exclude<
   ClientFrame,
   { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" }
@@ -22,13 +30,6 @@ export type CommandType = CommandFrame["type"];
 export type CommandBody<T extends CommandType = CommandType> = T extends CommandType
   ? Omit<FrameOf<CommandFrame, T>, "reqId" | "clientRequestId">
   : never;
-export type CommandResult = FrameOf<HostFrame, "command_result">;
-export type TerminalFrame = FrameOf<HostFrame, "terminal_output" | "terminal_exited" | "terminal_resized" | "error">;
-// The host's one unscoped terminal_error of an input overflow episode, after the terminal id
-// (goat2-host terminal/ws.rs INPUT_OVERFLOW). Input it gets later in the episode is dropped quietly.
-export const TERMINAL_INPUT_OVERFLOW = ": input dropped: the terminal core is not keeping up; type or paste it again";
-export type LogType = LogLine["type"];
-export type LineOf<T extends LogType> = Extract<LogLine, { type: T }>;
 
 // C5-37 storage cleanup (lane C contract; P5-W serves it).
 export type { StorageCleanupReport, StorageCleanupRun, StorageCleanupSettingsPatch } from "@goat2/contracts-rs";

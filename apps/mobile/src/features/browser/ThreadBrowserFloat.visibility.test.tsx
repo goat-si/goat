@@ -8,14 +8,22 @@ vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("react-native-reanimated", () => ({ default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> }, FadeIn: { duration: () => ({ reduceMotion: () => undefined }) }, FadeOut: { duration: () => ({ reduceMotion: () => undefined }) }, ReduceMotion: { System: "system" } }));
 vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
 vi.mock("../../state/preview", () => ({ useThreadServerBrowserTabs: () => ({ tabs: [], loaded: true }) }));
-vi.mock("../../state/session", () => ({ usePreparedConnection: () => Option.none(), useEnvironmentIsGoat2Pen: () => true }));
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => Option.none(),
+  useEnvironmentIsGoat2Pen: () => true,
+  useEnvironmentScope: () => true,
+}));
 vi.mock("../../state/goat2PhoneCapabilities", () => ({ useGoat2BrowserOwners: () => ({ ready: true, machine: "Mac", tabs: { tab: { tabId: "tab", owner: data.owner } }, cursors: {} }) }));
 vi.mock("./useGoat2LiveView", () => ({ useGoat2LiveView: () => ({ frame: { mime: "image/jpeg", data: "YWJj", width: 10, height: 10 }, unavailableReason: data.reason }) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./PreviewStreamWebView", () => ({ PreviewStreamWebView: () => null }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({ useAppearancePreferences: () => ({ themeVariables: {} }) }));
 import { createNativeMemoryHarness, renderNative } from "../../testing/memoryNativeHarness";
-vi.doMock("../../state/session", () => ({ usePreparedConnection: () => Option.none(), useEnvironmentIsGoat2Pen: () => true }));
+vi.doMock("../../state/session", () => ({
+  usePreparedConnection: () => Option.none(),
+  useEnvironmentIsGoat2Pen: () => true,
+  useEnvironmentScope: () => true,
+}));
 const { ThreadBrowserFloat } = await import("./ThreadBrowserFloat");
 it("shows person and unknown frames, and masks private frames", async () => {
   const harness = createNativeMemoryHarness();

@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/goat-si/goat/apps/pen/internal/cli"
+	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
@@ -57,6 +58,11 @@ func main() {
 	if err := state.CheckChannel(); err != nil {
 		fmt.Fprintln(os.Stderr, "goat2-pen:", err)
 		os.Exit(2)
+	}
+	// GOAT2_PEN_PQ: the hybrid key exchange policy for every session this process runs (prefer when unset). An
+	// unknown value is read as require and said on stderr, which the service's log keeps.
+	if err := session.ConfigurePQ(os.Getenv(state.Env("PQ"))); err != nil {
+		fmt.Fprintln(os.Stderr, "goat2-pen:", err)
 	}
 	cli.Version, cli.ServiceUnit, cli.LaunchdPlist, cli.TaskXML = version, serviceUnit, launchdPlist, taskXML
 	verbs := map[string]verb{

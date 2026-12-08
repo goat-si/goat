@@ -474,4 +474,60 @@ describe('reopened native agents through the host store', () => {
     }).state
     expect(view(s).entries[0]?.model).toBe('gpt-5.4')
   })
+
+  it('preserves Web extended terminal precedence (interrupted_by_restart, stopped_by_person) and same-event early merge', () => {
+    const s = state()
+    const mk = (overrides: Partial<import('./model.ts').NativeAgentRecord>): import('./model.ts').NativeAgentRecord => ({
+      epoch: 'e',
+      nativeKey: JSON.stringify(['codex', 's-1']),
+      itemId: 'item-1',
+      runId: 'r-1',
+      driver: 'codex',
+      subagentId: 's-1',
+      childThreadId: null,
+      status: 'running',
+      title: null,
+      task: null,
+      provider: 'codex',
+      model: null,
+      summary: null,
+      firstSeq: 5,
+      lastSeq: 5,
+      firstAt: 1000,
+      lastAt: 2000,
+      ...overrides,
+    })
+
+    // Equal seq + equal lastAt: interrupted_by_restart and stopped_by_person win over running
+    for (const termStatus of ['interrupted_by_restart', 'stopped_by_person'] as const) {
+      const snap = snapshot([mk({ itemId: 'item-a', status: 'running' })])
+      const rec = snapshot([mk({ itemId: 'item-b', status: termStatus })])
+      const out = projectAgents({ state: s, parentThreadId: 'p', snapshotNative: snap, recoveredNative: rec })
+      expect(out.entries[0]?.lifecycle).toBe('interrupted')
+    }
+
+    // Equal seq + equal lastAt: unknown status is non-terminal and does NOT beat running
+    const unknownOut = projectAgents({
+      state: s,
+      parentThreadId: 'p',
+      snapshotNative: snapshot([mk({ itemId: 'item-a', status: 'running', title: 'Kept' })]),
+      recoveredNative: snapshot([mk({ itemId: 'item-b', status: 'future_status', title: 'Ignored' })]),
+    })
+    expect(unknownOut.entries[0]).toMatchObject({ lifecycle: 'running', title: 'Kept' })
+
+    // Same-event early merge fills missing fields and keeps widest time span
+    const mergedOut = projectAgents({
+      state: s,
+      parentThreadId: 'p',
+      snapshotNative: snapshot([mk({ itemId: '', title: 'SnapTitle', firstAt: 1999, lastAt: 2000 })]),
+      recoveredNative: snapshot([mk({ itemId: 'item-1', task: 'RecTask', firstAt: 1000, lastAt: 2005 })]),
+    })
+    expect(mergedOut.entries[0]).toMatchObject({
+      itemId: 'item-1',
+      title: 'SnapTitle',
+      task: 'RecTask',
+      createdAt: 1000,
+      updatedAt: 2005,
+    })
+  })
 })

@@ -2711,6 +2711,7 @@ impl ForgeHost {
                         detail: Some("Other forge provider status is unavailable because no forge credential is configured.".into()),
                         auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: Some(gh_accounts) },
                         publish_auth: Some(auth),
+                        token_diagnostics: None,
                     }]);
                 }
                 Err(error) => return Err(error),
@@ -3499,7 +3500,25 @@ impl GhCliPrDriver {
         } else {
             None
         };
-        let mut cmd = Command::new(&self.program);
+        // env_clear changes the child's PATH, and std then forks for a bare name such as the default
+        // `gh`: resolve it against the PATH the child gets (goat2_engine_api::path_env::resolve_program).
+        let child_path = GH_ENV_ALLOWLIST
+            .contains(&"PATH")
+            .then(|| std::env::var_os("PATH"))
+            .flatten();
+        let program = goat2_engine_api::path_env::resolve_program(
+            &self.program,
+            child_path.as_deref(),
+            Some(cwd),
+        )
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
+            } else {
+                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+            }
+        })?;
+        let mut cmd = Command::new(program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
         // Clear ambient host environment completely; forward only the non-secret allowlist.
@@ -4561,6 +4580,50 @@ exit 1
             None,
         );
         assert!(!host_default.serves_forge());
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        static FORKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(unix)]
+    unsafe extern "C" fn count_fork() {
+        FORKS.with(|forks| forks.set(forks.get() + 1));
+    }
+
+    /// Forks made by the calling thread so far: `fork` runs `pthread_atfork` prepare handlers in
+    /// the forking thread, `posix_spawn` never does.
+    #[cfg(unix)]
+    fn forks_on_this_thread() -> usize {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        REGISTER.call_once(|| {
+            // SAFETY: the handler only bumps a const-initialized thread-local counter.
+            assert_eq!(
+                unsafe { libc::pthread_atfork(Some(count_fork), None, None) },
+                0
+            );
+        });
+        FORKS.with(std::cell::Cell::get)
+    }
+
+    /// The PR driver clears the environment, and std forks for a bare program name once the
+    /// child's PATH changed (macOS `_notify_fork_child`, backlog P1 "pre_exec forces fork+exec").
+    /// The production default is the bare `gh`; before it was resolved this spawn forked once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bare_gh_name_is_resolved_without_fork() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = forks_on_this_thread();
+        let error = GhCliPrDriver::new("goat2-no-such-gh-cli")
+            .run_gh(dir.path(), &["pr", "list"], None)
+            .await
+            .unwrap_err();
+        assert_eq!(forks_on_this_thread(), before, "the gh spawn forked");
+        assert!(
+            matches!(&error, GitActionError::Unavailable(message) if message == "GitHub CLI (gh) is not installed."),
+            "unexpected error: {error:?}"
+        );
     }
 }
 

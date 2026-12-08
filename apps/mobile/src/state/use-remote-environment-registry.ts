@@ -1,12 +1,11 @@
 import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
 import * as Dialog from "../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 import { useCallback } from "react";
 
-import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
+import { useSafeGT } from "../i18n/safeGT";
 import { useConnectionController } from "../features/connection/useConnectionController";
 import { environmentPresentations } from "./presentation";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
@@ -126,8 +125,8 @@ export function useReconnectEnvironment() {
 }
 
 export function useRemoteConnections() {
+  const gt = useSafeGT();
   const controller = useConnectionController();
-  const navigation = useNavigation();
   const connectionPairingUrl = useAtomValue(connectionPairingUrlAtom);
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
 
@@ -180,7 +179,7 @@ export function useRemoteConnections() {
       );
       const dependentsParagraph = dependents === null ? "" : `\n\n${dependents}`;
       const remove = {
-        text: "Remove",
+        text: gt("Remove"),
         style: "destructive",
         onPress: () => {
           void controller.removeEnvironment(environmentId);
@@ -188,31 +187,19 @@ export function useRemoteConnections() {
       } as const;
       if (environment.isRelayManaged && isGoatConnectEnabled()) {
         Dialog.alert(
-          "Remove from this device?",
-          `Forget ${environment.environmentLabel} and its cached threads on this device.${dependentsParagraph}\n\nIt stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it.`,
-          [
-            { text: "Cancel", style: "cancel" },
-            // SettingsAuth renders nothing in builds without cloud config.
-            ...(hasCloudPublicConfig()
-              ? [
-                  {
-                    text: "Open GOAT Account",
-                    onPress: () => navigation.navigate("SettingsAuth"),
-                  },
-                ]
-              : []),
-            remove,
-          ],
+          gt("Remove from this device?"),
+          `${gt("Forget {label} and its cached threads on this device.", { label: environment.environmentLabel })}${dependentsParagraph}\n\n${gt("It stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it.")}`,
+          [{ text: gt("Cancel"), style: "cancel" }, remove],
         );
         return;
       }
       Dialog.alert(
-        "Remove from this device?",
-        `Forget ${environment.environmentLabel} and its cached threads on this device. Switch it off instead to keep it saved.${dependentsParagraph}`,
-        [{ text: "Cancel", style: "cancel" }, remove],
+        gt("Remove from this device?"),
+        `${gt("Forget {label} and its cached threads on this device. Switch it off instead to keep it saved.", { label: environment.environmentLabel })}${dependentsParagraph}`,
+        [{ text: gt("Cancel"), style: "cancel" }, remove],
       );
     },
-    [connectedEnvironments, controller, navigation],
+    [connectedEnvironments, controller, gt],
   );
 
   return {

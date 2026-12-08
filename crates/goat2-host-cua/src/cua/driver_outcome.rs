@@ -600,6 +600,43 @@ pub fn refusal_safety(
 /// v1 UNVERIFIED_INPUT_NOTE (ComputerUseDriverOutcome.ts:51-52).
 pub const UNVERIFIED_INPUT_NOTE: &str = "GOAT: this input was already sent when the driver reported the error, so it may have acted. Do not resend it unchanged; observe the window before retrying.";
 
+/// Codes the pinned Linux driver answers with `effect: "none"` only when it refused before any
+/// input left (goat-cu platform-linux): `foreground_unavailable` (input/foreground.rs, the
+/// activation check or a text plan refused before the body runs; a stop after keys is rewrapped
+/// without the code), `element_bounds_unavailable` (tools/click.rs, unusable bounds before the
+/// click) and `stale_element_token` (the observed AT-SPI object is gone).
+const NONE_EFFECT_NOT_SENT_CODES: &[&str] = &[
+    "foreground_unavailable",
+    "element_bounds_unavailable",
+    "stale_element_token",
+];
+
+/// Brings the pinned Linux driver's off-contract `effect: "none"` into the contract's
+/// `ActionEffect` before anything reads the reply. GOAT reads any effect other than `refused` as
+/// input that started, so "none" made refusals that sent nothing look possibly committed. It becomes
+/// `refused` only for [NONE_EFFECT_NOT_SENT_CODES]; every other "none" site may follow input
+/// (`foreground_timeout` after a worker that may have sent keys, `option_not_found` after the combo
+/// was opened, `close_window_failed` after the close request, `background_pointer_failed` after a
+/// real pointer dispatch), so it becomes `unverifiable`. The driver's word stays in `driver_effect`.
+pub fn normalize_driver_effect(structured: &mut Value) {
+    let Some(map) = structured.as_object_mut() else {
+        return;
+    };
+    if str_of(map.get("effect")) != Some("none") {
+        return;
+    }
+    let code = record(map.get("refusal"))
+        .and_then(|r| str_of(r.get("code")))
+        .or_else(|| str_of(map.get("code")));
+    let effect = if code.is_some_and(|c| NONE_EFFECT_NOT_SENT_CODES.contains(&c)) {
+        "refused"
+    } else {
+        "unverifiable"
+    };
+    map.insert("driver_effect".into(), Value::String("none".into()));
+    map.insert("effect".into(), Value::String(effect.into()));
+}
+
 fn safety_value(safety: &ActionOutcomeSafety) -> Value {
     serde_json::to_value(safety).unwrap_or(Value::Null)
 }

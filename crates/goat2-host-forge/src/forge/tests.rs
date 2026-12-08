@@ -211,6 +211,10 @@ async fn host_provider_status_includes_gh_accounts() {
             version: None,
             install_hint: String::new(),
             detail: None,
+            token_diagnostics: Some(goat2_contracts::ForgeTokenDiagnostics {
+                kind: "classic".into(),
+                missing_scopes: Some(vec!["workflow".into()]),
+            }),
             auth: protocol::ProviderAuth {
                 status: "authenticated".into(),
                 account: None,
@@ -235,6 +239,15 @@ async fn host_provider_status_includes_gh_accounts() {
     };
     let host = ForgeHost::open(dir.path().into(), Some(config), None);
     let providers = host.forge_providers(None).await.unwrap();
+    assert_eq!(
+        providers[0]
+            .token_diagnostics
+            .as_ref()
+            .unwrap()
+            .missing_scopes
+            .as_deref(),
+        Some(&["workflow".to_owned()][..])
+    );
     let accounts = providers[0].auth.accounts.as_ref().unwrap();
     assert_eq!(
         accounts

@@ -115,6 +115,9 @@ pub struct PhoneCallCtx {
     pub target_ref: Option<Value>,
     pub limits: AppLimits,
     pub deadline: tokio::time::Instant,
+    /// This cell's host secret store for `phone.fillSecret` with a host secret ref; `None` when the
+    /// host has none or the run's vault policy keeps secrets out.
+    pub secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
 }
 
 /// Successful reply returned by a [`PhoneEngine`].
@@ -311,3 +314,7 @@ pub trait PhoneEngine: Send + Sync {
 #[cfg(test)]
 #[path = "phone_port_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "phone_fill_secret_tests.rs"]
+mod fill_secret_tests;

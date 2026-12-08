@@ -71,6 +71,16 @@ impl SecretRef {
     fn store_name(&self) -> Option<String> {
         self.hex().map(|hex| format!("secret-request-{hex}"))
     }
+
+    /// Whether this is a ref this service could have minted (`secret-ref:` and 32 lowercase hex).
+    pub fn is_well_formed(&self) -> bool {
+        self.hex().is_some()
+    }
+
+    /// Whether the text claims to be a host secret ref (the prefix alone), well formed or not.
+    pub fn has_ref_prefix(value: &str) -> bool {
+        value.starts_with(SECRET_REF_PREFIX)
+    }
 }
 
 impl std::fmt::Display for SecretRef {
@@ -969,6 +979,40 @@ impl SecretRequests {
                 return Err(SecretRequestError::new(Reason::OriginMismatch).into());
             }
             Some(_) => {}
+        }
+        let validated = validate(&stored.value).map_err(UseError::Fill)?;
+        let name = secret_ref
+            .store_name()
+            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
+        self.remove_used(&name)?;
+        Ok(validated)
+    }
+
+    /// A plain ref's value for a device fill (a phone's secure field), once, in the thread's scope.
+    /// Website-bound, login and card refs are refused: they belong to a site's sign-in, never to an
+    /// app on a device. `validate` runs under the lock before removal; if it fails, the ref stays.
+    pub async fn consume_for_device_if<T, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        validate: impl FnOnce(&str) -> Result<T, E>,
+    ) -> Result<T, UseError<E>> {
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+        let _span = tracing::info_span!("SecretRequests.consumeForDeviceIf").entered();
+        let _guard = self.lock();
+        let stored = self.read_ref(secret_ref, &scope, false)?;
+        if stored.card_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::CardRef).into());
+        }
+        if stored.login_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::LoginRef).into());
+        }
+        if stored.origin.is_some() {
+            return Err(SecretRequestError::new(Reason::OriginBound).into());
         }
         let validated = validate(&stored.value).map_err(UseError::Fill)?;
         let name = secret_ref

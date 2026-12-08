@@ -4401,6 +4401,12 @@ export const forge_provider_status__full = {
   "kind": "github",
   "label": "GitHub",
   "status": "available",
+  "tokenDiagnostics": {
+    "kind": "classic",
+    "missingScopes": [
+      "workflow"
+    ]
+  },
   "version": null
 } satisfies ForgeProviderStatus;
 

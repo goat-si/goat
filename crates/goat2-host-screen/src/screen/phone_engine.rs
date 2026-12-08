@@ -21,6 +21,11 @@ use super::{
 pub struct Goat2PhoneEngine {
     adapter: Arc<Goat2PhoneAdapter>,
     access_policy: RwLock<Arc<dyn PhoneAccessPolicy>>,
+    /// Switch for `phone.fillSecret` with a host secret ref (off by default). It stays off until a
+    /// production driver can type a host-resolved value and prove the focused secure field at
+    /// delivery, and a ref can be bound to the app it is for (devlog
+    /// `2026-12-08-r3-phone-fill-secret.md`). Off, host refs refuse `secret_fill_unsupported` unsent.
+    host_secret_fill: bool,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -69,7 +74,14 @@ impl Goat2PhoneEngine {
         Self {
             adapter,
             access_policy: RwLock::new(policy),
+            host_secret_fill: false,
         }
+    }
+
+    /// Turns host-secret-ref fills on (see [`Self::host_secret_fill`]'s field docs).
+    pub fn with_host_secret_fill(mut self, enabled: bool) -> Self {
+        self.host_secret_fill = enabled;
+        self
     }
 
     /// Replaces the active [`PhoneAccessPolicy`].
@@ -561,11 +573,14 @@ impl Goat2PhoneEngine {
 
     async fn handle_fill_secret(
         &self,
+        ctx: &PhoneCallCtx,
         binding: &PhoneBinding,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_explicit_privacy_curtain(&binding.device_id)?;
         let raw_handle = parse_nonempty_str(args, "handle", "secretRef")?;
+        let host_ref = crate::secrets::SecretRef::has_ref_prefix(&raw_handle)
+            .then(|| crate::secrets::SecretRef::new(raw_handle.clone()));
         let handle = SecretHandle::new(raw_handle)
             .map_err(|_| invalid_arg("Invalid secret handle format."))?;
         let mode = match args.get("mode").and_then(Value::as_str) {
@@ -579,16 +594,38 @@ impl Goat2PhoneEngine {
             }
         };
         let snapshot_id = parse_optional_snapshot_id(args)?;
+        let command = PhoneCommand::FillSecret {
+            handle,
+            mode,
+            snapshot_id,
+        };
+        let Some(secret_ref) = host_ref else {
+            let receipt = self
+                .adapter
+                .act(Self::command_target(binding), command)
+                .await;
+            return map_receipt(receipt, true);
+        };
+        // A host secret ref: resolved from this cell's store only after every device fence passed.
+        if !secret_ref.is_well_formed() {
+            return Err(invalid_arg(
+                "fillSecret takes the secretRef returned by a secret request.",
+            ));
+        }
+        if !self.host_secret_fill {
+            return Err(refusal("secret_fill_unsupported"));
+        }
+        let Some(secrets) = ctx.secret_requests.clone() else {
+            return Err(refusal("credential_unavailable"));
+        };
+        let provider = Arc::new(HostSecretRefProvider {
+            secrets,
+            thread: ctx.thread.clone(),
+            secret_ref,
+        });
         let receipt = self
             .adapter
-            .act(
-                Self::command_target(binding),
-                PhoneCommand::FillSecret {
-                    handle,
-                    mode,
-                    snapshot_id,
-                },
-            )
+            .act_with_secret_provider(Self::command_target(binding), command, provider)
             .await;
         map_receipt(receipt, true)
     }
@@ -729,7 +766,7 @@ impl PhoneEngine for Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
-                self.handle_fill_secret(binding, &args).await
+                self.handle_fill_secret(&ctx, binding, &args).await
             }
             PhoneMethod::PhoneClaimControl => {
                 let binding = self.require_binding(&ctx)?;
@@ -851,6 +888,31 @@ fn map_receipt(receipt: CommandReceipt, is_effecting: bool) -> Result<PhoneReply
 
 fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static str) {
     match raw_code {
+        "credential_unavailable" | "secret_not_found" | "secret_unavailable" => (
+            "credential_unavailable",
+            "The secret ref is unknown, expired, already used, from another project, or its store is unavailable; nothing was sent.",
+            "Ask the person for the credential again with goat_handoff_create.",
+        ),
+        "secret_scope_mismatch" => (
+            "secret_scope_mismatch",
+            "This secret ref is bound to a website sign-in, login or card and cannot be typed on a phone; nothing was sent.",
+            "Ask the person for a credential meant for this app with goat_handoff_create.",
+        ),
+        "device_locked" => (
+            "device_locked",
+            "The phone is locked or its lock state is unknown; host secrets are typed only on an unlocked phone. Nothing was sent.",
+            "Ask the person to unlock the phone, then call phone.observe() and retry.",
+        ),
+        "secret_destination_refused" => (
+            "secret_destination_refused",
+            "The foreground app is a web browser or unknown; host secrets are typed only into a known app. Nothing was sent.",
+            "Use tab.fillSecret for websites, or ask the person to enter it on the phone.",
+        ),
+        "secret_fill_unsupported" => (
+            "secret_fill_unsupported",
+            "This phone's driver cannot take a host secret yet; nothing was sent.",
+            "Ask the person to enter the credential on the phone with goat_handoff_create.",
+        ),
         "privacy_curtain_active" => (
             "privacy_curtain_active",
             "Privacy curtain is active; phone action was refused before sending.",
@@ -937,6 +999,78 @@ fn map_lock_denied(denied: ControlLockDenied) -> PhoneError {
         .with_next_step(next_step)
         .with_raw_code(token.clone())
         .with_detail(token)
+}
+
+fn refusal(raw: &str) -> PhoneError {
+    let (code, message, next_step) = static_refusal_info(raw);
+    let token = SafeRefusalCode::parse_or_unknown(raw);
+    PhoneError::new(code, message, Effect::NotSent)
+        .with_next_step(next_step)
+        .with_raw_code(token.clone())
+        .with_detail(token)
+}
+
+/// One call's view of a host secret ref: resolves only that ref, from the calling thread's
+/// project, once (website-bound, login and card refs refused), and keeps its error texts fixed.
+struct HostSecretRefProvider {
+    secrets: Arc<crate::secrets::SecretRequests>,
+    thread: ThreadId,
+    secret_ref: crate::secrets::SecretRef,
+}
+
+/// What a device fill accepts: 1..=8192 characters with no control characters.
+fn typeable_secret(raw: &str) -> Result<goat2_phone::SecretValue, ()> {
+    let ok = !raw.is_empty() && raw.chars().count() <= 8192 && !raw.chars().any(char::is_control);
+    ok.then(|| goat2_phone::SecretValue::new(raw.to_owned()))
+        .ok_or(())
+}
+
+#[async_trait]
+impl goat2_phone::SecretProvider for HostSecretRefProvider {
+    fn provider_id(&self) -> &'static str {
+        "host_secret_requests"
+    }
+
+    fn requires_unlocked_device(&self) -> bool {
+        true
+    }
+
+    async fn list_aliases(&self) -> Result<Vec<goat2_phone::SecretAliasMeta>, AdapterError> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve(
+        &self,
+        handle: &SecretHandle,
+        _scope: &goat2_phone::SecretAccessScope,
+    ) -> Result<goat2_phone::SecretValue, AdapterError> {
+        if handle.as_str() != self.secret_ref.as_str() {
+            return Err(AdapterError::SecretNotFound(
+                "credential unavailable".to_owned(),
+            ));
+        }
+        use goat2_contracts::SecretRequestFailureReason as R;
+        match self
+            .secrets
+            .consume_for_device_if(&self.secret_ref, &self.thread, typeable_secret)
+            .await
+        {
+            Ok(value) => Ok(value),
+            Err(crate::secrets::UseError::Fill(())) => Err(AdapterError::InvalidArgument(
+                "stored secret cannot be typed".to_owned(),
+            )),
+            Err(crate::secrets::UseError::Secret(err)) => Err(match err.reason {
+                R::OriginBound | R::LoginRef | R::CardRef => AdapterError::SecretScopeMismatch {
+                    handle: handle.redacted_tag(),
+                    bundle: String::new(),
+                },
+                R::RefUnavailable | R::RefExpired | R::InvalidRef => {
+                    AdapterError::SecretNotFound("credential unavailable".to_owned())
+                }
+                _ => AdapterError::SecretUnavailable("credential store unavailable".to_owned()),
+            }),
+        }
+    }
 }
 
 fn find_device_match<'a>(

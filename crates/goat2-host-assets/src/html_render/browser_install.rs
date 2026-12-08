@@ -1,5 +1,8 @@
 //! Browser discovery and pinned Chrome for Testing installation for HTML preview.
 //!
+//! Paths, overrides and the system candidate list come from `goat2_host_kit::chromium`, which the
+//! headless browser helper's readiness probe reads too, so both use one `chrome-headless-shell` cache.
+//!
 //! The download is untrusted until both its length and digest match the pinned release. Extract
 //! into a private staging directory, reject escaping paths and links, then publish by rename.
 
@@ -12,55 +15,53 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
+use goat2_host_kit::chromium;
 use sha2::{Digest, Sha256};
 
-const VERSION: &str = "157.0.8103.78";
+const VERSION: &str = chromium::PINNED_VERSION;
 const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Release {
     platform: &'static str,
+    binary: &'static str,
     bytes: u64,
     sha256: &'static str,
 }
 
 fn release(os: &str, arch: &str) -> Option<Release> {
-    let (platform, bytes, sha256) = match (os, arch) {
-        ("linux", "x86_64") => (
-            "linux64",
+    let shell = chromium::shell_platform(os, arch)?;
+    let (bytes, sha256) = match shell.key {
+        "linux64" => (
             127_965_683,
             "f90329720fb61e5a76da9b6b509b6ad12a484c9c5df0359403e935177c6d153a",
         ),
-        ("linux", "aarch64") => (
-            "linux-arm64",
+        "linux-arm64" => (
             128_047_138,
             "912fbf877e53de34d7b3cca5104f3b95607d41bd35412ccc6cd2a599ff0c0dbf",
         ),
-        ("macos", "aarch64") => (
-            "mac-arm64",
+        "mac-arm64" => (
             104_822_985,
             "17bf66d53c1b1104dcb641c5b331cd4ac5d200c778f5feed0934a0b92deaf8d6",
         ),
-        ("macos", "x86_64") => (
-            "mac-x64",
+        "mac-x64" => (
             110_132_547,
             "f1a6a9561eaf1f409849538de663695d36d72fbf1ebca4d42e47c7b5f2a157f3",
         ),
-        ("windows", "x86") => (
-            "win32",
+        "win32" => (
             120_403_126,
             "d9829c59dcc79d9e6e920f8ab841f2a9a055dcf54229d756ac0b42dfec303910",
         ),
-        ("windows", "x86_64" | "aarch64") => (
-            "win64",
+        "win64" => (
             126_047_001,
             "2138c1583d25d6f3abec5269943b2f430207d87a539895aa9e90cc4697ec0e1f",
         ),
         _ => return None,
     };
     Some(Release {
-        platform,
+        platform: shell.key,
+        binary: shell.binary,
         bytes,
         sha256,
     })
@@ -73,85 +74,29 @@ impl Release {
             self.platform
         )
     }
-    fn executable(self, data_dir: &Path) -> PathBuf {
-        data_dir
-            .join("tools/chrome-headless-shell")
-            .join(self.platform)
-            .join(VERSION)
-            .join(if self.platform.starts_with("win") {
-                "chrome-headless-shell.exe"
-            } else {
-                "chrome-headless-shell"
-            })
+    /// `<cache root>/<platform>/<VERSION>/<binary>`.
+    fn executable(self, cache_root: &Path) -> PathBuf {
+        chromium::pinned_shell(
+            cache_root,
+            chromium::ShellPlatform {
+                key: self.platform,
+                binary: self.binary,
+            },
+        )
     }
 }
 
 fn runnable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    chromium::is_runnable(path)
 }
 
-pub(super) fn system_browser() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let fixed: &[&str] = &[
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let fixed: &[&str] = &[];
-    for candidate in fixed {
-        let path = PathBuf::from(candidate);
-        if runnable(&path) {
-            return Some(path);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
-        if let Some(base) = std::env::var_os(key) {
-            let path = PathBuf::from(base).join("Google/Chrome/Application/chrome.exe");
-            if runnable(&path) {
-                return Some(path);
-            }
-        }
-    }
-    let names: &[&str] = if cfg!(windows) {
-        &["chrome.exe", "chromium.exe"]
-    } else {
-        &[
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-            "chrome",
-        ]
-    };
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in goat2_engine_api::path_env::executable_folders(&paths) {
-            if !dir.is_absolute() {
-                continue;
-            }
-            for name in names {
-                let path = dir.join(name);
-                if runnable(&path) {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
+/// The installed pinned shell in the first cache root that has one. Only the pinned version counts, so
+/// a pin bump still brings a fresh browser for untrusted HTML.
+fn cached_executable(roots: &[PathBuf], release: Release) -> Option<PathBuf> {
+    roots
+        .iter()
+        .map(|root| release.executable(root))
+        .find(|path| runnable(path))
 }
 
 #[derive(Clone)]
@@ -162,8 +107,11 @@ enum State {
 }
 static INSTALLS: OnceLock<Mutex<HashMap<PathBuf, State>>> = OnceLock::new();
 
-/// Finds a system browser or a previously installed shell. Otherwise starts one background install
-/// per data directory and immediately returns a retryable message; failures remain visible.
+/// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the browser
+/// helper), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
+/// or the data directory's root. Otherwise starts one background install per cache root (into the
+/// first root, the one the browser helper is told about) and immediately returns a retryable
+/// message; failures remain visible.
 pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(path) = std::env::var_os("GOAT2_TEST_CHROME").map(PathBuf::from) {
@@ -171,7 +119,21 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
             .then_some(path)
             .ok_or_else(|| "GOAT2_TEST_CHROME is not executable.".to_owned());
     }
-    if let Some(path) = system_browser() {
+    if let Some(configured) =
+        std::env::var_os(chromium::ENV_EXECUTABLE).filter(|value| !value.is_empty())
+    {
+        let path = PathBuf::from(configured);
+        return if runnable(&path) {
+            Ok(path)
+        } else {
+            Err(format!(
+                "{} does not point at an executable browser ({}).",
+                chromium::ENV_EXECUTABLE,
+                path.display()
+            ))
+        };
+    }
+    if let Some(path) = chromium::system_browser() {
         return Ok(path);
     }
     let release = release(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
@@ -181,40 +143,42 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
             std::env::consts::ARCH
         )
     })?;
-    let data_dir = if data_dir.is_absolute() {
-        data_dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| e.to_string())?
-            .join(data_dir)
-    };
-    let path = release.executable(&data_dir);
-    if runnable(&path) {
+    let roots = chromium::cache_roots(
+        data_dir,
+        std::env::var_os(chromium::ENV_CACHE_DIR).as_deref(),
+    );
+    if let Some(path) = cached_executable(&roots, release) {
         return Ok(path);
+    }
+    let Some(cache_root) = roots.into_iter().next() else {
+        return Err("GOAT has no folder for its headless browser.".to_owned());
+    };
+    if !cache_root.is_absolute() {
+        return Err("GOAT could not resolve its headless browser folder.".to_owned());
     }
     let installs = INSTALLS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut states = installs
         .lock()
         .map_err(|_| "Browser installer state is unavailable.".to_string())?;
-    match states.get(&data_dir) {
+    match states.get(&cache_root) {
         Some(State::Installing) => return Err(INSTALLING.to_string()),
         Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
         Some(State::Failed(error)) => {
             let error = error.clone();
-            states.remove(&data_dir);
+            states.remove(&cache_root);
             return Err(error);
         }
         _ => {}
     }
-    states.insert(data_dir.clone(), State::Installing);
+    states.insert(cache_root.clone(), State::Installing);
     tokio::spawn(async move {
-        let result = install(&data_dir, release).await;
+        let result = install(&cache_root, release).await;
         let state = match result {
             Ok(path) => State::Done(path),
             Err(e) => State::Failed(format!("GOAT could not install its headless browser: {e}")),
         };
         if let Ok(mut states) = installs.lock() {
-            states.insert(data_dir, state);
+            states.insert(cache_root, state);
         }
     });
     Err(INSTALLING.to_string())
@@ -315,8 +279,8 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
     Ok(())
 }
 
-async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
-    let executable = release.executable(data_dir);
+async fn install(cache_root: &Path, release: Release) -> Result<PathBuf, String> {
+    let executable = release.executable(cache_root);
     let destination = executable
         .parent()
         .ok_or("Invalid browser install path")?
@@ -715,6 +679,30 @@ mod tests {
             .is_err()
         );
         assert!(!dir.path().join("outside").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_executable_reads_the_override_root_then_the_data_dir_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let shared = tmp.path().join("shared");
+        let release = release("linux", "x86_64").unwrap();
+        let place = |root: &Path| {
+            let bin = release.executable(root);
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        let roots = goat2_host_kit::chromium::cache_roots(&data, Some(shared.as_os_str()));
+        assert_eq!(cached_executable(&roots, release), None);
+        let in_data = place(&goat2_host_kit::chromium::default_cache_root(&data));
+        assert_eq!(cached_executable(&roots, release), Some(in_data));
+        let in_shared = place(&shared);
+        assert_eq!(cached_executable(&roots, release), Some(in_shared));
+        assert_eq!(roots[0], shared, "installs go to the override root");
     }
 
     #[tokio::test]

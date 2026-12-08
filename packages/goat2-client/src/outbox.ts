@@ -1,0 +1,410 @@
+// Platform-neutral send-first outbox (docs/structure/30_wire.md "UI outbox") and bounded
+// accepted-request confirmation tracker shared by Web (apps/web/src/host/outbox.ts) and Mobile
+// runtime (packages/v1/client-runtime/src/goat2/threadConfirmation.ts).
+import {
+  parseModelUnavailable,
+  type ChatAttachmentInput,
+  type ClientFrame,
+  type ComposerContextRecord,
+  type InputModeKnown,
+  type LogLine,
+  type MachineRef,
+  type PolicyModelUnavailable,
+  type PolicyReplyOverride,
+} from "@goat2/contracts-rs";
+import type { StoragePort } from "./ports.ts";
+import { loadStoredJson, saveStoredJson } from "./storage.ts";
+import type { CommandResult } from "./wire.ts";
+
+export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
+export interface OutboxTarget {
+  botId?: string;
+  threadId?: string;
+  machine?: MachineRef;
+}
+export interface OutboxEntry {
+  clientRequestId: string;
+  target: OutboxTarget;
+  text: string;
+  mode: InputModeKnown;
+  attachments?: ChatAttachmentInput[];
+  contextRecords?: ComposerContextRecord[];
+  /** S5c-C2: this one reply runs on another model (send_input.modelOverride); sent only to a host with the bot model
+   * policy (HostClient refuses the entry otherwise), with the same override on every attempt of this clientRequestId. */
+  modelOverride?: PolicyReplyOverride;
+  /** S5c-C2: the host refused the message because its model cannot run (CommandError.details ModelUnavailable). */
+  modelUnavailable?: PolicyModelUnavailable;
+  /** Every reqId used for this entry; a result carrying any of them settles it. */
+  reqIds: string[];
+  status: OutboxStatus;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface OutboxStorage {
+  load(): OutboxEntry[];
+  save(entries: OutboxEntry[]): void;
+}
+
+export type OutboxTraceEvent =
+  | { readonly clientRequestId: string; readonly stage: "outbox_before_persist" }
+  | { readonly clientRequestId: string; readonly stage: "outbox_after_persist" }
+  | { readonly clientRequestId: string; readonly stage: "target_gate"; readonly targetResolved: boolean };
+
+export interface OutboxOptions {
+  readonly onTrace?: ((event: OutboxTraceEvent) => void) | undefined;
+}
+
+export const memoryStorage = (initial: OutboxEntry[] = []): OutboxStorage & { saved: OutboxEntry[] } => {
+  const s = {
+    saved: initial.map((e) => ({ ...e })),
+    load: () => s.saved.map((e) => ({ ...e })),
+    save: (e: OutboxEntry[]) => {
+      s.saved = e.map((x) => ({ ...x }));
+    },
+  };
+  return s;
+};
+
+/** Persists outbox entries as JSON in a lazily looked-up StoragePort; a missing, blocked or unparsable store loads
+ * as empty, and a refused write leaves the entries in memory. */
+export const createStorageOutbox = (key: string, storage: () => StoragePort): OutboxStorage => ({
+  load() {
+    return loadStoredJson<OutboxEntry[]>(storage, key, () => []);
+  },
+  save(entries) {
+    saveStoredJson(storage, key, entries);
+  },
+});
+
+export class Outbox {
+  private entries: OutboxEntry[];
+  private listeners = new Set<() => void>();
+  private readonly storage: OutboxStorage;
+  private readonly newId: () => string;
+  private readonly now: () => string;
+  private readonly onTrace: ((event: OutboxTraceEvent) => void) | undefined;
+
+  constructor(
+    storage: OutboxStorage,
+    newId: () => string,
+    now: () => string = () => new Date().toISOString(),
+    options?: OutboxOptions,
+  ) {
+    this.storage = storage;
+    this.newId = newId;
+    this.now = now;
+    this.onTrace = options?.onTrace;
+    // A reload while sending means the result may be lost: never guess, ask the person.
+    this.entries = storage.load().map((e) => (e.status === "sending" ? { ...e, status: "unconfirmed" as const } : e));
+    this.persist();
+  }
+
+  list(): readonly OutboxEntry[] {
+    return this.entries;
+  }
+
+  subscribe(cb: () => void) {
+    this.listeners.add(cb);
+    return () => {
+      this.listeners.delete(cb);
+    };
+  }
+
+  private persist(afterSave?: () => void) {
+    this.storage.save(this.entries);
+    afterSave?.();
+    for (const cb of this.listeners) cb();
+  }
+
+  private update(id: string, f: (e: OutboxEntry) => OutboxEntry | null) {
+    const next: OutboxEntry[] = [];
+    for (const e of this.entries) {
+      if (e.clientRequestId !== id) {
+        next.push(e);
+        continue;
+      }
+      const u = f(e);
+      if (u) next.push(u);
+    }
+    this.entries = next;
+    this.persist();
+  }
+
+  add(
+    target: OutboxTarget,
+    text: string,
+    mode: InputModeKnown,
+    attachments?: ReadonlyArray<ChatAttachmentInput>,
+    contextRecords?: ReadonlyArray<ComposerContextRecord>,
+    modelOverride?: PolicyReplyOverride,
+  ): OutboxEntry {
+    const entry: OutboxEntry = {
+      clientRequestId: this.newId(),
+      target,
+      text,
+      mode,
+      ...(attachments?.length ? { attachments: [...attachments] } : {}),
+      ...(contextRecords?.length ? { contextRecords: [...contextRecords] } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
+      reqIds: [],
+      status: "queued",
+      error: null,
+      createdAt: this.now(),
+    };
+    this.entries = [...this.entries, entry];
+    this.onTrace?.({ clientRequestId: entry.clientRequestId, stage: "outbox_before_persist" });
+    this.persist(() => this.onTrace?.({ clientRequestId: entry.clientRequestId, stage: "outbox_after_persist" }));
+    return entry;
+  }
+
+  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
+  flush(
+    resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
+    send: (f: ClientFrame) => void,
+    beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
+  ) {
+    for (const e of [...this.entries]) {
+      if (e.status !== "queued") continue;
+      const threadId = resolveThread(e.target, e.clientRequestId);
+      this.onTrace?.({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
+      if (!threadId) continue;
+      const decision = beforeSend?.(e) ?? null;
+      if (decision === "defer") continue;
+      if (decision) {
+        this.update(e.clientRequestId, (x) => ({ ...x, status: "failed", error: decision }));
+        continue;
+      }
+      this.sendEntry(e, threadId, send);
+    }
+  }
+
+  private sendEntry(e: OutboxEntry, threadId: string, send: (f: ClientFrame) => void) {
+    const reqId = this.newId();
+    this.update(e.clientRequestId, (x) => ({
+      ...x,
+      target: { ...x.target, threadId },
+      reqIds: [...x.reqIds, reqId],
+      status: "sending",
+      error: null,
+    }));
+    send({
+      type: "send_input",
+      reqId,
+      clientRequestId: e.clientRequestId,
+      threadId,
+      ...(e.target.machine ? { machine: e.target.machine } : {}),
+      text: e.text,
+      mode: e.mode,
+      ...(e.attachments?.length ? { attachments: e.attachments } : {}),
+      ...(e.contextRecords?.length ? { contextRecords: e.contextRecords } : {}),
+      ...(e.modelOverride ? { modelOverride: e.modelOverride } : {}),
+    });
+  }
+
+  /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. */
+  onResult(result: CommandResult) {
+    const e = this.entries.find((x) => x.reqIds.includes(result.reqId));
+    if (!e || e.status === "confirmed") return;
+    if (result.ok) {
+      this.update(e.clientRequestId, (x) => ({ ...x, status: "confirmed", error: null }));
+    } else {
+      const unavailable = parseModelUnavailable(result.error?.details);
+      this.update(e.clientRequestId, (x) => {
+        const { modelUnavailable: _previous, ...rest } = x;
+        return {
+          ...rest,
+          status: "failed",
+          error: result.error?.message ?? "The host refused this message.",
+          ...(unavailable ? { modelUnavailable: unavailable } : {}),
+        };
+      });
+    }
+  }
+
+  /** input.accepted lines seen in a thread: those entries are in the log now and render from it. */
+  onAccepted(clientRequestIds: ReadonlySet<string>) {
+    if (!this.entries.some((e) => clientRequestIds.has(e.clientRequestId))) return;
+    this.entries = this.entries.filter((e) => !clientRequestIds.has(e.clientRequestId));
+    this.persist();
+  }
+
+  /** Socket dropped: anything without a result is not confirmed. */
+  onDisconnect() {
+    if (!this.entries.some((e) => e.status === "sending")) return;
+    this.entries = this.entries.map((e) => (e.status === "sending" ? { ...e, status: "unconfirmed" } : e));
+    this.persist();
+  }
+
+  /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
+  resend(
+    id: string,
+    connected: boolean,
+    resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
+    send: (f: ClientFrame) => void,
+    beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
+  ) {
+    const e = this.entries.find((x) => x.clientRequestId === id);
+    if (!e || (e.status !== "unconfirmed" && e.status !== "failed")) return;
+    const threadId = resolveThread(e.target, e.clientRequestId);
+    if (!connected || !threadId) {
+      this.update(id, (x) => ({ ...x, status: "queued", error: null }));
+      return;
+    }
+    const decision = beforeSend?.(e) ?? null;
+    if (decision === "defer") {
+      this.update(id, (x) => ({ ...x, status: "queued", error: null }));
+      return;
+    }
+    if (decision) {
+      this.update(id, (x) => ({ ...x, status: "failed", error: decision }));
+      return;
+    }
+    this.sendEntry(e, threadId, send);
+  }
+
+  remove(id: string) {
+    this.update(id, () => null);
+  }
+}
+
+/** Collects `input.accepted` clientRequestIds from log lines. Filters empty strings by default; pass
+ * `{ includeEmpty: true }` to preserve callers that forward raw empty strings verbatim. */
+export function collectAcceptedClientRequestIds(
+  lines: Iterable<LogLine>,
+  options?: { readonly includeEmpty?: boolean },
+): Set<string> {
+  const includeEmpty = options?.includeEmpty === true;
+  const accepted = new Set<string>();
+  for (const line of lines) {
+    if (!line || line.type !== "input.accepted") continue;
+    if (typeof line.clientRequestId !== "string") continue;
+    if (includeEmpty || line.clientRequestId.length > 0) {
+      accepted.add(line.clientRequestId);
+    }
+  }
+  return accepted;
+}
+
+export interface ThreadConfirmationTrackerOptions {
+  readonly maxTrackedThreads?: number;
+  readonly maxIdsPerThread?: number;
+}
+
+export interface ThreadConfirmationTracker {
+  recordFollowUpMode(projection: object, mode: string, environmentId?: string, threadId?: string): void;
+  getFollowUpMode(projection: object | null | undefined, environmentId?: string, threadId?: string): string | undefined;
+  recordClientRequestIds(
+    projection: object,
+    messages: object | null | undefined,
+    ids: ReadonlySet<string>,
+    scope?: { readonly environmentId?: string | undefined; readonly threadId: string },
+  ): void;
+  hasConfirmedClientRequestId(input: {
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly projection?: { readonly messages?: object } | null;
+    readonly clientRequestId: string;
+  }): boolean;
+  clearForTests(): void;
+}
+
+/**
+ * Bounded LRU + WeakMap tracker of host-accepted `clientRequestId` values and per-thread follow-up modes
+ * for projected thread snapshots, so uncertain-delivery checks match exact host-accepted idempotency keys.
+ */
+export function createThreadConfirmationTracker(
+  options?: ThreadConfirmationTrackerOptions,
+): ThreadConfirmationTracker {
+  const maxTrackedThreads = options?.maxTrackedThreads ?? 128;
+  const maxIdsPerThread = options?.maxIdsPerThread ?? 512;
+
+  const projectionClientRequestIds = new WeakMap<object, ReadonlySet<string>>();
+  const projectionFollowUpModes = new WeakMap<object, string>();
+  const threadFollowUpModes = new Map<string, string>();
+  const threadClientRequestIds = new Map<string, Set<string>>();
+
+  const threadScopeKey = (environmentId: string, threadId: string): string =>
+    `${environmentId}\u0000${threadId}`;
+
+  return {
+    recordFollowUpMode(projection, mode, environmentId, threadId) {
+      projectionFollowUpModes.set(projection, mode);
+      if (environmentId && threadId) {
+        const key = threadScopeKey(environmentId, threadId);
+        threadFollowUpModes.delete(key);
+        threadFollowUpModes.set(key, mode);
+        if (threadFollowUpModes.size > maxTrackedThreads) {
+          const oldest = threadFollowUpModes.keys().next().value;
+          if (oldest !== undefined) threadFollowUpModes.delete(oldest);
+        }
+      }
+    },
+
+    getFollowUpMode(projection, environmentId, threadId) {
+      return (
+        (projection == null ? undefined : projectionFollowUpModes.get(projection)) ??
+        (environmentId && threadId ? threadFollowUpModes.get(threadScopeKey(environmentId, threadId)) : undefined)
+      );
+    },
+
+    recordClientRequestIds(projection, messages, ids, scope) {
+      projectionClientRequestIds.set(projection, ids);
+      if (messages !== null && messages !== undefined) {
+        projectionClientRequestIds.set(messages, ids);
+      }
+      if (scope === undefined || scope.environmentId === undefined || scope.environmentId.length === 0 || ids.size === 0) {
+        return;
+      }
+      const key = threadScopeKey(scope.environmentId, scope.threadId);
+      let bucket = threadClientRequestIds.get(key);
+      if (bucket !== undefined) {
+        // Refresh thread recency.
+        threadClientRequestIds.delete(key);
+        threadClientRequestIds.set(key, bucket);
+      } else {
+        bucket = new Set<string>();
+        threadClientRequestIds.set(key, bucket);
+        while (threadClientRequestIds.size > maxTrackedThreads) {
+          const oldest = threadClientRequestIds.keys().next().value;
+          if (oldest === undefined) break;
+          threadClientRequestIds.delete(oldest);
+        }
+      }
+      for (const id of ids) {
+        if (id.length === 0) continue;
+        if (bucket.has(id)) {
+          bucket.delete(id);
+        }
+        bucket.add(id);
+        while (bucket.size > maxIdsPerThread) {
+          const oldestId = bucket.values().next().value;
+          if (oldestId === undefined) break;
+          bucket.delete(oldestId);
+        }
+      }
+    },
+
+    hasConfirmedClientRequestId(input) {
+      const { clientRequestId } = input;
+      if (clientRequestId.length === 0) return false;
+      if (input.projection !== null && input.projection !== undefined) {
+        if (projectionClientRequestIds.get(input.projection)?.has(clientRequestId) === true) {
+          return true;
+        }
+        if (
+          input.projection.messages !== undefined &&
+          projectionClientRequestIds.get(input.projection.messages)?.has(clientRequestId) === true
+        ) {
+          return true;
+        }
+      }
+      const key = threadScopeKey(input.environmentId, input.threadId);
+      return threadClientRequestIds.get(key)?.has(clientRequestId) === true;
+    },
+
+    clearForTests() {
+      threadClientRequestIds.clear();
+    },
+  };
+}

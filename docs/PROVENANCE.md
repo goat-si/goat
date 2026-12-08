@@ -2,6 +2,7 @@
 
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
+| `apps/forge-helper/src/drivers/github-token-diagnostics.ts` | Orca `src/main/github/accounts/auth-diagnose.ts:5-132` @ `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e` (MIT, Copyright 2026 Lovecast Inc.) | Independently implements the scope comparison idea for repo, read:org and workflow. GitHub header probing, token-kind classification, unavailable-scope handling and host validation are GOAT 2 additions; no substantial source text was copied. |
 | `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
 | `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
 | `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |
@@ -483,6 +484,12 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
   140 cards: 31 layers while streaming, 22 without it). Pinned as adapted in timeline.txt;
   seam/goat2/perf/buttonAdaptation.test.ts puts the class back and checks v1's hash. See docs/parity/button-will-change.md.
+- `components/sidebar/SidebarThreadRow.tsx` (owner backlog row PERF-P0-04; lane R4-PERF-IOSURFACE): a receding working card
+  row that draws only its text lines and status icons dims its parts (leading cluster in one flex box, the spinner's `<g>`,
+  the worktree mark, the second line) through `--sidebar-row-recede` instead of v1's whole-row `opacity-70`, and its
+  status icon box gets `contain: paint`. Same pixels (at most 1 of 255 per channel against v1's markup); the threads
+  screen's GPU IOSurface regions on macOS fall from 83 to 63. Pinned as adapted in sidebar.txt. See
+  docs/parity/sidebar-row-recede.md.
 - \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
   and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
   \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
@@ -2789,7 +2796,6 @@ Source: `goat-si/goat@916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`.
 | `apps/mobile/modules/goat-source-text/` | `apps/mobile/modules/goat-source-text/` | verbatim |
 | `apps/mobile/modules/goat-subscription-widget/` | `apps/mobile/modules/goat-subscription-widget/` | verbatim |
 | `apps/mobile/modules/goat-terminal/` | `apps/mobile/modules/goat-terminal/` | verbatim |
-| `apps/mobile/modules/goat-websocket/` | `apps/mobile/modules/goat-websocket/` | verbatim |
 | `apps/mobile/modules/goat-widget-expiry/` | `apps/mobile/modules/goat-widget-expiry/` | verbatim |
 | `apps/mobile/plugins/` | `apps/mobile/plugins/` | verbatim |
 | `apps/mobile/scripts/` | `apps/mobile/scripts/` | verbatim |

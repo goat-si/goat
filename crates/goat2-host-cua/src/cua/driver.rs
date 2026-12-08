@@ -2150,7 +2150,10 @@ fn reply_from_parts(
         }
     }
     let text = text_parts.join("\n");
-    let structured = structured.filter(Value::is_object);
+    let structured = structured.filter(Value::is_object).map(|mut structured| {
+        crate::cua::driver_outcome::normalize_driver_effect(&mut structured);
+        structured
+    });
     if is_error {
         let field = |key: &str| {
             structured.as_ref().and_then(|s| {

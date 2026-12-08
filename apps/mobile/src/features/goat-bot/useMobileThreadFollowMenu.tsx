@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Alert, Modal, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useEnvironmentScope } from "../../state/session";
@@ -16,6 +17,7 @@ type Picker = {
 };
 
 export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
+  const gt = useSafeGT();
   const { environmentId, threadId } = thread;
   const registry = useContext(RegistryContext);
   const { presentation } = useEnvironmentPresentation(environmentId);
@@ -80,8 +82,8 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
   return {
     actions: available
       ? [
-          { id: "bot-follow", title: "Ask a bot to follow…" },
-          { id: "bot-stop-following", title: "Stop following" },
+          { id: "bot-follow", title: gt("Ask a bot to follow…") },
+          { id: "bot-stop-following", title: gt("Stop following") },
         ]
       : [],
     select,
@@ -96,7 +98,7 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
                   <Button key={choice.id} label={choice.label} onPress={() => choose(choice.id)} />
                 ))}
               </ScrollView>
-              <Button label="Cancel" onPress={() => choose(null)} />
+              <Button label={gt("Cancel")} onPress={() => choose(null)} />
             </View>
           </View>
         </Modal>

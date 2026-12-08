@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
+import { analyzeRustSource, analyzePlaceholderSource, staleAllowlistFindings } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
@@ -113,6 +113,24 @@ test('pre_exec hooks count in production Rust outside the allowlist cap, never i
   assert.deepEqual(hooks('crates/goat2-host/src/shell_environment.rs', 'c.pre_exec(f);\n'), []);
   assert.deepEqual(hooks('crates/a/src/lib.rs', 'std::os::unix::process::CommandExt::pre_exec(&mut c, f);\n'), [1]);
   assert.deepEqual(hooks('crates/a/src/lib.rs', '#[cfg(all(test, unix))]\nmod t { c.pre_exec(f); }\n#[cfg(all(unix, not(test)))]\nfn p() { c.pre_exec(f); }\n'), [4]);
+});
+test('fork-only Command options count like pre_exec hooks; metadata getters and tests do not', () => {
+  const hooks = (file: string, text: string) =>
+    analyzeRustSource(file, text).filter(x => x.ratchet === 'production-pre-exec').map(x => x.line);
+  const text = 'cmd.uid(0);\ncmd.gid(g);\ncmd . groups(&[1]);\ncmd.chroot("/x");\ncmd.setsid(true);\nlet u = meta.uid();\nif cred.gid() == 0 {}\nlet s = "cmd.uid(0)"; // cmd.gid(1)\nstd::os::unix::process::CommandExt::uid(&mut c, 0);\n';
+  assert.deepEqual(hooks('crates/a/src/lib.rs', text), [1, 2, 3, 4, 5, 9]);
+  assert.deepEqual(hooks('crates/a/tests/spawn.rs', text), []);
+  assert.deepEqual(hooks('crates/goat2-engine-acp/src/sign_in.rs', 'cmd.uid(0);\n'), [1]);
+});
+test('a PRE_EXEC_ALLOWLIST entry with fewer hooks than its cap, or a missing file, is a finding', () => {
+  const files: Record<string, string> = {
+    'crates/goat2-host/src/shell_environment.rs': 'c.pre_exec(f);\n',
+    'crates/goat2-engine-acp/src/sign_in.rs': '// c.pre_exec(f)\n#[cfg(test)]\nmod t { fn x() { c.pre_exec(f); } }\n',
+    'crates/goat2-engine-claude/src/auth.rs': 'c.pre_exec(f);\n',
+  };
+  const stale = staleAllowlistFindings('.', file => files[file]).map(x => x.file);
+  assert.deepEqual(stale, ['crates/goat2-engine-acp/src/sign_in.rs', 'crates/goat2-host-cua/src/cua/driver.rs']);
+  assert.deepEqual(staleAllowlistFindings(process.cwd()), [], 'the live allowlist matches the code exactly');
 });
 test('spawns, pipes and socketpairs count outside one direct spawn_locked/create_locked closure', () => {
   const sites = (file: string, text: string) =>

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { StoragePort } from "@goat2/client";
-import { Outbox, localStorageOutbox, memoryStorage, type OutboxEntry } from "./outbox.ts";
-import type { ClientFrame } from "./wire.ts";
+import { HostClient, type CacheSnapshot } from "./client.ts";
+import { Outbox, localStorageOutbox, memoryStorage, type OutboxEntry, type OutboxStorage } from "./outbox.ts";
+import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
+import { OfflineTransport } from "./transport.ts";
+import type { ClientFrame, CommandBody, LogLine } from "./wire.ts";
 
 let n = 0;
 const ids = () => `id${++n}`;
@@ -109,5 +112,114 @@ describe("outbox", () => {
     data.set("k", "{nope");
     expect(new Outbox(localStorageOutbox("k", () => port), ids).list()).toEqual([]);
     expect(new Outbox(localStorageOutbox("k", () => { throw new Error("SecurityError"); }), ids).list()).toEqual([]);
+  });
+
+  it("preserves web trace -> storage -> listener -> send ordering and storage edge cases", () => {
+    const order: string[] = [];
+    let saved: OutboxEntry[] = [];
+    const customStorage: OutboxStorage = {
+      load: () => saved.map((e) => ({ ...e })),
+      save: (entries) => {
+        order.push(`save:${entries.map((e) => e.status).join(",")}`);
+        saved = entries.map((e) => ({ ...e }));
+      },
+    };
+    const box = new Outbox(customStorage, ids);
+    order.length = 0;
+    box.subscribe(() => order.push(`listen:${box.list().map((e) => e.status).join(",")}`));
+    const entry = box.add({ threadId: "t1" }, "trace-check", "followup");
+    const digest = sendTraceDigest(entry.clientRequestId);
+    const stagesAfterAdd = readSendTrace()
+      .filter((ev) => ev.requestDigest === digest)
+      .map((ev) => ev.stage);
+    expect(stagesAfterAdd).toEqual(["outbox_before_persist", "outbox_after_persist"]);
+    expect(order).toEqual(["save:queued", "listen:queued"]);
+
+    order.length = 0;
+    const sent = sentFrames();
+    box.flush(toThread, (frame) => {
+      order.push(`send:${frame.type}`);
+      sent.send(frame);
+    });
+    expect(order).toEqual(["save:sending", "listen:sending", "send:send_input"]);
+    const stagesAfterFlush = readSendTrace()
+      .filter((ev) => ev.requestDigest === digest)
+      .map((ev) => ev.stage);
+    expect(stagesAfterFlush).toEqual(["outbox_before_persist", "outbox_after_persist", "target_gate"]);
+
+    // Valid non-array JSON and throwing custom storage preserve existing behavior
+    const raw = new Map<string, string>([["k", "null"]]);
+    const port: StoragePort = {
+      getItem: (k) => raw.get(k) ?? null,
+      setItem: (k, v) => { raw.set(k, v); },
+      removeItem: (k) => { raw.delete(k); },
+    };
+    expect(() => new Outbox(localStorageOutbox("k", () => port), ids)).toThrow(TypeError);
+    expect(
+      () => new Outbox({ load: () => { throw new Error("boom"); }, save: () => {} }, ids),
+    ).toThrow("boom");
+  });
+
+  it("preserves legacy Web CommandBody compatibility for non-clientRequestId frames", () => {
+    // Compile-time guard: Web's wire.ts keeps legacy CommandBody variants usable by existing callers.
+    const setPush: CommandBody<"set_push"> = { type: "set_push", coalesceMs: 300 };
+    const subCleanup: CommandBody<"subscribe_storage_cleanup"> = {
+      type: "subscribe_storage_cleanup",
+      subId: "sub-1",
+    };
+    const liveInput: CommandBody<"live_view_input"> = {
+      type: "live_view_input",
+      threadId: "t1",
+      surface: "browser",
+      event: { type: "reload" },
+    };
+    expect([setPush.type, subCleanup.type, liveInput.type]).toEqual([
+      "set_push",
+      "subscribe_storage_cleanup",
+      "live_view_input",
+    ]);
+  });
+
+  it("tolerates malformed cached input.accepted lines with missing or null clientRequestId on HostClient init", () => {
+    const outboxStore = memoryStorage([
+      {
+        clientRequestId: "c-valid",
+        target: { threadId: "t1" },
+        text: "confirmed in cache",
+        mode: "followup",
+        reqIds: ["r1"],
+        status: "sending",
+        error: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+      },
+      {
+        clientRequestId: "c-keep",
+        target: { threadId: "t1" },
+        text: "still pending",
+        mode: "followup",
+        reqIds: [],
+        status: "queued",
+        error: null,
+        createdAt: "2026-12-08T00:00:01.000Z",
+      },
+    ]);
+    const cachedSnapshot: CacheSnapshot = {
+      cards: {},
+      bots: {},
+      lines: {
+        t1: [
+          { v: 1, seq: 1, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "i-missing" } as unknown as LogLine,
+          { v: 1, seq: 2, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "i-null", clientRequestId: null } as unknown as LogLine,
+          { v: 1, seq: 3, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "i-ok", from: { kind: "user" }, mode: "followup", text: "confirmed in cache", clientRequestId: "c-valid" } as unknown as LogLine,
+        ],
+      },
+    };
+    const client = new HostClient(new OfflineTransport(), {
+      outbox: outboxStore,
+      cache: { load: () => cachedSnapshot, save: () => {} },
+      demo: null,
+    });
+    expect(client.getSnapshot().outbox.map((e) => e.clientRequestId)).toEqual(["c-keep"]);
+    client.close();
   });
 });

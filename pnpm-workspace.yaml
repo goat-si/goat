@@ -27,7 +27,6 @@ catalog:
   # EnableEmbeddedAsarIntegrityValidation fuse can be on (scripts/release/package-platform-release.ts).
   resedit: 3.1.1
 
-  "@clerk/expo": "4.14.0"
   "@effect/atom-react": "4.1.2"
   "@effect/graphql-generator": "4.1.2"
   "@effect/openapi-generator": "4.1.2"
@@ -80,7 +79,6 @@ overrides:
   "micromark-extension-llm-math": "3.1.0"
   "expo-audio": "58.0.9"
   "expo-network": "58.0.3"
-  "@clerk/expo-native-components": "0.4.0"
   "expo-sharing": "58.0.19"
   "expo-widgets": "58.0.20"
   "@legendapp/list": "3.3.5"
@@ -116,7 +114,6 @@ overrides:
   # newer 58.0.x patch of expo needs expo-modules-core > 58.0.22, which carries v1's patch. Only apps/mobile uses these.
   "@expo/metro-runtime": "58.0.14"
   "expo-asset": "58.0.16"
-  "expo-auth-session": "58.0.13"
   "expo-build-properties": "58.0.11"
   "expo-camera": "58.0.10"
   "expo-clipboard": "58.0.3"
@@ -186,7 +183,6 @@ patchedDependencies:
   "expo-audio@58.0.9": "patches/expo-audio@58.0.9.patch"
   "expo-video@58.0.11": "patches/expo-video@58.0.11.patch"
   "expo-network@58.0.3": "patches/expo-network@58.0.3.patch"
-  "@clerk/expo-native-components@0.4.0": "patches/@clerk__expo-native-components@0.4.0.patch"
   "@effect/vitest@4.1.2": "patches/@effect__vitest@4.1.2.patch"
   "@expo/metro-config@58.0.14": "patches/@expo__metro-config@58.0.14.patch"
   "expo-sharing@58.0.19": "patches/expo-sharing@58.0.19.patch"

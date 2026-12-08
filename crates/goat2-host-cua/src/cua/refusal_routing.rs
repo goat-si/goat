@@ -41,6 +41,12 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "uipi_elevation_mismatch",
     "elevated_window",
     "elevated_window_restricted",
+    // The pinned Windows driver's UIPI and swallowed-input refusals.
+    "target_elevated",
+    "input_preflight_failed",
+    "background_uipi_blocked",
+    "sendinput_swallowed",
+    "input_swallowed",
     "session_0",
     "non_interactive_session",
     "uia_helper_missing",
@@ -55,6 +61,11 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "display_unavailable",
     "no_display",
     "xdg_runtime_dir_invalid",
+    // Linux session preflight (no driver started) and the compositor's operator approval
+    "dbus_session_unavailable",
+    "wayland_session_unsupported",
+    "wayland_backend_disabled",
+    "pending_operator_approval",
     // 2) Human stop / intervention / lock / pause
     "stopped",
     "stopped_by_person",
@@ -175,15 +186,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("electron-webview"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        "action_unavailable" | "control_unsupported" | "pattern_not_supported" => {
-            PassThroughGuidance {
-                reason: "This accessibility action or control pattern is not supported here; nothing was sent.",
-                next_step: "Observe available controls/actions and use an alternative route (click, setValue, menu, or shortcut).",
-                next_call: Some("await app.observe()"),
-                playbook: None,
-                recovery_action: RecoveryAction::UseDifferentTool,
-            }
-        }
+        "action_unavailable"
+        | "control_unsupported"
+        | "pattern_not_supported"
+        | "input_delivery_unavailable" => PassThroughGuidance {
+            reason: "This accessibility action or control pattern is not supported here; nothing was sent.",
+            next_step: "Observe available controls/actions and use an alternative route (click, setValue, menu, or shortcut).",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "menu_path_unavailable" | "option_not_found" => PassThroughGuidance {
             reason: "The requested menu path or option was not available; nothing was sent.",
             next_step: "Verify the menu/control via observe() or use a keyboard shortcut or button instead.",
@@ -213,7 +225,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "mouse_containment_unverifiable"
         | "keyboard_containment_unverifiable"
         | "off_space_containment_unverifiable"
-        | "window_minimized" => PassThroughGuidance {
+        | "window_minimized"
+        | "window_occluded" => PassThroughGuidance {
             reason: "Background delivery was refused for this control or window state; nothing was sent.",
             next_step: "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control.",
             next_call: Some("await app.observe()"),
@@ -234,9 +247,19 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("xpc-sheets-dialogs"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "capture_excluded" => PassThroughGuidance {
+            reason: "This window keeps its contents out of screen captures (or is minimized); nothing was sent.",
+            next_step: "Use app.observe() accessibility elements instead of pixels, or bring a minimized window to the front first.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "stale_element_token"
         | "stale_geometry"
         | "stale_snapshot"
+        | "stale_observation"
+        | "stale_target"
+        | "desktop_changed"
         | "stale_basis"
         | "target_changed"
         | "window_geometry_changed"
@@ -288,6 +311,42 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         "no_compositor" | "x11_window_unredirected" => PassThroughGuidance {
             reason: "Window capture is unavailable without a compositor; nothing was sent.",
             next_step: "Continue via app.observe() accessibility elements, shortcuts, and menus.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        // The pinned Linux driver's operational refusals (platform-linux).
+        "uinput_unavailable" => PassThroughGuidance {
+            reason: "Background input needs a writable /dev/uinput, which this session does not offer; nothing was sent.",
+            next_step: "Use an element number (accessibility action), setValue or menu(), or request foreground control.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "client_not_bound" | "client_xwayland" | "client_unattested" => PassThroughGuidance {
+            reason: "This app does not take background pointer or key input on the compositor's agent seats; nothing was sent.",
+            next_step: "Use an element number (accessibility action), the browser tools for a web page, or request foreground control.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "compositor_dpms_off" => PassThroughGuidance {
+            reason: "The display is powered off (DPMS standby), so desktop input is refused until it is on; nothing was sent.",
+            next_step: "Use accessibility actions (element numbers, setValue, menu), or ask the person to wake the display.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "popup_keyboard_grab" => PassThroughGuidance {
+            reason: "An open popup holds the keyboard, so keys would be lost; nothing was sent.",
+            next_step: "Dismiss the popup, or click its item by element number, then continue.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "wm_chord_unavailable" | "modified_pointer_unavailable" => PassThroughGuidance {
+            reason: "This shortcut or modified drag cannot be delivered on this desktop route; nothing was sent.",
+            next_step: "Use a menu item, an element number, an unmodified gesture, or request foreground control.",
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -386,7 +445,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "session_unavailable"
             | "lock_timeout"
             | "ax_timeout"
-            | "uia_timeout",
+            | "uia_timeout"
+            | "lane_busy"
+            | "primary_target_busy",
         ) => RecoveryAction::Retry,
         Some(
             "save_panel_restricted"
@@ -404,9 +465,15 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "smart_app_control"
             | "driver_missing"
             | "computer_use_driver_missing"
+            | "target_elevated"
+            | "input_preflight_failed"
+            | "background_uipi_blocked"
+            | "sendinput_swallowed"
+            | "input_swallowed"
             | "wayland_portal_denied"
             | "wayland_portal_cancelled"
             | "portal_consent_required"
+            | "pending_operator_approval"
             | "permission_denied"
             | "accessibility_denied"
             | "screen_recording_denied"
@@ -432,6 +499,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "display_unavailable"
             | "no_display"
             | "xdg_runtime_dir_invalid"
+            | "dbus_session_unavailable"
+            | "wayland_session_unsupported"
+            | "wayland_backend_disabled"
             | "computer_use_unavailable"
             | "session_revoked"
             | "unauthorized_peer"
@@ -610,6 +680,10 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         "elevated_window_restricted" => Some((
             "Elevated window restricted",
             "This window is running with elevated privileges (UIPI) and cannot be automated; nothing was sent. Ask the person to run it unelevated or handle this step directly.",
+        )),
+        "input_swallowed" => Some((
+            "Windows swallowed the input",
+            "Windows is swallowing synthesized input right now (a secure desktop, a lock screen or an elevated window in front); nothing was delivered. Ask the person to clear it, then observe again.",
         )),
         "portal_consent_required" => Some((
             "Desktop portal consent required",

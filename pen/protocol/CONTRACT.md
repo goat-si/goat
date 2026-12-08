@@ -247,6 +247,8 @@ The initiator must know the responder's `noisePub` beforehand (from the mesh vie
 2. **Message 2** (responder to initiator): `noiseMessage2` with no kind byte. Its payload is exactly the 8 bytes `{"v":1}` followed by LF. An initiator that cannot decrypt message 2, or finds any other payload, closes with 4400. The one exception is an explained refusal (below), which only an initiator that asked for it accepts.
 3. **Key confirmation** (initiator to responder): the first transport record, with an empty plaintext (16 bytes on the wire: the tag alone). A responder that reads a non-empty first record closes with 4400.
 
+A session that negotiated the hybrid key exchange (v1.14, section "Hybrid key exchange") puts one record before the key confirmation: the KEM ciphertext as classical record 0, then the key confirmation as hybrid record 0.
+
 The responder decides admission (section "Admission") after decrypting message 1 and before sending message 2. A refusal closes the link without sending message 2, with 4401 unless the decision names another code. The responder considers the session open only after the key confirmation, so an initiator that ran message 1 and 2 on several paths can confirm one and close the others (with 1000) without the responder ever opening a stream on them (section "Several relays").
 
 **Explained refusal (v1.8).** A kind `0x01` initiator may add `"refusal":1` to its payload. When such an initiator is refused for a reason the responder explains, the responder sends message 2 with the payload `{"v":1,"refused":<reason>}` LF (that exact form) and then closes with 4401; the initiator reads it as the responder's refusal with that reason, sends nothing more, and counts it as a 4401. The only reason so far is `unlisted` (section "Service clients"). Every other refusal, and every refusal of an initiator that did not ask, closes before message 2 as above. Message 2 verifies against the responder's static key, so unlike a close code a relay or a direct path cannot forge it. A responder older than v1.8 ignores the member and refuses before message 2; an initiator older than v1.8 never asks.
@@ -266,8 +268,9 @@ Message 1's payload is one JSON line of at most 256 bytes including the LF:
 | `port` | number | `tcp`: the TCP port on the responder's loopback, 1 to 65535 |
 | `invite` | string | `join`: the invite id; `service-pair`: the service invite id |
 | `name` | string | `join`, `join-code` and `account`: the joiner's node name; `service` and `service-pair`: the service name |
+| `pq` | string | v1.14: `mlkem768` offers the hybrid key exchange (section "Hybrid key exchange") |
 
-Members are emitted in the order above; members that do not apply are omitted. A receiver ignores unknown members. Examples: `{"v":1,"stream":"tcp","port":22}`, `{"v":1,"stream":"join","invite":"MMv8Icxx-3wWxIZs","name":"joiner"}`, `{"v":1,"stream":"service-pair","invite":"-nMrEBPbKHmbCL6Q","name":"goat"}`, `{"v":1,"stream":"addrs"}`.
+Members are emitted in the order above; members that do not apply are omitted. A receiver ignores unknown members, so a responder older than v1.14 reads an offer as an ordinary payload. Examples: `{"v":1,"stream":"tcp","port":22}`, `{"v":1,"stream":"join","invite":"MMv8Icxx-3wWxIZs","name":"joiner"}`, `{"v":1,"stream":"service-pair","invite":"-nMrEBPbKHmbCL6Q","name":"goat"}`, `{"v":1,"stream":"addrs"}`.
 
 ### Derived values
 
@@ -282,9 +285,32 @@ Members are emitted in the order above; members that do not apply are omitted. A
 
 nodeId and names enter these as ASCII, keys as their 32 raw bytes. The psk of a kind `0x03` handshake is placed at position 2 (IKpsk2). Vectors: `session.json` (IK and IKpsk2 transcripts with fixed ephemerals, join psk, invite id), `servicepair.json` (service invite id, psk, transcript, SAS, code, and code examples: SAS prefix `ffffffffffffffff` gives `551615`).
 
+### Hybrid key exchange (v1.14)
+
+Every session kind may add ML-KEM-768 (FIPS 203) to the X25519 handshake, so that recorded traffic stays secret unless both X25519 and ML-KEM-768 are broken. Authentication is unchanged: it still rests on the X25519 static keys (and, for kind `0x03`, the psk).
+
+1. **Offer.** The initiator adds `"pq":"mlkem768"` as the last member of message 1's payload. It leaves the offer out when the payload with it would exceed 2048 bytes, the payload limit of responders older than v1.14.
+2. **Accept.** A responder that supports it generates a fresh ML-KEM-768 key pair for this handshake and answers message 2 with exactly `{"v":1,"pq":<b64 of the 1184-byte encapsulation key>}` LF. Every other initiator gets `{"v":1}` LF as before. An initiator that offered checks the exact form and the key (the ML-KEM-768 encapsulation key check); anything else closes 4400 like any bad message 2. An initiator that did not offer reads an acceptance as a bad message 2.
+3. **Encapsulate and confirm.** The initiator encapsulates to the key, getting the 32-byte shared secret `ss` and the 1088-byte ciphertext `ct`. It sends `ct` as record 0 of its classical cipher, then switches both directions to the hybrid keys and sends the key confirmation (empty plaintext) as record 0 of its hybrid cipher. The responder requires record 0 to be exactly 1088 bytes, decapsulates it, derives the same keys and requires the next record to be the empty confirmation under the hybrid cipher; anything else closes 4400. Both records are written only at confirmation, so a path a race aborts (section "Several relays") sends nothing after message 1.
+
+**Hybrid keys.** With `k_i2r` and `k_r2i` the two cipher keys from Noise's `Split()` and `h` the handshake hash after message 2: `okm = HKDF-SHA256(ikm = ss || k_i2r || k_r2i, salt = h, info = P + "/1 pq mlkem768" || ct, L = 64)`. The initiator's direction uses `okm[0..32]` and the responder's `okm[32..64]`, both ChaCha20-Poly1305 with nonces from 0 and the record layer's REKEY rule. `h` covers the offer and the encapsulation key (both inside Noise payloads), and `ct` enters `info`. The handshake hash a pairing code is read from (section "Service invites") stays Noise's `h`: it binds both static keys and the encapsulation key but not `ct`, and pairing authenticates the static keys, which remain X25519.
+
+**Policy.** The environment variable `GOAT2_PEN_PQ` (`GOAT2_DEV_PEN_PQ` in a Dev build) sets it for every session of the process, rolled out in two phases:
+
+| Value | Initiator | Responder |
+|---|---|---|
+| unset, `prefer` or `on` (phase 1, default) | offers; hybrid when accepted, classical when the answer is `{"v":1}` | accepts an offer; classical for an initiator that does not offer |
+| `require` (phase 2) | offers; a classical answer closes 4400 | closes 4400 before message 2 and before admission when message 1 has no offer |
+| `off` (rollback) | never offers | ignores offers |
+
+Any other value is read as `require` and reported on standard error. The require refusal uses 4400, not 4401, because a phone may read a node's 4401 as "this key is no longer listed". An initiator's refusal of a classical answer counts as a bad message 2, so a race goes on to its other paths. Phones run `prefer`. A node set to `require` refuses every peer older than v1.14, including the browser client, which does not offer; switch to it only once every peer runs v1.14.
+
+**Downgrade.** The offer is inside message 1's encrypted payload and the acceptance inside message 2's, both in `h`, so a relay or path that strips or edits either breaks the handshake (4400 at both ends), and an edited `ct` or confirmation breaks the hybrid confirmation (4400). Under `prefer` a classical message 2 that verifies is accepted: it is what a node older than v1.14 or one set to `off` sends, and also what an attacker able to forge the node's X25519 static key would send. `require` closes that gap.
+
+
 ### Record layer
 
-After the handshake each direction is a Noise transport cipher (ChaCha20-Poly1305, nonce counting from 0, no associated data). Every relay or direct-listener message carries exactly one record. A record's plaintext is at most 65,519 bytes, so its ciphertext is at most 65,535. The key confirmation is record 0 of the initiator's direction.
+After the handshake each direction is a Noise transport cipher (ChaCha20-Poly1305, nonce counting from 0, no associated data), or, after a hybrid key exchange, that direction's hybrid cipher from its record 0. Every relay or direct-listener message carries exactly one record. A record's plaintext is at most 65,519 bytes, so its ciphertext is at most 65,535. The key confirmation is record 0 of the initiator's direction.
 
 After a record is encrypted or decrypted, if the direction's next nonce is a multiple of 2^20, that direction's cipher is rekeyed with Noise `REKEY()`; the nonce keeps counting. A record that fails to decrypt closes the session with 4400.
 
@@ -1005,7 +1031,7 @@ Each build carries the list of relays its clients may dial (`pen/internal/relays
 |---|---|
 | `identity.json` | nodeId and fingerprint from fixed keys |
 | `relay.json` | challenge message, signature and answer; relay origins; frames; acknowledgements |
-| `session.json` | IK (kind 1) and IKpsk2 (kind 3) transcripts with fixed ephemerals, handshake hash, key confirmation, records, join psk and invite id |
+| `session.json` | IK (kind 1) and IKpsk2 (kind 3) transcripts with fixed ephemerals, handshake hash, key confirmation, records, join psk and invite id; `ikHybrid` (v1.14): a kind 1 hybrid transcript with a fixed ML-KEM-768 seed and encapsulation randomness, its ciphertext, KEM record, shared secret and hybrid keys |
 | `stream.json` | stream records and refusal cases |
 | `mesh.json` | identities, a founder card and found record with exact bytes, mesh id, a replay with a fork and a compromised revoke |
 | `owner.json` | Pen 2 (`v: 2`) signed owner records, `(lamport, updatedAt, signerNodeId)` tie-breaking, singleton compaction, and `accountId` / `avatar` accept and reject cases |
@@ -1036,6 +1062,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.10 | Code join: `GET /v1/node` on the direct listener, the `join-code` stream and the ops `join.code`, `join.code.watch` and `join.code.answer` (section "Code join"). A node older than 1.10 answers 404 to `/v1/node`, refuses the stream with 4401 and the ops as unknown. |
 | v1.12 | The direct listener's switch: `GOAT2_PEN_DIRECT` values `lan` and `on`, op `direct.set`, `direct` and `lanAdvice` in `status` and snapshots, feature `direct.set/1` (section "Direct listener", switch). A node older than 1.12 refuses the op as unknown and reports neither field. |
 | v1.13 | Service dial: op `service.dial` opens a service stream through the node on its control connection, with framed program bytes, feature `service.dial/1` (section "Service dial"). A node older than 1.13 refuses the op as unknown and the program runs the exact pipe. |
+| v1.14 | Hybrid key exchange: the payload member `pq`, the accepting message 2, the KEM record, the hybrid keys and the policy `GOAT2_PEN_PQ` (section "Hybrid key exchange"). A node older than 1.14 ignores the offer and answers classically; an initiator older than 1.14 never offers and gets the classical handshake byte for byte, except from a node set to `require`, which refuses it with 4400. |
 | v1.11 | Relay refresh: the `addrs` answer may carry the node's allowlisted relays, and a phone races them first on its next dial (section "Direct listener", relay refresh). A phone older than 1.11 ignores the member; a node older than 1.11 omits it and the phone keeps its pairing QR's relays. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.

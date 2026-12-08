@@ -5,30 +5,39 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { EnvironmentId, ThreadId, type PreviewSessionSnapshot } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId, ThreadId, type PreviewSessionSnapshot } from "@goat/contracts";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@goat/shared/preview";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Image,
-  Platform,
-  Pressable,
-  TextInput,
-  View,
-  type GestureResponderEvent,
-  type LayoutChangeEvent,
-} from "react-native";
+import { Image, Platform, Pressable, TextInput, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useAppForeground } from "../../lib/appState";
 import { AppBar } from "../../components/ui/AppBar";
 
 import { useEnvironmentServerConfig } from "../../state/entities";
-import { useGoat2BrowserOwners } from "../../state/goat2PhoneCapabilities";
+import {
+  GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
+  hasGoat2PhoneCapability,
+  useGoat2BrowserOwners,
+  useGoat2PhoneCapabilities,
+  useHostComputerUseState,
+} from "../../state/goat2PhoneCapabilities";
 import { useThreadServerBrowserTabs } from "../../state/preview";
-import { useEnvironmentIsGoat2Pen, usePreparedConnection } from "../../state/session";
+import {
+  useEnvironmentIsGoat2Pen,
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  usePreparedConnection,
+} from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { stopHostComputerUseCommand } from "../threads/MobileComputerUseEmergencyStop";
 import { BrowserTabMenu } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
 import {
@@ -37,6 +46,13 @@ import {
   type PreviewStreamRef,
 } from "./PreviewStreamWebView";
 import { liveViewCursorPosition } from "./liveViewCoords";
+import {
+  describeLiveViewUnavailable,
+  normalizeLiveViewController,
+  requiredLiveControlCapability,
+  requiredPreviewFrameCapability,
+  selectGoat2BrowserTabs,
+} from "./liveViewStatus";
 import {
   mapLiveViewTouchToPoint,
   useGoat2LiveView,
@@ -113,6 +129,11 @@ function BrowserPreviewRouteContent(props: {
   );
 }
 
+function formatCommandFailure(cause: Cause.Cause<unknown>, fallback: string): string {
+  const err = Cause.squash(cause);
+  return err instanceof Error && err.message.trim().length > 0 ? err.message.trim() : fallback;
+}
+
 function Goat2LiveViewScreen({
   environmentId,
   threadId,
@@ -132,16 +153,85 @@ function Goat2LiveViewScreen({
   const focused = useIsFocused();
   const foreground = useAppForeground();
   const live = focused && foreground;
-  const owners = useGoat2BrowserOwners(environmentId, threadId, surface === "browser" && live);
-  const agentTabs =
-    surface === "browser" && owners?.ready
-      ? Object.values(owners.tabs).filter((tab) => tab.owner === "agent")
-      : [];
+
+  const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const readDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationReadScope);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const operateDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+
+  const phoneCaps = useGoat2PhoneCapabilities(environmentId, live);
+  const hostSupportsFrames = phoneCaps.loaded
+    ? hasGoat2PhoneCapability(phoneCaps.capabilities, requiredPreviewFrameCapability(surface))
+    : true;
+  const hostSupportsControl =
+    phoneCaps.loaded &&
+    hasGoat2PhoneCapability(phoneCaps.capabilities, requiredLiveControlCapability(surface));
+  const hostSupportsComputerUseStop =
+    phoneCaps.loaded &&
+    hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP);
+
+  const owners = useGoat2BrowserOwners(environmentId, threadId, surface === "browser" && live && canRead);
   const [selectedTabId, setSelectedTabId] = useState<string | null>(initialTabId);
-  const activeTabId =
+  const { tabs: selectableTabs, activeTabId } =
     surface === "browser"
-      ? (selectedTabId ?? agentTabs[0]?.tabId ?? null)
-      : null;
+      ? selectGoat2BrowserTabs(owners, selectedTabId)
+      : { tabs: [], activeTabId: null };
+
+  const decodedRemote = decodeRemoteMachineThreadId(threadId);
+  const isRemoteThread = decodedRemote !== null;
+  const remoteMachine =
+    decodedRemote !== null
+      ? {
+          nodeId: decodedRemote.nodeId,
+          name: owners?.machine?.trim() ? owners.machine.trim() : decodedRemote.nodeId,
+        }
+      : undefined;
+
+  const hostComputerUseState = useHostComputerUseState(
+    environmentId,
+    surface === "desktop" && live && hostSupportsComputerUseStop && !isRemoteThread,
+  );
+
+  const stopScopeKey = `${environmentId}\0${threadId}\0${surface}`;
+  const [stopping, setStopping] = useState(false);
+  const [stoppedState, setStoppedState] = useState<{
+    readonly scopeKey: string;
+    readonly sawHostStopped: boolean;
+    readonly ackedAtMs: number;
+  } | null>(null);
+  const [stopErrorState, setStopErrorState] = useState<{
+    readonly scopeKey: string;
+    readonly message: string;
+  } | null>(null);
+  const stopInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [layout, setLayout] = useState<{ readonly width: number; readonly height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [textDraft, setTextDraft] = useState("");
+
+  const desktopHostStopped =
+    surface === "desktop" && !isRemoteThread && hostComputerUseState?.emergencyStopped === true;
+  const activeStoppedState = stoppedState?.scopeKey === stopScopeKey ? stoppedState : null;
+  const stoppedLocally = activeStoppedState !== null;
+  const effectiveDesktopStopped =
+    surface === "desktop" && (desktopHostStopped || stoppedLocally);
+  const stopErrorMessage = stopErrorState?.scopeKey === stopScopeKey ? stopErrorState.message : null;
+
+  const canStream = canRead && (!phoneCaps.loaded || hostSupportsFrames);
+  const canTakeControl = canOperate && hostSupportsControl;
+
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
+  const stopComputerUse = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
 
   const liveView = useGoat2LiveView({
     environmentId,
@@ -149,14 +239,87 @@ function Goat2LiveViewScreen({
     surface,
     tabId: activeTabId,
     enabled: live,
+    canStream,
+    canControl: canTakeControl && !stopping && !effectiveDesktopStopped,
   });
 
-  const [layout, setLayout] = useState<{ readonly width: number; readonly height: number }>({
-    width: 0,
-    height: 0,
-  });
-  const [textDraft, setTextDraft] = useState("");
-  const inControl = liveView.control?.controller === "you" && liveView.control.canOperate;
+  // Track authoritative desktop stop/resume broadcasts so local desktop recovers ONLY on
+  // authoritative host true -> false transitions (never on an in-flight pre-stop frame),
+  // and remote desktop recovers ONLY after observing host "stopped" or a frame captured strictly
+  // after stop acknowledgement.
+  useEffect(() => {
+    if (activeStoppedState === null) return;
+    if (surface === "desktop" && !isRemoteThread) {
+      if (hostComputerUseState === null) return;
+      if (hostComputerUseState.emergencyStopped && !activeStoppedState.sawHostStopped) {
+        setStoppedState({ ...activeStoppedState, sawHostStopped: true });
+        return;
+      }
+      if (!hostComputerUseState.emergencyStopped && activeStoppedState.sawHostStopped) {
+        setStoppedState(null);
+      }
+      return;
+    }
+    if (surface === "desktop" && isRemoteThread) {
+      if (liveView.unavailableReason === "stopped" && !activeStoppedState.sawHostStopped) {
+        setStoppedState({ ...activeStoppedState, sawHostStopped: true });
+        return;
+      }
+      if (liveView.frame !== null) {
+        const capturedAfterAck =
+          typeof liveView.frame.capturedAt === "number" &&
+          liveView.frame.capturedAt > activeStoppedState.ackedAtMs;
+        if (activeStoppedState.sawHostStopped || capturedAfterAck) {
+          setStoppedState(null);
+        }
+      }
+    }
+  }, [
+    activeStoppedState,
+    surface,
+    isRemoteThread,
+    hostComputerUseState,
+    liveView.unavailableReason,
+    liveView.frame,
+  ]);
+
+  const effectiveUnavailableReason: string | null = readDenied
+    ? "permission_denied"
+    : effectiveDesktopStopped
+      ? "stopped"
+      : phoneCaps.loaded && !hostSupportsFrames
+        ? "host_unsupported"
+        : liveView.unavailableReason !== null
+          ? liveView.unavailableReason
+          : surface === "browser" &&
+              owners?.ready === true &&
+              selectableTabs.length === 0 &&
+              liveView.frame === null
+            ? "windowGone"
+            : null;
+
+  const controller = normalizeLiveViewController(liveView.control?.controller);
+  const inControl = controller === "you" && liveView.control?.canOperate === true;
+  const anotherViewerInControl = controller === "anotherViewer";
+  const canInteract =
+    inControl && canTakeControl && !stopping && !effectiveDesktopStopped && effectiveUnavailableReason === null;
+
+  const controlBlockedByReason =
+    effectiveUnavailableReason === "disconnected" ||
+    effectiveUnavailableReason === "host_unsupported" ||
+    effectiveUnavailableReason === "remote_unsupported" ||
+    effectiveUnavailableReason === "permission_denied" ||
+    effectiveUnavailableReason === "stopped" ||
+    effectiveUnavailableReason === "windowGone";
+
+  const takeControlDisabled =
+    liveView.busy || stopping || anotherViewerInControl || !canTakeControl || controlBlockedByReason;
+
+  const canStop =
+    surface === "browser"
+      ? canOperate && effectiveUnavailableReason !== "disconnected"
+      : canOperate && hostSupportsComputerUseStop && effectiveUnavailableReason !== "disconnected";
+
   const screenTitle = surface === "desktop" ? gt("Desktop") : gt("Browser");
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
@@ -167,7 +330,7 @@ function Goat2LiveViewScreen({
   };
 
   const handleViewportPress = (event: GestureResponderEvent) => {
-    if (!inControl || liveView.frame === null) return;
+    if (!canInteract || liveView.frame === null) return;
     const viewportWidth =
       liveView.control?.viewportWidth ?? liveView.frame.viewportWidth ?? liveView.frame.width;
     const viewportHeight =
@@ -206,22 +369,122 @@ function Goat2LiveViewScreen({
   };
 
   const handleSendText = () => {
-    if (!inControl || textDraft.length === 0) return;
+    if (!canInteract || textDraft.length === 0) return;
     const text = textDraft;
     setTextDraft("");
     void liveView.sendInput({ type: "text", text });
   };
 
-  const unavailableMessage =
-    liveView.unavailableReason === "person_in_control"
-      ? gt("A person is in control")
-      : liveView.unavailableReason === "disconnected"
-        ? gt("Browser viewer stopped. Reconnect to try again.")
-        : gt("Browser viewer could not load. Reconnect to try again.");
+  const handleStop = () => {
+    if (stopInFlightRef.current || stopping || !canStop) return;
+    const targetScopeKey = stopScopeKey;
+    stopInFlightRef.current = true;
+    setStopping(true);
+    setStopErrorState(null);
+
+    // Synchronously invalidate any pending takeControl and release any held lease in parallel,
+    // without ever blocking emergency Stop behind releaseControl.
+    const releasePromise = (
+      typeof liveView.cancelAndReleaseControl === "function"
+        ? liveView.cancelAndReleaseControl()
+        : inControl
+          ? liveView.releaseControl()
+          : Promise.resolve({ ok: true as const })
+    ).catch((error: unknown) => ({
+      ok: false as const,
+      errorMessage: error instanceof Error && error.message.trim() ? error.message.trim() : undefined,
+    }));
+
+    const fallbackStopError =
+      surface === "desktop" ? gt("Could not stop computer use.") : gt("Could not stop browser work.");
+
+    const stopPromise =
+      surface === "desktop"
+        ? stopComputerUse({
+            environmentId,
+            input:
+              remoteMachine !== undefined
+                ? {
+                    reason: "Emergency stop requested from mobile live view",
+                    machine: remoteMachine,
+                    threadId,
+                  }
+                : { reason: "Emergency stop requested from mobile live view" },
+          })
+        : interruptTurn({
+            environmentId,
+            input: { threadId },
+          });
+
+    void stopPromise
+      .then((result) => {
+        if (!mountedRef.current) return;
+        if (result._tag === "Failure") {
+          setStopErrorState({
+            scopeKey: targetScopeKey,
+            message: formatCommandFailure(result.cause, fallbackStopError),
+          });
+          return;
+        }
+        setStoppedState({
+          scopeKey: targetScopeKey,
+          sawHostStopped: desktopHostStopped,
+          ackedAtMs: Date.now(),
+        });
+        void releasePromise.then((releaseOutcome) => {
+          if (!mountedRef.current || releaseOutcome.ok) return;
+          setStopErrorState({
+            scopeKey: targetScopeKey,
+            message: releaseOutcome.errorMessage ?? gt("Stopped, but control may still be held."),
+          });
+        });
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current) return;
+        setStopErrorState({
+          scopeKey: targetScopeKey,
+          message:
+            error instanceof Error && error.message.trim().length > 0
+              ? error.message.trim()
+              : fallbackStopError,
+        });
+      })
+      .finally(() => {
+        stopInFlightRef.current = false;
+        if (mountedRef.current) {
+          setStopping(false);
+        }
+      });
+  };
+
+  const unavailablePresentation =
+    effectiveUnavailableReason !== null
+      ? describeLiveViewUnavailable(effectiveUnavailableReason, surface, gt)
+      : null;
+
+  const statusNotice: string | null = anotherViewerInControl
+    ? gt("Another viewer is in control.")
+    : operateDenied
+      ? gt("This device does not have permission to take control.")
+      : phoneCaps.loaded && !hostSupportsControl && effectiveUnavailableReason === null
+        ? gt("Live control is not enabled on this host.")
+        : null;
+
+  const desktopStopDisclosure: string | null =
+    surface === "desktop" && canStop && !effectiveDesktopStopped
+      ? remoteMachine !== undefined
+        ? gt("Stop pauses desktop control on {machine} immediately. Resume on desktop.", {
+            machine: remoteMachine.name,
+          })
+        : gt("Stop pauses desktop control immediately. Resume on desktop.")
+      : null;
+
+  const combinedErrorMessage = stopErrorMessage ?? liveView.errorMessage;
 
   const cursorPoint = liveView.frame?.cursorState?.point;
   const showCursor =
-    !inControl &&
+    !canInteract &&
+    effectiveUnavailableReason === null &&
     liveView.frame?.cursorState?.phase !== "hidden" &&
     liveView.frame?.cursorState?.phase !== "yielded" &&
     cursorPoint !== undefined &&
@@ -243,6 +506,8 @@ function Goat2LiveViewScreen({
         )
       : null;
 
+  const shownFrame = effectiveUnavailableReason === null ? liveView.frame : null;
+
   return (
     <View testID="goat2-live-view-screen" className="flex-1 bg-sheet" style={{ paddingBottom: insets.bottom }}>
       <AppBar
@@ -252,12 +517,12 @@ function Goat2LiveViewScreen({
         options={{ headerBackVisible: false }}
         actions={[]}
         menus={
-          agentTabs.length > 1
+          selectableTabs.length > 1
             ? [
                 {
                   title: gt("Tabs"),
                   icon: "square.on.square",
-                  items: agentTabs.map((entry, idx) => ({
+                  items: selectableTabs.map((entry, idx) => ({
                     id: entry.tabId,
                     title: `${gt("Browser")} ${idx + 1}`,
                     selected: entry.tabId === activeTabId,
@@ -276,23 +541,40 @@ function Goat2LiveViewScreen({
         />
       ) : null}
 
+      {canInteract ? (
+        <View
+          testID="goat2-live-view-controlling-banner"
+          className="flex-row items-center justify-between gap-2 border-b border-border bg-card px-3 py-2"
+        >
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <SymbolView name="cursorarrow" size={14} type="monochrome" />
+            <Text numberOfLines={1} className="font-goat-semibold text-xs text-foreground">
+              {gt("You are controlling")}
+            </Text>
+          </View>
+          <Text numberOfLines={1} className="text-xs text-foreground-muted">
+            {gt("Tap Release control when done.")}
+          </Text>
+        </View>
+      ) : null}
+
       <View className="flex-1 items-center justify-center px-3 py-2">
-        {liveView.frame !== null ? (
+        {shownFrame !== null ? (
           <Pressable
             testID="goat2-live-view-viewport"
-            disabled={!inControl}
+            disabled={!canInteract}
             onPress={handleViewportPress}
             onLayout={handleViewportLayout}
             className="w-full overflow-hidden rounded-xl border border-border bg-card"
             style={{
               aspectRatio:
-                liveView.frame.height > 0 ? liveView.frame.width / liveView.frame.height : 16 / 10,
+                shownFrame.height > 0 ? shownFrame.width / shownFrame.height : 16 / 10,
               maxHeight: "100%",
             }}
           >
             <Image
               testID="goat2-live-view-image"
-              source={{ uri: `data:${liveView.frame.mime};base64,${liveView.frame.data}` }}
+              source={{ uri: `data:${shownFrame.mime};base64,${shownFrame.data}` }}
               resizeMode="contain"
               style={{ width: "100%", height: "100%" }}
             />
@@ -315,14 +597,21 @@ function Goat2LiveViewScreen({
               </View>
             ) : null}
           </Pressable>
-        ) : liveView.unavailableReason !== null ? (
+        ) : unavailablePresentation !== null ? (
           <View testID="goat2-live-view-unavailable" className="items-center gap-2 px-6">
             <SymbolView
-              name={liveView.unavailableReason === "person_in_control" ? "person.crop.circle" : "lock"}
+              name={unavailablePresentation.icon}
               size={22}
               type="monochrome"
             />
-            <Text className="text-center text-sm text-foreground-muted">{unavailableMessage}</Text>
+            <Text className="text-center text-sm text-foreground-muted">
+              {unavailablePresentation.message}
+            </Text>
+            {effectiveDesktopStopped ? (
+              <Text className="text-center text-xs text-foreground-muted">
+                {gt("Resume on desktop")}
+              </Text>
+            ) : null}
           </View>
         ) : (
           <AppActivityIndicator color={themeVariables["--color-icon"]} />
@@ -330,9 +619,31 @@ function Goat2LiveViewScreen({
       </View>
 
       <View className="gap-2 border-t border-border bg-card px-3 py-2.5">
-        {liveView.errorMessage !== null ? (
-          <Text testID="goat2-live-view-error" className="text-xs text-danger-foreground">
-            {liveView.errorMessage}
+        {combinedErrorMessage !== null ? (
+          <Text
+            testID="goat2-live-view-error"
+            accessibilityRole="alert"
+            className="text-xs text-danger-foreground"
+          >
+            {combinedErrorMessage}
+          </Text>
+        ) : null}
+        {statusNotice !== null ? (
+          <Text testID="goat2-live-view-status-notice" className="text-xs text-foreground-muted">
+            {statusNotice}
+          </Text>
+        ) : null}
+        {desktopStopDisclosure !== null ? (
+          <Text
+            testID="goat2-live-view-desktop-stop-notice"
+            className="text-xs text-foreground-muted"
+          >
+            {desktopStopDisclosure}
+          </Text>
+        ) : null}
+        {surface === "browser" && stoppedLocally ? (
+          <Text testID="goat2-live-view-stopped-status" className="text-xs text-foreground-muted">
+            {gt("Stopped")}
           </Text>
         ) : null}
         <View className="flex-row items-center justify-between gap-2">
@@ -341,53 +652,86 @@ function Goat2LiveViewScreen({
               <ControlPill
                 icon="chevron.left"
                 accessibilityLabel={gt("Back")}
-                disabled={!inControl}
+                disabled={!canInteract}
                 onPress={() => void liveView.sendInput({ type: "history", direction: "back" })}
               />
               <ControlPill
                 icon="chevron.right"
                 accessibilityLabel={gt("Forward")}
-                disabled={!inControl}
+                disabled={!canInteract}
                 onPress={() => void liveView.sendInput({ type: "history", direction: "forward" })}
               />
               <ControlPill
                 icon="arrow.clockwise"
                 accessibilityLabel={gt("Reload page")}
-                disabled={!inControl}
+                disabled={!canInteract}
                 onPress={() => void liveView.sendInput({ type: "reload" })}
               />
             </View>
           ) : (
-            <Text className="text-xs text-foreground-muted">
-              {inControl ? gt("Release control") : gt("Take control to respond.")}
-            </Text>
+            <View className="min-w-0 flex-1" />
           )}
-          <Pressable
-            testID={inControl ? "goat2-live-view-release-control" : "goat2-live-view-take-control"}
-            accessibilityRole="button"
-            accessibilityLabel={inControl ? gt("Release control") : gt("Take control")}
-            disabled={liveView.busy}
-            onPress={() => void (inControl ? liveView.releaseControl() : liveView.takeControl())}
-            className="min-h-[38px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-1.5 active:opacity-80"
-          >
-            <Text className="font-goat-semibold text-xs text-foreground">
-              {inControl ? gt("Release control") : gt("Take control")}
-            </Text>
-          </Pressable>
+          <View className="flex-row items-center gap-2">
+            {canStop && !effectiveDesktopStopped ? (
+              <Pressable
+                testID="goat2-live-view-stop"
+                accessibilityRole="button"
+                accessibilityLabel={surface === "desktop" ? gt("Stop computer use") : gt("Stop")}
+                disabled={stopping}
+                onPress={() => void handleStop()}
+                className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-4 py-2 active:opacity-80"
+              >
+                {stopping ? (
+                  <AppActivityIndicator size="small" />
+                ) : (
+                  <SymbolView
+                    name="stop.fill"
+                    size={12}
+                    tintColorClassName="accent-composer-stop-foreground"
+                  />
+                )}
+                <Text className="font-goat-semibold text-xs text-composer-stop-foreground">
+                  {stopping ? gt("Stopping...") : gt("Stop")}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              testID={inControl ? "goat2-live-view-release-control" : "goat2-live-view-take-control"}
+              accessibilityRole="button"
+              accessibilityLabel={inControl ? gt("Release control") : gt("Take control")}
+              disabled={inControl ? liveView.busy || stopping : takeControlDisabled}
+              onPress={() => {
+                if (inControl) {
+                  void liveView.releaseControl();
+                } else {
+                  setStoppedState(null);
+                  setStopErrorState(null);
+                  void liveView.takeControl();
+                }
+              }}
+              className="min-h-[44px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
+            >
+              <Text className="font-goat-semibold text-xs text-foreground">
+                {inControl ? gt("Release control") : gt("Take control")}
+              </Text>
+            </Pressable>
+          </View>
         </View>
-        {inControl ? (
+        {canInteract ? (
           <View className="flex-row items-center gap-2">
             <TextInput
               testID="goat2-live-view-text-input"
               value={textDraft}
               onChangeText={setTextDraft}
               onSubmitEditing={handleSendText}
-              placeholder={gt("Take control to respond.")}
+              placeholder={
+                surface === "browser" ? gt("Type into the browser...") : gt("Type text...")
+              }
               placeholderTextColorClassName="accent-placeholder"
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="send"
-              className="h-10 min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 font-sans text-sm text-foreground"
+              className="min-h-[44px] min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 py-2 font-sans text-sm text-foreground"
             />
             <Pressable
               testID="goat2-live-view-send-text"
@@ -395,7 +739,7 @@ function Goat2LiveViewScreen({
               accessibilityLabel={gt("Send")}
               disabled={textDraft.length === 0}
               onPress={handleSendText}
-              className="min-h-[38px] items-center justify-center rounded-full border border-border bg-subtle px-4 py-1.5 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
             >
               <Text className="font-goat-semibold text-xs text-foreground">{gt("Send")}</Text>
             </Pressable>

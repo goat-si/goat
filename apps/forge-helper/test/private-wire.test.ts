@@ -158,6 +158,8 @@ test("private detail and status DTOs enforce nested closed and nullable fields",
   ]) assert.equal(isDetail(invalid), false);
   assert.equal(isDetail({ ...detail, summary: { ...cleanSummary, changedFiles: 4_294_967_295 } }), true);
   assert.equal(isProviderStatus(status), true);
+  assert.equal(isProviderStatus({ ...status, auth: { ...status.auth, status: "authenticated" }, tokenDiagnostics: { kind: "classic", missingScopes: ["workflow"] } }), true);
+  for (const tokenDiagnostics of [{ kind: "github-app", missingScopes: ["repo"] }, { kind: "classic", missingScopes: ["repo", "repo"] }, { kind: "classic", missingScopes: ["private"] }, { kind: "unknown", extra: "secret" }]) assert.equal(isProviderStatus({ ...status, auth: { ...status.auth, status: "authenticated" }, tokenDiagnostics }), false);
   for (const invalid of [
     { ...status, extra: true }, { ...status, executable: null }, { ...status, version: undefined },
     { ...status, auth: { ...status.auth, account: "guessed" } },

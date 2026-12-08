@@ -484,3 +484,245 @@ fn privacy_curtain_snapshot_is_atomic_with_transitions_and_detects_aba() {
         "every transition moves the epoch"
     );
 }
+
+// --- Host-held secret fills (phone.fillSecret with a host secret ref) ---
+
+const HOST_SECRET: &str = "host-canary-731946";
+
+struct HostHeldProvider {
+    calls: std::sync::atomic::AtomicUsize,
+    during:
+        tokio::sync::Mutex<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
+}
+
+impl HostHeldProvider {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            during: tokio::sync::Mutex::new(None),
+        })
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::SecretProvider for HostHeldProvider {
+    fn provider_id(&self) -> &'static str {
+        "test_host_refs"
+    }
+    fn requires_unlocked_device(&self) -> bool {
+        true
+    }
+    async fn list_aliases(&self) -> Result<Vec<crate::SecretAliasMeta>, PhoneError> {
+        Ok(Vec::new())
+    }
+    async fn resolve(
+        &self,
+        _handle: &crate::SecretHandle,
+        _scope: &crate::SecretAccessScope,
+    ) -> Result<crate::SecretValue, PhoneError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(during) = self.during.lock().await.take() {
+            during.await;
+        }
+        Ok(crate::SecretValue::new(HOST_SECRET.to_owned()))
+    }
+}
+
+fn secure_field() -> crate::ObservedElement {
+    crate::ObservedElement {
+        element_ref: crate::ElementRef::new(crate::SnapshotId("snap".into()), "@e1").unwrap(),
+        role: "secure_text_field".to_owned(),
+        label: "Password".to_owned(),
+        value: None,
+        bounds: crate::BoundingBox {
+            x: 10.0,
+            y: 10.0,
+            width: 200.0,
+            height: 40.0,
+        },
+        enabled: true,
+        is_secure: true,
+    }
+}
+
+fn fill_cmd() -> PhoneCommand {
+    PhoneCommand::FillSecret {
+        handle: crate::SecretHandle::new("secret-ref:0123456789abcdef0123456789abcdef").unwrap(),
+        mode: crate::FillSecretMode::Text,
+        snapshot_id: None,
+    }
+}
+
+/// Mock with control claimed and one observation taken; returns (adapter, driver, device, epoch).
+async fn host_fill_setup(
+    locked: bool,
+    secure: bool,
+    bundle: Option<&str>,
+) -> (
+    std::sync::Arc<Goat2PhoneAdapter>,
+    std::sync::Arc<crate::MockPhoneDriver>,
+    String,
+    u64,
+) {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    let adapter = std::sync::Arc::new(adapter);
+    driver.set_locked(locked);
+    if secure {
+        driver.set_custom_elements(Some(vec![secure_field()]));
+    }
+    driver.set_foreground_bundle(bundle.map(str::to_owned));
+    let device_id = adapter.default_device_id().await.unwrap();
+    let lease = adapter.claim_control(&device_id, "op").await.unwrap();
+    let obs = adapter
+        .observe(CommandTarget::with_epoch(&device_id, lease.control_epoch))
+        .await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    (adapter, driver, device_id, lease.control_epoch)
+}
+
+#[tokio::test]
+async fn host_held_fill_types_into_an_unlocked_apps_secure_field_without_echo() {
+    let (adapter, driver, device, epoch) =
+        host_fill_setup(false, true, Some("com.example.bank")).await;
+    let provider = HostHeldProvider::new();
+    let receipt = adapter
+        .act_with_secret_provider(
+            CommandTarget::with_epoch(&device, epoch),
+            fill_cmd(),
+            provider.clone(),
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Confirmed, "{receipt:?}");
+    assert_eq!(receipt.effect, ActionEffect::Done);
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(driver.filled_secret_sha256s().len(), 1);
+    assert!(!format!("{receipt:?}").contains(HOST_SECRET));
+    assert!(!receipt.detail.to_string().contains(HOST_SECRET));
+}
+
+#[tokio::test]
+async fn host_held_fill_refuses_before_resolving_on_locked_insecure_unknown_or_browser_targets() {
+    let cases: [(bool, bool, Option<&str>, &str); 5] = [
+        (true, true, Some("com.example.bank"), "device_locked"),
+        (
+            false,
+            false,
+            Some("com.example.bank"),
+            "no_secure_target_detected",
+        ),
+        (false, true, Some(""), "secret_destination_refused"),
+        (
+            false,
+            true,
+            Some("com.apple.mobilesafari"),
+            "secret_destination_refused",
+        ),
+        (
+            false,
+            true,
+            Some("com.android.chrome"),
+            "secret_destination_refused",
+        ),
+    ];
+    for (locked, secure, bundle, code) in cases {
+        let (adapter, driver, device, epoch) = host_fill_setup(locked, secure, bundle).await;
+        let provider = HostHeldProvider::new();
+        let receipt = adapter
+            .act_with_secret_provider(
+                CommandTarget::with_epoch(&device, epoch),
+                fill_cmd(),
+                provider.clone(),
+            )
+            .await;
+        assert_eq!(receipt.error_code.as_deref(), Some(code), "{bundle:?}");
+        assert!(receipt.nothing_sent);
+        assert_eq!(provider.calls(), 0, "{code}: refused before resolving");
+        assert!(driver.filled_secret_sha256s().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn host_held_fill_rechecks_control_after_resolving_and_sends_nothing_when_revoked() {
+    let (adapter, driver, device, epoch) =
+        host_fill_setup(false, true, Some("com.example.bank")).await;
+    let provider = HostHeldProvider::new();
+    let revoker = std::sync::Arc::clone(&adapter);
+    let revoke_device = device.clone();
+    *provider.during.lock().await = Some(Box::pin(async move {
+        revoker.revoke_control(&revoke_device).await.unwrap();
+    }));
+    let receipt = adapter
+        .act_with_secret_provider(
+            CommandTarget::with_epoch(&device, epoch),
+            fill_cmd(),
+            provider.clone(),
+        )
+        .await;
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(receipt.verdict, CommandVerdict::Refused, "{receipt:?}");
+    assert!(receipt.nothing_sent);
+    assert!(driver.filled_secret_sha256s().is_empty());
+}
+
+#[tokio::test]
+async fn host_held_fill_rechecks_the_snapshot_after_resolving() {
+    let (adapter, driver, device, epoch) =
+        host_fill_setup(false, true, Some("com.example.bank")).await;
+    let provider = HostHeldProvider::new();
+    let observer = std::sync::Arc::clone(&adapter);
+    let observe_device = device.clone();
+    *provider.during.lock().await = Some(Box::pin(async move {
+        observer
+            .observe(CommandTarget::with_epoch(&observe_device, epoch))
+            .await;
+    }));
+    let receipt = adapter
+        .act_with_secret_provider(
+            CommandTarget::with_epoch(&device, epoch),
+            fill_cmd(),
+            provider.clone(),
+        )
+        .await;
+    assert_eq!(receipt.error_code.as_deref(), Some("stale_snapshot"));
+    assert!(driver.filled_secret_sha256s().is_empty());
+}
+
+#[tokio::test]
+async fn host_held_fill_never_passes_on_driver_error_text() {
+    let (adapter, driver, device, epoch) =
+        host_fill_setup(false, true, Some("com.example.bank")).await;
+    driver.echo_secret_in_fill_error(true);
+    let receipt = adapter
+        .act_with_secret_provider(
+            CommandTarget::with_epoch(&device, epoch),
+            fill_cmd(),
+            HostHeldProvider::new(),
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.error_code.as_deref(), Some("invalid_argument"));
+    assert!(!format!("{receipt:?}").contains(HOST_SECRET));
+    assert!(!receipt.detail.to_string().contains(HOST_SECRET));
+}
+
+#[tokio::test]
+async fn host_held_fill_refuses_sidecar_devices_before_resolving() {
+    let adapter = Goat2PhoneAdapter::new(crate::Goat2PhoneConfig::default());
+    let provider = HostHeldProvider::new();
+    let receipt = adapter
+        .act_with_secret_provider(
+            CommandTarget::with_epoch("ios-sidecar-01", 1),
+            fill_cmd(),
+            provider.clone(),
+        )
+        .await;
+    assert_eq!(
+        receipt.error_code.as_deref(),
+        Some("secret_fill_unsupported")
+    );
+    assert!(receipt.nothing_sent);
+    assert_eq!(provider.calls(), 0);
+}

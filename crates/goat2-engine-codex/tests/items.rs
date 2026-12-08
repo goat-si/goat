@@ -118,6 +118,31 @@ fn command_execution_keeps_a_bounded_one_line_summary() {
     assert!(!v.to_string().contains("secret-value"));
 }
 #[test]
+fn command_actions_omit_blank_paths_and_queries() {
+    // Codex emits `"path": ""` for an `rg` without a directory (captured live:
+    // `rg -n 'mark_unverified\(' -r '' ../`). The contract's path and query are non-blank
+    // strings, so a blank one is omitted; an overlong one is cut to the summary bound.
+    let v = project(
+        json!({"type":"commandExecution","id":"c","command":"rg","status":"completed",
+        "commandActions":[
+            {"type":"search","command":"rg","query":"mark_unverified\\(","path":""},
+            {"type":"listFiles","command":"ls","path":"   "},
+            {"type":"search","command":"rg","query":"","path":"src"},
+            {"type":"search","command":"rg","query":" \n ","path":"x".repeat(5_000)},
+        ]}),
+    );
+    let actions = v["commandActions"].as_array().unwrap();
+    assert_eq!(
+        actions[0],
+        json!({"type":"search","query":"mark_unverified\\("})
+    );
+    assert_eq!(actions[1], json!({"type":"list"}));
+    assert_eq!(actions[2], json!({"type":"search","path":"src"}));
+    assert!(actions[3].get("query").is_none(), "{}", actions[3]);
+    assert_eq!(actions[3]["path"].as_str().unwrap().chars().count(), 200);
+    assert_eq!(actions.len(), 4);
+}
+#[test]
 fn file_change() {
     let v = project(
         json!({"type":"fileChange","id":"f","status":"completed","changes":[{"path":"old","kind":{"type":"update","move_path":"new"},"diff":"secret"}]}),

@@ -552,6 +552,83 @@ async fn a_ref_only_works_in_the_scope_it_was_entered_for() {
     );
 }
 
+fn device_value(raw: &str) -> Result<String, ()> {
+    (!raw.is_empty()).then(|| raw.to_owned()).ok_or(())
+}
+
+#[tokio::test]
+async fn a_device_fill_takes_a_plain_ref_once_and_a_failed_check_keeps_it() {
+    let h = Harness::new(Options::default());
+    h.answer(save("482910")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert!(secret_ref.is_well_formed());
+    let refused = h
+        .service
+        .consume_for_device_if(&secret_ref, &thread(), |_| Err::<(), _>("too long"))
+        .await;
+    assert!(matches!(refused, Err(UseError::Fill("too long"))));
+    let value = h
+        .service
+        .consume_for_device_if(&secret_ref, &thread(), device_value)
+        .await
+        .unwrap();
+    assert_eq!(value, "482910");
+    assert_eq!(
+        use_reason(
+            h.service
+                .consume_for_device_if(&secret_ref, &thread(), device_value)
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+}
+
+#[tokio::test]
+async fn a_device_fill_refuses_website_bound_and_login_refs_and_keeps_them() {
+    let site = Harness::new(Options {
+        site_origin: Some("https://example.test"),
+        ..Options::default()
+    });
+    site.answer(save("site-secret")).await.unwrap();
+    let site_ref = site.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            site.service
+                .consume_for_device_if(&site_ref, &thread(), device_value)
+                .await
+        ),
+        Reason::OriginBound
+    );
+    assert_eq!(
+        site.service
+            .consume_for_origin(&site_ref, &thread(), "https://example.test")
+            .await
+            .unwrap()
+            .expose(),
+        "site-secret",
+        "a refused device fill must leave the website ref usable on its site"
+    );
+
+    let login = Harness::new(login_options());
+    login
+        .answer(self::login("alice", "pw-123456", None))
+        .await
+        .unwrap();
+    let login_ref = login.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            login
+                .service
+                .consume_for_device_if(&login_ref, &thread(), device_value)
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert!(!SecretRef::new("secret-ref:XYZ").is_well_formed());
+    assert!(SecretRef::has_ref_prefix("secret-ref:XYZ"));
+    assert!(!SecretRef::has_ref_prefix("iphone.passcode"));
+}
+
 #[tokio::test]
 async fn declining_stores_nothing_and_a_request_is_answered_once() {
     let h = Harness::new(Options::default());

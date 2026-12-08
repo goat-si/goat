@@ -1,7 +1,6 @@
 import { ListRow } from "../../components/ui/ListRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { useAuth } from "@clerk/expo";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import {
@@ -29,8 +28,6 @@ import { FrostedCutout } from "../../components/ui/FrostedCutout";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { hasCloudPublicConfig } from "../cloud/publicConfig";
-import { CloudEnvironmentRows } from "./CloudEnvironmentRows";
 import { splitEnvironmentSections } from "./environmentSections";
 import { environmentCatalog } from "../../connection/catalog";
 import { useConnectionController } from "./useConnectionController";
@@ -645,7 +642,7 @@ export function ConnectionsNewRouteScreen({
                 "Camera access is only requested when you tap the scanner to read a pairing QR code.",
               )}
             </Text>
-            {hasCloudPublicConfig() ? <SignedOutPairingNotes /> : <NoAccountPairingNotes />}
+            <NoAccountPairingNotes />
           </View>
 
           {penPairingView !== null || penPairingError !== null ? (
@@ -761,8 +758,6 @@ export function ConnectionsNewRouteScreen({
               </>
             ) : null}
           </View>
-
-          {hasCloudPublicConfig() ? <GoatConnectSection /> : null}
         </View>
       </ScrollView>
     </SettingsScreen>
@@ -791,12 +786,6 @@ function NoAccountPairingNotes() {
       </Text>
     </>
   );
-}
-
-/** A build with GOAT Connect: the no-account notes only while nobody is signed in on this phone. */
-function SignedOutPairingNotes() {
-  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
-  return isLoaded && !isSignedIn ? <NoAccountPairingNotes /> : null;
 }
 
 const SCAN_RETICLE_SIZE = 150;
@@ -871,41 +860,6 @@ function PairingScanCard(props: {
         </Text>
       </View>
     </Pressable>
-  );
-}
-
-function GoatConnectSection() {
-  const gt = useSafeGT();
-  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
-  const navigation = useNavigation();
-  const { connectedEnvironments, onSetEnvironmentEnabled, onRemoveEnvironmentPress } =
-    useRemoteConnections();
-  const { connectedCloudEnvironments } = splitEnvironmentSections({
-    connectedEnvironments,
-    cloudEnvironments: null,
-  });
-
-  return (
-    <View collapsable={false} className="gap-2">
-      <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-        {gt("Or use the managed relay")}
-      </Text>
-      {isSignedIn ? (
-        <CloudEnvironmentRows
-          connectedCloudEnvironments={connectedCloudEnvironments}
-          onSetEnvironmentEnabled={onSetEnvironmentEnabled}
-          onRemoveEnvironment={onRemoveEnvironmentPress}
-          showHeader={false}
-        />
-      ) : (
-        <ListRow
-          label={gt("Sign in to GOAT Connect")}
-          description={gt("Reach your machines from anywhere, no network setup.")}
-          disabled={!isLoaded}
-          onPress={() => navigation.navigate("SettingsAuth")}
-        />
-      )}
-    </View>
   );
 }
 

@@ -325,7 +325,136 @@ pub fn driver_structured_payload(reply: &Value) -> Option<&Map<String, Value>> {
 
 /// Extracts the raw driver refusal code (`refusal.code` or `code`), if any.
 pub fn driver_refusal_code(reply: &Value) -> Option<&str> {
-    refusal_code(driver_payload(reply))
+    let payload = driver_payload(reply);
+    linux_lifted_code(payload).or_else(|| refusal_code(payload))
+}
+
+/// Reasons the pinned Linux driver wraps in `background_unavailable` / `foreground_unavailable`
+/// (platform-linux tools/impl_.rs `hyprland_input_result`: the Hyprland compositor's own code moves
+/// to `reason`). Each one means something different from "this window takes no background input".
+const LINUX_WRAPPED_REASONS: &[&str] = &[
+    // The compositor waits for the person to approve agent input (driver tier: security).
+    "permission_required",
+    "pending_operator_approval",
+    // The app is not on an agent seat (XWayland, unattested or unbound client).
+    "client_not_bound",
+    "client_xwayland",
+    "client_unattested",
+    // Another call holds the input lane.
+    "lane_busy",
+    "primary_target_busy",
+    // The compositor's agent input plugin went away.
+    "plugin_disabled",
+    "plugin_shutdown",
+    "generation_exhausted",
+    // The desktop or the target changed since it was observed.
+    "desktop_changed",
+    "stale_target",
+    "target_changed",
+];
+
+/// The real cause of a pinned Linux driver refusal the driver wrapped in `background_unavailable` /
+/// `foreground_unavailable`: a locked Hyprland session or a display in DPMS standby
+/// (wayland/hyprland_input.rs `explain_session_unavailable`), a `/dev/uinput` it cannot open
+/// (`cause`, tools/impl_.rs `input_error_result`), or a compositor code in `reason`.
+fn linux_lifted_code(structured: Option<&Map<String, Value>>) -> Option<&'static str> {
+    let code = string(get(structured, "code"))?;
+    if !matches!(code, "background_unavailable" | "foreground_unavailable") {
+        return None;
+    }
+    let unavailable = string(get(structured, "unavailable"));
+    if get(structured, "session_locked") == Some(&Value::Bool(true))
+        || unavailable == Some("session_locked")
+    {
+        return Some("screen_locked");
+    }
+    if get(structured, "display_asleep") == Some(&Value::Bool(true))
+        || unavailable == Some("compositor_dpms_off")
+    {
+        return Some("compositor_dpms_off");
+    }
+    if string(get(structured, "cause")) == Some("uinput_unavailable") {
+        return Some("uinput_unavailable");
+    }
+    let reason = string(get(structured, "reason"))?;
+    LINUX_WRAPPED_REASONS.iter().copied().find(|r| *r == reason)
+}
+
+/// Typed answer for a refused (nothing sent) pinned Linux driver refusal whose real cause
+/// [linux_lifted_code] found. The driver's own words name only the wrapper, so GOAT's are used.
+fn classify_linux_lifted_refusal(
+    lifted: &'static str,
+    structured: Option<&Map<String, Value>>,
+) -> ScreenRunError {
+    let (code, message, refused, recovery) = match lifted {
+        "screen_locked" => (
+            "screen_locked",
+            "The desktop session is locked, so input is refused until the person unlocks it; nothing was sent. Ask the person to unlock the screen, then observe again.",
+            "screenLocked",
+            RecoveryAction::AskUser,
+        ),
+        "permission_required" | "pending_operator_approval" => (
+            "permission_required",
+            "The compositor is waiting for the person to approve agent input for this app; nothing was sent. Ask the person to approve it on the desktop, then observe again. Do not retry in a loop.",
+            "permissionsPending",
+            RecoveryAction::AskUser,
+        ),
+        "compositor_dpms_off" => (
+            "unsupported",
+            "The display is powered off (DPMS standby), so desktop input is refused until it is on; nothing was sent. Use accessibility actions (element numbers, setValue, menu) or ask the person to wake the display.",
+            "backgroundUnavailable",
+            RecoveryAction::UseDifferentTool,
+        ),
+        "uinput_unavailable" => (
+            "unsupported",
+            "Background input needs a writable /dev/uinput, which this session does not offer; nothing was sent. Use element numbers (accessibility actions) or request foreground control.",
+            "backgroundUnavailable",
+            RecoveryAction::UseDifferentTool,
+        ),
+        "client_not_bound" | "client_xwayland" | "client_unattested" => (
+            "unsupported",
+            "This app does not take background pointer or key input on the compositor's agent seats; nothing was sent. Use element numbers (accessibility actions), the browser tools for a web page, or request foreground control.",
+            "backgroundUnavailable",
+            RecoveryAction::UseDifferentTool,
+        ),
+        "lane_busy" | "primary_target_busy" => (
+            "unavailable",
+            "Another call is using this app's input lane; nothing was sent. Wait a moment, observe again, then act.",
+            "busy",
+            RecoveryAction::Retry,
+        ),
+        "plugin_disabled" | "plugin_shutdown" | "generation_exhausted" => (
+            "unavailable",
+            "The compositor's agent input plugin is off or restarting; nothing was sent. Use element numbers (accessibility actions) or request foreground control.",
+            "helperUnavailable",
+            RecoveryAction::UseDifferentTool,
+        ),
+        _ => (
+            "stale_reference",
+            "The desktop or the target changed since it was observed; nothing was sent. Observe again and act on the new state.",
+            "staleElement",
+            RecoveryAction::UseDifferentTool,
+        ),
+    };
+    let mut error = with_refusal(fail(code, message), structured);
+    error.refused = Some(refused);
+    error.detail = Some(lifted.to_owned());
+    error.recovery_action = Some(recovery);
+    error
+}
+
+/// The pinned Linux driver's portal refusals carry no code, only these fixed words
+/// (platform-linux wayland/portal_screenshot.rs `refusal`, wayland/portal_screencast.rs
+/// `ConsentRefused`): the person denied or never answered the desktop portal's consent prompt.
+const LINUX_PORTAL_DENIAL_TEXTS: &[&str] = &[
+    "xdg-desktop-portal Screenshot denied",
+    "xdg-desktop-portal Screenshot not granted",
+    "portal ScreenCast start was refused",
+    "portal ScreenCast consent was not granted",
+];
+
+fn is_linux_portal_denial(said: Option<&str>) -> bool {
+    said.is_some_and(|text| LINUX_PORTAL_DENIAL_TEXTS.iter().any(|t| text.contains(t)))
 }
 
 /// Extracts an optional `retry_after_ms` hint from a driver reply envelope.
@@ -345,16 +474,25 @@ pub fn driver_error(
     let payload = driver_payload(reply);
     let effect = string(get(payload, "effect"));
     let raw_action = raw_recovery_action(payload);
-    let code = refusal_code(payload).or(Some(error.code));
+    let lifted = linux_lifted_code(payload);
+    let code = lifted
+        .or_else(|| refusal_code(payload))
+        .or(Some(error.code));
+    // A Tier 1 cause GOAT lifted out of a background refusal keeps GOAT's recovery: the driver's
+    // own recovery_action describes the wrapper ("try another route"), not a locked session.
+    let lifted_hard_block = lifted.is_some_and(|c| {
+        crate::cua::refusal_routing::classify_refusal_tier(Some(c), error.code)
+            == crate::cua::refusal_routing::RefusalTier::HardBlock
+    });
     if raw_action.is_some() || error.recovery_action.is_some() {
         let possible_commit =
             error.effect_started || driver_outcome_safety(tool, reply, args).possible_commit;
-        error.recovery_action = Some(clamp_recovery_action(
-            effect,
-            possible_commit,
-            raw_action.or(error.recovery_action),
-            code,
-        ));
+        let chosen = if lifted_hard_block {
+            error.recovery_action.or(raw_action)
+        } else {
+            raw_action.or(error.recovery_action)
+        };
+        error.recovery_action = Some(clamp_recovery_action(effect, possible_commit, chosen, code));
     }
     let evidence = driver_evidence(payload);
     if !evidence.is_empty() {
@@ -391,6 +529,26 @@ const BACKGROUND_CONTAINMENT_CODES: &[&str] = &[
     "mouse_containment_unverifiable",
     "keyboard_containment_unverifiable",
     "off_space_containment_unverifiable",
+    // Windows: another window covers the point a synthesized pointer event would hit
+    // (foreground) or the background route found the target covered.
+    "window_occluded",
+    "background_occluded",
+    // Linux: another app's window covers the point (MPX pointer), or a background chord would
+    // reach the window instead of the window manager.
+    "target_occluded",
+    "wm_chord_unavailable",
+];
+/// Windows UIPI: the target runs at a higher integrity level or elevated, so Windows would drop
+/// the input without an error. The pinned driver refuses with `target_elevated` (its integrity
+/// preflight), `input_preflight_failed` (a token it could not read, fail-closed) or
+/// `background_uipi_blocked` (the background route); older drivers used the `uipi_*` names.
+pub(crate) const UIPI_REFUSAL_CODES: &[&str] = &[
+    "uipi_blocked",
+    "uipi_elevation_mismatch",
+    "elevated_window",
+    "target_elevated",
+    "input_preflight_failed",
+    "background_uipi_blocked",
 ];
 const IDENTITY_REFUSAL_CODES: &[&str] = &[
     "identity_not_unique",
@@ -462,7 +620,7 @@ fn classify_pre_dispatch_refusal_code(
         ));
     }
     if BACKGROUND_CONTAINMENT_CODES.contains(&code) {
-        return Some(refused(
+        let mut error = refused(
             fail(
                 "unsupported",
                 said_or(
@@ -471,7 +629,11 @@ fn classify_pre_dispatch_refusal_code(
                 ),
             ),
             "backgroundUnavailable",
-        ));
+        );
+        if error.detail.is_none() {
+            error.detail = Some(code.to_owned());
+        }
+        return Some(error);
     }
     if IDENTITY_REFUSAL_CODES.contains(&code) {
         return Some(refused(
@@ -537,10 +699,7 @@ fn classify_pre_dispatch_refusal_code(
         error.recovery_action = Some(RecoveryAction::AskUser);
         return Some(error);
     }
-    if matches!(
-        code,
-        "uipi_blocked" | "uipi_elevation_mismatch" | "elevated_window"
-    ) {
+    if UIPI_REFUSAL_CODES.contains(&code) {
         let mut error = refused(
             fail(
                 "elevated_window_restricted",
@@ -555,6 +714,41 @@ fn classify_pre_dispatch_refusal_code(
         error.recovery_action = Some(RecoveryAction::AskUser);
         return Some(error);
     }
+    if code == "sendinput_swallowed" {
+        // Windows swallows synthesized input only across a boundary GOAT may not cross (a secure
+        // desktop, a lock, an elevated foreground window), and the driver refuses before injecting
+        // anything. Retrying cannot help, and it must never read as a delivered action.
+        let mut error = refused(
+            fail(
+                "input_swallowed",
+                said_or(
+                    said,
+                    "Windows is swallowing synthesized input right now (a secure desktop, a lock screen or an elevated window in front); nothing was delivered. Ask the person to clear it, then observe again.",
+                ),
+            ),
+            "appNotAllowed",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if code == "capture_excluded" {
+        // The window keeps itself out of captures (display affinity) or is minimized: a screenshot
+        // would be black, so the driver refuses instead of returning empty pixels.
+        let mut error = refused(
+            fail(
+                "capture_excluded",
+                said_or(
+                    said,
+                    "This window keeps its contents out of screen captures, so a screenshot would be black; nothing was sent. Use the accessibility tree (observe) instead, or bring a minimized window to the front.",
+                ),
+            ),
+            "targetRefused",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+        return Some(error);
+    }
     if matches!(
         code,
         "session_0"
@@ -562,6 +756,9 @@ fn classify_pre_dispatch_refusal_code(
             | "display_unavailable"
             | "no_display"
             | "xdg_runtime_dir_invalid"
+            | "dbus_session_unavailable"
+            | "wayland_session_unsupported"
+            | "wayland_backend_disabled"
     ) {
         let mut error = refused(
             fail(
@@ -619,6 +816,7 @@ fn classify_pre_dispatch_refusal_code(
             | "invalid_action_target"
             | "window_id_required"
             | "point_outside_window"
+            | "point_outside_desktop"
             | "capture_coordinate_invalid"
             | "capture_id_invalid"
     ) {
@@ -630,7 +828,7 @@ fn classify_pre_dispatch_refusal_code(
     }
     if matches!(
         code,
-        "stale_element_token" | "stale_geometry" | "stale_snapshot"
+        "stale_element_token" | "stale_geometry" | "stale_snapshot" | "stale_observation"
     ) {
         let mut error = refused(fail_said("stale_reference", said), "staleElement");
         if error.detail.is_none() {
@@ -655,11 +853,42 @@ fn classify_pre_dispatch_refusal_code(
     }
     if matches!(
         code,
+        "popup_keyboard_grab" | "modified_pointer_unavailable" | "uinput_unavailable"
+    ) {
+        // Pinned Linux driver refusals before any input: an open popup's keyboard grab would drop
+        // the keys, a Wayland pointer route cannot hold modifiers through a drag, and the
+        // focus-free input device (/dev/uinput) could not be opened.
+        let default = match code {
+            "popup_keyboard_grab" => {
+                "An open popup holds the keyboard, so keys would be lost; nothing was sent. Dismiss the popup or click its item by element number, then retry."
+            }
+            "modified_pointer_unavailable" => {
+                "This desktop's pointer route cannot hold a modifier key through a drag; nothing was sent. Use an unmodified drag, a menu, or a keyboard shortcut."
+            }
+            _ => {
+                "Background input needs a writable /dev/uinput, which this session does not offer; nothing was sent. Use element numbers (accessibility actions) or request foreground control."
+            }
+        };
+        let mut error = refused(
+            fail("unsupported", said_or(said, default)),
+            if code == "popup_keyboard_grab" {
+                "targetRefused"
+            } else {
+                "unsupported"
+            },
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+        return Some(error);
+    }
+    if matches!(
+        code,
         "select_menu_would_raise_window"
             | "action_unavailable"
             | "control_unsupported"
             | "atspi_unavailable"
             | "atspi_disabled"
+            | "input_delivery_unavailable"
     ) {
         let mut error = refused(
             fail_said("unsupported", said),
@@ -861,6 +1090,9 @@ fn classify_driver_error(
         })
     {
         let code = refusal_code(structured);
+        if let Some(lifted) = linux_lifted_code(structured) {
+            return Some(classify_linux_lifted_refusal(lifted, structured));
+        }
         if matches!(code, Some("desktop_busy" | "desktop_lease_unavailable")) {
             let next = if code == Some("desktop_busy") {
                 "Another driver session is using the desktop input; nothing was sent. Wait a moment, observe again, then act.".to_owned()
@@ -948,6 +1180,7 @@ fn classify_driver_error(
             Some(
                 "invalid_arguments"
                     | "point_outside_window"
+                    | "point_outside_desktop"
                     | "capture_coordinate_invalid"
                     | "capture_id_invalid"
             )
@@ -1027,6 +1260,20 @@ fn classify_driver_error(
                 ));
             }
             return Some(error);
+        }
+        // A denied desktop portal (pinned Linux driver): prose only, no code. Nothing was captured
+        // or sent, and only the person can grant it.
+        if effect_undefined(structured)
+            && driver_code.is_none()
+            && !may_have_run()
+            && is_linux_portal_denial(said.as_deref())
+            && let Some(typed) = classify_pre_dispatch_refusal_code(
+                Some("portal_consent_required"),
+                &said,
+                structured,
+            )
+        {
+            return Some(typed);
         }
         let mut error = with_refusal(fail_said("downstream_failure", &said), structured);
         let explicit_started_effect = matches!(
@@ -1846,6 +2093,464 @@ mod structured_refusal_tests {
                 "{:?}",
                 write_err.evidence
             );
+        }
+    }
+
+    /// The pinned Windows driver's refusals (platform-windows input_refusal.rs, input/uipi.rs,
+    /// input/swallow_probe.rs, input/delivery.rs, terminal.rs), in the shapes it sends.
+    #[test]
+    fn pinned_windows_driver_refusals_route_honestly() {
+        use crate::cua::refusal_routing::{RefusalTier, classify_refusal_tier};
+        let envelope = |structured: Value| {
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": "Driver words."}],
+                    "structuredContent": structured
+                }
+            })
+        };
+        // InputRefused::tool_result.
+        let input_refused = |code: &str, reason: &str| {
+            envelope(json!({
+                "status": "refused",
+                "code": code,
+                "effect": "refused",
+                "effect_started": false,
+                "nothing_sent": true,
+                "refusal": {"code": code, "reason": reason, "message": "Driver words."}
+            }))
+        };
+        // UIPI: the integrity preflight, a token it could not read, and the background route.
+        for (raw, reply) in [
+            (
+                "target_elevated",
+                input_refused("target_elevated", "integrity_higher"),
+            ),
+            (
+                "target_elevated",
+                input_refused("target_elevated", "target_token_access_denied"),
+            ),
+            (
+                "input_preflight_failed",
+                input_refused("input_preflight_failed", "target_token_unreadable"),
+            ),
+            (
+                "background_uipi_blocked",
+                envelope(json!({
+                    "code": "background_uipi_blocked",
+                    "effect": "refused",
+                    "escalation": {"recommended": "foreground", "reason": "r"}
+                })),
+            ),
+        ] {
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, "elevated_window_restricted", "{raw}");
+            assert_eq!(err.refused, Some("appNotAllowed"), "{raw}");
+            assert_eq!(err.detail.as_deref(), Some(raw));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser), "{raw}");
+            assert!(!err.effect_started, "{raw}");
+            assert_eq!(
+                classify_refusal_tier(Some(raw), err.code),
+                RefusalTier::HardBlock,
+                "{raw}"
+            );
+        }
+        // A background stroke interrupted part way may have landed: never "nothing sent".
+        let interrupted =
+            envelope(json!({"code": "background_uipi_blocked", "effect": "unverifiable"}));
+        let err = driver_error(&interrupted, Some("click"), None).unwrap();
+        assert_eq!(err.code, "unknown_outcome");
+        assert!(err.effect_started);
+
+        // Swallowed input: refused before injecting, Tier 1, ask the person.
+        let swallowed = envelope(json!({"code": "sendinput_swallowed", "effect": "refused"}));
+        let err = driver_error(&swallowed, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "input_swallowed");
+        assert_eq!(err.refused, Some("appNotAllowed"));
+        assert_eq!(err.detail.as_deref(), Some("sendinput_swallowed"));
+        assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+        assert!(!err.effect_started);
+        assert_eq!(
+            classify_refusal_tier(Some("sendinput_swallowed"), err.code),
+            RefusalTier::HardBlock
+        );
+
+        // Short SendInput after some keys went in: the write chain's unverifiable effect.
+        let short =
+            envelope(json!({"path": "key_events", "verified": false, "effect": "unverifiable"}));
+        let err = driver_error(&short, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "unknown_outcome");
+        assert!(err.effect_started);
+        // A foreground fallback whose outcome the driver could not tell.
+        let uncertain = envelope(json!({"effect": "uncertain"}));
+        let err = driver_error(&uncertain, Some("click"), None).unwrap();
+        assert_ne!(err.recovery_action, Some(RecoveryAction::Retry), "{err:?}");
+
+        // Capture affinity (WDA_EXCLUDEFROMCAPTURE or WDA_MONITOR) and a minimized window.
+        for reason in ["exclude_from_capture", "window_minimized"] {
+            let err = driver_error(
+                &input_refused("capture_excluded", reason),
+                Some("get_window_state"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(err.code, "capture_excluded", "{reason}");
+            assert_eq!(err.refused, Some("targetRefused"));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::UseDifferentTool));
+            assert_eq!(
+                classify_refusal_tier(Some("capture_excluded"), err.code),
+                RefusalTier::PassThrough
+            );
+        }
+
+        // Operational Windows refusals stay Tier 2 with a typed answer.
+        for (raw, expected) in [
+            ("window_occluded", "unsupported"),
+            ("point_outside_desktop", "invalid_argument"),
+        ] {
+            let err = driver_error(&input_refused(raw, "covered"), Some("click"), None).unwrap();
+            assert_eq!(err.code, expected, "{raw}");
+            assert_eq!(
+                classify_refusal_tier(Some(raw), err.code),
+                RefusalTier::PassThrough,
+                "{raw}"
+            );
+        }
+        let console = envelope(json!({
+            "code": "input_delivery_unavailable",
+            "effect": "refused",
+            "retryable": false,
+            "alternative_route": "process_or_pty"
+        }));
+        let err = driver_error(&console, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "unsupported");
+        assert_eq!(err.recovery_action, Some(RecoveryAction::UseDifferentTool));
+    }
+    /// The pinned Linux driver's refusals (goat-cu platform-linux tools/impl_.rs
+    /// `input_error_result`, `linux_input_error`, `hyprland_input_result`; tools/set_value.rs;
+    /// tools/drag.rs; wayland/portal_screenshot.rs, wayland/portal_screencast.rs), in the shapes it
+    /// sends, read through the intake every live reply takes (normalize_driver_effect, then
+    /// mark_unverified, as CuaDriver::call_envelope does).
+    #[test]
+    fn pinned_linux_driver_refusals_route_honestly() {
+        use crate::cua::driver_outcome::{mark_unverified, normalize_driver_effect};
+        use crate::cua::refusal_routing::{RefusalTier, classify_refusal_tier};
+        let intake = |tool: &str, text: &str, structured: Option<Value>| {
+            let mut result = json!({
+                "isError": true,
+                "content": [{"type": "text", "text": text}],
+            });
+            if let Some(mut structured) = structured {
+                normalize_driver_effect(&mut structured);
+                result["structuredContent"] = structured;
+            }
+            mark_unverified(
+                Some(tool),
+                json!({"status": "settled", "result": result}),
+                Some(&json!({})),
+            )
+        };
+        let tier = |reply: &Value, err: &ScreenRunError| {
+            classify_refusal_tier(driver_refusal_code(reply), err.code)
+        };
+
+        // effect "none" where the driver refused before any input: nothing sent, never a possibly
+        // committed downstream failure.
+        for (tool, structured, code) in [
+            (
+                "type_text",
+                json!({"code": "foreground_unavailable", "effect": "none",
+                       "detail": "foreground_unavailable: control character U+0008 cannot be typed; nothing was typed"}),
+                "unavailable",
+            ),
+            (
+                "click",
+                json!({"code": "element_bounds_unavailable", "effect": "none", "element_index": 4}),
+                "driver_refused",
+            ),
+            (
+                "click",
+                json!({"code": "stale_element_token", "effect": "none"}),
+                "stale_reference",
+            ),
+        ] {
+            let reply = intake(tool, "Driver words.", Some(structured));
+            let err = driver_error(&reply, Some(tool), None).unwrap();
+            assert_eq!(err.code, code, "{reply}");
+            assert!(!err.effect_started, "{reply}");
+            assert!(
+                !driver_outcome_safety(Some(tool), &reply, None).possible_commit,
+                "{reply}"
+            );
+        }
+        // effect "none" after input may have left: unverifiable, never "nothing sent".
+        for (tool, structured) in [
+            // spawn_blocking_bounded: the worker may already have sent keys.
+            (
+                "type_text",
+                json!({"code": "foreground_timeout", "effect": "none"}),
+            ),
+            // The combo was clicked open (and maybe Escape sent) before the option was missing.
+            (
+                "set_value",
+                json!({"code": "option_not_found", "effect": "none"}),
+            ),
+            (
+                "click",
+                json!({"code": "background_pointer_failed", "effect": "none", "path": "mpx_pointer"}),
+            ),
+            (
+                "hotkey",
+                json!({"code": "close_window_failed", "effect": "none"}),
+            ),
+        ] {
+            let reply = intake(tool, "Driver words.", Some(structured));
+            let err = driver_error(&reply, Some(tool), None).unwrap();
+            assert_eq!(err.code, "unknown_outcome", "{reply}");
+            assert!(err.effect_started, "{reply}");
+        }
+
+        // Hyprland refusals the driver wraps in background/foreground_unavailable.
+        let wrapped = |code: &str, reason: &str, extra: Value| {
+            let mut structured = json!({
+                "ok": false, "code": code, "reason": reason, "detail": "compositor words",
+                "effect": "refused", "route": "synthetic_events", "verified": false,
+            });
+            if let (Some(map), Value::Object(extra)) = (structured.as_object_mut(), extra) {
+                map.extend(extra);
+            }
+            intake(
+                "click",
+                &format!("{code} ({reason}): compositor words"),
+                Some(structured),
+            )
+        };
+        // A locked session (explain_session_unavailable): Tier 1, ask the person.
+        for reply in [
+            wrapped(
+                "background_unavailable",
+                "session_unavailable",
+                json!({"unavailable": "session_locked", "session_locked": true}),
+            ),
+            wrapped(
+                "foreground_unavailable",
+                "foreground_session_unavailable",
+                json!({"unavailable": "session_locked"}),
+            ),
+        ] {
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, "screen_locked", "{reply}");
+            assert_eq!(err.refused, Some("screenLocked"));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+            assert!(!err.effect_started);
+            assert_eq!(tier(&reply, &err), RefusalTier::HardBlock, "{reply}");
+        }
+        // The compositor waits for the person's approval (the driver's own tier: security), even
+        // when the driver suggests another route.
+        for reason in ["permission_required", "pending_operator_approval"] {
+            let reply = wrapped(
+                "background_unavailable",
+                reason,
+                json!({"challenge": "c", "recovery_action": "use_different_tool"}),
+            );
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, "permission_required", "{reason}");
+            assert_eq!(err.refused, Some("permissionsPending"));
+            assert_eq!(err.detail.as_deref(), Some(reason));
+            assert_eq!(
+                err.recovery_action,
+                Some(RecoveryAction::AskUser),
+                "{reason}"
+            );
+            assert_eq!(tier(&reply, &err), RefusalTier::HardBlock, "{reason}");
+        }
+        // Operational Hyprland refusals: Tier 2 with their own answer.
+        for (reason, extra, code, refused, recovery) in [
+            (
+                "lane_busy",
+                json!({}),
+                "unavailable",
+                "busy",
+                RecoveryAction::Retry,
+            ),
+            (
+                "primary_target_busy",
+                json!({}),
+                "unavailable",
+                "busy",
+                RecoveryAction::Retry,
+            ),
+            (
+                "plugin_shutdown",
+                json!({}),
+                "unavailable",
+                "helperUnavailable",
+                RecoveryAction::UseDifferentTool,
+            ),
+            (
+                "desktop_changed",
+                json!({}),
+                "stale_reference",
+                "staleElement",
+                RecoveryAction::UseDifferentTool,
+            ),
+            (
+                "stale_target",
+                json!({}),
+                "stale_reference",
+                "staleElement",
+                RecoveryAction::UseDifferentTool,
+            ),
+            (
+                "client_xwayland",
+                json!({"hint": "h"}),
+                "unsupported",
+                "backgroundUnavailable",
+                RecoveryAction::UseDifferentTool,
+            ),
+            (
+                "session_unavailable",
+                json!({"unavailable": "compositor_dpms_off", "display_asleep": true}),
+                "unsupported",
+                "backgroundUnavailable",
+                RecoveryAction::UseDifferentTool,
+            ),
+        ] {
+            let reply = wrapped("background_unavailable", reason, extra);
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, code, "{reason}");
+            assert_eq!(err.refused, Some(refused), "{reason}");
+            assert_eq!(err.recovery_action, Some(recovery), "{reason}");
+            assert!(!err.effect_started, "{reason}");
+            assert_eq!(tier(&reply, &err), RefusalTier::PassThrough, "{reason}");
+        }
+        // Keys the compositor acknowledged before an interruption stay partial.
+        let partial = intake(
+            "type_text",
+            "background_unavailable (text_interrupted): lane lost",
+            Some(json!({
+                "ok": false, "code": "background_unavailable", "reason": "text_interrupted",
+                "effect": "partial", "delivery": {"mode": "background", "delivered_count": 3}
+            })),
+        );
+        let err = driver_error(&partial, Some("type_text"), None).unwrap();
+        assert!(err.effect_started, "{partial}");
+        assert_ne!(err.recovery_action, Some(RecoveryAction::Retry));
+        // A locked session wrapped around keys that already landed is not "nothing sent" either.
+        let locked_partial = intake(
+            "type_text",
+            "background_unavailable (session_unavailable)",
+            Some(json!({
+                "ok": false, "code": "background_unavailable", "reason": "session_unavailable",
+                "unavailable": "session_locked", "effect": "partial",
+                "delivery": {"mode": "background", "delivered_count": 1}
+            })),
+        );
+        let err = driver_error(&locked_partial, Some("type_text"), None).unwrap();
+        assert!(err.effect_started, "{locked_partial}");
+
+        // /dev/uinput: as the cause of a background refusal, and as its own code.
+        let cause = intake(
+            "press_key",
+            "Background delivery is not available",
+            Some(json!({
+                "code": "background_unavailable", "cause": "uinput_unavailable",
+                "detail": "Linux uinput device unavailable: Permission denied", "effect": "refused",
+                "escalation": {"recommended": "foreground", "reason": "r"}
+            })),
+        );
+        let err = driver_error(&cause, Some("press_key"), None).unwrap();
+        assert_eq!(err.code, "unsupported");
+        assert_eq!(err.detail.as_deref(), Some("uinput_unavailable"));
+        assert_eq!(driver_refusal_code(&cause), Some("uinput_unavailable"));
+        assert_eq!(tier(&cause, &err), RefusalTier::PassThrough);
+        let own = intake(
+            "click",
+            "Linux uinput device unavailable: disabled on KDE Plasma X11",
+            Some(json!({"code": "uinput_unavailable"})),
+        );
+        let err = driver_error(&own, Some("click"), None).unwrap();
+        assert_eq!(err.code, "unsupported", "{own}");
+        assert!(!err.effect_started);
+        assert_eq!(err.recovery_action, Some(RecoveryAction::UseDifferentTool));
+
+        // Linux-only refusals before any input.
+        for (tool, code, expected) in [
+            ("press_key", "popup_keyboard_grab", "unsupported"),
+            ("hotkey", "wm_chord_unavailable", "unsupported"),
+            ("drag", "modified_pointer_unavailable", "unsupported"),
+            ("click", "target_occluded", "unsupported"),
+            ("click", "stale_observation", "stale_reference"),
+        ] {
+            let reply = intake(
+                tool,
+                "Driver words.",
+                Some(json!({"code": code, "effect": "refused", "verified": false})),
+            );
+            let err = driver_error(&reply, Some(tool), None).unwrap();
+            assert_eq!(err.code, expected, "{code}");
+            assert_eq!(err.detail.as_deref(), Some(code), "{code}");
+            assert!(!err.effect_started, "{code}");
+            assert_eq!(tier(&reply, &err), RefusalTier::PassThrough, "{code}");
+        }
+
+        // Desktop portal denials carry words only: Tier 1 consent, ask the person.
+        for text in [
+            "get_window_state: xdg-desktop-portal Screenshot denied: Cancelled. Grant screenshot permission for this process in the desktop's privacy settings and retry.",
+            "xdg-desktop-portal Screenshot not granted: the portal ended the request without a screenshot and gave no reason.",
+            "portal ScreenCast start was refused (consent denied or dialog dismissed): Cancelled",
+            "portal ScreenCast consent was not granted within 60s",
+        ] {
+            let reply = intake("get_window_state", text, None);
+            let err = driver_error(&reply, Some("get_window_state"), None).unwrap();
+            assert_eq!(err.code, "portal_consent_required", "{text}");
+            assert_eq!(err.refused, Some("permissionsNotGranted"));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+            assert_eq!(tier(&reply, &err), RefusalTier::HardBlock, "{text}");
+        }
+        // Other portal failures (not running, unresponsive) are not a consent question.
+        let unreachable = intake(
+            "get_window_state",
+            "portal ScreenCast proxy unreachable: ServiceUnknown. Install xdg-desktop-portal-gnome.",
+            None,
+        );
+        let err = driver_error(&unreachable, Some("get_window_state"), None).unwrap();
+        assert_ne!(err.code, "portal_consent_required");
+    }
+
+    #[test]
+    fn only_effect_none_proven_before_input_reads_as_refused() {
+        use crate::cua::driver_outcome::normalize_driver_effect;
+        let normalized = |mut value: Value| {
+            normalize_driver_effect(&mut value);
+            value
+        };
+        let refused = normalized(json!({"code": "foreground_unavailable", "effect": "none"}));
+        assert_eq!(refused["effect"], "refused");
+        assert_eq!(refused["driver_effect"], "none");
+        let nested =
+            normalized(json!({"refusal": {"code": "stale_element_token"}, "effect": "none"}));
+        assert_eq!(nested["effect"], "refused");
+        for code in [
+            "foreground_timeout",
+            "option_not_found",
+            "set_value_unavailable",
+            "x",
+        ] {
+            let value = normalized(json!({"code": code, "effect": "none"}));
+            assert_eq!(value["effect"], "unverifiable", "{code}");
+        }
+        assert_eq!(
+            normalized(json!({"effect": "none"}))["effect"],
+            "unverifiable"
+        );
+        // Contract effects are untouched.
+        for effect in ["refused", "partial", "confirmed", "unverifiable"] {
+            let value = normalized(json!({"code": "foreground_unavailable", "effect": effect}));
+            assert_eq!(value["effect"], effect);
+            assert!(value.get("driver_effect").is_none());
         }
     }
 }

@@ -39,7 +39,7 @@ describe("generate mobile Uniwind themes", () => {
     expect(Object.keys(variables.light)).toEqual(Object.keys(variables.dark));
   });
 
-  it("gives every theme the same variables and a fixed Clerk palette for its appearance", () => {
+  it("gives every theme the same variables and omits retired Clerk variables", () => {
     const css =
       NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../global.css"), "utf8") +
       renderUniwindThemesCSS();
@@ -56,19 +56,10 @@ describe("generate mobile Uniwind themes", () => {
     const lightVariables = themes.get("light")!;
     for (const [name, variables] of themes) {
       expect([...variables.keys()].sort(), name).toEqual([...lightVariables.keys()].sort());
-      const isDark = name === "dark" || name.endsWith("-dark");
       expect(
-        Object.fromEntries(
-          [...variables].filter(([variable]) => variable.startsWith("--color-clerk-")),
-        ),
+        [...variables.keys()].filter((variable) => variable.startsWith("--color-clerk-")),
         name,
-      ).toEqual({
-        "--color-clerk-page": isDark ? "#181818" : "#ffffff",
-        "--color-clerk-foreground": isDark ? "#ececec" : "#0d0d0d",
-        "--color-clerk-foreground-muted": isDark ? "#afafaf" : "#5d5d5d",
-        "--color-clerk-border": isDark ? "#2f2f2f" : "#ececec",
-        "--color-clerk-danger": isDark ? "#ff6467" : "#c10007",
-      });
+      ).toEqual([]);
     }
   });
 });

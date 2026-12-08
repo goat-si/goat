@@ -41,6 +41,7 @@ import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSw
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { cn } from "../../lib/cn";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   ANDROID_READING_MAX_WIDTH,
   deriveCenteredContentHorizontalPadding,
@@ -207,6 +208,7 @@ function renderHomeScrollView(props: ScrollViewProps) {
 }
 
 export function HomeScreen(props: HomeScreenProps) {
+  const gt = useSafeGT();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabs();
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
@@ -547,7 +549,10 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     if (item.type === "v2-threads-header") {
       return (
-        <ThreadListV2SectionDivider label="Threads" pane={primaryColumn ? "sidebar" : "screen"} />
+        <ThreadListV2SectionDivider
+          label={gt("Threads")}
+          pane={primaryColumn ? "sidebar" : "screen"}
+        />
       );
     }
     if (item.type === "v2-working-shelf") {
@@ -790,15 +795,17 @@ export function HomeScreen(props: HomeScreenProps) {
                   actionLabel={
                     emptyState.showsAddEnvironment
                       ? props.catalogState.hasConnections
-                        ? "Change hub"
-                        : "Scan QR code"
+                        ? gt("Change hub")
+                        : gt("Scan QR code")
                       : undefined
                   }
                   onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
                   action={
                     Platform.OS === "android" && emptyState.showsAddEnvironment ? (
                       <FloatingActionButton
-                        label={props.catalogState.hasConnections ? "Change hub" : "Scan QR code"}
+                        label={
+                          props.catalogState.hasConnections ? gt("Change hub") : gt("Scan QR code")
+                        }
                         icon={props.catalogState.hasConnections ? "plus" : "qrcode.viewfinder"}
                         variant="extended"
                         tone="primary"
@@ -842,36 +849,39 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
-        title="Searching thread messages…"
-        detail={`Looking for "${props.searchQuery}" in messages.`}
+        title={gt("Searching thread messages…")}
+        detail={gt("Looking for \"{query}\" in messages.", { query: props.searchQuery })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : hasSearchQuery && threadSearch.failed ? (
       <EmptyState
-        title="Search failed"
-        detail={`Couldn't search messages for "${props.searchQuery}". Change the search to try again.`}
+        title={gt("Search failed")}
+        detail={gt(
+          "Couldn't search messages for \"{query}\". Change the search to try again.",
+          { query: props.searchQuery },
+        )}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : hasSearchQuery ? (
       <EmptyState
-        title="No results"
-        detail={`No threads matching "${props.searchQuery}".`}
+        title={gt("No results")}
+        detail={gt("No threads matching \"{query}\".", { query: props.searchQuery })}
         variant="plain"
       />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
-        title={`No threads in ${v2ScopedProjectGroup.title}`}
-        detail="Choose another project or create a new task."
+        title={gt("No threads in {scope}", { scope: v2ScopedProjectGroup.title })}
+        detail={gt("Choose another project or create a new task.")}
         variant="plain"
       />
     ) : selectedEnvironmentLabel ? (
       <EmptyState
-        title={`No threads in ${selectedEnvironmentLabel}`}
-        detail="Choose another environment or create a new task."
+        title={gt("No threads in {scope}", { scope: selectedEnvironmentLabel })}
+        detail={gt("Choose another environment or create a new task.")}
         variant="plain"
       />
     ) : (
-      <EmptyState title="No threads yet" detail={NO_THREADS_DETAIL} variant="plain" />
+      <EmptyState title={gt("No threads yet")} detail={NO_THREADS_DETAIL} variant="plain" />
     );
 
   if (Platform.OS === "android" && threadListV2Items.length === 0) {

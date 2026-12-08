@@ -1,0 +1,699 @@
+//! `ClientFrame` variants, part 8 of 10: thread edits, queue, bots, desktop screen relay and memory. Each part appends its variants and passes
+//! them on; the last part calls `client_frame_enum!` in `subscribe.rs`, which declares the enum.
+
+macro_rules! client_frame_thread_edits_memory {
+    ($($variants:tt)*) => {
+        client_frame_remote_access! {
+            $($variants)*
+            ArchiveThread {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                archived: bool,
+                /// Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            #[serde(deserialize_with = "closed_regenerate_thread_title")]
+            #[schemars(extend("additionalProperties" = false))]
+            RegenerateThreadTitle {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            RenameThread {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                title: String,
+            },
+            /// Change engine settings or follow-up mode; written as `thread.changed`, applies from the
+            /// next run.
+            /// On a started thread, a `modelSelection` on another instance is a provider move (G16): the
+            /// host writes `provider.switched` and hands the context off (see [crate::ProviderSwitched]),
+            /// only when `providers.providerHandoff` is true and both instances support it. A move asked
+            /// for during a run waits until the run ends; a second move while one is pending is refused
+            /// with `conflict` / `handoff_pending`.
+            ChangeThread {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                model_selection: Option<ModelSelection>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "known_runtime_mode"
+                )]
+                #[ts(optional, as = "Option<RuntimeModeKnown>")]
+                #[schemars(with = "Option<RuntimeModeKnown>")]
+                runtime_mode: Option<RuntimeMode>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "known_interaction_mode"
+                )]
+                #[ts(optional, as = "Option<ProviderInteractionModeKnown>")]
+                #[schemars(with = "ProviderInteractionModeKnown")]
+                interaction_mode: Option<ProviderInteractionMode>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "known_followup_mode"
+                )]
+                #[ts(optional, as = "Option<FollowUpModeKnown>")]
+                #[schemars(with = "Option<FollowUpModeKnown>")]
+                follow_up_mode: Option<FollowUpMode>,
+            },
+            /// Workspace-specific change from v1 thread.metadata.update; stale guards refuse with
+            /// conflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.
+            #[serde(deserialize_with = "closed_change_thread_workspace")]
+            #[schemars(extend("additionalProperties" = false))]
+            ChangeThreadWorkspace {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                workspace_strategy: crate::WorkspaceStrategy,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nullable"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Option<crate::AbsoluteWorktreePath>")]
+                expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nullable"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Option<crate::GitRefName>")]
+                expected_branch: Option<Option<crate::GitRefName>>,
+            },
+            /// Move a thread into a worktree; result is worktreeHandoff.
+            #[serde(deserialize_with = "closed_handoff_worktree")]
+            #[schemars(extend("additionalProperties" = false))]
+            HandoffWorktree {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                branch: crate::GitRefName,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::GitRefName")]
+                base_ref: Option<crate::GitRefName>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                start_from_origin: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                run_setup_script: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::ContinuationPrompt")]
+                continuation_prompt: Option<crate::ContinuationPrompt>,
+            },
+            /// Replace the text of a queued input (`input.changed {text}`).
+            EditQueued {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                input_id: InputId,
+                text: String,
+            },
+            /// Remove a queued input (`input.changed {cancelled: true}`).
+            CancelQueued {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                input_id: InputId,
+            },
+            /// Set the queue order; `inputIds` lists every queued input in the new order.
+            ReorderQueued {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                input_ids: Vec<InputId>,
+            },
+            /// Steer a queued input into the running turn (`input.changed {mode: steer}`).
+            PromoteToSteer {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one: this host forwards the command there
+                /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                input_id: InputId,
+            },
+            /// Create a member bot and its `bot` thread.
+            CreateBot {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                name: String,
+                purpose: String,
+                face: BotFace,
+                model_selection: ModelSelection,
+                /// `BotProfile.approvedFallbacks`, checked as on `update_bot`.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
+            },
+            /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
+            /// Electron main attaches as this host's desktop screen relay (P3-S; see
+            /// [crate::screen_relay]). Live only. relayCredential is the separate credential the host
+            /// minted and wrote only to host.json. The host answers with a command_result for reqId:
+            /// ok, or an error whose reason is not_authorized (no or wrong credential, including a
+            /// connection that only holds the UI token) or version_unsupported (version other than 2;
+            /// any number is read so the host can say so; a client writes exactly 2). The frame is
+            /// never echoed and never kept in the idempotency cache. One attachment per host: a newer
+            /// one replaces the older, whose in-flight requests end unknown lost_channel.
+            /// The desktop lists `permission_guide` when it can show the guide (packaged macOS);
+            /// host_status.computerUsePermissionGuide turns true while such a desktop is attached.
+            /// Capabilities are printable ASCII without spaces. Null is invalid.
+            #[serde(deserialize_with = "closed_desktop_screen_attach")]
+            #[schemars(extend("additionalProperties" = false))]
+            DesktopScreenAttach {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(serialize_with = "screen_relay_version_out")]
+                version: u8,
+                epoch: crate::screen_relay::ScreenRelayEpoch,
+                relay_credential: crate::screen_relay::ScreenRelayCredential,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenRelayMachine")]
+                machine: Option<crate::screen_relay::ScreenRelayMachine>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenRelayCapabilities")]
+                capabilities: Option<crate::screen_relay::ScreenRelayCapabilities>,
+            },
+            /// The desktop relay's answer to a [HostFrame::ScreenTabRequest] with the same id. Live
+            /// only. outcome refused = nothing sent; unknown or a newer kind = possibly landed, never
+            /// replayed.
+            #[serde(deserialize_with = "closed_screen_tab_reply")]
+            #[schemars(extend("additionalProperties" = false))]
+            ScreenTabReply {
+                id: crate::screen_relay::ScreenRelayRequestId,
+                outcome: crate::screen_relay::ScreenTabOutcome,
+            },
+            /// Live only, never logged or replayed. Repeated ids after a reply receive the same reply.
+            /// Shown says the prompt ran and the guide is open, never that the grant exists.
+            /// already_granted is not sent today: the desktop cannot read the helper's grant.
+            /// Refused proves nothing
+            /// was sent; a newer outcome kind makes no such claim.
+            #[serde(deserialize_with = "closed_permission_guide_reply")]
+            #[schemars(extend("additionalProperties" = false))]
+            PermissionGuideReply {
+                id: crate::screen_relay::ScreenRelayRequestId,
+                outcome: crate::screen_relay::PermissionGuideOutcome,
+            },
+            /// A desktop tab's state changed (P3-B's port state events), for the thread named by
+            /// threadKey. Live only. The host drops an event whose tabRef.threadId is not threadKey's
+            /// thread. Optional fields are absent-only (null is invalid).
+            #[serde(deserialize_with = "closed_screen_tab_event")]
+            #[schemars(extend("additionalProperties" = false))]
+            ScreenTabEvent {
+                thread_key: crate::screen_relay::ScreenRelayThreadKey,
+                tab_ref: crate::screen_relay::ScreenTabRef,
+                kind: crate::screen_relay::ScreenTabEventKind,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenTabController")]
+                controller: Option<crate::screen_relay::ScreenTabController>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                #[schemars(length(max = 4096))]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                #[schemars(length(max = 4096))]
+                url: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenTabReset")]
+                reset: Option<crate::screen_relay::ScreenTabReset>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenTabNavPhase")]
+                nav_phase: Option<crate::screen_relay::ScreenTabNavPhase>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                can_go_back: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                can_go_forward: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_opt"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64")]
+                surface_generation: Option<u64>,
+            },
+            /// Subscribe to live memory subsystem and Pen memory sync status snapshots.
+            SubscribeMemory {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                sub_id: String,
+            },
+            /// List memory files in the local memory store.
+            MemoryListFiles {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                prefix: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                include_conflicts: Option<bool>,
+            },
+            /// Read one memory file document, optionally with revision history.
+            MemoryReadFile {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                path: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                include_history: Option<bool>,
+            },
+            /// Write or update a memory file with optimistic concurrency and shrink protection.
+            MemoryWriteFile {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                path: String,
+                content: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                base_revision: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                allow_shrink: Option<bool>,
+            },
+            /// Search memory files with optional scope, project, thread, and result limit filters.
+            MemorySearch {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                query: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                scope: Option<crate::MemoryScope>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                project_key: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                thread_id: Option<crate::ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                limit: Option<u32>,
+            },
+            /// Forget matching memory entries and emit a replicated tombstone.
+            MemoryForget {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                memory_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                sentence: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                source_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                path: Option<String>,
+            },
+            /// Trigger an immediate Pen memory sync round with all peers or one target device.
+            MemorySyncNow {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                device_id: Option<String>,
+            },
+            /// Compact the memory history, sync journal, and inbox storage.
+            MemoryCompact {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Rebuild the derived memory FTS search index from disk.
+            MemoryRebuildIndex {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.
+            MemoryDreamNow {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                dry_run: Option<bool>,
+            },
+            /// Cancel an in-flight memory consolidation (dreaming) run.
+            MemoryCancelDream {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Read the staged MEMORY.md dreaming proposal awaiting review.
+            MemoryDreamPending {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Approve or dismiss the staged MEMORY.md dreaming proposal.
+            MemoryDreamResolve {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                approve: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                expected_run_id: Option<String>,
+            },
+            /// Read one turn's structured memory receipt.
+            #[serde(deserialize_with = "closed_memory_turn_receipt")]
+            #[schemars(extend("additionalProperties" = false))]
+            MemoryTurnReceipt {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: crate::ThreadId,
+                #[schemars(length(min = 1, max = 256))]
+                turn_id: String,
+                /// Route to the thread owner when remoteMergeAndReceipts is advertised.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Approve and commit the staged `MEMORY.md` dreaming proposal.
+            MemoryApprovePendingL1 {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                run_id: Option<String>,
+            },
+            /// Reject and discard the staged `MEMORY.md` dreaming proposal without modifying `MEMORY.md`.
+            MemoryRejectPendingL1 {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                run_id: Option<String>,
+            },
+            /// List recorded memory mutation history runs, optionally filtered by limit and kind.
+            MemoryListHistoryRuns {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                limit: Option<u32>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                kind: Option<MemoryHistoryRunKind>,
+            },
+            /// Revert a recorded memory history run, optionally scoped to a single file path.
+            MemoryRevertRun {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                run_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                path: Option<String>,
+            },
+            /// Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible
+            /// `remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,
+            /// must match the current revision.
+            MemoryRemoveFile {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                path: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                base_revision: Option<String>,
+            },
+            /// Run a local semantic memory lifecycle action.
+            MemorySemanticAction {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                action: String,
+            },
+            /// Preview the effective memory prompt assembled for the host or a specific bot.
+            MemoryEffectivePrompt {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                bot_id: Option<String>,
+            },
+        }
+    };
+}

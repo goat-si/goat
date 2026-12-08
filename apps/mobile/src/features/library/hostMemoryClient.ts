@@ -68,10 +68,35 @@ export interface HostMemorySnapshot {
   readonly available: boolean;
 }
 
-function formatError(error: unknown, fallback: string): string {
+export type HostMemoryLocalErrorCode =
+  | "not_connected"
+  | "load_failed"
+  | "read_unavailable"
+  | "read_failed"
+  | "not_found";
+
+const HOST_MEMORY_LOCAL_ERROR_FALLBACKS: Readonly<Record<HostMemoryLocalErrorCode, string>> = {
+  not_connected: "Machine is not connected.",
+  load_failed: "Could not load host memory.",
+  read_unavailable: "Reading host memory files is unavailable on this connection.",
+  read_failed: "Could not read memory file.",
+  not_found: "Memory file was not found.",
+};
+
+export class HostMemoryLocalError extends Error {
+  readonly code: HostMemoryLocalErrorCode;
+
+  constructor(code: HostMemoryLocalErrorCode) {
+    super(HOST_MEMORY_LOCAL_ERROR_FALLBACKS[code]);
+    this.name = "HostMemoryLocalError";
+    this.code = code;
+  }
+}
+
+function formatError(error: unknown): string | null {
   if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
   if (typeof error === "string" && error.trim().length > 0) return error.trim();
-  return fallback;
+  return null;
 }
 
 export function isHostMemoryUnavailableError(error: unknown): boolean {
@@ -93,7 +118,7 @@ export function isHostMemoryUnavailableError(error: unknown): boolean {
       return true;
     }
   }
-  const text = formatError(error, "").toLowerCase();
+  const text = (formatError(error) ?? "").toLowerCase();
   return (
     text.includes("not_authorized") ||
     text.includes("permission_denied") ||
@@ -116,7 +141,7 @@ export const loadHostMemorySnapshotCommand = createEnvironmentCommand(connection
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
     if (Option.isNone(session)) {
-      return yield* Effect.fail(new Error("Machine is not connected."));
+      return yield* Effect.fail(new HostMemoryLocalError("not_connected"));
     }
     const client = session.value.client as unknown as DynamicClient;
     const capsMethod = client["goat2.phoneCapabilities"];
@@ -150,11 +175,15 @@ export const loadHostMemorySnapshotCommand = createEnvironmentCommand(connection
         ok: true as const,
         files: Array.isArray(value) ? (value as ReadonlyArray<HostMemoryFileEntry>) : [],
       })),
-      Effect.catch((error) =>
-        isHostMemoryUnavailableError(error)
-          ? Effect.succeed({ ok: false as const, unavailable: true as const })
-          : Effect.fail(new Error(formatError(error, "Could not load host memory."))),
-      ),
+      Effect.catch((error) => {
+        if (isHostMemoryUnavailableError(error)) {
+          return Effect.succeed({ ok: false as const, unavailable: true as const });
+        }
+        const hostMessage = formatError(error);
+        return Effect.fail(
+          hostMessage !== null ? new Error(hostMessage) : new HostMemoryLocalError("load_failed"),
+        );
+      }),
     );
 
     if (!filesResult.ok) {
@@ -177,19 +206,24 @@ export const readHostMemoryFileCommand = createEnvironmentCommand(connectionAtom
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
     if (Option.isNone(session)) {
-      return yield* Effect.fail(new Error("Machine is not connected."));
+      return yield* Effect.fail(new HostMemoryLocalError("not_connected"));
     }
     const client = session.value.client as unknown as DynamicClient;
     const readMethod = client["goat2.memoryReadFile"];
     if (typeof readMethod !== "function") {
-      return yield* Effect.fail(new Error("Reading host memory files is unavailable on this connection."));
+      return yield* Effect.fail(new HostMemoryLocalError("read_unavailable"));
     }
     const doc = yield* readMethod({ path: input.path }).pipe(
       Effect.map((value) => (value ?? null) as HostMemoryFileDocument | null),
-      Effect.mapError((error) => new Error(formatError(error, "Could not read memory file."))),
+      Effect.mapError((error) => {
+        const hostMessage = formatError(error);
+        return hostMessage !== null
+          ? new Error(hostMessage)
+          : new HostMemoryLocalError("read_failed");
+      }),
     );
     if (!doc) {
-      return yield* Effect.fail(new Error("Memory file was not found."));
+      return yield* Effect.fail(new HostMemoryLocalError("not_found"));
     }
     return doc;
   }),

@@ -102,6 +102,9 @@ pub struct StatusProbeResult {
     pub input_monitoring: Option<bool>,
     /// True when Windows reported a lock screen or UAC secure desktop (`WL-105` / `WL-108`).
     pub secure_desktop: bool,
+    /// Typed code of the platform preflight's first blocking issue, when it has one
+    /// ([super::permissions::PlatformPreflightDiagnostics::blocking_code]).
+    pub preflight_block: Option<&'static str>,
 }
 
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
@@ -160,6 +163,10 @@ pub async fn read_with_meta_and_input_monitoring(
     let secure_desktop = platform_preflight
         .as_ref()
         .is_some_and(|diag| diag.secure_desktop);
+    let preflight_block = platform_preflight
+        .as_ref()
+        .filter(|diag| diag.has_blocking())
+        .and_then(|diag| diag.blocking_code);
     let meta = StatusMeta {
         enabled: Some(enabled),
         helper,
@@ -172,6 +179,7 @@ pub async fn read_with_meta_and_input_monitoring(
         permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
         input_monitoring,
         secure_desktop,
+        preflight_block,
     }
 }
 

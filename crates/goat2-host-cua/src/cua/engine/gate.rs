@@ -246,6 +246,13 @@ impl CuaAppEngine {
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
+        // UIPI pre-refusal (Windows): input to a higher-integrity window is dropped by Windows
+        // without an error, so refuse it before the lease, cursor, overlay or driver see it.
+        if let Some(bound) = inner.bound.get(key)
+            && let Some(refusal) = crate::cua::uipi::preflight(bound.window_id, bound.pid)
+        {
+            return Err(Self::uipi_refused_error(&refusal));
+        }
         self.activity_handle().touch_session(&ctx.thread);
         inner.leases.record_use(&ctx.thread, &need, now);
         self.refresh_cursor_badge_locked(inner, ctx.deadline).await;

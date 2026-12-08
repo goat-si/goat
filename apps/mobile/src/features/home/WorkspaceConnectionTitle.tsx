@@ -42,7 +42,10 @@ function translateConnectionStatusLabel(
   if (failover !== undefined) {
     return failover.offline === null
       ? gt("Connected via {via}", { via: failover.via })
-      : gt("Connected via {via} ({offline} offline)", failover);
+      : gt("Connected via {via} ({offline} offline)", {
+          via: failover.via,
+          offline: failover.offline,
+        });
   }
   switch (label) {
     case "Offline":
