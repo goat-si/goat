@@ -458,6 +458,56 @@ async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
     assert_eq!(probe_count(), 4, "no probe once the last client left");
 }
 
+/// C4 review P1: device support is on by default, and the host's phone-policy watcher subscribes to device events at
+/// startup. Until someone asks for devices, a subscriber and a changing set of attached phones must not probe
+/// usbmuxd/adb, list devices or start the hub. Turning device support off clears the request again.
+#[tokio::test]
+async fn fresh_default_does_no_discovery_until_devices_are_requested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = test_support::FakeDeviceHost::new(vec![
+        test_support::FakeHubDevice::ios("SIM-1", "iPhone Sim").booted(),
+    ]);
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), host.clone());
+    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let current = Arc::new(StdMutex::new(DevicePresence::default()));
+    svc.set_presence_probe_for_test({
+        let probes = probes.clone();
+        let current = current.clone();
+        Arc::new(move || {
+            probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let now = current.lock().unwrap().clone();
+            Box::pin(async move { now })
+        })
+    });
+    let probe_count = || probes.load(std::sync::atomic::Ordering::SeqCst);
+    let mut last = None;
+
+    let _internal_watcher = svc.subscribe();
+    assert_eq!(svc.state().await.host_status, DeviceHostStatus::Idle);
+    for serial in ["00008140-001A2B3C4D5E6F7A", "00008110-AAAA"] {
+        current.lock().unwrap().ios.insert(serial.into());
+        assert!(!svc.presence_tick(&mut last).await);
+    }
+    assert_eq!(
+        probe_count(),
+        0,
+        "no usbmuxd/adb probe before a device request"
+    );
+    assert_eq!(host.hub_starts(), 0, "no hub before a device request");
+    assert_eq!(svc.state().await.host_status, DeviceHostStatus::Idle);
+
+    // The first full list is the request: the hub starts and presence watching begins.
+    svc.list(false, None).await.unwrap();
+    assert_eq!(host.hub_starts(), 1);
+    assert!(!svc.presence_tick(&mut last).await, "baseline");
+    assert_eq!(probe_count(), 1);
+
+    // Device support off clears the request: no probe while it is off.
+    test_support::disable_device_support(&svc).await;
+    assert!(!svc.presence_tick(&mut last).await);
+    assert_eq!(probe_count(), 1, "no probe while device support is off");
+}
+
 #[test]
 fn presence_parsers_read_usbmuxd_serials_and_adb_states() {
     let xml = "<plist><dict><key>DeviceList</key><array><dict><key>Properties</key><dict><key>SerialNumber</key><string>00008140-001A2B3C4D5E6F7A</string></dict></dict><dict><key>Properties</key><dict><key>SerialNumber</key>\n <string>00008110-AAAA</string></dict></dict></array></dict></plist>";

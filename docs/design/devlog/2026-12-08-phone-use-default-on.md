@@ -13,6 +13,12 @@ support and agent device access start on for a fresh install.
   unreadable file fell back to the defaults, which would now have meant on.
 - Startup cost is unchanged: device support on means `DeviceHostStatus::Idle`; no hub, sidecar or usbmuxd poll starts
   before the first `device.list` / `device.open` / `screen.phone()`.
+- Presence polling (usbmuxd/adb socket probes every 6 s, and the device list refresh that can start the hub) used to
+  run whenever device support was on and anything subscribed to device events. The host's own phone-policy watcher
+  subscribes at startup, so with the new default it would have polled on every host. C4 review (terra xhigh, P1)
+  caught it: `DeviceService` now polls only after the first full device list (`discovery_requested`), and turning
+  device support off clears that. Test: `fresh_default_does_no_discovery_until_devices_are_requested` (fails
+  without the gate).
 - Physical iPhones and Android phones still start read-only (`control_disabled`) until a person enables control per
   phone; unknown devices are `device_control_unapproved`. Simulators and emulators are allowed at once.
 - Turning device support or agent access off (globally or per project via `projectAgentAccess`) still enforces
