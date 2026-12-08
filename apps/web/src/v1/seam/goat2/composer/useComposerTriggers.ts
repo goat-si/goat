@@ -97,6 +97,7 @@ export interface UseComposerTriggersInput {
 }
 
 export interface UseComposerTriggersResult {
+  readonly issueSearchAvailable: boolean;
   readonly open: boolean;
   readonly trigger: EditorTriggerMatch | null;
   readonly items: ReadonlyArray<ComposerTriggerItem>;
@@ -159,7 +160,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch } = useComposerTriggerSources({
+  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     pullRequestCwd,
@@ -194,7 +195,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const highlightScopeKey = `${triggerKey}:${itemsStaleForQuery ? "stale" : "fresh"}`;
   const hasRetryAction = Boolean(errorText && onRetrySearch);
   const [highlightTarget, setHighlightTarget] = useState<
-    | { readonly kind: "item"; readonly index: number; readonly key: string }
+    | { readonly kind: "item"; readonly id: string; readonly key: string }
     | { readonly kind: "retry"; readonly key: string }
     | null
   >(null);
@@ -209,7 +210,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       setHighlightTarget({ kind: "retry", key: highlightScopeKey });
       return;
     }
-    setHighlightTarget({ kind: "item", index, key: highlightScopeKey });
+    const item = items[index];
+    if (item) setHighlightTarget({ kind: "item", id: item.id, key: highlightScopeKey });
   };
   const effectiveHighlight = highlightTarget?.key === highlightScopeKey ? highlightTarget : null;
   const highlightedIndex =
@@ -224,7 +226,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
             ? -1
             : 0
         : effectiveHighlight?.kind === "item"
-          ? Math.min(effectiveHighlight.index, items.length - 1)
+          ? items.findIndex((item) => item.id === effectiveHighlight.id)
           : itemsStaleForQuery
             ? -1
             : 0;
@@ -261,7 +263,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         return hasRetryAction && !isLoading ? prev : null;
       }
       if (items.length === 0) return null;
-      return prev.index >= items.length ? { kind: "item", index: items.length - 1, key: prev.key } : prev;
+      return prev;
     });
   }, [items.length, hasRetryAction, isLoading]);
 
@@ -556,7 +558,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         highlightedIndex: s.highlightedIndex,
         sectionStarts: s.sectionStarts,
         hasRetryAction: retryNavigable,
-        requireExplicitSelection: s.itemsStaleForQuery,
+        requireExplicitSelection: s.itemsStaleForQuery || (liveTrigger?.kind === "pull-request" && s.highlightedIndex < 0),
       });
       if (!action) return false;
 
@@ -573,7 +575,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         } else if (retryNavigable && action.nextIndex === s.items.length) {
           setHighlightTarget({ kind: "retry", key: s.highlightScopeKey });
         } else {
-          setHighlightTarget({ kind: "item", index: action.nextIndex, key: s.highlightScopeKey });
+          const item = s.items[action.nextIndex];
+          if (item) setHighlightTarget({ kind: "item", id: item.id, key: s.highlightScopeKey });
         }
         return true;
       }
@@ -598,6 +601,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   );
 
   return {
+    issueSearchAvailable,
     open,
     trigger: activeTrigger,
     items,

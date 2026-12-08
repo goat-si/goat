@@ -211,6 +211,7 @@ export interface UseComposerTriggerSourcesInput {
 }
 
 export interface ComposerTriggerSourcesResult {
+  readonly issueSearchAvailable: boolean;
   readonly items: ReadonlyArray<ComposerTriggerItem>;
   readonly itemsStaleForQuery: boolean;
   readonly isLoading: boolean;
@@ -513,10 +514,10 @@ export function useComposerTriggerSources(
           deliveredBuiltInSkills,
         });
       case "pull-request":
-        return [...issues.items, ...buildPullRequestItems(
+        return [...buildPullRequestItems(
           effectivePullRequests,
           pullRequests === undefined && currentPr.inFlight ? currentPr.itemsQuery : trigger.query,
-        )];
+        ), ...issues.items];
     }
   }, [
     locale,
@@ -671,6 +672,7 @@ export function useComposerTriggerSources(
     currentPr.itemsQuery !== trigger.query.trim();
 
   return {
+    issueSearchAvailable: Boolean(activePrPort?.searchIssues) && !issues.unsupported,
     items,
     itemsStaleForQuery,
     isLoading: isLoading || threadSearch.retryingHosts,

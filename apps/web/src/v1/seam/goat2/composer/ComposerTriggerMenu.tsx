@@ -50,6 +50,7 @@ import type {
 export interface ComposerTriggerMenuProps {
   readonly open: boolean;
   readonly triggerKind: ComposerTriggerKind | null;
+  readonly issueSearchAvailable?: boolean;
   readonly items: ReadonlyArray<ComposerTriggerItem>;
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
@@ -310,6 +311,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   const {
     open,
     triggerKind,
+    issueSearchAvailable = false,
     items,
     highlightedIndex,
     isLoading,
@@ -467,7 +469,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         <div
           id={listboxId}
           role="listbox"
-          aria-label={menuAriaLabel(triggerKind, t, items.some((item) => item.kind === "issue"))}
+          aria-label={menuAriaLabel(triggerKind, t, issueSearchAvailable)}
           className="max-h-64 overflow-y-auto p-1.5"
         >
           {items.length === 0 ? (

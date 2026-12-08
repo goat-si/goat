@@ -1263,6 +1263,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
 export declare const V1ComposerTriggerMenu: ComponentType<{
   readonly open: boolean;
   readonly triggerKind: V1ComposerTriggerKind | null;
+  readonly issueSearchAvailable?: boolean;
   readonly items: ReadonlyArray<V1ComposerTriggerItem>;
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
@@ -1313,6 +1314,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null;
 }): {
   readonly open: boolean;
+  readonly issueSearchAvailable: boolean;
   readonly trigger: V1ComposerTriggerMatch | null;
   readonly items: ReadonlyArray<V1ComposerTriggerItem>;
   readonly highlightedIndex: number;

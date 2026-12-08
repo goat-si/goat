@@ -35,10 +35,11 @@ export interface ComposerPullRequestSuggestion {
 }
 
 export interface ComposerPullRequestPort {
+  readonly abortableIssueSearch?: boolean;
   /** `machine` routes the read to another machine's host (client.ts REMOTE_PANEL_COMMAND_TYPES); absent = this host. */
   listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number; machine?: MachineRef }): Promise<PullRequestListResult>;
-  searchIssues?(input: { cwd: string; input: IssueSearchInput; machine?: MachineRef; threadId?: string }): Promise<{ items: ReadonlyArray<Pick<IssueDetail, "number" | "title" | "url" | "state">>; hasMore: boolean; incomplete: boolean }>;
-  getIssue?(input: { cwd: string; issue: { host: string; repository: string; number: number }; machine?: MachineRef; threadId?: string }): Promise<IssueDetail>;
+  searchIssues?(input: { cwd: string; input: IssueSearchInput; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<{ items: ReadonlyArray<Pick<IssueDetail, "number" | "title" | "url" | "state">>; hasMore: boolean; incomplete: boolean }>;
+  getIssue?(input: { cwd: string; issue: { host: string; repository: string; number: number }; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<IssueDetail>;
   getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number }; machine?: MachineRef }): Promise<{ summary: PullRequestSummary }>;
 }
 
@@ -364,6 +365,8 @@ export function useComposerPullRequestSource({
   const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(prClient);
   const portCache = useRef<{ source: typeof forgePort; version: number; value: ComposerPullRequestPort } | null>(null);
   const listPullRequests = forgePort.listPullRequests;
+  const searchIssues = forgePort.searchIssues;
+  const getIssue = forgePort.getIssue;
   if (listPullRequests && (portCache.current?.source !== forgePort || portCache.current?.version !== forgeVersion)) {
     portCache.current = {
       source: forgePort,
@@ -371,8 +374,8 @@ export function useComposerPullRequestSource({
       value: {
         listPullRequests: (input) => listPullRequests(input),
         getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
-        ...(forgePort.supportsIssueSearch?.() && forgePort.searchIssues ? { searchIssues: forgePort.searchIssues } : {}),
-        ...(forgePort.supportsIssueGet?.() && forgePort.getIssue ? { getIssue: forgePort.getIssue } : {}),
+        ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
+        ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
       },
     };
   }
