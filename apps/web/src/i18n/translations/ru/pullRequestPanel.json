@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "Открыть на GitHub",
   "pullRequestPanel.issuePostComment": "Отправить комментарий",
   "pullRequestPanel.issueReason": "Причина",
+  "pullRequestPanel.issueRecheckFailed": "Не удалось проверить, создана ли задача. Проверьте GitHub и повторите попытку.",
   "pullRequestPanel.issueRefreshList": "Обновить задачи",
   "pullRequestPanel.issueReopen": "Открыть задачу снова",
   "pullRequestPanel.issueRepository": "Репозиторий",

@@ -24,7 +24,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { issueCommentLinks, issueSearchTerm, parseGitHubIssue, parseIssueComments, parseIssueSearch } from "./github-issue.ts";
+import { issueCommentLinks, issueSearchTerm, parseGitHubIssue, parseIssueComments, parseIssueSearch, validIssueCreatedSince, validIssueAccountId } from "./github-issue.ts";
 import { makeIssueWriteGraphql, parseIssueCapabilities, parseIssueCandidates } from "./github-issue-capabilities.ts";
 import { IssueWritePreconditionError, writeGitHubIssue, type IssueWrite } from "./github-issue-writes.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
@@ -778,8 +778,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     async searchIssues(key, credential, signal) {
       const parts = key.repository.split("/");
       if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..") || !["open", "closed"].includes(key.state) || !Number.isSafeInteger(key.page) || key.page < 1 || key.page > 34 || key.offset !== undefined && (!Number.isSafeInteger(key.offset) || key.offset < 0 || key.offset > 29) || key.query.length > 256 || /\p{Cc}/u.test(key.query) || key.labels.length > 10 || key.labels.some((label) => !label || label.length > 100 || /\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
-      const q = [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:${issueSearchTerm(label)}`), ...key.query.split(/\s+/u).filter(Boolean).map(issueSearchTerm)].join(" ");
+      if (key.createdSince !== undefined ? (!validIssueCreatedSince(key.createdSince) || !validIssueAccountId(key.expectedAccountId) || key.state !== "open" || key.page !== 1 || key.offset !== undefined || key.query !== "" || key.labels.length !== 0 || key.assignedToMe) : key.expectedAccountId !== undefined) throw new ForgeError("bad_request");
+      if (key.createdSince) {
+        const permissions = await read(instance.issueWriteGraphql(key, "permissions"), key, credential, signal);
+        let accountId: string; try { accountId = parseIssueCapabilities(permissions).accountId; } catch { throw new ForgeError("transport"); }
+        if (accountId !== key.expectedAccountId) throw new ForgeError("forbidden");
+      }
+      const q = key.createdSince ? [`repo:${key.repository}`, "is:issue", "author:@me", `created:>=${key.createdSince}`].join(" ") : [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:${issueSearchTerm(label)}`), ...key.query.split(/\s+/u).filter(Boolean).map(issueSearchTerm)].join(" ");
       const params = new URLSearchParams({ q, per_page: "30", page: String(key.page) });
+      if (key.createdSince) { params.set("sort", "created"); params.set("order", "desc"); }
       const reply = await read(instance.rest.rest({ host: key.host, operation: "searchIssues", path: `search/issues?${params}`, maxResponseBytes: 16777216 }), key, credential, signal, fixedFailure, true);
       if (reply.status !== 200 || reply.truncated || reply.invalidUtf8) throw new ForgeError("transport");
       let value: unknown; try { value = JSON.parse(reply.body); } catch { throw new ForgeError("transport"); }

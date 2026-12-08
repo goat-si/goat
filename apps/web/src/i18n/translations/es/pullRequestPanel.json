@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "Abrir en GitHub",
   "pullRequestPanel.issuePostComment": "Publicar comentario",
   "pullRequestPanel.issueReason": "Motivo",
+  "pullRequestPanel.issueRecheckFailed": "No se pudo comprobar si se creó la incidencia. Consulta GitHub y vuelve a intentarlo.",
   "pullRequestPanel.issueRefreshList": "Actualizar incidencias",
   "pullRequestPanel.issueReopen": "Reabrir incidencia",
   "pullRequestPanel.issueRepository": "Repositorio",

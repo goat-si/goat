@@ -1228,6 +1228,44 @@ fn client_command_future_enums_are_rejected() {
     }
 }
 
+#[test]
+fn issue_recheck_schema_and_serde_reject_unpaired_or_mixed_filters() {
+    let mut frame: Value =
+        serde_json::from_str(include_str!("fixtures/client_frame/issue_search.json")).unwrap();
+    frame["input"] = serde_json::json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1"});
+    assert!(decode("client_frame", frame.clone()).is_ok());
+    assert!(validator("client_frame").is_valid(&frame));
+    for (field, value) in [
+        ("query", serde_json::json!("extra")),
+        ("page", serde_json::json!(2)),
+        ("offset", serde_json::json!(0)),
+        ("expectedAccountId", serde_json::json!(" ")),
+    ] {
+        let mut invalid = frame.clone();
+        invalid["input"][field] = value;
+        assert!(
+            decode("client_frame", invalid.clone()).is_err(),
+            "serde accepted {field}"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&invalid),
+            "schema accepted {field}"
+        );
+    }
+    for field in ["createdSince", "expectedAccountId"] {
+        let mut invalid = frame.clone();
+        invalid["input"].as_object_mut().unwrap().remove(field);
+        assert!(
+            decode("client_frame", invalid.clone()).is_err(),
+            "serde accepted missing {field}"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&invalid),
+            "schema accepted missing {field}"
+        );
+    }
+}
+
 /// `RequestOpened.expiresAt`: the schema pattern checks the RFC 3339 shape; calendar ranges
 /// (month lengths, leap years) are serde's alone, like the UTF-16 bound above. The store's append
 /// check uses the same validator as serde.

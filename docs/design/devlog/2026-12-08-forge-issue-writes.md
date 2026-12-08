@@ -41,3 +41,9 @@ Rebasing onto `b4ad334a5e` combined GH-32's PR-template peer test with the issue
 On `b4ad334a5e`, host-core/host test compilation and clippy for contracts and the touched host crates passed; the complete `forge_wiring` suite passed 73 tests with the scratch-isolation fix. Focused helper, browser, fake-host and guard tests passed, as did workspace typecheck before the port extraction and web typecheck afterward.
 
 On the final integration base `18f50c43f5`, the combined contract blessing and 44 roundtrips, host-core/host test compilation, clippy for contracts and touched host crates, all 73 `forge_wiring` tests, workspace typecheck, ratchets, v1-lift and formatting passed. Focused helper tests passed 10 unit and 25 adapter/read cases; browser tests passed 18 and the fake-host/guard/dispatch unit suite passed 37.
+
+## Targeted reconciliation after review
+
+Review of `58f942cc03` identified that a complete first ordinary search page could still have more pages. A browser regression failed first because no targeted re-check was issued; the real-adapter regression failed first because the helper sent the ordinary state-filtered query, and the closed-frame regression failed first because the new field was not admitted.
+
+The create guard now persists the submitted title, attempt time and viewer ID. An explicit re-check sends a first-page-only repository search for `author:@me` and a creation time two minutes before the attempt, sorted newest first, including closed issues. The helper checks the original viewer ID with the same pinned credential before issuing the search. A matching title with a validated repository URL is shown to the user; absence is accepted only when the targeted search is complete and unpaginated. Errors, incomplete or paginated no-match results, account changes, repository mismatches and legacy locks without the needed metadata retain the guard.

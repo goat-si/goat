@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "GitHub에서 열기",
   "pullRequestPanel.issuePostComment": "댓글 게시",
   "pullRequestPanel.issueReason": "이유",
+  "pullRequestPanel.issueRecheckFailed": "이슈가 생성되었는지 확인하지 못했습니다. GitHub를 확인한 후 다시 시도하세요.",
   "pullRequestPanel.issueRefreshList": "이슈 새로고침",
   "pullRequestPanel.issueReopen": "이슈 다시 열기",
   "pullRequestPanel.issueRepository": "저장소",

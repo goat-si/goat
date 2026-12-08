@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "Open on GitHub",
   "pullRequestPanel.issuePostComment": "Post comment",
   "pullRequestPanel.issueReason": "Reason",
+  "pullRequestPanel.issueRecheckFailed": "Could not verify whether the issue was created. Check GitHub and try again.",
   "pullRequestPanel.issueRefreshList": "Refresh issues",
   "pullRequestPanel.issueReopen": "Reopen issue",
   "pullRequestPanel.issueRepository": "Repository",

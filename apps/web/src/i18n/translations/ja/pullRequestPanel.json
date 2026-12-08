@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "GitHub で開く",
   "pullRequestPanel.issuePostComment": "コメントを投稿",
   "pullRequestPanel.issueReason": "理由",
+  "pullRequestPanel.issueRecheckFailed": "Issueが作成されたか確認できませんでした。GitHubを確認して再試行してください。",
   "pullRequestPanel.issueRefreshList": "Issueを更新",
   "pullRequestPanel.issueReopen": "Issue を再オープン",
   "pullRequestPanel.issueRepository": "リポジトリ",

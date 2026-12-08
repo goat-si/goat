@@ -293,6 +293,7 @@ let nextFakeForgeScope = 0;
 
 export class FakeHost implements Transport {
   private reviewedDeployments = new Set<number>();
+  private demoIssueCreationTimes = new Map<number, string>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
   private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
@@ -2315,11 +2316,13 @@ export class FakeHost implements Transport {
         const scene = this.world.forgePullRequests;
         if (!scene?.issues || (scene.cwd && scene.cwd !== frame.cwd)) return this.fail("not_available", "Issue search is not available in this demo.");
         const input = frame.input;
-        const items = scene.issues.filter((issue) => issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        if (input.createdSince && input.expectedAccountId !== "demo-viewer") return this.fail("not_allowed", "The signed-in account changed.");
+        const items = scene.issues.filter((issue) => input.createdSince ? Date.parse(this.demoIssueCreationTimes.get(issue.number) ?? "") >= Date.parse(input.createdSince) : issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        if (input.createdSince) items.sort((a, b) => Date.parse(this.demoIssueCreationTimes.get(b.number) ?? "") - Date.parse(this.demoIssueCreationTimes.get(a.number) ?? ""));
         const start = (input.page - 1) * 30 + (input.offset ?? 0);
         const rows = items.slice(start, input.page * 30).map(({ body: _body, bodyTruncated: _truncated, ...item }) => ({ ...item, updatedAt: this.opts.now() }));
         const hasMore = items.length > input.page * 30;
-        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: false, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
+        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: !!input.createdSince && rows.length === 0, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
       }
       case "issue_write": {
         const scene = this.world.forgePullRequests;
@@ -2332,6 +2335,7 @@ export class FakeHost implements Transport {
           const number = Math.max(0, ...scene.issues.map((issue) => issue.number)) + 1;
           const url = `https://${scene.host}/${scene.repository}/issues/${number}`;
           scene.issues.push({ host: scene.host, repository: scene.repository, number, url, title: input.title, body: input.body, state: "open", stateReason: null, commentCount: 0, author: null, labels: (input.labels ?? []).map((name) => ({ name, color: "6688aa" })), assignees: (input.assignees ?? []).map((login) => ({ login, name: null, avatarUrl: null })) });
+          this.demoIssueCreationTimes.set(number, this.opts.now());
           if (scene.issueComments) scene.issueComments[number] = { items: [], hasOlder: false, page: 1 };
           return this.ok({ issueWrite: { kind: "created", number, url } });
         }

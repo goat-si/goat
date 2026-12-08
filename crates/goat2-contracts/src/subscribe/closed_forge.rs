@@ -808,6 +808,7 @@ pub(super) fn closed_issue_search<'de, D: serde::Deserializer<'de>>(
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     let q = &r.input;
     if !(1..=34).contains(&q.page)
+        || !q.valid_created_since()
         || q.offset.is_some_and(|offset| offset > 29)
         || q.query.encode_utf16().count() > 256
         || q.query.chars().any(char::is_control)

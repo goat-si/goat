@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "Auf GitHub öffnen",
   "pullRequestPanel.issuePostComment": "Kommentar senden",
   "pullRequestPanel.issueReason": "Grund",
+  "pullRequestPanel.issueRecheckFailed": "Es konnte nicht geprüft werden, ob das Issue erstellt wurde. Prüfe GitHub und versuche es erneut.",
   "pullRequestPanel.issueRefreshList": "Issues aktualisieren",
   "pullRequestPanel.issueReopen": "Issue wieder öffnen",
   "pullRequestPanel.issueRepository": "Repository",

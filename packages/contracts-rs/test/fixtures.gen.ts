@@ -1492,6 +1492,23 @@ export const client_frame__issue_search = {
   "type": "issue_search"
 } satisfies ClientFrame;
 
+export const client_frame__issue_search_recheck = {
+  "clientRequestId": "c",
+  "cwd": "/repo",
+  "input": {
+    "assignedToMe": false,
+    "createdSince": "2026-12-08T12:00:00Z",
+    "expectedAccountId": "viewer-1",
+    "labels": [],
+    "page": 1,
+    "query": "",
+    "state": "open"
+  },
+  "reqId": "r",
+  "threadId": "thr-1",
+  "type": "issue_search"
+} satisfies ClientFrame;
+
 export const client_frame__issue_search_resume = {
   "clientRequestId": "c",
   "cwd": "/repo",

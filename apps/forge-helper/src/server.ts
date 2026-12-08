@@ -1,4 +1,4 @@
-import { isIssueResult, isIssueCommentPage, isIssueSearchPage } from "./drivers/github-issue.ts";
+import { isIssueResult, isIssueCommentPage, isIssueSearchPage, validIssueCreatedSince, validIssueAccountId } from "./drivers/github-issue.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
@@ -407,7 +407,7 @@ export function createServer(options: ServerOptions) {
       case "issue.comments":
       case "issue.search": {
         if (driver === undefined || !isObject(params)) throw new ForgeError("bad_request");
-        const extras = method === "issue.comments" ? ["page"] : ["page", "offset", "state", "query", "labels", "assignedToMe"];
+        const extras = method === "issue.comments" ? ["page"] : ["page", "offset", "state", "query", "labels", "assignedToMe", "createdSince", "expectedAccountId"];
         if (!hasOnlyKeys(params, ["cwd", "host", "repository", "number", "credential", "pauses", ...extras]) || !Number.isSafeInteger(params.page) || (params.page as number) < (method === "issue.comments" ? 0 : 1) || (params.page as number) > (method === "issue.comments" ? 15000 : 34)) throw new ForgeError("bad_request");
         const base: Record<string, unknown> = {};
         for (const key of ["cwd", "host", "repository", "number", "credential", "pauses"]) if (Object.hasOwn(params, key)) base[key] = params[key];
@@ -422,7 +422,8 @@ export function createServer(options: ServerOptions) {
             return op.then((result) => { if (containsCredential(result, context.credential) || !isIssueCommentPage(result, input)) throw new ForgeError("transport"); return result; });
           }
           if ((params.state !== "open" && params.state !== "closed") || typeof params.query !== "string" || params.query.length > 256 || /\p{Cc}/u.test(params.query) || params.offset !== undefined && (!Number.isSafeInteger(params.offset) || (params.offset as number) < 0 || (params.offset as number) > 29) || typeof params.assignedToMe !== "boolean" || !Array.isArray(params.labels) || params.labels.length > 10 || !params.labels.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && !/\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
-          const input: import("./drivers/github-issue.ts").IssueSearchKey = { ...key, page, ...(params.offset === undefined ? {} : { offset: params.offset as number }), state: params.state, query: params.query, labels: params.labels as string[], assignedToMe: params.assignedToMe };
+          if (params.createdSince !== undefined ? (!validIssueCreatedSince(params.createdSince) || !validIssueAccountId(params.expectedAccountId) || params.state !== "open" || page !== 1 || params.offset !== undefined || params.query !== "" || params.labels.length !== 0 || params.assignedToMe) : params.expectedAccountId !== undefined) throw new ForgeError("bad_request");
+          const input: import("./drivers/github-issue.ts").IssueSearchKey = { ...key, page, ...(params.offset === undefined ? {} : { offset: params.offset as number }), ...(typeof params.createdSince === "string" && typeof params.expectedAccountId === "string" ? { createdSince: params.createdSince, expectedAccountId: params.expectedAccountId } : {}), state: params.state, query: params.query, labels: params.labels as string[], assignedToMe: params.assignedToMe };
           const op = driver?.searchIssues?.(input, signal, context);
           if (!op) throw new ForgeError("unavailable");
           return op.then((result) => { if (containsCredential(result, context.credential) || !isIssueSearchPage(result, input)) throw new ForgeError("transport"); return result; });

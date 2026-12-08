@@ -140,6 +140,7 @@
   "pullRequestPanel.issueOpenOnGithub": "Ouvrir sur GitHub",
   "pullRequestPanel.issuePostComment": "Publier le commentaire",
   "pullRequestPanel.issueReason": "Motif",
+  "pullRequestPanel.issueRecheckFailed": "Impossible de vérifier si le ticket a été créé. Consultez GitHub et réessayez.",
   "pullRequestPanel.issueRefreshList": "Actualiser les tickets",
   "pullRequestPanel.issueReopen": "Rouvrir le ticket",
   "pullRequestPanel.issueRepository": "Dépôt",

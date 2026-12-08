@@ -1473,6 +1473,10 @@ pub struct IssueCommentPage {
 /// Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("allOf" = [
+    {"if": {"required": ["createdSince"]}, "then": {"required": ["expectedAccountId"], "properties": {"state": {"const": "open"}, "query": {"const": ""}, "labels": {"maxItems": 0}, "assignedToMe": {"const": false}, "page": {"const": 1}}, "not": {"required": ["offset"]}}},
+    {"if": {"required": ["expectedAccountId"]}, "then": {"required": ["createdSince"]}}
+]))]
 pub struct IssueSearchInput {
     pub state: IssueState,
     #[schemars(length(max = 256))]
@@ -1491,6 +1495,66 @@ pub struct IssueSearchInput {
     #[ts(optional)]
     #[schemars(with = "u8", range(max = 29))]
     pub offset: Option<u8>,
+    /// A first-page-only, viewer-authored creation search for reconciling an uncertain create.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        regex(pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+    )]
+    pub created_since: Option<String>,
+    /// Viewer identity from the original create attempt, checked under the search credential.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 512),
+        regex(
+            pattern = r"^[^\s\x00-\x1f\x7f-\x9f](?:[^\x00-\x1f\x7f-\x9f]*[^\s\x00-\x1f\x7f-\x9f])?$"
+        )
+    )]
+    pub expected_account_id: Option<String>,
+}
+
+impl IssueSearchInput {
+    /// This special mode never accepts raw search qualifiers or pagination.
+    pub fn valid_created_since(&self) -> bool {
+        if self.created_since.is_none() {
+            return self.expected_account_id.is_none();
+        }
+        self.created_since.as_ref().is_some_and(|value| {
+            let bytes = value.as_bytes();
+            bytes.len() == 20
+                && bytes.iter().enumerate().all(|(i, b)| match i {
+                    4 | 7 => *b == b'-',
+                    10 => *b == b'T',
+                    13 | 16 => *b == b':',
+                    19 => *b == b'Z',
+                    _ => b.is_ascii_digit(),
+                })
+                && crate::serde_util::is_rfc3339(value)
+                && self.state == IssueState::Open
+                && self.page == 1
+                && self.offset.is_none()
+                && self.query.is_empty()
+                && self.labels.is_empty()
+                && !self.assigned_to_me
+                && self.expected_account_id.as_ref().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= 512
+                        && id.trim() == id
+                        && !id.chars().any(char::is_control)
+                })
+        })
+    }
 }
 
 /// Search row intentionally omits the issue body; opening it performs a detail read.

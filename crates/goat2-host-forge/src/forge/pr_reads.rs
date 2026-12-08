@@ -109,6 +109,7 @@ impl ForgeHost {
         input: goat2_contracts::IssueSearchInput,
     ) -> Result<goat2_contracts::IssueSearchPage, ForgeHostError> {
         if !cwd.is_absolute()
+            || !input.valid_created_since()
             || !(1..=34).contains(&input.page)
             || input.offset.is_some_and(|offset| offset > 29)
             || input.query.encode_utf16().count() > 256
@@ -172,7 +173,7 @@ impl ForgeHost {
                             repository: reference.repository.clone(),
                             number: item.number,
                         };
-                        item.state == input.state
+                        (input.created_since.is_some() || item.state == input.state)
                             && super::issue_validation::valid_issue_list_item(item, &target)
                     }) =>
             {

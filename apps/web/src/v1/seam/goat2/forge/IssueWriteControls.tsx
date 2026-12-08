@@ -79,7 +79,7 @@ export function NewIssueButton({ repositories, execute, onCreated }: { repositor
         </div></DialogPanel>
         <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t("settings.archived.cancel")}</Button><Button disabled={busy || !!createState || !repository || !capabilities?.create || !title.trim()} onClick={() => {
           if (!repository || !capabilities || writing.current) return;
-          const attempt = beginIssueCreate(repository);
+          const attempt = beginIssueCreate(repository, title, capabilities.accountId);
           if (!attempt) return;
           writing.current = true; setBusy(true); setMessage(null);
           void execute({ ...repository, number: 1, expectedAccountId: capabilities.accountId }, { kind: "create", title, body, ...(labels.length ? { labels } : {}), ...(assignees.length ? { assignees } : {}) }).then((result) => {

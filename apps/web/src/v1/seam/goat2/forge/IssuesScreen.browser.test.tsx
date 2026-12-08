@@ -72,9 +72,67 @@ it("keeps an uncertain create locked across navigation until a successful explic
   await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Refresh issues" }).click();
-  await expect.poll(() => searches).toBe(5);
+  await expect.poll(() => searches).toBe(6);
   await page.getByRole("button", { name: "New issue" }).click();
   await expect.element(page.getByRole("button", { name: "Create issue" })).toBeEnabled();
+  expect(calls).toBe(1);
+});
+
+it("shows a found issue and releases the lock only after a successful targeted re-check", async () => {
+  let writes = 0, failRecheck = true, targeted = 0;
+  const repo = { title: "web", cwd: "/repo", host: "github.com", repository: "uncertain/found" };
+  const item = { host: repo.host, repository: repo.repository, number: 31, url: "https://github.com/uncertain/found/issues/31", title: "Bug", state: "closed" as const, stateReason: null, commentCount: 0, author: null, labels: [], assignees: [], updatedAt: "2026-12-01T00:00:00Z" };
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async ({ input }: { input: { createdSince?: string } }) => {
+    if (!input.createdSince) return { items: [], hasMore: true, nextPage: 2, incomplete: false };
+    targeted++; if (failRecheck) throw new Error("offline");
+    return { items: [item], hasMore: true, nextPage: 2, incomplete: false };
+  }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
+    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: false, update: false, close: false, reopen: false, metadata: false };
+    writes++; throw Object.assign(new Error("lost"), { code: "unknown_outcome" });
+  } };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1IssuesScreen port={port} projects={[{ id: "p", title: "web", workspaceRoot: "/repo" }]} repositories={[repo]} version={1} onBack={() => {}} /></V1Boundary>);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("Bug");
+  await page.getByRole("button", { name: "Create issue" }).click();
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.element(page.getByText("Could not verify whether the issue was created. Check GitHub and try again.")).toBeVisible();
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  failRecheck = false;
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.element(page.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", item.url);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeEnabled();
+  expect(targeted).toBe(2);
+  expect(writes).toBe(1);
+});
+
+it("does not unlock from a paginated ordinary list when the targeted re-check is incomplete", async () => {
+  let calls = 0;
+  const requests: Array<{ createdSince?: string }> = [];
+  const repo = { title: "goat", cwd: "/repo", host: "github.com", repository: "uncertain/paginated" };
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async ({ input }: { input: { createdSince?: string } }) => {
+    requests.push(input);
+    return input.createdSince ? { items: [], hasMore: false, incomplete: true } : { items: [], hasMore: true, nextPage: 2, incomplete: false };
+  }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
+    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: false, update: false, close: false, reopen: false, metadata: false };
+    calls++; throw Object.assign(new Error("lost"), { code: "unknown_outcome" });
+  } };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1IssuesScreen port={port} projects={[{ id: "p", title: "goat", workspaceRoot: "/repo" }]} repositories={[repo]} version={1} onBack={() => {}} /></V1Boundary>);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("Bug");
+  await page.getByRole("button", { name: "Create issue" }).click();
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.poll(() => requests.some((request) => typeof request.createdSince === "string")).toBe(true);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
   expect(calls).toBe(1);
 });
 

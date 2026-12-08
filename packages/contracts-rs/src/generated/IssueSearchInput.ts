@@ -8,4 +8,12 @@ export type IssueSearchInput = { state: IssueState, query: string, labels: Array
 /**
  * Offset inside a search page when its response exceeded the frame budget.
  */
-offset?: number, };
+offset?: number,
+/**
+ * A first-page-only, viewer-authored creation search for reconciling an uncertain create.
+ */
+createdSince?: string,
+/**
+ * Viewer identity from the original create attempt, checked under the search credential.
+ */
+expectedAccountId?: string, };
