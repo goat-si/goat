@@ -99,6 +99,7 @@ import { MemoryV2Screen } from "./MemoryV2Screen";
 import { claimMemoryUndo, clearQueuedMemoryUndo, memoryUndoSnapshot, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { memorySaveMessage } from "@goat/client-runtime/state/memory";
 import { memoryBodyGapNotice, useMemoryEditSession } from "./useMemoryEditSession";
+import { useMemoryReachable } from "./memoryReachability";
 import {
   memoryExpectedHeads,
   memoryScopeForSelection,
@@ -129,8 +130,7 @@ export function useMemoryNavigation(
   const project =
     extra.project ??
     (thread && environmentId ? { environmentId, projectId: thread.projectId } : undefined);
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const visible = config !== null && supportsMemoryProtocol(config.environment.capabilities);
+  const visible = useMemoryReachable(environmentId);
   const destination = useMemo(
     () => ({ environmentId, ...extra, ...(project ? { project } : {}) }),
     [environmentId, extra, project],

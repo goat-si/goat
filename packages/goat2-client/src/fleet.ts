@@ -2,6 +2,7 @@
 // Consumed by Mobile runtime (fleetFeed.ts, fleetInterest.ts) and ready for any GOAT 2 client.
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { sameThreadCounters, threadCountersOf } from "./fleetCounters.ts";
+import { fleetLiveHeadsOf } from "./fleetLiveHeads.ts";
 
 /** A host with the summary feed answers at once; past this a client falls back to the whole-fleet feed. */
 export const FLEET_SUMMARY_FIRST_FRAME_MS = 5_000;
@@ -20,10 +21,12 @@ export const VISIBLE_MACHINES_MAX = 128;
  * count from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
  * holds no rows. The host's authoritative `ThreadCounters` (#4495, `summary.counters`) ride along as `work.counters`
  * when valid, and their running/attention are the work's counts, so the client's counter reducer orders the host's
- * updates by `(storeEpoch, counterSeq)`.
+ * updates by `(storeEpoch, counterSeq)`. The machine's live heads (#4502, `summary.liveHeads`) ride along when well
+ * formed, so a client lists a busy peer's running and needs-you threads with no card link open.
  */
 export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
   const counters = threadCountersOf(summary);
+  const liveHeads = fleetLiveHeadsOf(summary);
   const workKnown = counters !== undefined || summary.running !== undefined || summary.waiting !== undefined;
   return {
     status: {
@@ -44,6 +47,7 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
           },
         }
       : {}),
+    ...(liveHeads !== undefined ? { liveHeads } : {}),
   };
 }
 
@@ -139,9 +143,10 @@ export function visibleFleetMachines(
 }
 
 /**
- * Compares the visible fleet membership, online state, work/busy counts and `ThreadCounters` of two machine
- * lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary republishes. A counter-order change
- * with the same counts still compares changed: dropping it would let a later stale frame look newer.
+ * Compares the visible fleet membership, online state, work/busy counts, `ThreadCounters` and live heads (by their
+ * `contentHash`) of two machine lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary
+ * republishes. A counter-order change with the same counts still compares changed: dropping it would let a later stale
+ * frame look newer; a head's status flip with unchanged totals compares changed too.
  */
 export function sameFleetMembers(
   a: ReadonlyArray<FleetMachine>,
@@ -160,6 +165,7 @@ export function sameFleetMembers(
       leftMachine?.work?.running !== rightMachine?.work?.running ||
       leftMachine?.work?.attention !== rightMachine?.work?.attention ||
       !sameThreadCounters(leftMachine?.work?.counters, rightMachine?.work?.counters) ||
+      leftMachine?.liveHeads?.contentHash !== rightMachine?.liveHeads?.contentHash ||
       (leftMachine !== undefined && rightMachine !== undefined && fleetMachineBusy(leftMachine) !== fleetMachineBusy(rightMachine))
     ) {
       return false;

@@ -45,6 +45,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestSearch { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::IssueWrite { machine, .. }
         | ClientFrame::PullRequestRunAction { machine, .. }
         | ClientFrame::PullRequestUpdate { machine, .. }
         | ClientFrame::PullRequestComment { machine, .. }
@@ -96,67 +97,69 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
 }
 
 pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
-    matches!(
-        frame,
-        ClientFrame::WorkspaceWriteFile { .. }
-            | ClientFrame::TerminalOpen { .. }
-            | ClientFrame::TerminalOpenTui { .. }
-            | ClientFrame::TerminalRestart { .. }
-            | ClientFrame::TerminalInput { .. }
-            | ClientFrame::TerminalResize { .. }
-            | ClientFrame::LiveViewTakeControl { .. }
-            | ClientFrame::LiveViewReleaseControl { .. }
-            | ClientFrame::LiveViewInput { .. }
-            | ClientFrame::PullRequestRunAction { .. }
-            | ClientFrame::PullRequestUpdate { .. }
-            | ClientFrame::PullRequestComment { .. }
-            | ClientFrame::PullRequestUpdateComment { .. }
-            | ClientFrame::PullRequestSubmitReview { .. }
-            | ClientFrame::PullRequestReplyThread { .. }
-            | ClientFrame::PullRequestSetThreadResolution { .. }
-            | ClientFrame::PullRequestSetReaction { .. }
-            | ClientFrame::PullRequestSetFileViewed { .. }
-            | ClientFrame::PullRequestRequestReviewers { .. }
-            | ClientFrame::PullRequestSetLabels { .. }
-            | ClientFrame::PullRequestSetMilestone { .. }
-            | ClientFrame::PullRequestSetAssignees { .. }
-            | ClientFrame::GitPull { .. }
-            | ClientFrame::GitRunAction { .. }
-            | ClientFrame::GitCreateBranch { .. }
-            | ClientFrame::GitCheckoutBranch { .. }
-            | ClientFrame::GitPreparePullRequestThread { .. }
-            | ClientFrame::ChangeThreadWorkspace { .. }
-            | ClientFrame::GitInit { .. }
-            | ClientFrame::PublishRepository { .. }
-            | ClientFrame::GitDeleteBranch { .. }
-            | ClientFrame::LinkThreadPullRequest { .. }
-            | ClientFrame::UnlinkThreadPullRequest { .. }
-            | ClientFrame::WatchThreadPullRequest { .. }
-    )
+    matches!(frame, ClientFrame::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            frame,
+            ClientFrame::WorkspaceWriteFile { .. }
+                | ClientFrame::TerminalOpen { .. }
+                | ClientFrame::TerminalOpenTui { .. }
+                | ClientFrame::TerminalRestart { .. }
+                | ClientFrame::TerminalInput { .. }
+                | ClientFrame::TerminalResize { .. }
+                | ClientFrame::LiveViewTakeControl { .. }
+                | ClientFrame::LiveViewReleaseControl { .. }
+                | ClientFrame::LiveViewInput { .. }
+                | ClientFrame::PullRequestRunAction { .. }
+                | ClientFrame::PullRequestUpdate { .. }
+                | ClientFrame::PullRequestComment { .. }
+                | ClientFrame::PullRequestUpdateComment { .. }
+                | ClientFrame::PullRequestSubmitReview { .. }
+                | ClientFrame::PullRequestReplyThread { .. }
+                | ClientFrame::PullRequestSetThreadResolution { .. }
+                | ClientFrame::PullRequestSetReaction { .. }
+                | ClientFrame::PullRequestSetFileViewed { .. }
+                | ClientFrame::PullRequestRequestReviewers { .. }
+                | ClientFrame::PullRequestSetLabels { .. }
+                | ClientFrame::PullRequestSetMilestone { .. }
+                | ClientFrame::PullRequestSetAssignees { .. }
+                | ClientFrame::GitPull { .. }
+                | ClientFrame::GitRunAction { .. }
+                | ClientFrame::GitCreateBranch { .. }
+                | ClientFrame::GitCheckoutBranch { .. }
+                | ClientFrame::GitPreparePullRequestThread { .. }
+                | ClientFrame::ChangeThreadWorkspace { .. }
+                | ClientFrame::GitInit { .. }
+                | ClientFrame::PublishRepository { .. }
+                | ClientFrame::GitDeleteBranch { .. }
+                | ClientFrame::LinkThreadPullRequest { .. }
+                | ClientFrame::UnlinkThreadPullRequest { .. }
+                | ClientFrame::WatchThreadPullRequest { .. }
+        )
 }
 
 /// Forge mutations must never be automatically retried after an ambiguous peer reply.
 pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
-    matches!(
-        frame,
-        ClientFrame::GitRunAction { .. }
-            | ClientFrame::GitPreparePullRequestThread { .. }
-            | ClientFrame::GitPull { .. }
-            | ClientFrame::PublishRepository { .. }
-            | ClientFrame::PullRequestRunAction { .. }
-            | ClientFrame::PullRequestUpdate { .. }
-            | ClientFrame::PullRequestComment { .. }
-            | ClientFrame::PullRequestUpdateComment { .. }
-            | ClientFrame::PullRequestSubmitReview { .. }
-            | ClientFrame::PullRequestReplyThread { .. }
-            | ClientFrame::PullRequestSetThreadResolution { .. }
-            | ClientFrame::PullRequestSetReaction { .. }
-            | ClientFrame::PullRequestSetFileViewed { .. }
-            | ClientFrame::PullRequestRequestReviewers { .. }
-            | ClientFrame::PullRequestSetLabels { .. }
-            | ClientFrame::PullRequestSetMilestone { .. }
-            | ClientFrame::PullRequestSetAssignees { .. }
-    )
+    matches!(frame, ClientFrame::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            frame,
+            ClientFrame::GitRunAction { .. }
+                | ClientFrame::GitPreparePullRequestThread { .. }
+                | ClientFrame::GitPull { .. }
+                | ClientFrame::PublishRepository { .. }
+                | ClientFrame::PullRequestRunAction { .. }
+                | ClientFrame::PullRequestUpdate { .. }
+                | ClientFrame::PullRequestComment { .. }
+                | ClientFrame::PullRequestUpdateComment { .. }
+                | ClientFrame::PullRequestSubmitReview { .. }
+                | ClientFrame::PullRequestReplyThread { .. }
+                | ClientFrame::PullRequestSetThreadResolution { .. }
+                | ClientFrame::PullRequestSetReaction { .. }
+                | ClientFrame::PullRequestSetFileViewed { .. }
+                | ClientFrame::PullRequestRequestReviewers { .. }
+                | ClientFrame::PullRequestSetLabels { .. }
+                | ClientFrame::PullRequestSetMilestone { .. }
+                | ClientFrame::PullRequestSetAssignees { .. }
+        )
 }
 
 /// Template-specific fields must never be sent to an older peer.
@@ -187,6 +190,19 @@ mod forge_write_tests {
         }
         let plain: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
         assert!(!requires_pr_templates(&plain));
+    }
+    #[test]
+    fn issue_write_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","issue":{"host":"github.com","repository":"org/repo","number":7},"expectedAccountId":"viewer-1","input":{"kind":"comment","body":"hello"}})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
+
+    #[test]
+    fn issue_capabilities_are_a_remote_read() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","issue":{"host":"github.com","repository":"org/repo","number":7},"input":{"kind":"capabilities"}})).unwrap();
+        assert!(!is_mutating_panel_frame(&frame));
+        assert!(!is_forge_write_panel_frame(&frame));
     }
     #[test]
     fn assignee_write_is_an_ambiguous_remote_write() {

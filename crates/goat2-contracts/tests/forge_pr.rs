@@ -197,3 +197,16 @@ fn issue_search_accepts_literal_punctuation_but_rejects_control_characters() {
     request["input"]["query"] = "bad\nquery".into();
     assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(request).is_err());
 }
+
+#[test]
+fn issue_recheck_search_rejects_unsafe_or_combined_qualifiers() {
+    let mut frame: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/client_frame/issue_search.json")).unwrap();
+    frame["input"] = serde_json::json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame.clone()).is_ok());
+    frame["input"]["createdSince"] = "2026-12-08T12:00:00Z repo:evil/repo".into();
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame.clone()).is_err());
+    frame["input"]["createdSince"] = "2026-12-08T12:00:00Z".into();
+    frame["input"]["query"] = "qualifier".into();
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
+}

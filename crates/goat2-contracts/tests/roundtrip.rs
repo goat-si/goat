@@ -123,6 +123,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "provider_usage_snapshot" => roundtrip::<ProviderUsageSnapshot>(value),
         "usage_ledger_snapshot" => roundtrip::<UsageLedgerSnapshot>(value),
         "pull_request_permissions_result" => roundtrip::<PullRequestPermissionsResult>(value),
+        "issue_write_input" => roundtrip::<IssueWriteInput>(value),
+        "issue_write_result" => roundtrip::<IssueWriteResult>(value),
         "pull_request_action_input" => roundtrip::<PullRequestActionInput>(value),
         "pull_request_update_input" => roundtrip::<PullRequestUpdateInput>(value),
         "pull_request_comment_input" => roundtrip::<PullRequestCommentInput>(value),
@@ -441,6 +443,8 @@ fn schema(root: &str) -> Value {
         "provider_usage_snapshot" => s!(ProviderUsageSnapshot),
         "usage_ledger_snapshot" => s!(UsageLedgerSnapshot),
         "pull_request_permissions_result" => s!(PullRequestPermissionsResult),
+        "issue_write_input" => s!(IssueWriteInput),
+        "issue_write_result" => s!(IssueWriteResult),
         "pull_request_action_input" => s!(PullRequestActionInput),
         "pull_request_update_input" => s!(PullRequestUpdateInput),
         "pull_request_comment_input" => s!(PullRequestCommentInput),
@@ -1220,6 +1224,49 @@ fn client_command_future_enums_are_rejected() {
         assert!(
             !validator("client_frame").is_valid(&value),
             "schema accepted {fixture}.{field}"
+        );
+    }
+}
+
+#[test]
+fn issue_recheck_schema_and_serde_reject_unpaired_or_mixed_filters() {
+    let mut frame: Value =
+        serde_json::from_str(include_str!("fixtures/client_frame/issue_search.json")).unwrap();
+    frame["input"] = serde_json::json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
+    assert!(decode("client_frame", frame.clone()).is_ok());
+    assert!(validator("client_frame").is_valid(&frame));
+    for (field, value) in [
+        ("query", serde_json::json!("extra")),
+        ("page", serde_json::json!(2)),
+        ("offset", serde_json::json!(0)),
+        ("expectedAccountId", serde_json::json!(" ")),
+    ] {
+        let mut invalid = frame.clone();
+        invalid["input"][field] = value;
+        assert!(
+            decode("client_frame", invalid.clone()).is_err(),
+            "serde accepted {field}"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&invalid),
+            "schema accepted {field}"
+        );
+    }
+    for field in [
+        "createdSince",
+        "expectedAccountId",
+        "expectedHost",
+        "expectedRepository",
+    ] {
+        let mut invalid = frame.clone();
+        invalid["input"].as_object_mut().unwrap().remove(field);
+        assert!(
+            decode("client_frame", invalid.clone()).is_err(),
+            "serde accepted missing {field}"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&invalid),
+            "schema accepted missing {field}"
         );
     }
 }

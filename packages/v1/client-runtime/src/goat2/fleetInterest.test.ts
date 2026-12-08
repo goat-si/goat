@@ -18,6 +18,7 @@ import {
 import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
+import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER, liveScenarioPeer } from "@goat2/client/testing/fleetLiveHeads";
 
 // P0-A (subscribe_fleet_summary work drop): driven by the compact summary feed, a machine past the eighth idle slot that
 // starts running is held "visible" on the very delta that reports it, and the published snapshot carries its counts.
@@ -323,5 +324,43 @@ it("publishes each machine's ThreadCounters from the compact summary feed in (st
   } finally {
     stepwise.close();
     burst.close();
+  }
+});
+
+// FLEET-WIRE-3 (#4502): a peer's live heads reach the published snapshot from the compact summary feed, so Mobile lists
+// an unlinked busy machine's running and needs-you threads; a status flip with unchanged counts republishes too.
+it("publishes each machine's liveHeads from the compact summary feed, and republishes when only the heads change", () => {
+  const sink = { openMachine: () => {}, setMachineInterest: () => {} };
+  const peerHeads = () =>
+    getMobileFleetSnapshots()
+      .find((snapshot) => snapshot.environmentId === "env-live-heads")
+      ?.machines.find((machine) => machine.status.machine.nodeId === LIVE_SCENARIO_PEER.nodeId)?.liveHeads;
+  const session = new FleetInterestSession("env-live-heads", LIVE_SCENARIO_LOCAL.nodeId, sink);
+  try {
+    const state = createFleetSummaryState();
+    for (const step of LIVE_SCENARIO) {
+      const frame = step.frame;
+      const peer = (frame.type === "fleet_summary" ? frame.machines : frame.updated ?? []).find(
+        (machine) => machine.machine.nodeId === LIVE_SCENARIO_PEER.nodeId,
+      );
+      session.update(applyFleetSummaryFrame(state, frame)!.machines);
+      expect(peerHeads(), step.label).toEqual(peer?.liveHeads);
+    }
+    const flip = (status: "running" | "needs_you", hash: string): FleetMachineSummary => ({
+      ...liveScenarioPeer({
+        storeEpoch: 9,
+        digestSeq: hash === "e" ? 1 : 2,
+        heads: [{ threadId: "t", titleShort: "T", status, providerInstanceId: "codex", activityBucket30s: 1 }],
+        overflow: 0,
+        contentHash: hash.repeat(64),
+      }),
+      running: 1,
+      waiting: 0,
+    });
+    session.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [flip("running", "e")] })!.machines);
+    session.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [flip("needs_you", "f")] })!.machines);
+    expect(peerHeads()?.heads[0]?.status).toBe("needs_you");
+  } finally {
+    session.close();
   }
 });

@@ -1910,7 +1910,6 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
-  const alreadyQuittingForUpdate = desktopUpdaterBackend.isQuittingForUpdate();
   desktopUpdaterBackend.clearQuittingForUpdate();
   desktopPasskeyController.dispose();
   backgroundThrottling.releaseAll();
@@ -1946,12 +1945,13 @@ app.on("will-quit", (event) => {
     ]);
     clearTimeout(timer);
     if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
-    if (!alreadyQuittingForUpdate) {
-      try {
-        await desktopUpdaterBackend.installOnQuit();
-      } catch (error) {
-        log(`update install on quit failed: ${String(error)}`);
-      }
+    // Always asked, also when this quit comes from an update: an install still staging is waited for (exiting
+    // mid-staging left its disk image attached in a staging folder), one already handed to its helper is not staged
+    // again, and install-on-quit installs a downloaded update.
+    try {
+      await desktopUpdaterBackend.installOnQuit();
+    } catch (error) {
+      log(`update install on quit failed: ${String(error)}`);
     }
     desktopUpdaterBackend.dispose();
     previewClosedForQuit = true;

@@ -21,8 +21,21 @@ const mocks = vi.hoisted(() => ({
     isPending: false,
     refresh: vi.fn<() => void>(),
   },
+  appState: "active",
+  appStateListeners: new Set<() => void>(),
 }));
 
+vi.mock("react-native", () => ({
+  AppState: {
+    get currentState() {
+      return mocks.appState;
+    },
+    addEventListener: (_event: string, listener: () => void) => {
+      mocks.appStateListeners.add(listener);
+      return { remove: () => mocks.appStateListeners.delete(listener) };
+    },
+  },
+}));
 vi.mock("@react-navigation/native", async () => {
   const { createRequire } = await import("node:module");
   const { realpathSync } = await import("node:fs");
@@ -86,6 +99,8 @@ function setup() {
   mocks.generate = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
   mocks.query = { data: null, isPending: false, refresh: vi.fn() };
   mocks.otherQuery = { data: null, isPending: false, refresh: vi.fn() };
+  mocks.appState = "active";
+  mocks.appStateListeners.clear();
   const root = createRoot(document.createElement("div"));
   const navigation = createNavigation();
   const params = {
@@ -124,6 +139,12 @@ function setup() {
       return current;
     },
     focus: navigation.focus,
+    appState(next: string) {
+      act(() => {
+        mocks.appState = next;
+        for (const listener of mocks.appStateListeners) listener();
+      });
+    },
     [Symbol.dispose]() {
       act(() => root.unmount());
     },
@@ -182,6 +203,27 @@ it("preserves the polling deadline across rerenders and stops polling on blur or
   const refreshesOnCompletion = mocks.query.refresh.mock.calls.length;
   act(() => vi.advanceTimersByTime(10_000));
   expect(mocks.query.refresh).toHaveBeenCalledTimes(refreshesOnCompletion);
+});
+
+it("pauses polling a running guide while the app is backgrounded and rereads it on return", () => {
+  vi.useFakeTimers();
+  using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+  using screen = setup();
+  mocks.query.data = { run: { _tag: "Running" } };
+  screen.render();
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(1);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(2);
+
+  screen.appState("background");
+  expect(vi.getTimerCount()).toBe(0);
+  act(() => vi.advanceTimersByTime(30_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(2);
+
+  screen.appState("active");
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(3);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(4);
 });
 
 it("retires the old environment's polling on target change and clears polling on unmount", () => {

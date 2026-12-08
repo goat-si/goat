@@ -396,6 +396,9 @@ impl ClientFrame {
             | Self::IssueSearch {
                 client_request_id, ..
             }
+            | Self::IssueWrite {
+                client_request_id, ..
+            }
             | Self::PullRequestRunAction {
                 client_request_id, ..
             }

@@ -119,6 +119,18 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueWrite { .. })
+        && !client.supports_ui_issue_write
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to write issues there"),
+            retryable: false,
+            details: None,
+        });
+    }
     if matches!(frame, goat2_contracts::ClientFrame::IssueComments { .. })
         && !client.supports_ui_issue_comments
     {
@@ -171,11 +183,16 @@ pub(crate) async fn ui_thread_panel(
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let issue_write = matches!(&frame, goat2_contracts::ClientFrame::IssueWrite { .. });
     let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
     let unknown_forge = || {
         crate::api::command_error(
             crate::api::Reason::UnknownOutcome,
-            "The change may have been applied. Check the pull request or repository before trying again.",
+            if issue_write {
+                "The change may have been applied. Check the issue before trying again."
+            } else {
+                "The change may have been applied. Check the pull request or repository before trying again."
+            },
         )
     };
     if !crate::ws::remote_panel::clear_panel_machine(&mut frame)

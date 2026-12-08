@@ -1,7 +1,8 @@
 //! #4264: the Update dialog said "desktop-7ita50e did not answer in 30 s" for a reachable Windows machine: this host
 //! probed it with POSIX shell scripts over SSH, which a Windows machine never answers, and its own runtime probe can
 //! take long there. Now the member's own host answers over Pen with what it already knows (its server) at once, keeps
-//! probing its runtimes, and the next check gets them; its updates say to update on that machine.
+//! probing its runtimes, and the next check gets them. It also applies its own updates over Pen, so its rows stay
+//! selectable (fleet_update_apply.rs; an older member's updates say to update on that machine).
 
 use super::*;
 
@@ -214,8 +215,8 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
         server.current_version.as_deref(),
         Some("0.1.0-nightly.20261207.3")
     );
-    assert!(server.update_available && !server.selectable);
-    assert_eq!(server.reason.as_deref(), Some("update_on_machine"));
+    assert!(server.update_available && server.selectable, "{server:?}");
+    assert!(server.reason.is_none(), "{server:?}");
     let reasons: Vec<_> = first
         .errors
         .iter()
@@ -228,7 +229,7 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
         .collect();
     assert!(
         reasons.contains(&FleetHostErrorReasonKnown::StillChecking)
-            && reasons.contains(&FleetHostErrorReasonKnown::UpdateOnMachine),
+            && !reasons.contains(&FleetHostErrorReasonKnown::UpdateOnMachine),
         "{first:?}"
     );
 
@@ -252,7 +253,7 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
         .iter()
         .find(|e| e.id == "peer-b:codex")
         .unwrap_or_else(|| panic!("no codex row for peer-b: {full:?}"));
-    assert_eq!(codex.reason.as_deref(), Some("update_on_machine"));
+    assert!(codex.selectable && codex.reason.is_none(), "{codex:?}");
     assert!(
         full.errors
             .iter()

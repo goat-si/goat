@@ -179,6 +179,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::PullRequestSearch { .. } => "PullRequestSearch",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
         crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
+        crate::api::Command::IssueWrite { .. } => "IssueWrite",
         crate::api::Command::PullRequestUpdate { .. } => "PullRequestUpdate",
         crate::api::Command::PullRequestComment { .. } => "PullRequestComment",
         crate::api::Command::PullRequestUpdateComment { .. } => "PullRequestUpdateComment",

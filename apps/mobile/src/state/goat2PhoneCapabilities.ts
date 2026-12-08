@@ -36,6 +36,10 @@ type DynamicClient = Record<
   ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined
 >;
 
+/**
+ * Reads the connected host's phone capabilities. Null means there is no session yet, which is
+ * not the same answer as a host that advertises nothing.
+ */
 export const readGoat2PhoneCapabilitiesCommand = createEnvironmentCommand(connectionAtomRuntime, {
   label: "read phone capabilities",
   execute: Effect.fn("MobilePhoneCapabilities.read")(function* (
@@ -44,18 +48,18 @@ export const readGoat2PhoneCapabilitiesCommand = createEnvironmentCommand(connec
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
     if (Option.isNone(session)) {
-      return [] as ReadonlyArray<string>;
+      return null as ReadonlyArray<string> | null;
     }
     const client = session.value.client as unknown as DynamicClient;
     const method = client["goat2.phoneCapabilities"];
     if (typeof method !== "function") {
-      return [] as ReadonlyArray<string>;
+      return [] as ReadonlyArray<string> | null;
     }
     return yield* method(undefined).pipe(
       Effect.map((value) =>
         Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [],
       ),
-      Effect.catch(() => Effect.succeed<ReadonlyArray<string>>([])),
+      Effect.catch(() => Effect.succeed<ReadonlyArray<string> | null>([])),
     );
   }),
 });
@@ -78,6 +82,9 @@ const UNLOADED_CAPABILITIES_STATE: Goat2PhoneCapabilitiesState = {
   loaded: false,
   capabilities: EMPTY_CAPABILITIES,
 };
+
+/** How often the non-reactive read looks again while the environment has no session. */
+const SESSION_RETRY_MS = 1_000;
 
 export function createGoat2PhoneCapabilitiesStream(
   sessionRef: SubscriptionRef.SubscriptionRef<Option.Option<{ readonly client: unknown }>>,
@@ -117,12 +124,14 @@ export function createGoat2PhoneCapabilitiesStream(
   );
 }
 
+// followStream waits for the environment to register and follows a replaced supervisor, so a
+// screen that mounts before the connection exists never settles on an empty answer.
 const phoneCapabilitiesAtomFamily = Atom.family((environmentId: EnvironmentId) =>
   connectionAtomRuntime.atom(
     Stream.unwrap(
       Effect.gen(function* () {
         const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-        return registry.runStream(
+        return registry.followStream(
           environmentId,
           Stream.unwrap(
             Effect.gen(function* () {
@@ -194,25 +203,43 @@ export function useGoat2PhoneCapabilities(
       };
     }
     setState({ envId: environmentId, value: UNLOADED_CAPABILITIES_STATE });
-    void readCapsRef
-      .current({ environmentId, input: {} })
-      .then((result) => {
-        if (seqRef.current !== seq) return;
-        setState({
-          envId: environmentId,
-          value: {
-            loaded: true,
-            capabilities: AsyncResult.isSuccess(result) ? result.value : EMPTY_CAPABILITIES,
-          },
+    // Cleared on cleanup, so a read still in flight after unmount neither sets state nor retries.
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = () => {
+      void readCapsRef
+        .current({ environmentId, input: {} })
+        .then((result) => {
+          if (!active || seqRef.current !== seq) return;
+          // No session yet: stay unloaded and look again until the connection exists.
+          if (AsyncResult.isSuccess(result) && result.value === null) {
+            retry = setTimeout(read, SESSION_RETRY_MS);
+            return;
+          }
+          setState({
+            envId: environmentId,
+            value: {
+              loaded: true,
+              capabilities:
+                AsyncResult.isSuccess(result) && result.value !== null
+                  ? result.value
+                  : EMPTY_CAPABILITIES,
+            },
+          });
+        })
+        .catch(() => {
+          if (!active || seqRef.current !== seq) return;
+          setState({
+            envId: environmentId,
+            value: { loaded: true, capabilities: EMPTY_CAPABILITIES },
+          });
         });
-      })
-      .catch(() => {
-        if (seqRef.current !== seq) return;
-        setState({
-          envId: environmentId,
-          value: { loaded: true, capabilities: EMPTY_CAPABILITIES },
-        });
-      });
+    };
+    read();
+    return () => {
+      active = false;
+      if (retry !== undefined) clearTimeout(retry);
+    };
   }, [environmentId, enabled, canSubscribeReactive]);
 
   return enabled && environmentId !== null && state.envId === environmentId
@@ -235,7 +262,7 @@ const computerUseStateAtomFamily = Atom.family((environmentId: EnvironmentId) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-        return registry.runStream(
+        return registry.followStream(
           environmentId,
           Stream.unwrap(
             Effect.gen(function* () {

@@ -17,6 +17,8 @@ mod artifacts;
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
 mod delegation_delivery;
+#[path = "remote_dispatch_pen2/fleet_update_apply.rs"]
+mod fleet_update_apply;
 #[path = "remote_dispatch_pen2/fleet_update_report.rs"]
 mod fleet_update_report;
 #[path = "remote_dispatch_pen2/origin_wake_gate.rs"]

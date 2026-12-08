@@ -17,6 +17,7 @@ export const DEFAULT_BASE_VERSION = "0.1.0";
 
 export const REQUIRED_CI_JOBS = [
   "Rust",
+  "Cross-platform",
   "Pen (Go)",
   "Web & Desktop",
   "Web browser",

@@ -136,6 +136,8 @@ pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
 pub const MESH_CAP_UI_ISSUE_COMMENTS: &str = "ui_remote_panels.issue_comments/1";
 /// Peer accepts repository-scoped issue search over remote panels.
 pub const MESH_CAP_UI_ISSUE_SEARCH: &str = "ui_remote_panels.issue_search/1";
+/// Peer accepts GitHub issue writes over remote panels.
+pub const MESH_CAP_UI_ISSUE_WRITE: &str = "ui_remote_panels.issue_write/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -220,6 +222,11 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
 /// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
 pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
+/// Peer applies its own updates for another machine's Update dialog (`fleet_update_apply` on `/mesh/rpc`): the rows
+/// it reported (`local:server`, `local:<runtime>`), on itself only, after the asking machine has ordered them (Hub
+/// and OpenCodex Home first). A machine that advertises this keeps its rows selectable in the asker's dialog, Windows
+/// included, and is never probed over SSH once known; an older peer's updates say to update on that machine.
+pub const MESH_CAP_FLEET_UPDATE_APPLY: &str = "fleet.update_apply/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
@@ -307,6 +314,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_ISSUE_GET,
+    MESH_CAP_UI_ISSUE_WRITE,
     MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
@@ -328,6 +336,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
+    MESH_CAP_FLEET_UPDATE_APPLY,
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,

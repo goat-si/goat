@@ -153,6 +153,17 @@ pub enum PeerRpcBody {
     FleetUpdateReport {
         include_runtimes: bool,
     },
+    /// Another machine's Update dialog asks this machine to apply some of its own updates
+    /// ([crate::peer::MESH_CAP_FLEET_UPDATE_APPLY]): ids as this machine reports them (`local:server`,
+    /// `local:<runtime>`); any other id is refused. Needs [crate::peer::PeerCapability::RemoteUpdate] (full peers
+    /// only). The answer is a [goat2_contracts::FleetUpdateApplyResult] keyed the same way, written before a server
+    /// update restarts this machine's host.
+    FleetUpdateApply {
+        #[serde(default)]
+        server_ids: Vec<String>,
+        #[serde(default)]
+        runtime_ids: Vec<String>,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -517,6 +528,7 @@ impl PeerRpcBody {
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::FleetUpdateReport { .. }
+            | Self::FleetUpdateApply { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
@@ -1251,6 +1263,7 @@ mod tests {
             json!({"op":"ui_new_thread_options"}),
             json!({"op":"opencodex_child_sync", "linkId":"l"}),
             json!({"op":"fleet_update_report", "includeRuntimes": true}),
+            json!({"op":"fleet_update_apply", "serverIds": ["local:server"], "runtimeIds": ["local:codex"]}),
         ] {
             assert!(!body(read.clone()).is_agent_write(), "{read}");
         }

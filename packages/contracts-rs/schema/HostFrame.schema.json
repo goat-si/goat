@@ -2743,6 +2743,9 @@
         "issueSearch": {
           "$ref": "#/$defs/IssueSearchPage"
         },
+        "issueWrite": {
+          "$ref": "#/$defs/IssueWriteResult"
+        },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
           "items": {
@@ -9434,6 +9437,119 @@
         "closed"
       ],
       "type": "string"
+    },
+    "IssueWriteResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "type": "string"
+            },
+            "close": {
+              "type": "boolean"
+            },
+            "comment": {
+              "type": "boolean"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "capabilities",
+              "type": "string"
+            },
+            "metadata": {
+              "type": "boolean"
+            },
+            "reopen": {
+              "type": "boolean"
+            },
+            "update": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "accountId",
+            "create",
+            "comment",
+            "update",
+            "close",
+            "reopen",
+            "metadata"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "labels",
+            "assignees",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "created",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "number",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "applied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ItemCompleted": {
       "description": "`item.completed`: a finished item. User messages and final assistant text are copied;\ntool calls keep name, summary and engine locator only.",

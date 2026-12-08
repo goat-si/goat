@@ -42,6 +42,7 @@ import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
 import type { IssueDetail } from "./IssueDetail.ts";
 import type { IssueSearchPage } from "./IssueSearchPage.ts";
+import type { IssueWriteResult } from "./IssueWriteResult.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -550,4 +551,4 @@ liveViewControl?: LiveViewControlState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */
-liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, };
+liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, issueWrite?: IssueWriteResult, };

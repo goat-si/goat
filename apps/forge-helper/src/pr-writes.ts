@@ -2,6 +2,7 @@
 import { ForgeError, hasOnlyKeys, isObject } from "./protocol.ts";
 import { isMilestone, isSummary, parsePullRequestRequest } from "./validation.ts";
 import type { PullRequestViewerPermissions } from "../../../packages/v1/contracts/src/pullRequest.ts";
+import { validIssueWrite, type IssueWrite } from "./drivers/github-issue-writes.ts";
 
 /** Explicitly narrow unreported write permissions so the client and host agree. */
 export function failClosedPermissions(viewer: PullRequestViewerPermissions): PullRequestViewerPermissions {
@@ -19,6 +20,12 @@ export async function pullRequestHoldReason(detail: { isDraft: boolean; labels: 
 }
 
 const fields = {
+  "issue.capabilities": [],
+  "issue.candidates": ["query"],
+  "issue.create": ["title", "body", "labels", "assignees"],
+  "issue.comment": ["body"],
+  "issue.update": ["title", "body", "labels", "assignees"],
+  "issue.state": ["state", "stateReason"],
   "pr.capabilities": [],
   "pr.routing_identity": [],
   "pr.merge_hold": [],
@@ -56,7 +63,7 @@ export class PartialRerunUnknown extends Error {
 }
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
-  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates", "pr.milestone_candidates", "pr.watch_fingerprints"].includes(method);
+  return isWriteMethod(method) && !["issue.capabilities", "issue.candidates", "pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates", "pr.milestone_candidates", "pr.watch_fingerprints"].includes(method);
 }
 // Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
 export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
@@ -69,6 +76,9 @@ export function isAdmittedGitLabReviewMutation(query: string, variables: unknown
 }
 export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (!isObject(result)) return false;
+  if (method === "issue.capabilities") return hasOnlyKeys(result, ["accountId", "create", "comment", "update", "close", "reopen", "metadata"]) && nonempty(result.accountId, 512) && ["create", "comment", "update", "close", "reopen", "metadata"].every((key) => bool(result[key]));
+  if (method === "issue.candidates") return hasOnlyKeys(result, ["labels", "assignees", "truncated"]) && [result.labels, result.assignees].every((v) => Array.isArray(v) && v.length <= 30 && v.every((item) => nonempty(item, 256))) && bool(result.truncated);
+  if (method === "issue.create") return hasOnlyKeys(result, ["number", "url"]) && positive(result.number) && nonempty(result.url, 2048);
   if (method === "pr.routing_identity") return hasOnlyKeys(result, ["accountId", "viewer"]) && nonempty(result.accountId) && nonempty(result.viewer);
   if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
   if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions", "accountId", "autoMergeEnabled", "autoMergeMethod", "workflowApprovalsRequired"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions) && optional(result, "accountId", (v) => nonempty(v, 512)) && optional(result, "autoMergeEnabled", bool) && optional(result, "autoMergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) && optional(result, "workflowApprovalsRequired", (v) => Number.isInteger(v) && typeof v === "number" && v >= 0 && v <= 4294967295);
@@ -136,6 +146,10 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   for (const field of fields[method]) if (Object.hasOwn(value, field)) input[field] = value[field];
   let valid = true;
   switch (method) {
+    case "issue.capabilities": break;
+    case "issue.candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
+    case "issue.create": case "issue.comment": case "issue.update": case "issue.state":
+      valid = parsed.context.credential.provider === "github" && validIssueWrite({ ...input, kind: method.slice(6), ...(method === "issue.create" ? {} : { number: parsed.key.number }) } as IssueWrite); break;
     case "pr.run_action":
       valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run", "dismiss-review", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow", "approve-deployment", "reject-deployment"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
