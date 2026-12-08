@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); installForgePort(null); });
 it("opens a repository issue list and submits its filters to the host", async () => {
   const requests: unknown[] = [];
   installForgePort({ ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async (input) => {
-    requests.push(input); return { items: [{ host: "github.com", repository: "goat-si/goat", number: 23, url: "https://github.com/goat-si/goat/issues/23", title: "Repair cache", state: "open", stateReason: null, body: "Details", commentCount: 0, author: null, labels: [], assignees: [] }], hasMore: false, incomplete: false };
+    requests.push(input); return { items: [{ host: "github.com", repository: "goat-si/goat", number: 23, url: "https://github.com/goat-si/goat/issues/23", title: "Repair cache", state: input.input.state, stateReason: null, body: "Details", commentCount: 0, author: null, labels: [], assignees: [] }], hasMore: false, incomplete: false };
   }, supportsIssueGet: () => true, getIssue: async () => ({ host: "github.com", repository: "goat-si/goat", number: 23, url: "https://github.com/goat-si/goat/issues/23", title: "Repair cache", state: "open", stateReason: null, body: "Details", commentCount: 0, author: null, labels: [], assignees: [] }) });
   const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
   cleanup = () => { root.unmount(); el.remove(); };
@@ -24,6 +24,19 @@ it("opens a repository issue list and submits its filters to the host", async ()
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect.element(page.getByRole("button", { name: /#23.*Repair cache/ })).toBeVisible();
   expect(requests.at(-1)).toMatchObject({ cwd: "/repo", input: { state: "open", query: "cache", labels: ["bug"], assignedToMe: true, page: 1 } });
+  await page.getByRole("combobox", { name: "Status" }).selectOptions("closed");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect.poll(() => (requests.at(-1) as { input: { state: string } }).input.state).toBe("closed");
   await page.getByRole("button", { name: /#23.*Repair cache/ }).click();
   await expect.element(page.getByRole("heading", { name: "Repair cache" })).toBeVisible();
+});
+
+it("disables issue search when the host has not advertised it", async () => {
+  installForgePort(createTestForgePort({ enabled: true }));
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><V1PullRequestsScreen projects={[{ id: "p", title: "goat", workspaceRoot: "/repo", archivedAt: null, deletedAt: null }]} projectsUnavailable={null} /></V1Boundary>);
+  await page.getByRole("button", { name: "Issues", exact: true }).click();
+  await expect.element(page.getByText("Issue search is unavailable.")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeDisabled();
 });

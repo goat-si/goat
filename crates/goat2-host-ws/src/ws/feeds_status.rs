@@ -435,8 +435,6 @@ pub(super) async fn host_status(
                                 "pull_request_workflow_runs",
                                 "pull_request_deployments",
                                 "issue_get",
-                                "issue_comments",
-                                "issue_search",
                                 "pull_request_timeline",
                                 "pull_request_viewed_files",
                                 "pull_request_diff",
@@ -447,6 +445,8 @@ pub(super) async fn host_status(
                                 "git_create_pr_base",
                                 "pull_request_list_advanced_filters_v2",
                                 "pull_request_list_involvement",
+                                "issue_comments",
+                                "issue_search",
                             ]
                             .into_iter()
                             .map(str::to_owned)

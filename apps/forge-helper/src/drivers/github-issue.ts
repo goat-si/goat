@@ -76,6 +76,6 @@ export function isIssueCommentPage(value: unknown, key: PullRequestKey & { page:
   } catch { return false; }
 }
 export function isIssueSearchPage(value: unknown, key: IssueSearchKey): value is IssueSearchPage {
-  if (!record(value) || Object.keys(value).some((field) => !["items", "hasMore", "incomplete"].includes(field)) || !Array.isArray(value.items) || value.items.length > 30 || typeof value.hasMore !== "boolean" || typeof value.incomplete !== "boolean") return false;
+  if (!record(value) || Object.keys(value).some((field) => !["items", "hasMore", "incomplete"].includes(field)) || !Array.isArray(value.items) || value.items.length > 30 || typeof value.hasMore !== "boolean" || key.page === 33 && value.hasMore || typeof value.incomplete !== "boolean") return false;
   return value.items.every((item: unknown) => record(item) && item.state === key.state && Number.isSafeInteger(item.number) && isIssueResult(item, { ...key, number: item.number as number }));
 }

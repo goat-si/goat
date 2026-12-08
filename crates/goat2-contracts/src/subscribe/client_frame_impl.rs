@@ -369,8 +369,12 @@ impl ClientFrame {
             | Self::IssueGet {
                 client_request_id, ..
             }
-            | Self::IssueComments { client_request_id, .. }
-            | Self::IssueSearch { client_request_id, .. }
+            | Self::IssueComments {
+                client_request_id, ..
+            }
+            | Self::IssueSearch {
+                client_request_id, ..
+            }
             | Self::PullRequestRunAction {
                 client_request_id, ..
             }

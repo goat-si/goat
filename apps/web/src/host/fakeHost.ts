@@ -627,7 +627,7 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues || this.world.forgePullRequests.issueComments
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
@@ -639,7 +639,6 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                     ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
                     "pull_request_list_filters",
-                    ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
                     ...(this.world.forgePullRequests.issueComments ? ["issue_comments"] : []),
                     ...(this.world.forgePullRequests.issues ? ["issue_search"] : []),
                     ...(this.world.forgePullRequests.milestones ? ["pull_request_milestone_candidates", "pull_request_set_milestone"] : []),

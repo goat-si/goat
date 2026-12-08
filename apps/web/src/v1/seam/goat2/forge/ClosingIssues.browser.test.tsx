@@ -33,7 +33,7 @@ it("opens a closing issue in a detail panel using the scoped issue read", async 
   const calls: unknown[] = [];
   installForgePort({ ...createTestForgePort({ enabled: true, detail }), supportsIssueGet: () => true, getIssue: async (input) => {
     calls.push(input);
-    return { host: "github.com", repository: "other/repo", number: 23, url: "https://github.com/other/repo/issues/23", title: "Repair cache", state: "open", stateReason: null, body: "**Cache** needs repair", commentCount: 0, author: { login: "author", name: null, avatarUrl: null }, labels: [{ name: "bug", color: "ff0000" }], assignees: [{ login: "alice", name: null, avatarUrl: null }] };
+    return { host: "github.com", repository: "other/repo", number: 23, url: "https://github.com/other/repo/issues/23", title: "Repair cache", state: "open", stateReason: null, body: "**Cache** needs repair\n\n[unsafe](javascript:alert(1))\n\n<script>alert(1)</script>", commentCount: 0, author: { login: "author", name: null, avatarUrl: null }, labels: [{ name: "bug", color: "ff0000" }], assignees: [{ login: "alice", name: null, avatarUrl: null }] };
   } });
   const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
   cleanup = () => { root.unmount(); el.remove(); };
@@ -43,6 +43,8 @@ it("opens a closing issue in a detail panel using the scoped issue read", async 
   expect(document.querySelector("[data-issue-detail]")?.textContent).toContain("alice");
   expect(document.querySelector("[data-issue-detail]")?.textContent).toContain("bug");
   expect(document.querySelector("[data-issue-detail] strong")?.textContent).toBe("Cache");
+  expect(document.querySelector('[data-issue-detail] a[href^="javascript:"]')).toBeNull();
+  expect(document.querySelector("[data-issue-detail] script")).toBeNull();
   expect(calls).toEqual([{ cwd: "/repo", issue: { host: "github.com", repository: "other/repo", number: 23 }, threadId: "t1" }]);
   await page.getByRole("button", { name: "Back to pull request" }).click();
   await expect.element(page.getByRole("button", { name: /#23.*Repair cache/ })).toBeVisible();

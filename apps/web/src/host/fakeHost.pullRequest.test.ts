@@ -87,10 +87,14 @@ it("serves the demo issue only for its own repository", async () => {
   host.onFrame((frame) => frames.push(frame));
   await tick();
   const issue = { host: "github.com", repository: "goat-si/goat", number: 7688 };
+  host.send({ type: "subscribe_host_status", subId: "status" } as ClientFrame);
   host.send({ type: "issue_get", reqId: "issue", clientRequestId: "issue", cwd: "/demo/web-dashboard", issue } as ClientFrame);
   host.send({ type: "issue_get", reqId: "foreign", clientRequestId: "foreign", cwd: "/demo/web-dashboard", issue: { ...issue, repository: "elsewhere/repo" } } as ClientFrame);
+  host.send({ type: "issue_search", reqId: "search", clientRequestId: "search", cwd: world.forgePullRequests.cwd ?? "/demo/web-dashboard", input: { state: "open", query: "cache", labels: ["bug"], assignedToMe: false, page: 1 } } as ClientFrame);
   await tick();
+  expect(frames.find((frame) => frame.type === "host_status")).toMatchObject({ pullRequestMethods: expect.arrayContaining(["issue_get", "issue_comments", "issue_search"]) });
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "issue")).toMatchObject({ ok: true, value: { issue: { title: "Keep provider caches isolated" } } });
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "foreign")).toMatchObject({ ok: false });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "search")).toMatchObject({ ok: true, value: { issueSearch: { items: [{ number: 7688 }] } } });
   host.close();
 });

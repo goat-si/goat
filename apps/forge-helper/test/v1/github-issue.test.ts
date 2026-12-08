@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { isIssueSearchPage } from "../../src/drivers/github-issue.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
 
 const issue = { number: 7, html_url: "https://github.com/acme/web/issues/7", title: "Example", state: "closed", state_reason: "completed", body: "Details", comments: 4, user: { login: "alice", name: null, avatar_url: null }, labels: [{ name: "bug", color: "ff0000" }], assignees: [{ login: "bob", name: null, avatar_url: null }] };
@@ -72,4 +73,10 @@ test("issue search is repository-scoped and excludes pull requests", async () =>
     assert.equal(page.items[0]?.title, "Example");
     assert.equal(h.requests[0]?.authorization, "Bearer fixture");
   } finally { await h.runtime.dispose(); }
+});
+
+test("issue search cannot advertise another page beyond its bound", () => {
+  const input = { ...key, state: "open" as const, query: "", labels: [], assignedToMe: false, page: 33 };
+  assert.equal(isIssueSearchPage({ items: [], hasMore: true, incomplete: true }, input), false);
+  assert.equal(isIssueSearchPage({ items: [], hasMore: false, incomplete: true }, input), true);
 });

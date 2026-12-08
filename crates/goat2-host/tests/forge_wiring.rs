@@ -2781,13 +2781,21 @@ async fn issue_search_is_scoped_to_workspace_repository() {
     let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, workspace.path()).await;
     let frame = json!({"type":"issue_search","reqId":"search","clientRequestId":"search","cwd":workspace.path(),"threadId":thread_id,"input":{"state":"open","query":"cache","labels":["bug"],"assignedToMe":true,"page":1}});
-    send_json(&mut ws, frame).await;
+    send_json(&mut ws, frame.clone()).await;
     let response = recv_until(&mut ws, |v| v["reqId"] == "search").await;
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(
         response["value"]["issueSearch"]["items"][0]["repository"],
         "owner/repo"
     );
+    let outside = tempfile::tempdir().unwrap();
+    let mut denied = frame;
+    denied["reqId"] = "outside".into();
+    denied["clientRequestId"] = "outside".into();
+    denied["cwd"] = json!(outside.path());
+    send_json(&mut ws, denied).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "outside").await;
+    assert_eq!(response["ok"], false, "{response}");
     host.shutdown().await;
     server.abort();
 }
