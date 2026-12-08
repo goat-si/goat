@@ -225,6 +225,7 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     avatar,
     purpose: bot.purpose.slice(0, 4000),
     ...(bot.instructions !== undefined ? { instructions: bot.instructions } : {}),
+    ...(bot.runtimeMode !== undefined ? { runtimeMode: bot.runtimeMode } : {}),
     defaultModelSelection: {
       instanceId: bot.defaultModelSelection.instanceId,
       model: bot.defaultModelSelection.model,
@@ -428,6 +429,7 @@ export function updateGoat2Bot(
       ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
       ...(face !== undefined ? { face } : {}),
       ...(defaultModelSelection !== undefined ? { defaultModelSelection } : {}),
+      ...(input.runtimeMode !== undefined ? { runtimeMode: input.runtimeMode } : {}),
       ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
       ...(input.excludeSharedMemory !== undefined
         ? { excludeSharedMemory: input.excludeSharedMemory }

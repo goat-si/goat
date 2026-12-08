@@ -171,6 +171,7 @@ const reactTests = [
   "src/features/goat-bot/GoatBotScreen.offlineTask.test.tsx",
   "src/features/goat-bot/GoatBotScreen.modelDock.test.tsx",
   "src/features/goat-bot/GoatBotScreen.composer.test.tsx",
+  "src/features/goat-bot/GoatBotScreen.runtimeMode.test.tsx",
   "src/features/goat-bot/GoatBotScreen.keyboard.test.tsx",
   "src/features/goat-bot/GoatBotScreen.longReply.test.tsx",
   "src/features/goat-bot/GoatBotFace.avatar.test.tsx",

@@ -311,6 +311,11 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
+                /// The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it
+                /// unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                runtime_mode: Option<crate::RuntimeMode>,
                 /// Settings > Bots & Channels for another Pen-linked machine (only sent when
                 /// `host_status.remoteBots`): that machine's bots and channels answer.
                 #[serde(

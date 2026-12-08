@@ -2095,3 +2095,67 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
 
     env.shutdown().await;
 }
+
+/// #4407: `bot.update` carries a bot's runtime mode, but an agent can give a bot at most the mode
+/// its own thread runs with (as `task.create` refuses a broader child). The refusal comes before
+/// any approval card; a narrower mode still goes through the person's bot.write approval.
+#[tokio::test]
+async fn bot_update_runtime_mode_never_exceeds_the_callers_mode() {
+    let env = TestEnv::start().await;
+    let (tid, token) = env.start_thread("bot-mode", RuntimeMode::Auto).await;
+    let main_bot_id = "goat";
+    let read_main = |token: String| {
+        let url = env.mcp_url.clone();
+        async move {
+            let read = goat_call(&url, &token, "bot.read", json!({ "botId": "goat" })).await;
+            assert_eq!(read["status"], "ok", "{read}");
+            read["value"]["bot"].clone()
+        }
+    };
+    let approvals_before = opened_approval_requests(&env.host, &tid).len();
+
+    let broader = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": main_bot_id,
+            "runtimeMode": "full-access",
+            "clientRequestId": "bot-mode-broader"
+        }),
+    )
+    .await;
+    assert_eq!(broader["status"], "error", "{broader}");
+    assert_eq!(
+        broader["error"]["reason"], "runtime_mode_escalation_denied",
+        "{broader}"
+    );
+    assert_eq!(
+        opened_approval_requests(&env.host, &tid).len(),
+        approvals_before,
+        "a refused runtime mode opens no approval card"
+    );
+    assert_eq!(read_main(token.clone()).await.get("runtimeMode"), None);
+
+    let (_, narrower) = goat_call_with_bot_write_approval(
+        &env,
+        &tid,
+        &token,
+        "bot.update",
+        json!({
+            "botId": main_bot_id,
+            "runtimeMode": "approval-required",
+            "clientRequestId": "bot-mode-narrower"
+        }),
+    )
+    .await;
+    assert_eq!(narrower["status"], "ok", "{narrower}");
+    assert_eq!(narrower["value"]["bot"]["runtimeMode"], "approval-required");
+    let bot = read_main(token.clone()).await;
+    assert_eq!(bot["runtimeMode"], "approval-required", "{bot}");
+    let session = ThreadId::new(bot["sessionThreadId"].as_str().unwrap());
+    assert_eq!(
+        env.host.store().card(&session).unwrap().engine.runtime_mode,
+        RuntimeMode::ApprovalRequired
+    );
+}

@@ -430,6 +430,7 @@ fn create_bot_with_id_chosen_by(
     let face = face_for(&role, face);
     let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
+        runtime_mode: None,
         tools: None,
         bot_id,
         name,
@@ -890,6 +891,7 @@ mod tests {
     #[test]
     fn bot_record_json_is_backward_compatible_with_plain_bot_profile() {
         let profile = BotProfile {
+            runtime_mode: None,
             tools: None,
             bot_id: BotId::new("goat"),
             name: "GOAT".into(),
@@ -1059,6 +1061,7 @@ mod tests {
         };
         host1
             .command(ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),
@@ -1196,6 +1199,7 @@ mod tests {
 
         host1
             .command(ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),

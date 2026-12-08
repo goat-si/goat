@@ -16,11 +16,14 @@ pub(super) async fn execute_6(
             face,
             model_selection,
             approved_fallbacks,
+            runtime_mode,
             ..
         } => {
             if name.trim().is_empty() {
                 return Err(command_error(Reason::InvalidRequest, "a bot needs a name").into());
             }
+            crate::bot::commands::check_bot_runtime_mode(runtime_mode.as_ref())
+                .map_err(Refused::from)?;
             if model_selection.model.trim().is_empty() {
                 return Err(command_error(Reason::InvalidRequest, "a bot needs a model").into());
             }
@@ -83,6 +86,25 @@ pub(super) async fn execute_6(
                 })
                 .map_err(store_error)?
                 .unwrap_or(profile)
+            };
+            // A runtime mode chosen at creation moves the new bot thread first; the profile keeps
+            // it once the thread took it (absent = the host default, full-access).
+            let profile = match runtime_mode {
+                Some(mode) => {
+                    crate::bot::commands::apply_bot_runtime_mode(
+                        host,
+                        &profile.session_thread_id,
+                        &mode,
+                    )
+                    .await
+                    .map_err(Refused::from)?;
+                    crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
+                        b.runtime_mode = Some(mode)
+                    })
+                    .map_err(store_error)?
+                    .unwrap_or(profile)
+                }
+                None => profile,
             };
             // A bot created after the catalog was published gets its model resolved too.
             crate::bot::models::request(host);
@@ -193,6 +215,7 @@ pub(super) async fn execute_6(
             capabilities,
             tools,
             approved_fallbacks,
+            runtime_mode,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -206,6 +229,7 @@ pub(super) async fn execute_6(
                 capabilities,
                 tools,
                 approved_fallbacks,
+                runtime_mode,
             },
             exclude_shared_memory,
         )

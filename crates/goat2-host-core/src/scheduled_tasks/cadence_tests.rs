@@ -303,6 +303,7 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
     let (_dir, host, fake) = open_host(false).await;
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: "req-silent-bot".into(),
             client_request_id: "cid-silent-bot".into(),
@@ -368,6 +369,7 @@ async fn wait_for_line(
 async fn create_bot_thread(host: &Host, key: &str) -> ThreadId {
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("cid-{key}"),

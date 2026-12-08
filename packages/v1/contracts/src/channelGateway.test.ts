@@ -85,6 +85,11 @@ it("decodes task evidence across older and current peers", () => {
 });
 
 describe("channel.updateBot input", () => {
+  it("preserves a selected runtime mode", () => {
+    const decode = Schema.decodeUnknownSync(ChannelUpdateBotInput);
+    expect(decode({ botId: "bot", runtimeMode: "auto" }).runtimeMode).toBe("auto");
+    expect(decode({ botId: "bot" })).not.toHaveProperty("runtimeMode");
+  });
   const decode = Schema.decodeUnknownExit(ChannelUpdateBotInput);
   it("refuses a profile edit a bot could not carry", () => {
     for (const input of [

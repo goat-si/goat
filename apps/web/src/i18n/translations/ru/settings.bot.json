@@ -93,6 +93,8 @@
   "settings.bot.picker.unsaved": "Не сохранён",
   "settings.bot.remoteOn": "Боты и каналы на {machine}, чтение и изменения выполняются там.",
   "settings.bot.remoteUnavailable": "Сейчас нельзя открыть отсюда ботов и каналы {machine}: {machine} не в сети, или GOAT 2 на этом компьютере нужно обновить.",
+  "settings.bot.runtimeMode.supervised": "С контролем",
+  "settings.bot.runtimeMode.title": "Режим выполнения",
   "settings.bot.save": "Сохранить",
   "settings.bot.saving": "Сохранение…",
   "settings.bot.subtitle": "Выберите бота, чтобы изменить его внешний вид, модель, инструкции и память.",

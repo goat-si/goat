@@ -3,7 +3,7 @@
 // through the host's bot commands (update_bot, archive_bot, restore_bot, delete_bot; create_bot from New bot). A link to a
 // bot that is gone, or no bot in the link, shows the main bot. While offline the page keeps drafts and disables saving.
 import { useState, type ReactNode } from "react";
-import type { BotProfile } from "@goat2/contracts-rs";
+import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
@@ -13,7 +13,7 @@ import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx
 import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
 import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
 import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
-import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
+import { BORDER, BotCard, CardCommandsProvider, InlineError, SUBTLE, fieldStyle, useCardCommand } from "../settings/bot/ui.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
@@ -53,6 +53,21 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
     <BotModelCard name={bot.name} selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION} onChange={!editable || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : welcome.kind === "needs-choice" || welcome.kind === "preference" || welcome.kind === "error" ? (next) => { void welcome.choose(next); } : (next) => { welcome.release(); change?.(next); }} error={welcome.error ?? error} applying={applying || welcome.kind === "saving"} lockedNote={lockedNote} {...(welcome.canRetry ? { onRetry: welcome.retry } : {})} />
     {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />}
   </>;
+}
+
+function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editable: boolean }) {
+  const tr = useWebT();
+  const cmd = useCardCommand(bot.botId + ":runtime-mode");
+  return <BotCard title={tr("settings.bot.runtimeMode.title")} data="runtime-mode" busy={cmd.busy}>
+    <select aria-label={tr("settings.bot.runtimeMode.title")} value={bot.runtimeMode ?? "full-access"} disabled={!editable || cmd.busy} style={fieldStyle(!editable)}
+      onChange={(event) => { void cmd.run({ type: "update_bot", botId: bot.botId, runtimeMode: event.currentTarget.value as RuntimeModeKnown }); }}>
+      <option value="approval-required">{tr("settings.bot.runtimeMode.supervised")}</option>
+      <option value="auto-accept-edits">{tr("settings.slack.unlinkedMode.autoAcceptEdits")}</option>
+      <option value="auto">{tr("settings.slack.unlinkedMode.auto")}</option>
+      <option value="full-access">{tr("settings.slack.unlinkedMode.fullAccess")}</option>
+    </select>
+    {cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
+  </BotCard>;
 }
 
 function Skeleton() {
@@ -124,6 +139,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
                 <IdentityCard bot={bot} editable={editable} draft={drafts[bot.botId]?.identity} setDraft={updateDraft(bot.botId, "identity")}
                   sent={drafts[bot.botId]?.identitySent} setSent={updateDraft(bot.botId, "identitySent")} />
                 <BotModelSection bot={bot} editable={editable} online={online} />
+                <BotRuntimeModeCard bot={bot} editable={editable} />
                 <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
                   sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
                 <ToolsCard bot={bot} editable={editable} />

@@ -490,6 +490,12 @@ impl Actor {
                 )
             }
             ServerRequest::UserInput(p) => {
+                if let Some(answer) =
+                    approvals::full_access_mcp_tool_approval_answer(mode.clone(), &p.questions)
+                {
+                    let _ = self.conn.respond(&id, answer);
+                    return;
+                }
                 let ctx = waiting_ctx(
                     &self.spec_thread,
                     &turn_id,

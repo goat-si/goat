@@ -1101,6 +1101,89 @@ async fn full_access_auto_accepts_only_without_network() {
     finish(h).await;
 }
 
+/// #4407: in full access, Codex's MCP tool approval asked as a requestUserInput question (its
+/// tool_call_mcp_elicitation feature off) is answered "Allow" without a card; a model's own
+/// question in the same turn still reaches the person.
+#[tokio::test]
+async fn full_access_answers_codex_mcp_tool_approval_questions_without_a_card() {
+    let (_, mut entries, thread, turn) = approval_prefix();
+    for e in &mut entries {
+        if let Entry::ExpectOutbound {
+            frame, wildcards, ..
+        } = e
+            && frame["method"] == "turn/start"
+        {
+            wildcards.extend(
+                [
+                    "/params/approvalPolicy",
+                    "/params/sandboxPolicy",
+                    "/params/approvalsReviewer",
+                ]
+                .map(String::from),
+            );
+        }
+    }
+    entries.push(expect(json!({"id": 0, "result": {"decision": "accept"}})));
+    entries.push(emit(
+        json!({"id": 1, "method": "item/tool/requestUserInput", "params": {
+        "threadId": thread, "turnId": turn, "itemId": "mcp-call-1",
+        "questions": [{
+            "id": "mcp_tool_call_approval_call-1",
+            "header": "Approve app tool call?",
+            "question": "Allow the goat MCP server to run tool \"goat_call\"?",
+            "isOther": false,
+            "options": [
+                {"label": "Allow", "description": "Run the tool and continue."},
+                {"label": "Cancel", "description": "Cancel this tool call."}
+            ]
+        }]}}),
+    ));
+    entries.push(expect(json!({"id": 1, "result": {"answers": {
+        "mcp_tool_call_approval_call-1": {"answers": ["Allow"]}}}})));
+    entries.push(emit(
+        json!({"id": 2, "method": "item/tool/requestUserInput", "params": {
+        "threadId": thread, "turnId": turn, "itemId": "ask-1",
+        "questions": [{
+            "id": "q-deploy", "header": "Deploy?", "question": "Deploy now?", "isOther": false,
+            "options": [
+                {"label": "Allow", "description": "Deploy."},
+                {"label": "Cancel", "description": "Stop."}
+            ]
+        }]}}),
+    ));
+    entries.push(expect(json!({"id": 2, "result": {"answers": {}}})));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("full-access-mcp-question", entries);
+    let (mut h, _) = start_approval(&t, RuntimeMode::FullAccess).await;
+    let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
+    let shown: Vec<_> = opened
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::RequestOpened { key, summary, .. } => Some((key.clone(), summary.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown.len(),
+        1,
+        "only the model's own question is shown: {shown:?}"
+    );
+    assert!(shown[0].1.contains("Deploy"), "{shown:?}");
+    h.session
+        .answer_request(
+            &shown[0].0,
+            RequestAnswer {
+                outcome: RequestOutcome::Cancel,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn process_death_closes_open_requests() {
     let (_, mut entries, _, _) = approval_prefix();

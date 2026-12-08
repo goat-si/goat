@@ -1066,6 +1066,17 @@
         "role": {
           "$ref": "#/$defs/BotRole"
         },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the\nbot chat's runtime mode picker, `bot.update`). Absent = the host default\n(full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are\napproved; it never widens the bot's capabilities, tools or memory isolation."
+        },
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
           "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."

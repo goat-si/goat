@@ -7,6 +7,7 @@ import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.t
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
@@ -1381,6 +1382,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  // ratchet-allow react-effect-hooks -- Clear the optimistic mode after the host acknowledges it or the bot changes.
+  useEffect(() => {
+    if (modePending && (modePending.threadId !== bot.threadId || modePending.mode === bot.card?.engine.runtimeMode)) setModePending(null);
+  }, [modePending, bot.threadId, bot.card?.engine.runtimeMode]);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
   const [confirmModel, setConfirmModel] = useState<{ alternateModifier?: boolean; draftSignature: string; sendAfter: boolean } | null>(null);
   useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);
@@ -1985,6 +1991,15 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
+          onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {
+            const threadId = bot.threadId;
+            if (!threadId) return;
+            setModePending({ threadId, mode });
+            void runCommand({ type: "change_thread", threadId, runtimeMode: mode, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }).then((result) => {
+              if (!result.ok) setModePending((pending) => pending?.threadId === threadId && pending.mode === mode ? null : pending);
+            });
+          } : null}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip

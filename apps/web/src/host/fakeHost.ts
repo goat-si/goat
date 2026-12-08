@@ -2824,6 +2824,15 @@ export class FakeHost implements Transport {
         }
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}) }, ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
+        if (frame.runtimeMode) {
+          const i = this.world.bots.findIndex((bot) => bot.sessionThreadId === frame.threadId);
+          const previousBot = this.world.bots[i];
+          if (previousBot) {
+            const bot = { ...previousBot, runtimeMode: frame.runtimeMode };
+            this.world.bots[i] = bot;
+            for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+          }
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "delete_thread": {
@@ -3072,9 +3081,17 @@ export class FakeHost implements Transport {
           ...(frame.purpose !== undefined ? { purpose: frame.purpose } : {}),
           ...(frame.face !== undefined ? { face: frame.face } : {}),
           ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
+          ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
           ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
         };
         this.world.bots[i] = bot;
+        if (frame.runtimeMode !== undefined) {
+          const t = this.world.threads[bot.sessionThreadId];
+          if (t) {
+            this.append(t, { type: "thread.changed", runtimeMode: frame.runtimeMode });
+            this.touch(t, { engine: { ...t.card.engine, runtimeMode: frame.runtimeMode } });
+          }
+        }
         if (frame.defaultModelSelection !== undefined) {
           const t = this.world.threads[bot.sessionThreadId];
           if (t) {
