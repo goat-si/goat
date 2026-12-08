@@ -102,6 +102,8 @@ fn minimal_png(width: u32, height: u32) -> Vec<u8> {
 
 struct MockBackend {
     access_allowed: AtomicBool,
+    phone_use_off: AtomicBool,
+    phone_use_off_on_open: AtomicBool,
     revoke_on_open: AtomicBool,
     revoke_on_target: AtomicBool,
     open_calls: AtomicUsize,
@@ -120,6 +122,8 @@ impl MockBackend {
     ) -> Self {
         Self {
             access_allowed: AtomicBool::new(access_allowed),
+            phone_use_off: AtomicBool::new(false),
+            phone_use_off_on_open: AtomicBool::new(false),
             revoke_on_open: AtomicBool::new(false),
             revoke_on_target: AtomicBool::new(false),
             open_calls: AtomicUsize::new(0),
@@ -141,6 +145,10 @@ impl MockBackend {
 impl DeviceBackend for MockBackend {
     async fn agent_access_allowed(&self) -> bool {
         self.access_allowed.load(Ordering::SeqCst)
+    }
+
+    fn phone_use_disabled(&self) -> bool {
+        self.phone_use_off.load(Ordering::SeqCst)
     }
 
     async fn state(&self) -> DeviceServiceState {
@@ -165,6 +173,9 @@ impl DeviceBackend for MockBackend {
         self.state.lock().unwrap().sessions.push(session.clone());
         if self.revoke_on_open.load(Ordering::SeqCst) {
             self.access_allowed.store(false, Ordering::SeqCst);
+        }
+        if self.phone_use_off_on_open.load(Ordering::SeqCst) {
+            self.phone_use_off.store(true, Ordering::SeqCst);
         }
         Ok(session)
     }
@@ -597,4 +608,54 @@ async fn and01_mcp_device_open_and_screenshot_resolve_android_avd_alias() {
         shot_res.error().is_none(),
         "device.screenshot('goat-dev') must resolve open emulator-5554 session: {shot_res:?}"
     );
+}
+
+#[tokio::test]
+async fn phone_use_off_refuses_device_paths_releases_a_mid_open_session_and_keeps_close() {
+    let caller = test_caller("thr-phone-off");
+    let backend = MockBackend::new(
+        true,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, true)],
+        vec![sample_session("thr-phone-off", "local", "ios-1")],
+    );
+    backend.phone_use_off.store(true, Ordering::SeqCst);
+    for path in ["device.list", "device.open", "device.screenshot"] {
+        let err = handle_with_backend(&backend, &caller, path, json!({}))
+            .await
+            .error()
+            .expect("phone-use off refuses")
+            .clone();
+        assert_eq!(err.code, ErrorCode::PermissionDenied, "{path}");
+        assert_eq!(err.reason, "skill_disabled", "{path}");
+    }
+    assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        handle_with_backend(&backend, &caller, "device.close", json!({}))
+            .await
+            .is_ok()
+    );
+
+    // Back on: the screenshot comes through again.
+    backend.phone_use_off.store(false, Ordering::SeqCst);
+    assert!(
+        handle_with_backend(&backend, &caller, "device.screenshot", json!({}))
+            .await
+            .is_ok()
+    );
+
+    // Turned off while the device boots: the session is released and nothing is returned.
+    let mid_open = MockBackend::new(
+        true,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, false)],
+        vec![],
+    );
+    mid_open.phone_use_off_on_open.store(true, Ordering::SeqCst);
+    let err = handle_with_backend(&mid_open, &caller, "device.open", json!({}))
+        .await
+        .error()
+        .expect("must fail after phone-use is turned off mid-open")
+        .clone();
+    assert_eq!(err.reason, "skill_disabled");
+    assert_eq!(mid_open.target_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(mid_open.close_calls.lock().unwrap().len(), 1);
 }

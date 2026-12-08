@@ -81,6 +81,22 @@ impl Host {
                 false,
             );
         }
+        // The screen-code built-in skill turned off in Settings refuses screen cells live.
+        if self
+            .inner
+            .settings
+            .get()
+            .disabled_built_in_skills
+            .iter()
+            .any(|s| s == "screen-code")
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "skill_disabled",
+                "Screen cells are off: the screen-code built-in skill is turned off in Settings. Turn it back on in Settings > Skills.",
+                false,
+            );
+        }
         // Invocation tokens require the separate binding/validation implementation. Never
         // treat a syntactically valid but unvalidated token as authority for a cell.
         if args.invocation_token.is_some() {

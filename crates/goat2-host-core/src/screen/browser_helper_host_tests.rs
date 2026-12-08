@@ -556,3 +556,62 @@ async fn disabled_code_mode_skill_turns_code_run_off_live() {
     assert!(!host.is_code_mode_disabled_live(&grant));
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn disabled_phone_use_skill_refuses_agent_device_paths_and_reenables() {
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    let reason = |res: crate::api::SurfaceResult| {
+        res.error()
+            .unwrap_or_else(|| panic!("expected a refusal, got {res:?}"))
+            .reason
+            .clone()
+    };
+
+    set_disabled_built_in(&host, &["phone-use"]);
+    for path in ["device.list", "device.open", "device.screenshot"] {
+        let res = crate::mcp::device_dispatch::handle_host(&host, &caller, path, json!({}))
+            .await
+            .expect("device path handled");
+        assert_eq!(reason(res), "skill_disabled", "{path}");
+    }
+    let pre = crate::mcp::device_dispatch::authorize_device_access(&host, &caller)
+        .await
+        .expect_err("device open pre-check refuses");
+    assert_eq!(reason(pre), "skill_disabled");
+
+    // Back on: the phone-use gate no longer answers (this project-less thread then meets the
+    // agent device access check as before).
+    set_disabled_built_in(&host, &[]);
+    let res =
+        crate::mcp::device_dispatch::handle_host(&host, &caller, "device.screenshot", json!({}))
+            .await
+            .expect("device path handled");
+    assert_eq!(reason(res), "device_access_disabled");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disabled_screen_code_skill_refuses_screen_run() {
+    use crate::api::McpHost;
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    set_disabled_built_in(&host, &["screen-code"]);
+    let res = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(json!({"code": "return 7"})).unwrap(),
+            true,
+        )
+        .await;
+    assert_eq!(
+        res.error()
+            .unwrap_or_else(|| panic!("expected skill_disabled, got {res:?}"))
+            .reason,
+        "skill_disabled"
+    );
+    set_disabled_built_in(&host, &[]);
+    let value = run_cell(&host, &caller, "return 7").await;
+    assert_eq!(value["value"], 7, "{value}");
+    host.shutdown().await;
+}

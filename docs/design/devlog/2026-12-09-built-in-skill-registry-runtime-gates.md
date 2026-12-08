@@ -48,12 +48,20 @@ toggles between cells and surface independence. GOAT 1 parity was not checked by
   `goat2-host-mcp` `code_run.rs`, and the per-call hook in `goat2-host-screen` (supervisor, child,
   cell loop). No forbidden path (`scripts/`, `goat2-phone`, `goat2-cua`, `device/`, `prelude.js`,
   `packages/`, `apps/`) is touched.
+- C-Gate round 1 (Terra xhigh) on `3f300ac7bb`: FAIL, one P1. With phone-use off, a `code.run`
+  cell could still read an opened phone through `device.screenshot` (`goat.call` is dispatched
+  before the screen surface check). Round 2 gates the agent device paths in
+  `crates/goat2-host-core/src/mcp/device_dispatch.rs` (outside the forbidden `src/device/`):
+  `device.list`, `device.open`, `device.screenshot` and the `authorize_device_open` pre-check answer
+  `skill_disabled` while phone-use is off, including the re-checks during `device.open` (the session
+  is released); `device.close` stays available. Its P2 on screen-code was taken too: `screen.run`
+  refuses with `skill_disabled` while screen-code is off.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_c1_6a1_skill_ssot_browser_gate` | C-1 / 6A-1 lane | this entry | code `21a3569006` on base `6c49e20b8fe3` (2026-12-09) |
+| `goat2_c1_6a1_skill_ssot_browser_gate` | C-1 / 6A-1 lane | this entry | code `21a3569006` + round 2 on base `6c49e20b8fe3` (2026-12-09) |
 
 ## Verification Proofs
 
@@ -81,6 +89,15 @@ goat2-host-core 1465, all 0 failed; goat2-host 1631 passed, 1 failed:
 fails identically on base `6c49e20b8fe3` with this change stashed, so it is pre-existing and
 unrelated. `cargo clippy` on those seven crates `--all-targets -- -D warnings` clean,
 `cargo fmt --all --check` clean, `pnpm check:ratchets` pass.
+
+Round 2 (device and screen-code gates). Red first on the round-1 head plus the new tests:
+`disabled_phone_use_skill_refuses_agent_device_paths_and_reenables` (`device.list` answered
+`device_access_disabled`, so it was never gated by phone-use) and
+`disabled_screen_code_skill_refuses_screen_run` (the cell ran and returned 7);
+`phone_use_off_refuses_device_paths_releases_a_mid_open_session_and_keeps_close` needed the new
+backend hook to compile. Green after: goat2-host-core 1467 passed, 0 failed; goat2-host 1631
+passed, 1 failed (the same pre-existing forge_wiring test); clippy on the seven crates and
+`cargo fmt --check` clean.
 
 NOT RUN: macOS and Windows builds/tests (Linux machine only); `cargo clippy --workspace` (ran the
 seven affected crates plus their reverse dependent goat2-host); GOAT 1 parity read (v1 checkout on
