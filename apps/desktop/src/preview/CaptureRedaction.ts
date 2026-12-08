@@ -414,6 +414,9 @@ export const prepareCaptureRedaction = async (input: {
   const failFrame = (frame: FrameRecord, step: string, cause: unknown) => {
     frame.state = "failed";
     if (frame.isTop) throw refuse("mask-failed", cause);
+    // A frame whose element is (or may be) shown can no longer be checked: its pixels would show unverified.
+    if (frame.ownerShown)
+      throw refuse("verification-mismatch", cause, { subreason: "subframe-navigated", navigatedFrameIds: [frame.frameId] });
     log(`capture redaction: frame ${frame.frameId} stays hidden (${step}: ${String(cause)})`);
   };
 

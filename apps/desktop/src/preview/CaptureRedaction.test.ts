@@ -1032,3 +1032,44 @@ describe("prepareCaptureRedaction when unmasking a frame does not answer", () =>
     }
   });
 });
+
+describe("prepareCaptureRedaction when a shown frame's shadow roots cannot be checked", () => {
+  const FAST = { commandMs: 25, documentMs: 25 } as const;
+  const SHOWN: FakeFrame = { frameId: "oopif", parentId: "top", sessionId: "S1", ownerBackendNodeId: 71, shadowRoots: [81], texts: ["x"] };
+  const setup = async (hang: Set<string>) => {
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME, SHOWN],
+      childSessions: [{ sessionId: "S1", targetId: "oopif", parentFrameId: "top" }],
+      hang,
+    });
+    const redaction = await prepareCaptureRedaction({
+      debuggee: cdp.debuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: () => {},
+      token: "v1",
+      timeouts: FAST,
+    });
+    assert.ok(cdp.nodeCalls.some((call) => call.method === "showOwner" && call.backendNodeId === 71));
+    return redaction;
+  };
+
+  for (const [what, command] of [
+    ["the document read", "DOM.getDocument@S1"],
+    ["the shadow root adoption", "Runtime.callFunctionOn@S1"],
+  ] as const) {
+    it(`refuses the capture when ${what} of a shown frame does not answer`, async () => {
+      const hang = new Set<string>();
+      const redaction = await setup(hang);
+      try {
+        hang.add(command);
+        await assert.rejects(
+          () => redaction.verify(),
+          (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "verification-mismatch",
+        );
+      } finally {
+        await redaction.cleanup();
+      }
+    });
+  }
+});
