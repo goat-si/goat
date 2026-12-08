@@ -2542,5 +2542,10 @@
   "5af45aa8d6764ae9": "dernier état à l’instant",
   "17e06e7e918d80b9": "dernier état il y a {count} min",
   "8e56b5ab2be513ad": "dernier état il y a {count} h",
-  "308ba8369bf20722": "dernier état il y a {count} j"
+  "308ba8369bf20722": "dernier état il y a {count} j",
+  "15ca2d6e518cfe96": "Mode d’exécution",
+  "a38c25e7b8565f15": "Avec supervision",
+  "cceea5cef0684b31": "Accepter automatiquement les modifications",
+  "fd064d8807f0aaa2": "Automatique",
+  "1eed3d794eed6b65": "Accès complet"
 }
