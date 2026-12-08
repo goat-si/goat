@@ -124,3 +124,4 @@ unit suite passed 54 tests, and both picker browser suites passed 14. Formatting
 `git diff --check` passed. The refreshed workspace and remaining Rust gates are in progress.
 The refreshed round-trip suite passed all 44 tests. Workspace typecheck, ratchets and
 v1-lift also passed on `8d524eb7b6`.
+`cargo check -p goat2-host-core -p goat2-host --tests` passed on the refreshed integration.
