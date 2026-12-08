@@ -154,8 +154,7 @@ async fn lists_sessions_in_contract_pages_without_asking_again_for_a_stored_slic
     assert_eq!(page3.next_cursor, None);
     let last = requests(&log)
         .into_iter()
-        .filter(|r| r["method"] == "session/list")
-        .last()
+        .rfind(|r| r["method"] == "session/list")
         .unwrap();
     assert_eq!(last["params"]["cursor"], "agent-2");
 

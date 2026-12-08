@@ -1179,8 +1179,11 @@ pub struct RegistryAgentEngine {
     /// Per instance: the launch binding its ACP session pages were listed under, and their
     /// continuation tokens. Another instance, or this one under other settings or environment,
     /// never reads them.
-    session_pages: Mutex<HashMap<String, (String, Arc<Mutex<SessionPageStore>>)>>,
+    session_pages: Mutex<HashMap<String, BoundSessionPages>>,
 }
+
+/// An instance's launch binding and the session pages listed under it.
+type BoundSessionPages = (String, Arc<Mutex<SessionPageStore>>);
 
 impl RegistryAgentEngine {
     fn new(agent_id: &str, local: bool, source: Weak<SourceInner>) -> Arc<Self> {

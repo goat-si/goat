@@ -118,5 +118,16 @@ A `ClientFrame` command and the Settings UI for listing ACP sessions (see Decisi
   disabled (mutation, reverted) -> `an_agent_without_session_list_is_never_asked` FAILED.
   `cargo test -p goat2-host-engines --lib listed_session_pages` -> 1 passed; with one shared store
   and no binding reset (mutation, reverted) -> FAILED. `session_pages` unit tests -> 5 passed.
-- Crate suites, workspace check, ratchets and discipline: recorded in the PR body for the exact head.
+- Merged `origin/goat2` at `7fc45fb11ca` (the base `a6b732cb144` failed `check:ratchets` on two
+  #4605 orphan exports, removed upstream by #4620); one new `McpGrant` literal from the merge
+  (`goat2-host-core/src/screen/browser_helper_host_tests.rs`) got the field.
+- Merged head: `cargo check --workspace --all-targets --locked` clean; `cargo test` passed with 0
+  failures in `goat2-engine-acp` (572 lib + integration tests incl. `session_list` 3),
+  `goat2-host-engines` (140), `goat2-host-mcp` (186), `goat2-host-api` (27), `goat2-host-ports`
+  (123), `goat2-host-core` (1475, 3 ignored), `goat2-host` `mcp::` (3), `artifacts_mcp` (10),
+  `plan_children` (2); `cargo clippy` on the six changed crates `--all-targets -- -D warnings`
+  exit 0; `cargo fmt --all --check` exit 0; `pnpm check:ratchets` exit 0; `node
+  scripts/check-discipline.ts` 0 findings.
+- NOT RUN: CI on the PR head (fast CI runs on push); a live packaged-app check of `full` listing
+  with a real agent; a 50-run load proof (these tests do not arm a deadline on a fake child).
 
