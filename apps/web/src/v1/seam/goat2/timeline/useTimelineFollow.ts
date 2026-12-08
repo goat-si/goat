@@ -186,18 +186,26 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     return () => clearTimeout(timer);
   }, [shouldOfferScrollToEnd, threadKey]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- scroll LegendList to end with a 2-frame settle after a newly sent user message commits
+  // Pins the scroll node to its end with a 2-frame settle after a newly sent user message commits. The pin moves the
+  // DOM node itself: LegendList's scrollToEnd opens a scroll session that stays open while its computed end differs
+  // from the DOM's, and when the "Sending" row drains in that window its onScroll clamp reads a content size that is
+  // still being recomputed and scrolls to the top (owner P0 2026-12-08, sendBottomScroll.browser.test.tsx).
+  const pinScrollNodeToEnd = () => {
+    const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode();
+    if (!scrollNode) return;
+    viewportRef.current?.navigate({ releasesFollow: false });
+    scrollNode.scrollTop = scrollNode.scrollHeight - scrollNode.clientHeight;
+  };
+  // oxlint-disable-next-line goat/react-effect-budget -- pin the scroll node to its end with a 2-frame settle after a newly sent user message commits
   useLayoutEffect(() => {
     if (sendScrollNonce === 0) return;
-    viewportRef.current?.navigate({ releasesFollow: false });
-    listRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
+    pinScrollNodeToEnd();
     if (typeof requestAnimationFrame !== "function") return;
     let frame1: number | null = null;
     let frame2: number | null = null;
     const settlePin = () => {
       if (followRef.current.mode !== "following") return;
-      viewportRef.current?.navigate({ releasesFollow: false });
-      listRef.current?.scrollToEnd({ animated: false });
+      pinScrollNodeToEnd();
     };
     frame1 = requestAnimationFrame(() => {
       frame1 = null;

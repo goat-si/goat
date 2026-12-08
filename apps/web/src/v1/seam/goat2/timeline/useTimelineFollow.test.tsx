@@ -434,15 +434,16 @@ describe("useTimelineFollow", () => {
     expect(hook.scrollToEndMock).not.toHaveBeenCalled();
     expect(receivedNavigations).toEqual([]);
 
-    // 2) New pending send from composer re-arms follow, emits non-releasing command, and scrolls to end.
+    // 2) New pending send from composer re-arms follow, emits non-releasing command, and pins the scroll node to its
+    //    end without opening a LegendList scroll session (owner P0 2026-12-08, sendBottomScroll.browser.test.tsx).
     hook.rerender({
       threadKey,
       pending: [{ id: "req1" }],
     });
     expect(hook.current.liveFollowEnabled).toBe(true);
     expect(hook.current.isAtEnd).toBe(true);
-    expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
-    expect(hook.scrollToEndMock).toHaveBeenLastCalledWith({ animated: true });
+    expect(scroller.node.scrollTop).toBe(1200);
+    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
     expect(receivedNavigations).toEqual([{ source: "command", releasesFollow: false }]);
 
     // 3) User scrolls up while req1 is still pending, then req1 clears (confirmed or discarded) -> stays released.
@@ -458,7 +459,7 @@ describe("useTimelineFollow", () => {
     });
     expect(hook.current.liveFollowEnabled).toBe(false);
     expect(hook.current.isAtEnd).toBe(false);
-    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
+    expect(scroller.node.scrollTop).toBe(400);
 
     // 4) Sending a second pending message while another is already pending re-arms follow cleanly.
     hook.rerender({
@@ -470,13 +471,13 @@ describe("useTimelineFollow", () => {
     act(() => viewport.navigate({ releasesFollow: true }));
     expect(hook.current.liveFollowEnabled).toBe(false);
 
-    hook.scrollToEndMock.mockClear();
     hook.rerender({
       threadKey,
       pending: [{ id: "req2" }, { id: "req3" }],
     });
     expect(hook.current.liveFollowEnabled).toBe(true);
-    expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
+    expect(scroller.node.scrollTop).toBe(1200);
+    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
   });
 
   it("removes the viewport subscription on detach so subsequent viewport events do not mutate hook state", () => {
@@ -689,7 +690,7 @@ describe("useTimelineFollow", () => {
         threadKey: "bot-scroll-stability",
         pending: [{ id: "bot-msg-1" }],
       });
-      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
+      expect(scroller.node.scrollTop).toBe(1200);
       expect(hook.current.isPostSendGuarded()).toBe(true);
 
       // Transient scrollTop=0 glitch during post-send guard must NOT drop isAtEnd while still following.
@@ -698,19 +699,21 @@ describe("useTimelineFollow", () => {
       expect(hook.current.liveFollowEnabled).toBe(true);
       expect(hook.current.isAtEnd).toBe(true);
 
-      // Frame 1 & Frame 2 settle re-pin to end cleanly.
+      // Frame 1 & Frame 2 settle re-pin the scroll node to its end, never through LegendList's scrollToEnd.
       expect(rafQueue.length).toBeGreaterThanOrEqual(1);
       act(() => {
         const f1 = rafQueue.shift();
         f1?.(16);
       });
-      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(2);
+      expect(scroller.node.scrollTop).toBe(1200);
+      scroller.setMetrics({ scrollTop: 0, scrollHeight: 2100 });
       expect(rafQueue.length).toBeGreaterThanOrEqual(1);
       act(() => {
         const f2 = rafQueue.shift();
         f2?.(32);
       });
-      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(3);
+      expect(scroller.node.scrollTop).toBe(1300);
+      expect(hook.scrollToEndMock).not.toHaveBeenCalled();
 
       // Guard expires after 300ms so normal history loads work again.
       act(() => {

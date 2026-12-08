@@ -429,7 +429,7 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
     expect(latestProps?.liveFollowEnabled).toBe(false);
     expect(scrollToEndMock).not.toHaveBeenCalled();
 
-    // Human sends a new message from composer (pending outbox) -> re-arms follow and scrolls to end!
+    // Human sends a new message from composer (pending outbox) -> re-arms follow and pins the scroll node to its end.
     rerender({
       threadId,
       lines: [...turn1, ...turn2, ...childWake, ...queuedTurnStart],
@@ -438,7 +438,8 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
       onOpenThread: () => {},
     });
     expect(latestProps?.liveFollowEnabled).toBe(true);
-    expect(scrollToEndMock).toHaveBeenCalledTimes(1);
+    expect(scroller.node.scrollTop).toBe(1200);
+    expect(scrollToEndMock).not.toHaveBeenCalled();
   });
 
   it("handles thread switches and pending sends cleanly under React StrictMode", () => {
@@ -474,7 +475,8 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
       onOpenThread: () => {},
     });
     expect(latestProps?.liveFollowEnabled).toBe(true);
-    expect(scrollToEndMock).toHaveBeenCalledTimes(1);
+    expect(scroller.node.scrollTop).toBe(1200);
+    expect(scrollToEndMock).not.toHaveBeenCalled();
   });
 
   it("resets follow per threadKey (respecting remembered non-end positions) and re-arms on tool output collapse at end", () => {
