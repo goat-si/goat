@@ -335,6 +335,16 @@ fn an_owned_folder_without_write_owner_is_made_exact() {
         ],
     );
     let pinned = Pinned::open(&dir, Kind::Dir).unwrap();
+    // Precondition: the open that also asks to change the owner is refused here, so the pin
+    // above came from the owner's implied right to set the DACL.
+    let full = Pinned::open_with(&dir, Kind::Dir, PIN_ACCESS).unwrap_err();
+    assert_eq!(
+        full.raw_os_error(),
+        Some(ERROR_ACCESS_DENIED as i32),
+        "{}",
+        shown(&dir)
+    );
+    assert!(!pinned.owner_settable);
     assert_eq!(pinned.verdict().unwrap(), Verdict::Other, "{}", shown(&dir));
     pinned.make_exact().unwrap();
     assert_eq!(pinned.verdict().unwrap(), Verdict::Exact, "{}", shown(&dir));
