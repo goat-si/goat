@@ -401,20 +401,20 @@ impl PrSurfaceLease {
             && service.is_scoped()
         {
             return match service.read_contract_detail_stamped(id).await {
-                Ok((detail, stamp)) => SurfaceRead::Read(detail, Some(stamp)),
+                Ok((detail, stamp)) => SurfaceRead::Read(Box::new(detail), Some(stamp)),
                 Err(ForgeError::Invalidated) => SurfaceRead::Rotated,
                 Err(error) => SurfaceRead::Failed(error.into()),
             };
         }
         match self.read_detail().await {
-            Ok(detail) => SurfaceRead::Read(detail, None),
+            Ok(detail) => SurfaceRead::Read(Box::new(detail), None),
             Err(error) => SurfaceRead::Failed(error),
         }
     }
 }
 
 enum SurfaceRead {
-    Read(PullRequestDetail, Option<ReadStamp>),
+    Read(Box<PullRequestDetail>, Option<ReadStamp>),
     /// The credential changed during the read; nothing was published or cached.
     Rotated,
     Failed(ForgeHostError),
@@ -674,7 +674,7 @@ impl Read {
                     }
                     group.last_read = Some(self.started);
                     group.pace = Pace::of(&detail);
-                    (Ok(detail), scope)
+                    (Ok(*detail), scope)
                 }
                 SurfaceRead::Rotated if !group.retried => {
                     // Read again under the new identity on the next pass; nothing to show.
