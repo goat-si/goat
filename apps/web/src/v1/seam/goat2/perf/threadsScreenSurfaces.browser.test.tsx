@@ -163,12 +163,19 @@ it('draws a receding working row as v1 does and brings it to full ink on hover',
   // Each part fades its opacity over 150 ms (v1's transition-opacity): capture once every started transition finished.
   const settled = async () => { await frames(2); await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)); await frames(2) }
   const shot = async () => { await settled(); return pixels((await page.screenshot({ element: page.elementLocator(row), base64: true, save: false })) as unknown as string) }
+  // Both captures draw text the same way: Chromium on Linux draws subpixel (LCD) text, except inside a group with
+  // opacity below 1, where it falls back to grayscale. The whole-row capture is such a group; the parts capture is not,
+  // so without this its title would carry colour fringes the other lacks (up to 40/255). An ancestor at 0.999 puts both
+  // in grayscale and adds at most 1/255; macOS Chrome draws grayscale text in both anyway.
+  const group = row.parentElement!
+  group.style.setProperty('opacity', '0.999', 'important')
   const parts = await shot()
   // v1: every part at full ink, the whole row at 0.7.
   row.style.setProperty('--sidebar-row-recede', '1', 'important')
   row.style.setProperty('opacity', '0.7', 'important')
   await frames(3)
   const whole = await shot()
+  group.style.removeProperty('opacity')
   row.style.removeProperty('--sidebar-row-recede')
   row.style.removeProperty('opacity')
   expect([parts.width, parts.height]).toEqual([whole.width, whole.height])

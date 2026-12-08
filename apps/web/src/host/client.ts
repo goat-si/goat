@@ -2754,7 +2754,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
