@@ -13,7 +13,8 @@
 #      place: drift fails --check and write mode, and write mode never rewrites it or copies it under
 #      apps/web/src/v1/packages/;
 #   7. a bridged workspace module (bridge: line) is listed in apps/web/src/v1/workspace-bridges.json, never gets a file
-#      inside the package, and fails both modes when its seam module is missing.
+#      inside the package, and fails both modes when its seam module is missing or, when the line pins it with a
+#      SHA-256, differs from the pin.
 # Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
 # V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
 set -euo pipefail
@@ -145,6 +146,18 @@ for bridged in device/stream.ts state/runtime.ts; do
   grep -qF "\"packages/v1/client-runtime/src/$bridged\": \"apps/web/src/v1/seam/packages/client-runtime/src/$bridged\"" \
     "$tree/apps/web/src/v1/workspace-bridges.json" || fail "workspace-bridges.json lists client-runtime $bridged"
 done
+
+# A pinned bridge (bridge:<path> <sha256>) holds an adapted lift in its seam module: a drift fails both modes.
+pinned="apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts"
+cp "$tree/$pinned" "$keep"
+printf '// drift\n' >>"$tree/$pinned"
+if lift --check; then fail "--check passes with a drifted pinned seam"; else
+  grep -qF "seam module differs from its pinned SHA-256: seam/packages/client-runtime/src/device/stream.ts" "$out" ||
+    fail "--check names the drifted pinned seam"; fi
+if lift; then fail "write mode exits 0 with a drifted pinned seam"; fi
+cp "$keep" "$tree/$pinned"
+lift --check || fail "--check after restoring the pinned seam"
+
 
 bridged="packages/v1/shared/src/themePalettes.ts" seam="apps/web/src/v1/seam/packages/shared/src/themePalettes.ts"
 grep -qF "\"$bridged\": \"$seam\"" "$tree/apps/web/src/v1/workspace-bridges.json" || fail "workspace-bridges.json lists $bridged"

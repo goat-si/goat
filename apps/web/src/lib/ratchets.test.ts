@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -14,6 +17,7 @@ import {
   type RatchetFinding,
   type RatchetId,
 } from "../../../../scripts/lib/ratchets.ts";
+import { pinnedLiftSeamFiles } from "../../../../scripts/lib/ratchet-source.ts";
 
 function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
   return {
@@ -72,6 +76,34 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("packages/contracts-rs/src/generated/index.ts")).toBe(false);
     expect(isBudgetedFile("apps/mobile/src/App.tsx")).toBe(false);
     expect(isBudgetedFile("apps/web/src/env.d.ts")).toBe(false);
+  });
+
+  it("skips only the seam modules a pinned bridge: line holds as an adapted v1 lift", () => {
+    expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts")).toBe(false);
+    expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/state/runtime.ts")).toBe(true);
+    expect(isBudgetedFile("apps/web/src/v1/seam/packages/shared/src/themePalettes.ts")).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-pins-"));
+    try {
+      const pin = "a".repeat(64);
+      writeFileSync(
+        join(dir, "lane.txt"),
+        [
+          `bridge:packages/x/src/pinned.ts ${pin}  # adapted lift`,
+          "bridge:packages/x/src/unpinned.ts",
+          `bridge:apps/web/src/components/App.tsx ${pin}`,
+          `# bridge:packages/x/src/commented.ts ${pin}`,
+          `adapted:packages/x/src/adapted.ts ${pin}`,
+        ].join("\n"),
+      );
+      writeFileSync(join(dir, "notes.md"), `bridge:packages/x/src/other.ts ${pin}\n`);
+      expect([...pinnedLiftSeamFiles(dir)].sort()).toEqual([
+        "apps/web/src/v1/seam/components/App.tsx",
+        "apps/web/src/v1/seam/packages/x/src/pinned.ts",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("detects code-budget violations and respects test-file exemptions", () => {
