@@ -66,6 +66,7 @@ import { environmentThreadDetails } from "../../state/threads.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
 import { useTimelineConversationLink } from "../../goat2/timeline/threadContext.ts";
+import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
 export type { HandoffTimelineRun } from "@goat/client-runtime/handoff";
 
@@ -548,20 +549,21 @@ function SubagentTimelineLink(props: {
   const className =
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
   return (
-    <button
-      type="button"
-      data-v2-item-type="subagent"
-      aria-label={t("chat.openNamed", { name: props.title })}
-      aria-description={statusLabel}
-      title={detail ? `${props.title} — ${detail}` : props.title}
-      onClick={handleClick}
-      className={cn(
-        className,
-        "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-      )}
-    >
-      {content}
-    </button>
+    <HintTooltip label={detail ? `${props.title} — ${detail}` : props.title}>
+      <button
+        type="button"
+        data-v2-item-type="subagent"
+        aria-label={t("chat.openNamed", { name: props.title })}
+        aria-description={statusLabel}
+        onClick={handleClick}
+        className={cn(
+          className,
+          "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        )}
+      >
+        {content}
+      </button>
+    </HintTooltip>
   );
 }
 

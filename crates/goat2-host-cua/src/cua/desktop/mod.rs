@@ -21,6 +21,8 @@ pub mod observation_budget;
 pub mod observations;
 pub mod observe;
 pub mod observe_depth;
+#[cfg(test)]
+mod observe_privacy_tests;
 pub mod observe_read;
 #[cfg(test)]
 mod observe_tests;

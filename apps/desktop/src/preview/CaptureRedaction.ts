@@ -17,6 +17,11 @@
 // 6. Until cleanup, a MutationObserver and input listener per frame mask what changes.
 // 7. The caller confirms paint, calls verify() again right before capturePage and once more after it (a frame
 //    that navigated in between has lost its masks: the pixels are discarded), and always calls cleanup().
+// Every CDP command here has a deadline (CAPTURE_REDACTION_COMMAND_TIMEOUT_MS): a cross-process frame that drops a
+// command mid-redirect must not hold the tab's capture lock. A child session that misses one deadline is not asked
+// again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
+// capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
+// shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import {
   captureRedactionPage,
@@ -74,8 +79,31 @@ export const isSensitiveSubframeUrl = (rawUrl: string | undefined): boolean => {
 
 /** Text read from the page per capture, in UTF-8 bytes (plan A2 step 3). */
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
+/** Deadline of one CDP command of a capture (auto-attach, frame trees, worlds, masks, verify, cleanup). */
+export const CAPTURE_REDACTION_COMMAND_TIMEOUT_MS = 2_000;
+/** Deadline of the reads whose cost grows with the page (the full DOM.getDocument, the helper's text collect). */
+export const CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS = 8_000;
 const WORLD_NAME = "goat2-capture-redaction";
 const OBJECT_GROUP = "goat2-capture-redaction";
+
+/** A CDP command of a capture missed its deadline, or went to a child session that already missed one. */
+export class CaptureRedactionCommandTimeoutError extends Error {
+  readonly method: string;
+  readonly timeoutMs: number;
+  /** False when the command was never sent (its session had missed an earlier deadline): it had no effect. */
+  readonly sent: boolean;
+  constructor(method: string, timeoutMs: number, stalledEarlier: boolean) {
+    super(
+      stalledEarlier
+        ? `${method} not sent: the session missed an earlier deadline`
+        : `${method} timed out after ${timeoutMs}ms`,
+    );
+    this.name = "CaptureRedactionCommandTimeoutError";
+    this.method = method;
+    this.timeoutMs = timeoutMs;
+    this.sent = !stalledEarlier;
+  }
+}
 
 /** The part of Electron.Debugger this module uses (flattened CDP sessions through sessionId). */
 export interface RedactionDebuggee {
@@ -207,6 +235,8 @@ export const prepareCaptureRedaction = async (input: {
   readonly filledSecrets?: ReadonlyArray<string>;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
+  /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
+  readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
 }): Promise<CaptureRedaction> => {
   const { debuggee, tabId, webContentsId, log } = input;
   const token = input.token ?? randomToken();
@@ -232,8 +262,42 @@ export const prepareCaptureRedaction = async (input: {
       },
       { cause },
     );
-  const send = <A>(method: string, params: object, sessionId: string | undefined): Promise<A> =>
-    (sessionId === undefined ? debuggee.sendCommand(method, params) : debuggee.sendCommand(method, params, sessionId)) as Promise<A>;
+  const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;
+  const documentTimeoutMs = input.timeouts?.documentMs ?? CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS;
+  /** Child sessions that missed a deadline: not asked again, their frames stay masked. */
+  const stalledSessions = new Set<string>();
+  const send = <A>(method: string, params: object, sessionId: string | undefined, timeoutMs = commandTimeoutMs): Promise<A> => {
+    if (sessionId !== undefined && stalledSessions.has(sessionId))
+      return Promise.reject(new CaptureRedactionCommandTimeoutError(method, timeoutMs, true));
+    let reply: Promise<unknown>;
+    try {
+      reply = Promise.resolve(
+        sessionId === undefined ? debuggee.sendCommand(method, params) : debuggee.sendCommand(method, params, sessionId),
+      );
+    } catch (cause) {
+      return Promise.reject(cause);
+    }
+    // One promise around the reply (no race/finally chain), so a capture takes as few turns as before.
+    return new Promise<A>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (sessionId !== undefined) stalledSessions.add(sessionId);
+        log(
+          `capture redaction: ${method} timed out after ${timeoutMs}ms (${sessionId === undefined ? "tab session" : "cross-process frame session, its frames stay hidden"})`,
+        );
+        reject(new CaptureRedactionCommandTimeoutError(method, timeoutMs, false));
+      }, timeoutMs);
+      reply.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value as A);
+        },
+        (cause: unknown) => {
+          clearTimeout(timer);
+          reject(cause);
+        },
+      );
+    });
+  };
 
   const children = new Map<string, ChildSession>();
   const frames = new Map<string, FrameRecord>();
@@ -316,6 +380,7 @@ export const prepareCaptureRedaction = async (input: {
         returnByValue: true,
       },
       frame.sessionId,
+      method === "collect" ? documentTimeoutMs : commandTimeoutMs,
     );
     if (response?.exceptionDetails) throw new Error(`${method} threw in frame ${frame.frameId}`);
     return response?.result?.value as A;
@@ -349,6 +414,9 @@ export const prepareCaptureRedaction = async (input: {
   const failFrame = (frame: FrameRecord, step: string, cause: unknown) => {
     frame.state = "failed";
     if (frame.isTop) throw refuse("mask-failed", cause);
+    // A frame whose element is (or may be) shown can no longer be checked: its pixels would show unverified.
+    if (frame.ownerShown)
+      throw refuse("verification-mismatch", cause, { subreason: "subframe-navigated", navigatedFrameIds: [frame.frameId] });
     log(`capture redaction: frame ${frame.frameId} stays hidden (${step}: ${String(cause)})`);
   };
 
@@ -384,7 +452,7 @@ export const prepareCaptureRedaction = async (input: {
         let root = reuseSnapshot ? snapshots.get(sessionId) : undefined;
         if (!root) {
           const generation = domGeneration;
-          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId, documentTimeoutMs);
           root = document?.root;
           if (root && generation === domGeneration) snapshots.set(sessionId, root);
         }
@@ -398,7 +466,7 @@ export const prepareCaptureRedaction = async (input: {
       const isRootStillPresent = async (backendNodeId: number): Promise<boolean> => {
         if (refreshedRootIds === undefined) {
           const generation = domGeneration;
-          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId, documentTimeoutMs);
           if (document?.root && generation === domGeneration) snapshots.set(sessionId, document.root);
           const refreshed = document?.root ? collectShadowRoots(document.root, top.frameId) : [];
           refreshedRootIds = new Set(refreshed.map((r) => r.backendNodeId));
@@ -510,28 +578,33 @@ export const prepareCaptureRedaction = async (input: {
   const cleanup = async (): Promise<void> => {
     if (cleaned) return;
     cleaned = true;
-    for (const frame of frames.values()) {
-      if (frame.contextId === undefined) continue;
-      try {
-        await callHelper(frame, "cleanup");
-      } catch (cause) {
-        log(`capture redaction: cleanup failed in frame ${frame.frameId}: ${String(cause)}`);
+    try {
+      for (const frame of frames.values()) {
+        if (frame.contextId === undefined) continue;
+        try {
+          await callHelper(frame, "cleanup");
+        } catch (cause) {
+          log(`capture redaction: cleanup failed in frame ${frame.frameId}: ${String(cause)}`);
+        }
       }
+      for (const sessionId of touchedSessions)
+        await send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }, sessionId).catch(() => undefined);
+      debuggee.off("message", onMessage);
+      if (autoAttachChanged && !priorAutoAttach) {
+        for (const child of [...children.values()].reverse())
+          await send("Target.detachFromTarget", { sessionId: child.sessionId }, child.parentSessionId).catch(() => undefined);
+        await send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, undefined).catch(
+          (cause: unknown) => log(`capture redaction: auto-attach not restored: ${String(cause)}`),
+        );
+      }
+      // ControlSession never enables the DOM domain (slice 1); DOM.getDocument did, so turn it off again (unless a
+      // recording holds it).
+      if (!debuggeeHolds.has(debuggee)) await send("DOM.disable", {}, undefined).catch(() => undefined);
+    } finally {
+      // The next capture on this tab must own auto-attach again, whatever happened above.
+      debuggee.off("message", onMessage);
+      if (autoAttachChanged && !priorAutoAttach) autoAttachHeld.delete(debuggee);
     }
-    for (const sessionId of touchedSessions)
-      await send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }, sessionId).catch(() => undefined);
-    debuggee.off("message", onMessage);
-    if (autoAttachChanged && !priorAutoAttach) {
-      for (const child of [...children.values()].reverse())
-        await send("Target.detachFromTarget", { sessionId: child.sessionId }, child.parentSessionId).catch(() => undefined);
-      await send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, undefined).catch(
-        (cause: unknown) => log(`capture redaction: auto-attach not restored: ${String(cause)}`),
-      );
-      autoAttachHeld.delete(debuggee);
-    }
-    // ControlSession never enables the DOM domain (slice 1); DOM.getDocument did, so turn it off again (unless a
-    // recording holds it).
-    if (!debuggeeHolds.has(debuggee)) await send("DOM.disable", {}, undefined).catch(() => undefined);
   };
 
   try {
@@ -541,12 +614,17 @@ export const prepareCaptureRedaction = async (input: {
       autoAttachChanged = true;
       autoAttachHeld.set(debuggee, true);
       await send("Target.setAutoAttach", AUTO_ATTACH, undefined);
-      // Chromium reports attached targets before it answers; nested cross-process frames need their own call.
+      // Chromium reports attached targets before it answers; nested cross-process frames need their own call. All
+      // sessions found so far are asked at once, so silent frames cost one deadline per nesting level, not per frame.
       const asked = new Set<string>();
-      for (let next = [...children.keys()].find((id) => !asked.has(id)); next !== undefined; next = [...children.keys()].find((id) => !asked.has(id))) {
-        asked.add(next);
-        await send("Target.setAutoAttach", AUTO_ATTACH, next).catch((cause: unknown) =>
-          log(`capture redaction: nested auto-attach failed: ${String(cause)}`),
+      for (let wave = [...children.keys()]; wave.length > 0; wave = [...children.keys()].filter((id) => !asked.has(id))) {
+        for (const sessionId of wave) asked.add(sessionId);
+        await Promise.all(
+          wave.map((sessionId) =>
+            send("Target.setAutoAttach", AUTO_ATTACH, sessionId).catch((cause: unknown) =>
+              log(`capture redaction: nested auto-attach failed: ${String(cause)}`),
+            ),
+          ),
         );
       }
     }
@@ -658,7 +736,13 @@ export const prepareCaptureRedaction = async (input: {
           throw new Error("frame owner not found");
         frame.ownerShown = true;
       } catch (cause) {
-        log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
+        if (cause instanceof CaptureRedactionCommandTimeoutError && cause.sent && cause.method === "Runtime.callFunctionOn") {
+          // The page may still run the unmask: hold this frame to the rules of a shown one.
+          frame.ownerShown = true;
+          log(`capture redaction: frame ${frame.frameId} may be shown (owner: ${String(cause)})`);
+        } else {
+          log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
+        }
       }
     }
   } catch (error) {

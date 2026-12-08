@@ -219,6 +219,8 @@ fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
     }
 }
 fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
+    #[cfg(test)]
+    write_faults::check(path)?;
     std::fs::create_dir_all(
         path.parent()
             .ok_or_else(|| std::io::Error::other("invalid watch path"))?,
@@ -231,6 +233,96 @@ fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// Test-only write faults: a registered file's next write fails, or waits for the test (a gate), so
+/// tests can stop a watch start at each of its writes and order concurrent writers.
+#[cfg(test)]
+pub(crate) mod write_faults {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    static NEXT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    type Gate = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<bool>);
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+    type Notifies = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    type Pause = (&'static str, PathBuf, Notifies);
+    static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
+
+    /// The next time code under `scope` (a host data folder) reaches `point`, it notifies the
+    /// first value and waits for the second.
+    pub(crate) fn pause_next(point: &'static str, scope: &Path) -> Notifies {
+        let pair = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        PAUSES
+            .lock()
+            .expect("pauses")
+            .push((point, scope.to_path_buf(), pair.clone()));
+        pair
+    }
+
+    pub(crate) async fn reach(point: &str, scope: &Path) {
+        let pause = {
+            let mut pauses = PAUSES.lock().expect("pauses");
+            pauses
+                .iter()
+                .position(|(p, s, _)| *p == point && s == scope)
+                .map(|index| pauses.remove(index))
+        };
+        if let Some((_, _, (entered, release))) = pause {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
+
+    /// A gate on one write: `entered` fires when the write reaches it; sending `true` on
+    /// `release` fails the write, `false` lets it go on.
+    pub(crate) struct WriteGate {
+        pub entered: mpsc::Receiver<()>,
+        pub release: mpsc::Sender<bool>,
+    }
+
+    /// The next write to `path` waits at a gate.
+    pub(crate) fn gate_next(path: &Path) -> WriteGate {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        GATES
+            .lock()
+            .expect("write gates")
+            .push((path.to_path_buf(), entered_tx, release_rx));
+        WriteGate { entered, release }
+    }
+
+    /// The next write to `path` fails.
+    pub(crate) fn fail_next(path: &Path) {
+        NEXT.lock().expect("write faults").push(path.to_path_buf());
+    }
+
+    pub(crate) fn check(path: &Path) -> std::io::Result<()> {
+        let gate = {
+            let mut gates = GATES.lock().expect("write gates");
+            gates
+                .iter()
+                .position(|(p, _, _)| p == path)
+                .map(|index| gates.remove(index))
+        };
+        if let Some((_, entered, release)) = gate {
+            let _ = entered.send(());
+            if release.recv().unwrap_or(true) {
+                return Err(std::io::Error::other("injected write failure"));
+            }
+        }
+        let mut next = NEXT.lock().expect("write faults");
+        match next.iter().position(|p| p == path) {
+            Some(index) => {
+                next.remove(index);
+                Err(std::io::Error::other("injected write failure"))
+            }
+            None => Ok(()),
+        }
+    }
 }
 fn path(host: &Host) -> PathBuf {
     host.options().data_dir.join(FILE)
@@ -593,6 +685,48 @@ pub(crate) async fn watching(
     let _lock = host.inner.pr_watch_lock.lock().await;
     Ok(read(&path(host))?.iter().any(|w| same(w, thread, pr)))
 }
+
+/// A link `pull_request.watch` adds for a pull request the thread has not linked yet. [register]
+/// commits it together with the watch, after the pull request was read and found watchable, so a
+/// watch that fails to start leaves no link behind.
+pub(crate) struct NewLink {
+    pub summary: goat2_contracts::PullRequestSummary,
+    /// The thread's stored entry for this pull request (none, or an unlink tombstone) when the
+    /// watch decided to add the link. [register] adds it only if that entry is unchanged under its
+    /// commit lock, so a link or unlink made meanwhile is never overwritten.
+    pub expected: Option<crate::forge::host::LinkedPullRequest>,
+    /// Writes the link to the MCP link file and returns how to take that write back; runs under
+    /// `pr_watch_lock`.
+    pub persist: Box<dyn FnOnce() -> std::io::Result<Undo> + Send>,
+}
+
+/// Takes back one link write of a watch start that failed later.
+pub(crate) type Undo = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+
+/// Take back the link a failed watch start made: the MCP link file entry (when written) and the
+/// forge's linked pull request, put back as it was before. The returned message says when taking a
+/// write back failed too, so the error never claims a clean state it does not have.
+fn undo_link(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+    prior: Option<crate::forge::host::LinkedPullRequest>,
+    file: Option<Undo>,
+    mut message: String,
+) -> String {
+    if let Some(file) = file
+        && let Err(err) = file()
+    {
+        message.push_str(&format!(
+            "; taking the link back out of pr-links.json also failed: {err}"
+        ));
+    }
+    if let Err(err) = host.forge().restore_thread_pr_link(thread, pr, prior) {
+        message.push_str(&format!("; taking the link back also failed: {err}"));
+    }
+    message
+}
+
 pub(crate) async fn register(
     host: &Host,
     caller: &crate::api::Caller,
@@ -600,32 +734,42 @@ pub(crate) async fn register(
     cwd: PathBuf,
     pr: PullRequestRef,
     url: String,
+    link: Option<NewLink>,
 ) -> Result<bool, String> {
-    {
+    // A stored or thread folder from another machine polls through the host's own credentials.
+    let cwd = host.forge().credential_context_cwd(&cwd).await;
+    let already_watching = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
             return Err(format!(
                 "Thread {thread} is settled or archived and cannot watch pull requests."
             ));
         }
-        if read(&path(host))
+        read(&path(host))
             .map_err(|e| e.to_string())?
             .iter()
             .any(|w| same(w, &thread, &pr))
-        {
-            return Ok(true);
+    };
+    if already_watching && link.is_none() {
+        return Ok(true);
+    }
+    #[cfg(test)]
+    write_faults::reach("register.before_snapshot", &host.options().data_dir).await;
+    let prepared = if already_watching {
+        None
+    } else {
+        let (detail, activity, approvals) = snapshot(host, &cwd, &pr).await?;
+        if detail.summary.state != PullRequestState::Open {
+            return Err("Only open pull requests can be watched".to_owned());
         }
-    }
-    let (detail, activity, approvals) = snapshot(host, &cwd, &pr).await?;
-    if detail.summary.state != PullRequestState::Open {
-        return Err("Only open pull requests can be watched".to_owned());
-    }
-    let mut cursor = cursor(&detail, Some(&activity), None)?;
-    cursor.workflow_approvals_required = approvals;
-    if approvals.is_some() {
-        cursor.approval_head = detail.head_sha.clone();
-        cursor.approval_checks = approval_check_states(&detail);
-    }
+        let mut cursor = cursor(&detail, Some(&activity), None)?;
+        cursor.workflow_approvals_required = approvals;
+        if approvals.is_some() {
+            cursor.approval_head = detail.head_sha.clone();
+            cursor.approval_checks = approval_check_states(&detail);
+        }
+        Some((detail, cursor))
+    };
     // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
     // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
     // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
@@ -639,9 +783,29 @@ pub(crate) async fn register(
             "Thread {thread} is settled or archived and cannot watch pull requests."
         ));
     }
-    if host
-        .forge()
-        .is_pr_dismissed(&thread, &pr.host, &pr.repository, pr.number)
+    // Recheck the link decision under the commit lock: if someone linked the pull request
+    // meanwhile the watch keeps that link; if it was unlinked meanwhile the newer unlink wins.
+    let link = match link {
+        Some(link) => {
+            let current = host.forge().thread_pr_link_entry(&thread, &pr);
+            if current == link.expected {
+                Some(link)
+            } else if current.as_ref().is_some_and(|entry| !entry.dismissed) {
+                None
+            } else {
+                return Err(
+                    "Pull request was unlinked from this thread while the watch was starting; link it again before watching."
+                        .to_owned(),
+                );
+            }
+        }
+        None => None,
+    };
+    // A new link clears an unlink tombstone, as pull_request.link does.
+    if link.is_none()
+        && host
+            .forge()
+            .is_pr_dismissed(&thread, &pr.host, &pr.repository, pr.number)
     {
         return Err(
             "Pull request was unlinked from this thread; link it again before watching.".to_owned(),
@@ -654,9 +818,50 @@ pub(crate) async fn register(
         return Err("calling run is stopping; the watch was not started".to_owned());
     }
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
-    if watches.iter().any(|w| same(w, &thread, &pr)) {
-        return Ok(true);
+    let prepared = if watches.iter().any(|w| same(w, &thread, &pr)) {
+        None
+    } else {
+        match prepared {
+            Some(prepared) => Some(prepared),
+            None => {
+                return Err(
+                    "The watch on this pull request ended while it was being started; try again."
+                        .to_owned(),
+                );
+            }
+        }
+    };
+    // The writes run link store, link file, watch file; the watch file is the commit point and a
+    // failure at any write takes the earlier ones back.
+    let linked = link.is_some();
+    let mut undo = None;
+    if let Some(link) = link {
+        let prior = host.forge().thread_pr_link_entry(&thread, &pr);
+        host.forge()
+            .try_link_thread_pr(thread.clone(), cwd.clone(), link.summary)
+            .map_err(|e| format!("Failed to persist pull request link: {e}"))?;
+        match (link.persist)() {
+            Ok(file) => undo = Some((prior, file)),
+            Err(err) => {
+                return Err(undo_link(
+                    host,
+                    &thread,
+                    &pr,
+                    prior,
+                    None,
+                    format!("Failed to persist pull request link: {err}"),
+                ));
+            }
+        }
     }
+    let Some((detail, cursor)) = prepared else {
+        drop(_lock);
+        drop(_fence);
+        if linked {
+            host.refresh_pr_card(&thread);
+        }
+        return Ok(true);
+    };
     let checks_waiting_since_ms = detail
         .checks
         .as_ref()
@@ -682,7 +887,13 @@ pub(crate) async fn register(
         checks_pending,
         retained_context: Vec::new(),
     });
-    save_and_sync(host, &watches).map_err(|e| e.to_string())?;
+    if let Err(err) = save_and_sync(host, &watches) {
+        let message = format!("Failed to save the pull request watch: {err}");
+        return Err(match undo {
+            Some((prior, file)) => undo_link(host, &thread, &pr, prior, Some(file), message),
+            None => message,
+        });
+    }
     host.forge()
         .update_linked_pr_summary(&thread, cwd.clone(), detail.summary);
     drop(_lock);
@@ -707,6 +918,8 @@ pub(crate) async fn register_ui(
     pr: PullRequestRef,
     url: Option<String>,
 ) -> Result<bool, Refused> {
+    // A thread folder from another machine (or none) watches through the host's own credentials.
+    let cwd = host.forge().credential_context_cwd(&cwd).await;
     {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
@@ -757,6 +970,7 @@ pub(crate) async fn register_ui(
         }
         let mut watches =
             read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        let prior = host.forge().thread_pr_link_entry(&thread, &pr);
         host.forge()
             .try_link_thread_pr(thread.clone(), cwd.clone(), detail.summary.clone())
             .map_err(crate::forge::ws::map_forge_error)?;
@@ -788,8 +1002,17 @@ pub(crate) async fn register_ui(
                 checks_pending,
                 retained_context: Vec::new(),
             });
-            save_and_sync(host, &watches)
-                .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+            if let Err(err) = save_and_sync(host, &watches) {
+                let message = undo_link(
+                    host,
+                    &thread,
+                    &pr,
+                    prior,
+                    None,
+                    format!("Failed to save the pull request watch: {err}"),
+                );
+                return Err(Refused::passing(Reason::Internal, message));
+            }
             false
         }
     };
@@ -2591,6 +2814,7 @@ mod tests {
                 mcp_cwd,
                 mcp_pr,
                 "https://github.com/acme/repo/pull/7".into(),
+                None,
             )
             .await
         });

@@ -15,7 +15,7 @@ import {
   AndroidHeaderIconButton,
   AndroidScreenHeader,
 } from "../../components/ui/AndroidScreenHeader";
-import { Menu } from "../../components/ui/Menu";
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/FilePreviewModal";
 import { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { nativeViewerErrorMessage } from "../../lib/attachmentDownload";
@@ -247,14 +247,19 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
           subtitle={subtitle}
           onBack={handleBack}
           trailing={
-            <Menu
+            <AndroidAnchoredMenu
               actions={androidMenuActions}
-              isAnchoredToRight
               title="File actions"
               onPressAction={handleAndroidMenuAction}
             >
-              <AndroidHeaderIconButton accessibilityLabel="File actions" icon="ellipsis" />
-            </Menu>
+              {(open) => (
+                <AndroidHeaderIconButton
+                  accessibilityLabel="File actions"
+                  icon="ellipsis"
+                  onPress={open}
+                />
+              )}
+            </AndroidAnchoredMenu>
           }
         />
       ) : null}

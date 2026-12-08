@@ -245,6 +245,23 @@ pub(super) fn default_helper_config() -> Option<HelperConfig> {
     )
 }
 
+/// The production helper config with the host's credential context folder in its v1 settings: a
+/// read sent from that folder (credential_context_cwd) names its pull request by URL, and the
+/// helper reads it from the URL's own destination instead of looking for a checkout there. A data
+/// folder that is not UTF-8 is left out, and such reads keep needing a checkout.
+pub(super) fn helper_config_with_credential_context(
+    mut cfg: HelperConfig,
+    data_dir: &Path,
+) -> HelperConfig {
+    if let (Some(init), Some(folder)) = (cfg.initialize.as_object_mut(), data_dir.to_str()) {
+        let settings = init.entry("settings").or_insert_with(|| json!({}));
+        if let Some(settings) = settings.as_object_mut() {
+            settings.insert("credentialContext".to_owned(), json!(folder));
+        }
+    }
+    cfg
+}
+
 /// V8 old-space ceiling of the forge helper, one process per machine (PERF-P1-04). Idle it holds about 10 MB of
 /// heap; pull request lists, details and patches pass through it. Past the ceiling it dies with V8's
 /// out-of-memory error and the supervisor starts it again.

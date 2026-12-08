@@ -65,7 +65,7 @@ export function Notice(props: {
       ) : null}
     </View>
   );
-  if (props.floating && Platform.OS === "ios")
+  if (props.floating && (Platform.OS === "ios" || !danger))
     return (
       <GlassSurface className="p-4" style={{ borderRadius: 20 }}>
         {content}

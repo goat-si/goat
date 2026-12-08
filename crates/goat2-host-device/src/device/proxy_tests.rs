@@ -1314,6 +1314,16 @@ async fn android_shutdown_refuses_physical_and_external_emulators_unless_explici
         (err.code, err.reason.as_str()),
         ("device_action_unavailable", "unsupported")
     );
+    // A thread may stop an emulator it did not boot only when no other thread holds it.
+    svc.open(super::DeviceOpenInput {
+        thread_id: "other".into(),
+        host_id: None,
+        device_id: "emulator-5554".into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
     let err = svc
         .close(super::DeviceCloseInput {
             thread_id: "external".into(),

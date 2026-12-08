@@ -97,7 +97,7 @@ describe("MemoryFileTree labels", () => {
     expect(titled?.querySelector("[data-memory-file-secondary]")?.textContent).toBe(
       "0b6f4c1e-1111.md",
     );
-    expect(titled?.getAttribute("title")).toBe("projects/0b6f4c1e-1111.md\n배포 메모");
+    expect(titled?.getAttribute("aria-description")).toBe("projects/0b6f4c1e-1111.md\n배포 메모");
     const plain = container.querySelector('[data-memory-file-item="projects/plain.md"]');
     expect(plain?.querySelector('[data-memory-file-label="path"]')?.textContent).toBe("plain.md");
     expect(plain?.querySelector("[data-memory-file-secondary]")).toBeNull();

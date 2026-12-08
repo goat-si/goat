@@ -40,6 +40,7 @@ pub struct MockPhoneDriver {
     stop_keep_awake_count: AtomicU64,
     filled_secret_sha256s: StdMutex<Vec<String>>,
     live_input_events: StdMutex<Vec<LiveInputEvent>>,
+    live_input_instants: StdMutex<Vec<Instant>>,
     tapped_refs: StdMutex<Vec<String>>,
     custom_elements: StdMutex<Option<Vec<ObservedElement>>>,
     custom_foreground: StdMutex<Option<String>>,
@@ -66,6 +67,7 @@ impl MockPhoneDriver {
             stop_keep_awake_count: AtomicU64::new(0),
             filled_secret_sha256s: StdMutex::new(Vec::new()),
             live_input_events: StdMutex::new(Vec::new()),
+            live_input_instants: StdMutex::new(Vec::new()),
             tapped_refs: StdMutex::new(Vec::new()),
             custom_elements: StdMutex::new(None),
             custom_foreground: StdMutex::new(None),
@@ -117,6 +119,14 @@ impl MockPhoneDriver {
 
     pub fn live_input_events(&self) -> Vec<LiveInputEvent> {
         self.live_input_events
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// When each live input event in [`Self::live_input_events`] arrived, in the same order.
+    pub fn live_input_instants(&self) -> Vec<Instant> {
+        self.live_input_instants
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
@@ -366,6 +376,9 @@ impl PhoneDriver for MockPhoneDriver {
         }
         if let Ok(mut guard) = self.live_input_events.lock() {
             guard.push(event);
+        }
+        if let Ok(mut guard) = self.live_input_instants.lock() {
+            guard.push(Instant::now());
         }
         Ok(ActionEffect::Done)
     }

@@ -9,6 +9,7 @@ import type { ServerProviderEntry } from "../providers/wire.ts";
 import "./welcomeProviders.css";
 import { welcomeRows, welcomeStatus } from "./welcomeProviders.logic.ts";
 import { setWelcomeDefault } from "./welcomeSettings.ts";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 const names: Record<string, string> = { claudeAgent: "Claude", codex: "Codex", antigravity: "Antigravity" };
 const guides: Record<string, string> = { claudeAgent: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/quickstart/", antigravity: "https://antigravity.google/docs/getting-started?tab=cli" };
@@ -71,7 +72,7 @@ export function WelcomeProviders({ onContinue }: { onContinue: () => void }) {
           {!extra && entry && !busy && status === "unknown" && entry.probe.installed && entry.probe.status === "error" ? <button type="button" onClick={() => { setAuthUrl(null); setManual(null); setDetail(entry.instanceId); }}>{tr("welcome.providers.setupAction")}</button> : null}
           {!extra && entry && busy ? <button type="button" onClick={() => { setAuthUrl(null); setManual(null); setDetail(entry.instanceId); }}>{tr("welcome.providers.setupAction")}</button> : null}
           {!extra && entry && !busy && status === "install" && entry.setup?.canInstall ? <button type="button" disabled={act.busy !== null} onClick={() => start(entry, "install")}>{tr("welcome.providers.installAction")}</button> : null}
-          {!extra && !busy && status === "install" && !entry?.setup?.canInstall && installGuide ? <a href={installGuide} target="_blank" rel="noreferrer" title={tr("welcome.providers.installGuide")}>{tr("welcome.providers.installAction")}</a> : null}
+          {!extra && !busy && status === "install" && !entry?.setup?.canInstall && installGuide ? <HintTooltip label={tr("welcome.providers.installGuide")} describe><a href={installGuide} target="_blank" rel="noreferrer">{tr("welcome.providers.installAction")}</a></HintTooltip> : null}
           {!extra && available && !entry && installGuide ? <a href={installGuide} target="_blank" rel="noreferrer">{tr("welcome.providers.installGuide")}</a> : null}
           {!extra && entry && !busy && status === "connect" && entry.setup?.canAuthenticate === true ? <button type="button" disabled={act.busy !== null} onClick={() => start(entry, "connect")}>{tr("welcome.providers.connectAction")}</button> : null}
           {!extra && entry && !busy && status === "connect" && entry.setup?.canAuthenticate !== true ? <button type="button" onClick={() => { setDetail(null); setCopyState(null); setManual(driver); }}>{tr("welcome.providers.connectAction")}</button> : null}

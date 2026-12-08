@@ -971,6 +971,8 @@ impl SidecarBackend {
             "remote_vpn_blocked" => E::RemoteVpnBlocked,
             "sidecar_unavailable" => unavailable("Sidecar unavailable"),
             "timeout" => E::Timeout,
+            "device_busy" => E::DeviceBusy,
+            "lock_state_unknown" => E::LockStateUnknown,
             _ => E::UpstreamError("Sidecar request failed".into()),
         })
     }

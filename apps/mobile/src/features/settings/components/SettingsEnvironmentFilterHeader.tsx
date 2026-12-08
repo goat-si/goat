@@ -203,6 +203,8 @@ export function AndroidSettingsEnvironmentFilter() {
         }
       }}
     >
+      {/* The header icon button is a Compose button whose node a menu anchor cannot hide, so it
+          is the one accessible control and opens the menu itself. */}
       {(open) => (
         <AndroidHeaderIconButton
           accessibilityLabel={gt("Filter settings environments and projects")}

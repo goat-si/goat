@@ -16,7 +16,6 @@ for (const scheme of ["light", "dark"] as const) for (const width of [1440, 768]
     const chip = row.locator('[data-chrome-chip="bot-needs-you"]');
     await expect(chip).toBeVisible();
     expect((await chip.boundingBox())!.width).toBeLessThanOrEqual(26);
-    await expect(chip).toHaveAttribute("title", "Needs you");
     await expect(row).toHaveAccessibleName(/Needs you/);
     await page.screenshot({ path: test.info().outputPath(`bot-rows-${width}-${scheme}.png`), clip: { x: 0, y: 0, width: 300, height: 460 } });
   });

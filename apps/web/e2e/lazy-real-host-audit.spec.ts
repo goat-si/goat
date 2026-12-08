@@ -151,7 +151,7 @@ for (const mode of modes) {
 test("NewBotDialog loads from the sidebar", async ({ page }) => {
   const failures = errors(page);
   await boot(page);
-  await page.getByTitle("New bot", { exact: true }).click();
+  await page.getByRole("button", { name: "New bot", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "New bot" })).toBeVisible();
   expect(failures).toEqual([]);
 });
@@ -230,7 +230,7 @@ for (const item of settings) {
 const transitions = [
   { name: "SettingsRouteContent", open: openSettings, selector: "[data-settings-nav]" },
   ...modes,
-  { name: "NewBotDialog", open: async (page: Page) => { await page.getByTitle("New bot", { exact: true }).click(); }, selector: "[data-new-bot]" },
+  { name: "NewBotDialog", open: async (page: Page) => { await page.getByRole("button", { name: "New bot", exact: true }).click(); }, selector: "[data-new-bot]" },
 ];
 for (const transition of transitions) {
   for (const block of [false, true]) {

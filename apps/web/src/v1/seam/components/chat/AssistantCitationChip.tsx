@@ -15,6 +15,7 @@ import { CheckIcon, CopyIcon, QuoteIcon } from "../../../components/solar";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../../../components/ContextChip";
 import { cn } from "../../../lib/utils";
 import { textDirection } from "../../../textDirection";
+import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
@@ -130,20 +131,21 @@ function ResponseCard({
             </span>
           </span>
         </button>
-        <button
-          type="button"
-          onClick={copyQuote}
-          aria-label={t(copied ? "chat.quoteCopied" : "chat.quoteCopy")}
-          title={t(copied ? "settings.account.copiedAction" : "chat.copyQuote")}
-          data-citation-copy-button="true"
-          className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {copied ? (
-            <CheckIcon aria-hidden="true" className="size-3.5 text-success" />
-          ) : (
-            <CopyIcon aria-hidden="true" className="size-3.5" />
-          )}
-        </button>
+        <HintTooltip label={t(copied ? "settings.account.copiedAction" : "chat.copyQuote")}>
+          <button
+            type="button"
+            onClick={copyQuote}
+            aria-label={t(copied ? "chat.quoteCopied" : "chat.quoteCopy")}
+            data-citation-copy-button="true"
+            className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {copied ? (
+              <CheckIcon aria-hidden="true" className="size-3.5 text-success" />
+            ) : (
+              <CopyIcon aria-hidden="true" className="size-3.5" />
+            )}
+          </button>
+        </HintTooltip>
       </span>
       {comment ? (
         <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>

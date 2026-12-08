@@ -83,6 +83,10 @@ pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
         "device_locked" => {
             "The iPhone is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
         }
+        "lock_state_unknown" => {
+            "The iPhone's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
+        }
+        "device_busy" => "Another capture of this iPhone is in progress: retry shortly.",
         "stale_screen" => {
             "The screen changed since your observation: call observe again and act on the new observation id."
         }

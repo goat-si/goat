@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { createComputerUseHistoryCommand } from "@goat/client-runtime/state/computer-use-history";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { useCallback, useState } from "react";
-import { Modal, View } from "react-native";
+import { Modal, Platform, View } from "react-native";
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { IconButton } from "../../components/ui/IconButton";
@@ -51,14 +52,22 @@ export function ThreadInspectorHistory(props: {
 }) {
   const history = useThreadHistoryMenu(props.environmentId, props.threadId);
   if (history.actions.length === 0) return null;
+  const onPressAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) =>
+    history.select(nativeEvent.event);
   return (
     <>
-      <Menu
-        actions={history.actions}
-        onPressAction={({ nativeEvent }) => history.select(nativeEvent.event)}
-      >
-        <IconButton icon="ellipsis" accessibilityLabel="Thread actions" />
-      </Menu>
+      {Platform.OS === "android" ? (
+        // The Compose icon button is the one accessible button, so it opens the menu itself.
+        <AndroidAnchoredMenu actions={history.actions} onPressAction={onPressAction}>
+          {(open) => (
+            <IconButton icon="ellipsis" accessibilityLabel="Thread actions" onPress={open} />
+          )}
+        </AndroidAnchoredMenu>
+      ) : (
+        <Menu actions={history.actions} onPressAction={onPressAction}>
+          <IconButton icon="ellipsis" accessibilityLabel="Thread actions" />
+        </Menu>
+      )}
       {history.dialog}
     </>
   );

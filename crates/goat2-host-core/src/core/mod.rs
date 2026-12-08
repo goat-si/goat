@@ -87,7 +87,7 @@ pub(crate) use folder_status::folders_not_responding;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_maintenance::read_os_group_rss_snapshot;
 use host_options::platform_sandbox_probe;
-pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook};
+pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;
 use queued_start::{load_held_queues, save_held_queues};
 
@@ -125,6 +125,45 @@ struct StartInFlight {
     /// The engine's process group once the factory produced it.
     group: Option<i32>,
     task: Option<tokio::task::AbortHandle>,
+}
+
+/// An engine session retired without waiting on it ([Host::retire_engine_session]) whose
+/// shutdown is still running.
+struct RetiringEngine {
+    /// Its withdrawal (if any) and shutdown, bounded, then the kill of its group if needed.
+    task: tokio::task::JoinHandle<()>,
+    group: Option<i32>,
+    /// Set when host shutdown ends the engine first (see [StopWithdrawal::host_stopped]).
+    host_stopped: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// P0-01.8: the memory withdrawal a stop waits for before it sends an engine's shutdown
+/// (`Actor::withdrawal_before_stop`), shared by the actor's stop and the retirement of an
+/// unresponsive session.
+pub(crate) struct StopWithdrawal {
+    /// Turns true once the withdrawal call has answered (or failed, or reached its bound) and
+    /// its result is counted.
+    pub(crate) ended: tokio::sync::watch::Receiver<bool>,
+    /// Set when the stop gave up waiting: a failure of the call after that is the stop's doing
+    /// and is not counted.
+    pub(crate) host_stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// How long the stop waits: the call's own bound and a margin for a call task that never got
+    /// to run.
+    pub(crate) wait: Duration,
+}
+
+impl StopWithdrawal {
+    /// Waits for the withdrawal's verdict within [Self::wait]; a wait that ends there marks the
+    /// stop as the cause of any later failure.
+    pub(crate) async fn wait(mut self) {
+        if tokio::time::timeout(self.wait, self.ended.wait_for(|ended| *ended))
+            .await
+            .is_err()
+        {
+            self.host_stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 use goat2_contracts::limits::{
@@ -193,6 +232,18 @@ pub struct Runtime {
     /// `stop_held_turn` and `stop_thread` reach the engine immediately without queueing behind
     /// the actor's inline start await.
     pub(crate) pending_start: Option<PendingStart>,
+    /// Stops and cancels that found no start registered and went to the actor
+    /// ([Host::stop_thread], [Host::cancel_task], [Host::stop_for_capability_change]): a start that
+    /// registers while one is armed registers already stopped, so it never reaches the engine.
+    pub(crate) stop_requests: Vec<StopRequest>,
+    /// Out-of-band interrupts of a stopped start still on their way to the engine: they name no
+    /// turn, so the thread's next start does not dispatch until they were delivered or abandoned.
+    pub(crate) start_interrupts: StartInterruptFence,
+    /// The session (process generation) whose next turn waits on [Runtime::start_interrupts],
+    /// and when that wait runs past the stop grace.
+    pub(crate) start_interrupts_overdue_at: Option<(u64, tokio::time::Instant)>,
+    /// A waiter is armed to wake the actor when those interrupts settle or the wait is due.
+    pub(crate) start_interrupts_waiter: bool,
     /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
     /// the thread's card as `runStop`.
     pub run_stop: Option<goat2_contracts::RunStopState>,
@@ -222,9 +273,77 @@ pub(crate) enum StartDispatchPhase {
 pub(crate) struct PendingStart {
     pub(crate) run_id: RunId,
     pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
+    /// Set by any stop of this start (a person's Stop or task.cancel); [PendingStart::stop_cause]
+    /// says which.
     pub(crate) stopped_by_person: Arc<std::sync::atomic::AtomicBool>,
+    /// The first stop's cause, written before [PendingStart::stopped_by_person] is set.
+    pub(crate) stop_cause: Arc<Mutex<Option<StartStopCause>>>,
     pub(crate) stop_notify: Arc<tokio::sync::Notify>,
     pub(crate) phase: StartDispatchPhase,
+}
+
+/// Why a start was stopped while `begin_run` waited on it, and what its run records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StartStopCause {
+    /// A person's Stop: the run ends stopped by a person, and the queue is held.
+    Person,
+    /// An unmarked stop without hold (an agent's `thread.stop`, a peer's stop): stopped, by no
+    /// one recorded.
+    Stop,
+    /// `task.cancel`: the run records the cancel's reason and origin, as a cancel of a running
+    /// run does (`Msg::CancelTask`).
+    Cancel {
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    },
+}
+
+impl StartStopCause {
+    /// `run.finished` `stoppedBy` of the stopped run.
+    pub(crate) fn stopped_by(&self) -> Option<goat2_contracts::StoppedBy> {
+        match self {
+            Self::Person => Some(goat2_contracts::StoppedBy::Person),
+            Self::Stop => None,
+            Self::Cancel { stopped_by, .. } => stopped_by.clone(),
+        }
+    }
+
+    /// Whether the queue is held once the engine accepted the stopped turn, as the same stop of a
+    /// running run holds it: a person's Stop does, an unmarked stop does not, a cancel only with
+    /// an origin (`Msg::CancelTask` holds for a typed cancel). A start the engine never accepted
+    /// is always held: its inputs go back to the queue and must not start again at once.
+    pub(crate) fn holds_once_accepted(&self) -> bool {
+        match self {
+            Self::Person => true,
+            Self::Stop => false,
+            Self::Cancel { stopped_by, .. } => stopped_by.is_some(),
+        }
+    }
+
+    /// The reason a run the engine never took finishes with.
+    pub(crate) fn unstarted_reason(&self) -> String {
+        match self {
+            Self::Person | Self::Stop => "stopped".to_owned(),
+            Self::Cancel { reason, .. } => reason.clone().unwrap_or_else(|| "cancelled".to_owned()),
+        }
+    }
+
+    /// The interruption (reason, stoppedBy) an accepted run records. An unmarked stop and a
+    /// cancel without a reason record none, as `Msg::Stop` without hold and `Msg::CancelTask` on
+    /// a running run do.
+    pub(crate) fn interruption(
+        &self,
+    ) -> Option<(Option<String>, Option<goat2_contracts::StoppedBy>)> {
+        match self {
+            Self::Person => Some((None, Some(goat2_contracts::StoppedBy::Person))),
+            Self::Stop => None,
+            Self::Cancel {
+                reason: Some(reason),
+                stopped_by,
+            } => Some((Some(reason.clone()), stopped_by.clone())),
+            Self::Cancel { reason: None, .. } => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for PendingStart {
@@ -239,6 +358,146 @@ impl std::fmt::Debug for PendingStart {
                     .load(std::sync::atomic::Ordering::SeqCst),
             )
             .finish()
+    }
+}
+
+/// A stop or cancel that found no start of its thread registered and asked the actor instead
+/// ([Runtime::stop_requests]). While armed, a start that registers takes it and registers already
+/// stopped with its cause, but only while the request's own actor message is still unanswered
+/// (`answer`): once the actor answered (or dropped) that message, the request stops nothing, and
+/// no other message can retire it. Its requester withdraws it once answered.
+#[derive(Clone)]
+pub(crate) struct StopRequest {
+    pub(crate) token: u64,
+    pub(crate) cause: StartStopCause,
+    /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
+    pub(crate) deadline: Option<goat2_host_ports::brain_deadline::BrainDeadline>,
+    pub(crate) armed: bool,
+    /// Whether the request's own actor message was answered yet.
+    pub(crate) answer: Arc<dyn StopAnswer>,
+    /// The run whose start this request stopped at registration.
+    pub(crate) stopped_run: Option<RunId>,
+}
+
+impl std::fmt::Debug for StopRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StopRequest")
+            .field("token", &self.token)
+            .field("cause", &self.cause)
+            .field("deadline", &self.deadline)
+            .field("armed", &self.armed)
+            .field("answered", &self.answer.answered())
+            .field("stopped_run", &self.stopped_run)
+            .finish()
+    }
+}
+
+/// The answer state of a stop request's own actor message ([StopRequest::answer]).
+pub(crate) trait StopAnswer: Send + Sync {
+    /// The actor answered the message, or dropped it unanswered.
+    fn answered(&self) -> bool;
+}
+
+/// Counts out-of-band interrupts still on their way to the engine, per engine session (process
+/// generation) of a thread ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one
+/// until dropped. Such an interrupt names no turn and reaches only its own session.
+#[derive(Clone, Default)]
+pub(crate) struct StartInterruptFence(Arc<StartInterruptFenceState>);
+
+#[derive(Default)]
+struct StartInterruptFenceState {
+    outstanding: Mutex<HashMap<u64, usize>>,
+    settled: tokio::sync::Notify,
+}
+
+impl StartInterruptFence {
+    /// Counts one interrupt to session `process_generation` until the returned guard is dropped
+    /// (delivered or abandoned).
+    pub(crate) fn arm(&self, process_generation: u64) -> StartInterruptGuard {
+        *self
+            .0
+            .outstanding
+            .lock()
+            .expect("start interrupts")
+            .entry(process_generation)
+            .or_default() += 1;
+        StartInterruptGuard {
+            fence: self.clone(),
+            process_generation,
+        }
+    }
+
+    pub(crate) fn outstanding(&self, process_generation: u64) -> usize {
+        self.0
+            .outstanding
+            .lock()
+            .expect("start interrupts")
+            .get(&process_generation)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Waits until no interrupt to session process_generation is outstanding.
+    pub(crate) async fn settled(&self, process_generation: u64) {
+        loop {
+            let notified = self.0.settled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.outstanding(process_generation) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl std::fmt::Debug for StartInterruptFence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let outstanding = self
+            .0
+            .outstanding
+            .lock()
+            .map(|map| map.clone())
+            .unwrap_or_default();
+        f.debug_struct("StartInterruptFence")
+            .field("outstanding", &outstanding)
+            .finish()
+    }
+}
+
+/// [Host::start_interrupts_state].
+pub(crate) enum StartInterrupts {
+    Clear,
+    /// Within the stop grace: wait (recheck at its end).
+    Waiting {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
+    /// Past the stop grace.
+    Overdue {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
+}
+
+/// One outstanding out-of-band interrupt ([StartInterruptFence::arm]).
+pub(crate) struct StartInterruptGuard {
+    fence: StartInterruptFence,
+    process_generation: u64,
+}
+
+impl Drop for StartInterruptGuard {
+    fn drop(&mut self) {
+        let state = &self.fence.0;
+        if let Ok(mut outstanding) = state.outstanding.lock()
+            && let Some(count) = outstanding.get_mut(&self.process_generation)
+        {
+            *count -= 1;
+            if *count == 0 {
+                outstanding.remove(&self.process_generation);
+            }
+        }
+        state.settled.notify_waiters();
     }
 }
 
@@ -613,6 +872,12 @@ pub struct Inner {
     starting: Mutex<HashMap<u64, StartInFlight>>,
     start_seq: std::sync::atomic::AtomicU64,
     starts_settled: tokio::sync::Notify,
+    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
+    /// shutdown has not ended yet, by retirement id. They are no longer in `sessions`; host
+    /// shutdown takes them with the live sessions, waits for them within its engine budget and
+    /// kills the process group of any that did not end before it stops their tasks.
+    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
+    retire_seq: std::sync::atomic::AtomicU64,
     pub bots: Mutex<Vec<BotProfile>>,
     pub bot: crate::bot::BotState,
     /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).

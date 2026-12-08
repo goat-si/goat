@@ -3,11 +3,15 @@ import { NativeThemeHost } from "./NativeThemeHost.android";
 import { HorizontalFloatingToolbar, RNHostView } from "@expo/ui/jetpack-compose";
 import type { ToolbarProps } from "./Toolbar.types";
 
+import { flattenThemeColor } from "../../lib/mobileTheme";
 import { useControlTheme } from "./useControlTheme";
 
 function ToolbarRoot(props: ToolbarProps) {
   const { colors } = useControlTheme();
   if (props.placement) return <NativeHeaderToolbar {...props} />;
+  const surface = colors["--color-screen"];
+  const toolbarContainerColor = flattenThemeColor(colors["--color-grouped-card"], surface);
+  const toolbarContentColor = flattenThemeColor(colors["--color-foreground"], surface);
   return (
     <NativeThemeHost
       matchContents
@@ -16,8 +20,8 @@ function ToolbarRoot(props: ToolbarProps) {
     >
       <HorizontalFloatingToolbar
         colors={{
-          toolbarContainerColor: colors["--color-grouped-card"],
-          toolbarContentColor: colors["--color-foreground"],
+          toolbarContainerColor,
+          toolbarContentColor,
         }}
       >
         <RNHostView matchContents>{props.children}</RNHostView>
