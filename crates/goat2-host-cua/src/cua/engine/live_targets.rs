@@ -66,6 +66,21 @@ impl CuaAppEngine {
         }
     }
 
+    /// The title a read last saw on this thread's live target window, if any.
+    pub(super) fn live_target_title(
+        &self,
+        thread: &ThreadId,
+        pid: u32,
+        window_id: u64,
+    ) -> Option<String> {
+        let map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(thread)?
+            .iter()
+            .find(|e| e.pid == pid && e.window_id == window_id)?
+            .window_title
+            .clone()
+    }
+
     pub(super) fn remove_live_target(&self, thread: &ThreadId, pid: u32, window_id: u64) {
         let mut changed = false;
         {

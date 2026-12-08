@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// The refusal a privacy verdict calls for, with the overlay suppression reason it carries.
+/// Screenshots and accessibility tree reads share it, so both refuse with the same codes.
+fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppError)> {
+    match verdict {
+        CapturePrivacyVerdict::Allowed => None,
+        CapturePrivacyVerdict::Refused {
+            code: "appNotApproved",
+            ..
+        } => Some((
+            "app_excluded",
+            not_sent(
+                "app_excluded",
+                "This window is excluded from screen capture by privacy mask policy.",
+                "Capture only approved, non-excluded application windows.",
+            ),
+        )),
+        CapturePrivacyVerdict::Refused { .. } => Some(("secure_input", secure_refusal())),
+    }
+}
+
 impl CuaAppEngine {
     pub(super) async fn observe(
         &self,
@@ -55,6 +75,19 @@ impl CuaAppEngine {
                     .get(&(ctx.thread.clone(), target_pid))
                     .map(|(_, w)| w.clone())
             });
+        // What the host already knows the bound window is called (its listing, or the title a
+        // previous read saw), so a tree read of a window known to be private is refused before
+        // the driver is asked for it.
+        let known_title = known_windows
+            .as_deref()
+            .and_then(|windows| windows.iter().find(|w| w.window_id == target_window_id))
+            .map(|w| w.title.clone())
+            .filter(|title| !title.is_empty())
+            .or_else(|| {
+                u32::try_from(target_pid)
+                    .ok()
+                    .and_then(|pid32| self.live_target_title(&ctx.thread, pid32, target_window_id))
+            });
         let Inner {
             driver,
             bound,
@@ -74,35 +107,27 @@ impl CuaAppEngine {
         }
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
             .with_allowed_pids(u32::try_from(overlay_pid).ok());
-        if capture {
-            match evaluate_capture_privacy(
-                &mask_policy,
-                overlay_pid,
-                bound_bundle_id.as_deref(),
-                None,
-                self.is_secure_input_active(),
-            ) {
-                CapturePrivacyVerdict::Allowed => {}
-                CapturePrivacyVerdict::Refused {
-                    code: "appNotApproved",
-                    ..
-                } => {
-                    self.suppress_overlay_for_privacy("app_excluded");
-                    return Err(not_sent(
-                        "app_excluded",
-                        "This window is excluded from screen capture by privacy mask policy.",
-                        "Capture only approved, non-excluded application windows.",
-                    ));
-                }
-                CapturePrivacyVerdict::Refused { .. } => {
-                    self.suppress_overlay_for_privacy("secure_input");
-                    return Err(secure_refusal());
-                }
-            }
+        // Admission before the driver is asked: an excluded app or secure input refuses both a
+        // screenshot and a tree read, and a tree read of a window known to be private refuses too.
+        if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
+            &mask_policy,
+            overlay_pid,
+            bound_bundle_id.as_deref(),
+            if capture {
+                None
+            } else {
+                known_title.as_deref()
+            },
+            self.is_secure_input_active(),
+        )) {
+            self.suppress_overlay_for_privacy(reason);
+            return Err(error);
         }
         let restore_cursor =
             capture && !driver.helper_owns_overlay() && self.cursor_config().effective_enabled();
-        let mut watch = capture.then(|| self.start_secure_watch());
+        // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
+        // on while the driver works refuses the result once it is back.
+        let mut watch = Some(self.start_secure_watch());
         let call = ObserveCall {
             capture,
             call_id: ctx.call_id,
@@ -483,6 +508,21 @@ impl CuaAppEngine {
                     map.insert("redactRects".into(), json!(redact_rects));
                 }
                 if !capture {
+                    // The tree is back: refuse it, before any of it leaves, when secure input was
+                    // on at any point of the read or the window it came from is private/excluded.
+                    let saw_secure = watch
+                        .take()
+                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                    if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
+                        &mask_policy,
+                        overlay_pid,
+                        bound_bundle_id.as_deref(),
+                        observed_title.as_deref().or(known_title.as_deref()),
+                        saw_secure,
+                    )) {
+                        self.suppress_overlay_for_privacy(reason);
+                        return Err(error);
+                    }
                     return Ok(AppReply {
                         value,
                         effect: Effect::NotSent,
@@ -495,33 +535,17 @@ impl CuaAppEngine {
                     || watch
                         .take()
                         .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
-                match evaluate_capture_privacy(
+                if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
                     &mask_policy,
                     overlay_pid,
                     bound_bundle_id.as_deref(),
                     observed_title.as_deref(),
                     saw_secure,
-                ) {
-                    CapturePrivacyVerdict::Allowed => {}
-                    CapturePrivacyVerdict::Refused {
-                        code: "appNotApproved",
-                        ..
-                    } => {
-                        if let Some(guard) = capture_overlay.take() {
-                            guard.suppress("app_excluded");
-                        }
-                        return Err(not_sent(
-                            "app_excluded",
-                            "This window is excluded from screen capture by privacy mask policy.",
-                            "Capture only approved, non-excluded application windows.",
-                        ));
+                )) {
+                    if let Some(guard) = capture_overlay.take() {
+                        guard.suppress(reason);
                     }
-                    CapturePrivacyVerdict::Refused { .. } => {
-                        if let Some(guard) = capture_overlay.take() {
-                            guard.suppress("secure_input");
-                        }
-                        return Err(secure_refusal());
-                    }
+                    return Err(error);
                 }
                 let image = if let Some((picture, metadata)) = outcome.image.as_ref() {
                     let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
