@@ -24,6 +24,16 @@ export function useRemoteWorktreeScripts(): boolean {
   );
 }
 
+/** Whether this host forwards delete and archive of a remote thread to its machine (host status remoteDeleteArchive). */
+export function useRemoteDeleteArchive(): boolean {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteDeleteArchive() === true,
+    () => false,
+  );
+}
+
 /** Whether this host forwards a remote thread's pinned reorder and held-turn stop (host status remoteMoreThreadCommands). */
 export function useRemoteMoreThreadCommands(): boolean {
   const client = useClient();

@@ -2724,6 +2724,12 @@ export class HostClient {
     return this.remoteWorktreeScriptsSupported;
   }
 
+  /** Whether this host forwards delete_thread / archive_thread of a remote thread to its machine
+   * (host_status remoteDeleteArchive); null before a host status. */
+  remoteDeleteArchive(): boolean | null {
+    return this.remoteDeleteArchiveSupported;
+  }
+
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;

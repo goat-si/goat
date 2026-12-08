@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { SetupRefusalCard } from "./SetupRefusalCard.tsx";
 import { SetupRefusalPrompt, setupRefusalActions } from "./setupRefusalContext.tsx";
-import { setupApproveAvailable } from "../../../../threads/setupRetry.ts";
+import { setupApproveAvailable, setupCancelAvailable } from "../../../../threads/setupRetry.ts";
 
 afterEach(() => { setWebLocaleForTest(null); document.body.innerHTML = ""; });
 
@@ -146,4 +146,39 @@ it("decides Approve & Run from the thread's machine and the connected host", () 
   expect(setupApproveAvailable({ machine }, { remoteLocked: false, remoteWorktreeScripts: true })).toBe(true);
   // A host that cannot command the remote thread at all keeps it read-only.
   expect(setupApproveAvailable({ machine }, { remoteLocked: true, remoteWorktreeScripts: true })).toBe(false);
+});
+
+it("offers Delete thread on a remote refusal only when the connected host forwards delete to its machine", async () => {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const digest = "ef".repeat(32);
+  const refusal = { name: "post-checkout", command: ".vite-hooks/_/post-checkout", digest, kind: "worktree_hook" as const };
+  const machine = { nodeId: "mbp-hub", name: "Hub" };
+  const cancel = vi.fn().mockResolvedValue(undefined);
+  const approve = vi.fn().mockResolvedValue(undefined);
+  const render = (remoteDeleteArchive: boolean) => {
+    const canCancel = setupCancelAvailable({ machine }, { canDelete: true, remoteDeleteArchive });
+    const actions = setupRefusalActions(refusal, "prep-1", "prep-1", { approve, skip: null, cancel: canCancel ? cancel : null });
+    act(() => root.render(<SetupRefusalPrompt actions={actions} />));
+  };
+  render(false);
+  expect([...node.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Approve & Run"]);
+  render(true);
+  const buttons = [...node.querySelectorAll("button")];
+  expect(buttons.map((button) => button.textContent)).toEqual(["Approve & Run", "Delete thread"]);
+  await act(async () => buttons[1]!.click());
+  expect(cancel).toHaveBeenCalledWith("prep-1");
+  expect(approve).not.toHaveBeenCalled();
+  act(() => root.unmount());
+});
+
+it("decides Delete thread from the thread's machine, the delete handler and the connected host", () => {
+  const machine = { nodeId: "mbp-hub", name: "Hub" };
+  expect(setupCancelAvailable({}, { canDelete: true, remoteDeleteArchive: false })).toBe(true);
+  expect(setupCancelAvailable({}, { canDelete: false, remoteDeleteArchive: true })).toBe(false);
+  expect(setupCancelAvailable({ machine }, { canDelete: true, remoteDeleteArchive: false })).toBe(false);
+  expect(setupCancelAvailable({ machine }, { canDelete: true, remoteDeleteArchive: true })).toBe(true);
+  expect(setupCancelAvailable({ machine }, { canDelete: false, remoteDeleteArchive: true })).toBe(false);
 });

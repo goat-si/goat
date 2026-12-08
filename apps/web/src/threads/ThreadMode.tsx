@@ -14,7 +14,7 @@ import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
-import { setupApproveAvailable, setupApproveCommand, setupSkipCommand } from "./setupRetry.ts";
+import { setupApproveAvailable, setupApproveCommand, setupCancelAvailable, setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
@@ -62,7 +62,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
-import { useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../host/remoteThreadCommands.ts";
+import { useRemoteDeleteArchive, useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
@@ -1058,6 +1058,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const remoteMoreCommands = useRemoteMoreThreadCommands();
   // Approve & Run of a remote thread's setup script or Git hook goes to its machine (host_status remoteWorktreeScripts).
   const remoteWorktreeScripts = useRemoteWorktreeScripts();
+  // Delete thread on a remote thread's refusal goes to its machine (host_status remoteDeleteArchive).
+  const remoteDeleteArchive = useRemoteDeleteArchive();
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
@@ -1245,6 +1247,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // retries. A remote thread's approval names its machine, which takes it from an owner-trusted peer only; on a host
   // that does not forward it the card keeps its "open it on its host" guidance (setupApproveAvailable).
   const canApproveSetup = card ? setupApproveAvailable(card, { remoteLocked, remoteWorktreeScripts }) : false;
+  const canCancelSetup = card ? setupCancelAvailable(card, { canDelete: Boolean(onDeleteThread), remoteDeleteArchive }) : false;
   const approveSetup = async (expectedRunId: string, expectedDigest: string) => {
     if (!card || !canApproveSetup) throw new Error(webT("worktree.setupRefusal.unavailable"));
     const approved = await run({ ...setupApproveCommand(card.id, expectedRunId, expectedDigest), ...threadMachine });
@@ -2000,7 +2003,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
             // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
             // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
-            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={canApproveSetup ? approveSetup : null} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={canApproveSetup ? approveSetup : null} onCancelSetup={canCancelSetup && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>
