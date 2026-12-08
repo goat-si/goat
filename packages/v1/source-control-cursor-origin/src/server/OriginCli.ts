@@ -1,19 +1,13 @@
-/**
- * Requests borrow the `origin` CLI's session token and go straight to `api.cursor.com/v1/origin`
- * over one long-lived HTTP/2 connection: spawning the CLI per request costs about 0.8s, a warm
- * request about 0.2s.
- */
+import { HostRequestContext, normalizeDestination } from "../../../source-control-core/src/server/HostRequestContext.ts";
+/** Origin REST requests use the admitted snapshot and the helper HTTP boundary. */
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { collectUint8StreamText } from "@goat/shared/collectStreamText";
 import { decodeJsonResult } from "@goat/shared/schemaJson";
 import { parseGitRemoteHost } from "@goat/source-control-core/shared/definition";
@@ -25,11 +19,7 @@ import type { SourceControlProviderContext } from "@goat/source-control-core/ser
 import { repositoryPathFromRemoteUrl } from "@goat/source-control-core/server/SourceControlProvider";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MISSING_TOKEN_TTL_MS = 10_000;
-/** How long a session is trusted before the CLI is asked again, as the GitHub and GitCafe credentials are. */
-const SESSION_TTL_MS = 5 * 60_000;
 const MAX_OUTPUT_BYTES = 8_000_000;
-const WARM_UP_MAX_BYTES = 64_000;
 const API_BASE_URL = "https://api.cursor.com";
 
 export const ORIGIN_COMMAND = "origin";
@@ -224,7 +214,6 @@ export class OriginCli extends Context.Service<
 const make = Effect.gen(function* () {
   const host = yield* SourceControlHost.SourceControlHost;
   const httpClient = yield* HttpClient.HttpClient;
-  const scope = yield* Effect.scope;
 
   const run = (input: Parameters<OriginCli["Service"]["execute"]>[0]) =>
     host.process
@@ -265,51 +254,15 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // The CLI's session token, kept a few minutes or until Origin refuses it. One read at a time, so a burst of
-  // requests on a cold server spawns the CLI once; a failed read is shared for a few seconds, so
-  // a burst while signed out does not queue one CLI process per request either.
-  const tokenLock = yield* Semaphore.make(1);
-  let token: Result.Result<Redacted.Redacted<string>, OriginCliError> | null = null;
-  let tokenExpiresAt = 0;
-  let viewerAccount: string | null = null;
-  let viewerExpiresAt = 0;
-  const currentToken = (cwd: string) =>
-    tokenLock.withPermits(1)(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        if (token !== null && tokenExpiresAt > now) return yield* Effect.fromResult(token);
-        token = yield* execute({ cwd, operation: "authToken", args: ["auth", "token"] }).pipe(
-          Effect.flatMap((stdout) => {
-            const read = stdout.trim();
-            if (read.length === 0)
-              return Effect.fail(
-                new OriginCliError({
-                  operation: "authToken",
-                  cwd,
-                  reason: "unauthenticated",
-                  detail: UNAUTHENTICATED_DETAIL,
-                }),
-              );
-            return Effect.succeed(Redacted.make(read));
-          }),
-          Effect.result,
-        );
-        tokenExpiresAt =
-          (yield* Clock.currentTimeMillis) +
-          (Result.isSuccess(token) ? SESSION_TTL_MS : MISSING_TOKEN_TTL_MS);
-        return yield* Effect.fromResult(token);
-      }),
-    );
-  const forgetSession = (refused: Redacted.Redacted<string>) =>
-    tokenLock.withPermits(1)(
-      Effect.sync(() => {
-        // A late 401 from an old request must not discard another request's fresh token.
-        if (token !== null && Result.isSuccess(token) && token.success === refused) {
-          token = null;
-          viewerAccount = null;
-        }
-      }),
-    );
+  // No CLI/token cache during admitted work: the request fiber owns this exact snapshot.
+  const currentToken = (cwd: string) => Effect.withFiber((fiber) => {
+    const credential = Context.getOrUndefined(fiber.context, HostRequestContext)?.credential;
+    if (!credential || credential.provider !== "cursor-origin" ||
+        !credential.origin.startsWith("https://") || normalizeDestination(credential.origin) !== "origin.cursor.com" || !credential.value.trim()) {
+      return Effect.fail(new OriginCliError({ operation: "credential", cwd, reason: "unauthenticated", detail: UNAUTHENTICATED_DETAIL }));
+    }
+    return Effect.succeed(credential.value);
+  });
 
   const send = (input: OriginApiInput, bearer: string) => {
     const request = HttpClientRequest.make(input.method ?? "GET")(
@@ -353,12 +306,7 @@ const make = Effect.gen(function* () {
 
   const api: OriginCli["Service"]["api"] = Effect.fn("OriginCli.api")(function* (input, schema) {
     const bearer = yield* currentToken(input.cwd);
-    let exchange = yield* send(input, Redacted.value(bearer));
-    // A refused token may have been rotated by `origin auth login`; read it again once.
-    if (exchange.response.status === 401) {
-      yield* forgetSession(bearer);
-      exchange = yield* send(input, Redacted.value(yield* currentToken(input.cwd)));
-    }
+    const exchange = yield* send(input, bearer);
     if (exchange.response.status < 200 || exchange.response.status >= 300)
       return yield* classifyOriginResponse({
         operation: input.operation,
@@ -383,82 +331,10 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const authStatus = (cwd: string) =>
-    run({ cwd, operation: "authStatus", args: ["auth", "status", "--json"] }).pipe(
-      Effect.flatMap((result) => {
-        const status = parseOriginAuthStatus(result.stdout);
-        if (status !== null) return Effect.succeed(status);
-        return Effect.fail(
-          result.exitCode !== 0
-            ? classifyOriginFailure({ cwd, operation: "authStatus", ...result })
-            : new OriginCliError({
-                cwd,
-                operation: "authStatus",
-                reason: "invalid-response",
-                detail: "Cursor Origin returned an unreadable auth status.",
-              }),
-        );
-      }),
-    );
-
-  // A session's first question is who is signed in, which the CLI answers in most of a second.
-  // The token read and the API connection's TLS handshake happen meanwhile, so the request that
-  // follows starts warm. The API's root takes no credentials and counts against no limit.
-  // One warm-up at a time; its body is drained, never held, so the connection can be reused.
-  let warming = false;
-  const warmUp = (cwd: string) =>
-    Effect.suspend(() => {
-      if (warming) return Effect.void;
-      warming = true;
-      return Effect.all(
-        [
-          currentToken(cwd),
-          httpClient
-            .execute(HttpClientRequest.get(API_BASE_URL))
-            .pipe(
-              Effect.flatMap((r) =>
-                collectUint8StreamText({ stream: r.stream, maxBytes: WARM_UP_MAX_BYTES }),
-              ),
-            ),
-        ],
-        { concurrency: "unbounded", discard: true },
-      ).pipe(
-        Effect.timeout(DEFAULT_TIMEOUT_MS),
-        Effect.ignore,
-        Effect.ensuring(
-          Effect.sync(() => {
-            warming = false;
-          }),
-        ),
-      );
-    });
-
-  const viewer: OriginCli["Service"]["viewer"] = Effect.fn("OriginCli.viewer")(function* (cwd) {
-    if (viewerAccount !== null && viewerExpiresAt > (yield* Clock.currentTimeMillis))
-      return viewerAccount;
-    yield* Effect.forkIn(warmUp(cwd), scope);
-    return yield* authStatus(cwd).pipe(
-      Effect.flatMap((status) => {
-        const account = originAccount(status);
-        if (account === null)
-          return Effect.fail(
-            new OriginCliError({
-              operation: "viewer",
-              cwd,
-              reason: "unauthenticated",
-              detail: UNAUTHENTICATED_DETAIL,
-            }),
-          );
-        viewerAccount = account;
-        return Clock.currentTimeMillis.pipe(
-          Effect.map((now) => {
-            viewerExpiresAt = now + SESSION_TTL_MS;
-            return account;
-          }),
-        );
-      }),
-    );
-  });
+  // A namespace or ambient CLI account is not a viewer bound to this snapshot.
+  const viewer: OriginCli["Service"]["viewer"] = (cwd) => Effect.fail(new OriginCliError({
+    operation: "viewer", cwd, reason: "missing-tool", detail: "Cursor Origin viewer unavailable.",
+  }));
 
   const resolveRepository: OriginCli["Service"]["resolveRepository"] = Effect.fn(
     "OriginCli.resolveRepository",
@@ -508,11 +384,5 @@ const make = Effect.gen(function* () {
   return OriginCli.of({ execute, api, viewer, personalNamespace, resolveRepository });
 });
 
-/**
- * Origin answers from a few hundred milliseconds away, so a new TLS connection doubles a request.
- * A keep-alive agent holds idle connections until Origin closes them. Undici would add HTTP/2, but
- * the single-executable CLI cannot resolve its static import.
- */
-const httpClientLayer = NodeHttpClient.layerNodeHttpOptions({ keepAlive: true });
-
-export const layer = Layer.effect(OriginCli, make).pipe(Layer.provide(httpClientLayer));
+// Use the host's shared same-origin transport; do not replace it with a Node client.
+export const layer = Layer.effect(OriginCli, make);

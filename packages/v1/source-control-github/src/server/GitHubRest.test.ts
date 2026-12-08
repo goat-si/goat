@@ -286,14 +286,16 @@ describe("GitHubRest", () => {
           path: "/user?per_page=1",
           headers: { host: "api.github.com", authorization: "Bearer placeholder" },
         });
-        yield* rest.rest({ host: "github.com", operation: "redirect", path: "cross-host" });
-        expect(requests.at(-1)?.headers.host).toBe("redirect.acme.test:8443");
-        expect(requests.at(-1)?.headers.authorization).toBeUndefined();
+        const beforeCross = requests.length;
+        const crossError = yield* Effect.flip(rest.rest({ host: "github.com", operation: "redirect", path: "cross-host" }));
+        expect(crossError._tag).toBe("GitHubApiRequestError");
+        expect(requests.slice(beforeCross)).toHaveLength(1);
+        expect(requests.at(-1)?.headers.host).toBe("api.github.com");
         const loopError = yield* Effect.flip(
           rest.rest({ host: "github.com", operation: "redirectLoop", path: "loop" }),
         );
-        expect(loopError._tag).toBe("GitHubApiResponseError");
-        expect(requests.filter((request) => request.path === "/loop")).toHaveLength(11);
+        expect(loopError._tag).toBe("GitHubApiRequestError");
+        expect(requests.filter((request) => request.path === "/loop")).toHaveLength(6);
         const instance = yield* driver.make.pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -312,7 +314,13 @@ describe("GitHubRest", () => {
         expect(reference.number).toBe(7);
         expect(requests.at(-1)?.body).toContain("query PullRequestByNumber");
         const http = yield* HttpClient.HttpClient;
-        for (const status of [303, 307]) {
+        const unsafeRewrite = yield* Effect.flip(http.execute(
+          HttpClientRequest.post("https://api.github.com/post-303").pipe(
+            HttpClientRequest.bodyJsonUnsafe({ query: "query { viewer { login } }" }),
+          ),
+        ));
+        expect(unsafeRewrite._tag).toBe("HttpClientError");
+        for (const status of [307]) {
           const response = yield* http.execute(
             HttpClientRequest.post(`https://api.github.com/post-${status}`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ query: "query { viewer { login } }" }),
@@ -321,21 +329,20 @@ describe("GitHubRest", () => {
           );
           yield* response.text;
           expect(requests.at(-1)).toMatchObject({
-            method: status === 303 ? "GET" : "POST",
+            method: "POST",
             path: "/user",
-            body: status === 303 ? "" : JSON.stringify({ query: "query { viewer { login } }" }),
+            body: JSON.stringify({ query: "query { viewer { login } }" }),
           });
         }
         for (const status of [307, 308]) {
           const before = requests.length;
-          const response = yield* http.execute(
+          const error = yield* Effect.flip(http.execute(
             HttpClientRequest.post(`https://api.github.com/cross-post-${status}`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ query: "query { viewer { login } }" }),
               HttpClientRequest.bearerToken("placeholder"),
             ),
-          );
-          yield* response.text;
-          expect(response.status).toBe(status);
+          ));
+          expect(error._tag).toBe("HttpClientError");
           expect(requests.slice(before)).toHaveLength(1);
           expect(requests.at(-1)?.headers.host).toBe("api.github.com");
         }

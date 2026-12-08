@@ -157,6 +157,8 @@ query PullRequestCore(
         }
       }
       labels(first: 100) {
+        totalCount
+        pageInfo { hasNextPage }
         nodes {
           name
           color
@@ -665,6 +667,15 @@ query PullRequestSourceBranch($repositoryId: ID!, $ref: String!) {
           oid
         }
       }
+    }
+  }
+}
+
+# Optional separate read: an older Enterprise schema may not support this field.
+query PullRequestClosingIssues($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 10) { totalCount nodes { number title state url repository { nameWithOwner } } }
     }
   }
 }

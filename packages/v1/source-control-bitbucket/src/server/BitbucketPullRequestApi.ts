@@ -108,15 +108,6 @@ export type BitbucketPullRequestApiError =
   | BitbucketRepositoryUnsupportedError
   | BitbucketDiffCommitError;
 
-function isRepositoryPermissionUnavailableError(
-  error: BitbucketPullRequestApiError,
-): error is BitbucketApi.BitbucketResponseError {
-  return (
-    error._tag === "BitbucketResponseError" &&
-    (error.status === 403 || error.status === 404 || error.status === 410)
-  );
-}
-
 /** Requests above this size return an empty page without an error. */
 const MAX_PAGE_SIZE = 50;
 const MAX_LIST_PAGES = 10;
@@ -592,7 +583,7 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    // Permission endpoints may return 403/404/410 (CHANGE-2770); let writes enforce access.
+    // A denied or malformed permission response cannot authorize a partial detail read.
     getRepositoryPermission: Effect.fn("BitbucketPullRequestApi.getRepositoryPermission")(
       function (input) {
         return withRepository(input.repository, (_path, workspace, slug) =>
@@ -603,7 +594,7 @@ export const make = Effect.gen(function* () {
             )}`,
             decode: decodeRepositoryPermissionJson,
           }),
-        ).pipe(Effect.catchIf(isRepositoryPermissionUnavailableError, () => Effect.succeed(true)));
+        );
       },
     ),
 

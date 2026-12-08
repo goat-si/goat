@@ -217,15 +217,21 @@ export const make = Effect.gen(function* () {
         })),
       ),
 
+    // Summary needs only the PR endpoint; do not share a cached detail across identities.
+    getChangeRequestSummary: (input) =>
+      api.getPullRequest({ repository: input.repository, number: input.number }).pipe(
+        Effect.map(toChangeRequest), Effect.mapError(fail("getChangeRequestSummary")),
+      ),
+
     getChangeRequest: (input) => {
       const target = { repository: input.repository, number: input.number };
       return Effect.all(
         [
           api.getPullRequest(target),
           api.getDiffStat(target),
-          recoverRead(api.getMergeability(target), "unknown" as const),
-          recoverRead(api.listChecks(target), []),
-          recoverRead(api.getRepositoryPermission(target), true),
+          api.getMergeability(target),
+          api.listChecks(target),
+          api.getRepositoryPermission(target),
         ],
         { concurrency: 5 },
       ).pipe(

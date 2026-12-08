@@ -18,7 +18,9 @@ import {
   type SourceControlRepositoryCloneUrls,
   type SourceControlRepositoryVisibility,
 } from "@goat/contracts";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { createHash } from "node:crypto";
+import { HostRequestContext, type RequestCredential } from "../../../source-control-core/src/server/HostRequestContext.ts";
 import { sanitizeBranchFragment } from "@goat/shared/git";
 import { isSshRemoteUrl } from "@goat/shared/sourceControl";
 import { recognizeRemoteWith } from "@goat/source-control-core/shared/definition";
@@ -39,6 +41,12 @@ import { readSourceControlHostSettings } from "@goat/source-control-core/shared/
 import * as BitbucketClient from "../shared/definition.ts";
 import * as SourceControlRateLimit from "@goat/source-control-core/server/SourceControlRateLimit";
 
+// Shared with the helper's pause recovery so it addresses the same provider-local key.
+export function bitbucketRateLimitKey(credential: RequestCredential & { readonly account?: string | null }) {
+  const identity = createHash("sha256").update(JSON.stringify([credential.origin, credential.field, credential.account, credential.value])).digest("hex");
+  return { provider: SourceControlProviderKind.make("bitbucket"), host: `${credential.origin}:${identity}` };
+}
+
 const DEFAULT_API_BASE_URL = "https://api.bitbucket.org/2.0";
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -50,9 +58,6 @@ const BitbucketApiEnvConfig = Config.all({
   baseUrl: Config.String("GOAT_BITBUCKET_API_BASE_URL").pipe(
     Config.withDefault(DEFAULT_API_BASE_URL),
   ),
-  accessToken: Config.String("GOAT_BITBUCKET_ACCESS_TOKEN").pipe(Config.option),
-  email: Config.String("GOAT_BITBUCKET_EMAIL").pipe(Config.option),
-  apiToken: Config.String("GOAT_BITBUCKET_API_TOKEN").pipe(Config.option),
 });
 
 // Server and Data Center use a different API; a custom Cloud endpoint must be explicit.
@@ -543,20 +548,6 @@ function credentialFrom(input: {
   return null;
 }
 
-function resolveCredential(
-  settings: BitbucketClient.BitbucketSettings,
-  env: Config.Success<typeof BitbucketApiEnvConfig>,
-): BitbucketCredential | null {
-  return (
-    credentialFrom(settings) ??
-    credentialFrom({
-      accessToken: Option.getOrElse(env.accessToken, () => ""),
-      email: Option.getOrElse(env.email, () => ""),
-      apiToken: Option.getOrElse(env.apiToken, () => ""),
-    })
-  );
-}
-
 function authFromCredential(credential: BitbucketCredential | null): SourceControlProviderAuth {
   if (credential?.kind === "access-token") {
     return {
@@ -620,15 +611,12 @@ export const make = Effect.gen(function* () {
   const host = yield* SourceControlHost.SourceControlHost;
   const git = host.git;
   const httpClient = yield* HttpClient.HttpClient;
+  // The provider redirect loop must see each 3xx, before any new request is sent.
+  const manualClient = yield* Effect.provide(HttpClient.HttpClient, FetchHttpClient.layer);
+  const fetch = globalThis.fetch;
   const fileSystem = yield* FileSystem.FileSystem;
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const slots = yield* Semaphore.make(CONCURRENCY);
-  // The repository host PullRequestService keys its own backoff under, so both share one pause.
-  const rateLimitKey = {
-    provider: SourceControlProviderKind.make("bitbucket"),
-    host: "bitbucket.org",
-  };
-
   const servesHost = yield* BitbucketServesHost;
 
   const servesProvider = (provider: SourceControlProviderInfo | null) =>
@@ -636,28 +624,26 @@ export const make = Effect.gen(function* () {
 
   const apiUrl = (path: string) => `${config.baseUrl.replace(/\/+$/u, "")}${path}`;
 
-  const currentCredential = host.settings
-    .getWithSecrets(BitbucketClient.definition.kind, URL.parse(config.baseUrl)?.host)
-    .pipe(
-      Effect.map((settings) =>
-        resolveCredential(
-          readSourceControlHostSettings(
-            BitbucketClient.settings,
-            settings.sourceControlHosts[BitbucketClient.definition.kind],
-          ),
-          config,
-        ),
-      ),
-      Effect.mapError(
-        (cause) =>
-          new BitbucketRequestError({
-            operation: "request",
-            cause: credentialDestinationDetail(cause)
-              ? cause
-              : new Error("Could not read saved credential"),
-          }),
-      ),
+  type BoundCredential = RequestCredential & { readonly account?: string | null };
+  const admitted = Effect.withFiber((fiber) =>
+    Effect.succeed(Context.getOrUndefined(fiber.context, HostRequestContext)?.credential as BoundCredential | undefined),
+  );
+  const currentCredential = Effect.gen(function* () {
+    const credential = yield* admitted;
+    const base = URL.parse(config.baseUrl);
+    if (!credential || credential.provider !== "bitbucket" || !base || base.username || base.password ||
+        !["http:", "https:"].includes(base.protocol) || credential.origin !== base.origin) {
+      return yield* new BitbucketRequestError({ operation: "request", cause: new Error("No admitted credential for this destination") });
+    }
+    const settings = yield* host.settings.getWithSecrets(BitbucketClient.definition.kind, base.host).pipe(
+      Effect.mapError(() => new BitbucketRequestError({ operation: "request", cause: new Error("Could not read admitted credential") })),
     );
+    const fields = readSourceControlHostSettings(BitbucketClient.settings, settings.sourceControlHosts[BitbucketClient.definition.kind]);
+    // The account accompanies this request fiber; never take an API-token email from ambient settings.
+    const resolved = credentialFrom({ ...fields, email: credential.field === "apiToken" ? (credential.account ?? "") : "" });
+    if (!resolved) return yield* new BitbucketRequestError({ operation: "request", cause: new Error("Invalid admitted credential") });
+    return resolved;
+  });
 
   const withAuth = (request: HttpClientRequest.HttpClientRequest) =>
     currentCredential.pipe(
@@ -679,6 +665,9 @@ export const make = Effect.gen(function* () {
   const throttled = Effect.fn("BitbucketApi.throttled")(
     function* <A, R>(method: string, effect: Effect.Effect<A, BitbucketApiError, R>) {
       const interactive = yield* SourceControlRateLimit.Interactive;
+      const credential = yield* admitted;
+      if (!credential) return yield* new BitbucketRequestError({ operation: "request", cause: new Error("No admitted credential") });
+      const rateLimitKey = bitbucketRateLimitKey(credential);
       const lease = yield* limits.check(
         rateLimitKey,
         interactive || method !== "GET" ? { allowPaused: true } : undefined,
@@ -897,8 +886,9 @@ export const make = Effect.gen(function* () {
 
   const trustedUrl = (value: string): string | null => {
     if (!/^https?:\/\//u.test(value)) return apiUrl(value);
+    const parsed = URL.parse(value);
     const origin = originOf(value);
-    return origin !== null && origin === apiOrigin ? value : null;
+    return parsed && !parsed.username && !parsed.password && origin !== null && origin === apiOrigin ? value : null;
   };
 
   /** Redirects forward auth headers; restrict them to the configured Bitbucket. */
@@ -928,23 +918,22 @@ export const make = Effect.gen(function* () {
         ? base
         : base.pipe(HttpClientRequest.bodyText(input.body, "application/json"));
     return withAuth(withBody).pipe(
-      Effect.flatMap(httpClient.execute),
+      Effect.flatMap((request) => manualClient.execute(request).pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }), Effect.provideService(FetchHttpClient.Fetch, fetch))),
       Effect.mapError(
         (cause): BitbucketApiError => new BitbucketRequestError({ operation: "request", cause }),
       ),
       Effect.flatMap((response) => {
         const location = response.headers.location;
-        if (
-          response.status >= 300 &&
-          response.status < 400 &&
-          location !== undefined &&
-          input.redirects < MAX_REDIRECTS
-        ) {
-          return send({
-            ...input,
-            url: new URL(location, url).toString(),
-            redirects: input.redirects + 1,
-          });
+        if ([301, 302, 303, 307, 308].includes(response.status)) {
+          const next = location ? URL.parse(location, url) : null;
+          const allowedMethod = input.method === "GET" || response.status === 307 || response.status === 308;
+          const web = HttpClientResponse.toWeb(response);
+          const discard = Option.isSome(web) && web.value.body
+            ? Effect.promise(() => web.value.body!.cancel().catch(() => {})) : Effect.void;
+          if (!next || !allowedMethod || input.redirects >= MAX_REDIRECTS || !trustedUrl(next.toString())) {
+            return Effect.andThen(discard, Effect.fail(new BitbucketUntrustedUrlError({ host: "redirect refused" })));
+          }
+          return Effect.andThen(discard, send({ ...input, url: next.toString(), redirects: input.redirects + 1 }));
         }
         return Effect.succeed(response);
       }),

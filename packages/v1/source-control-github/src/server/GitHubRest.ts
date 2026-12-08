@@ -104,7 +104,7 @@ function classify(input: {
   const { status, headers, body } = input.answer;
   const meta = { status, headers };
   if (GitHubRequestPolicy.isRateLimited({ status, headers, body })) {
-    return { _tag: "RateLimited", ...meta };
+    return { _tag: "RateLimited", ...meta, limitKind: GitHubRequestPolicy.rateLimitKind({ headers, body }) };
   }
   if (status === 401) return { _tag: "Unauthorized", ...meta };
   if (status === 404) return { _tag: "NotFound", ...meta };
@@ -139,10 +139,10 @@ export const make = Effect.gen(function* () {
       {
         host,
         operation: input.operation,
-        // All current paths spend `core`; search would need a different resource.
-        resource: "core",
+        resource: /\/search\/code(?:\/|$)/u.test(new URL(input.request.url).pathname) ? "code_search" : /\/search\//u.test(new URL(input.request.url).pathname) ? "search" : "core",
         allowReserve: input.allowReserve,
         timeout: input.timeout,
+        route: GitHubRequestPolicy.restRouteTemplate(input.request.method, new URL(input.request.url).pathname),
       },
       (headers) =>
         Effect.gen(function* () {
