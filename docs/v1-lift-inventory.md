@@ -3267,7 +3267,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ./pullRequestReviewStore | LIFT | apps/web/src/components/pullRequest/pullRequestReviewStore.ts |
 | apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ./pullRequestReviewStore | LIFT | apps/web/src/components/pullRequest/pullRequestReviewStore.ts |
 | apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ./pullRequestReviewStore | LIFT | apps/web/src/components/pullRequest/pullRequestReviewStore.ts |
-| apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ../../../i18n/index | GOAT2 | apps/web/src/i18n/index.ts |
+| apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ~/seam/goat2/forge/webI18n | SEAM | apps/web/src/v1/seam/goat2/forge/webI18n.ts |
 | apps/web/src/components/pullRequest/PullRequestCodeTab.tsx | ../../seam/goat2/forge/localViewedFiles | SEAM | apps/web/src/v1/seam/goat2/forge/localViewedFiles.ts |
 | apps/web/src/components/pullRequest/PullRequestComposer.tsx | react | EXTERNAL | react |
 | apps/web/src/components/pullRequest/PullRequestComposer.tsx | ../solar | LIFT | apps/web/src/components/solar/index.tsx |
@@ -3301,7 +3301,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | react | EXTERNAL | react |
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | unified | EXTERNAL | unified |
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | mdast-util-from-markdown | EXTERNAL | mdast-util-from-markdown |
-| apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | ../../../i18n/index | GOAT2 | apps/web/src/i18n/index.ts |
+| apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | ~/seam/goat2/forge/webI18n | SEAM | apps/web/src/v1/seam/goat2/forge/webI18n.ts |
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | ~/assets/assetUrls | BRIDGE | apps/web/src/assets/assetUrls.ts |
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
 | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx | ~/rightPanelStore | LIFT | apps/web/src/rightPanelStore.ts |

@@ -10,7 +10,7 @@ import {
 import { createContext, useContext } from "react";
 import type { PluggableList } from "unified";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { useWebT } from "../../../i18n/index";
+import { useWebT } from "~/seam/goat2/forge/webI18n";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";

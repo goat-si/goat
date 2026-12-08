@@ -4277,7 +4277,7 @@ S3b2 fix-forward: the PR diff seam rejects any previously consumed page cursor w
 
 | GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
 |---|---|---|
-| `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
+| `apps/web/src/v1/seam/goat2/forge/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
 | `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |
 
 ## Add a machine over SSH (lane goat2_ssh_fleet_connect, 2026-12-05)

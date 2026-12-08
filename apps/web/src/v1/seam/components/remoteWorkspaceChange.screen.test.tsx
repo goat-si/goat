@@ -3,31 +3,31 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat/contracts";
-import { HostClient } from "../../host/client";
-import { HostProvider } from "../../host/HostProvider";
-import { memoryStorage } from "../../host/outbox";
-import { threadKey } from "../../host/threadIdentity";
-import type { ConnectionState, Transport } from "../../host/transport";
-import type { ClientFrame, HostFrame, ThreadCard } from "../../host/wire";
-import { appAtomRegistry, AppAtomRegistryProvider } from "../rpc/atomRegistry";
-import { timelineHostAtom } from "../seam/goat2/timeline/hostItems";
-import { GOAT2_ENVIRONMENT_ID } from "../seam/goat2/environment";
-import { V1Boundary } from "../seam/V1Boundary";
-import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
+import { HostClient } from "../../../host/client";
+import { HostProvider } from "../../../host/HostProvider";
+import { memoryStorage } from "../../../host/outbox";
+import { threadKey } from "../../../host/threadIdentity";
+import type { ConnectionState, Transport } from "../../../host/transport";
+import type { ClientFrame, HostFrame, ThreadCard } from "../../../host/wire";
+import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { timelineHostAtom } from "../goat2/timeline/hostItems";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { V1Boundary } from "../V1Boundary";
+import { BranchToolbarBranchSelector } from "../../components/BranchToolbarBranchSelector";
 
-const fixture = vi.hoisted(() => ({ shell: null as any }));
-vi.mock("../state/entities", async original => ({ ...await original<typeof import("../state/entities")>(), useQuietThreadShell: () => fixture.shell, readThreadShell: () => fixture.shell, useProject: () => ({ id: "p", workspaceRoot: "/repo" }) }));
-vi.mock("../state/session", async original => ({ ...await original<typeof import("../state/session")>(), useEnvironmentScope: () => true, readEnvironmentScope: () => true }));
-vi.mock("../state/query", async original => ({ ...await original<typeof import("../state/query")>(), useEnvironmentQuery: () => ({ data: { workingTree: { rootPath: "/repo" }, refName: "main", refs: [] }, refresh: () => {} }) }));
-vi.mock("../state/queries", () => ({ usePaginatedBranches: () => ({ refs: [{ name: "feature", current: false, isDefault: false, isRemote: false, worktreePath: "/repo/feature" }], data: { nextCursor: null, totalCount: 1 }, isPending: false, isFetchingNextPage: false, refresh: () => {}, loadNext: () => {} }) }));
-vi.mock("../state/use-atom-command", async original => {
-  const actual = await original<typeof import("../state/use-atom-command")>();
+const fixture = vi.hoisted(() => ({ shell: null as unknown }));
+vi.mock("../../state/entities", async original => ({ ...await original<typeof import("../../state/entities")>(), useQuietThreadShell: () => fixture.shell, readThreadShell: () => fixture.shell, useProject: () => ({ id: "p", workspaceRoot: "/repo" }) }));
+vi.mock("../../state/session", async original => ({ ...await original<typeof import("../../state/session")>(), useEnvironmentScope: () => true, readEnvironmentScope: () => true }));
+vi.mock("../../state/query", async original => ({ ...await original<typeof import("../../state/query")>(), useEnvironmentQuery: () => ({ data: { workingTree: { rootPath: "/repo" }, refName: "main", refs: [] }, refresh: () => {} }) }));
+vi.mock("../../state/queries", () => ({ usePaginatedBranches: () => ({ refs: [{ name: "feature", current: false, isDefault: false, isRemote: false, worktreePath: "/repo/feature" }], data: { nextCursor: null, totalCount: 1 }, isPending: false, isFetchingNextPage: false, refresh: () => {}, loadNext: () => {} }) }));
+vi.mock("../../state/use-atom-command", async original => {
+  const actual = await original<typeof import("../../state/use-atom-command")>();
   return { ...actual, useAtomCommand: (command: { label?: string }, options: unknown) => {
     const run = actual.useAtomCommand(command as never, options as never);
     return command.label === "environment-data:vcs:read-refs" ? async () => ({ _tag: "Success", value: { refs: [{ name: "feature", current: true, isRemote: false }] } }) : run;
   } };
 });
-vi.mock("./BranchPicker", () => ({ BranchPicker: ({ onSelectItem }: { onSelectItem: (value: string) => void }) => <button onClick={() => onSelectItem("feature")}>Select feature worktree</button> }));
+vi.mock("../../components/BranchPicker", () => ({ BranchPicker: ({ onSelectItem }: { onSelectItem: (value: string) => void }) => <button onClick={() => onSelectItem("feature")}>Select feature worktree</button> }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const machine = { nodeId: "studio", name: "Studio" }; const key = threadKey("same", machine);
 class RecordingTransport implements Transport {

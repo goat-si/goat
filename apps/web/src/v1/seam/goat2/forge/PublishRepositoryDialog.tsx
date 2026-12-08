@@ -1,12 +1,12 @@
 // Adapted from GOAT 1 PublishRepositoryDialog.tsx @ 916b5ccc1b2.
 import { useEffect, useRef, useState } from "react";
-import { newId } from "../../host/client.ts";
+import { newId } from "../../../../host/client.ts";
 import type { ForgeProviderStatus, MachineRef, PendingRepositoryPublish, PublishRepositoryResult } from "@goat2/contracts-rs";
-import type { ForgePort } from "../seam/goat2/forge/forgePort.ts";
-import { Button } from "./ui/button";
-import { Dialog } from "./ui/dialog";
-import { Input } from "./ui/input";
-import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
+import type { ForgePort } from "./forgePort.ts";
+import { Button } from "../../../components/ui/button";
+import { Dialog } from "../../../components/ui/dialog";
+import { Input } from "../../../components/ui/input";
+import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "../../../components/ui/wizard";
 
 export function PublishRepositoryDialog({ open, onOpenChange, port, cwd, threadId, machine, onPublished, openLink, resume }: {
   open: boolean; onOpenChange: (open: boolean) => void; port: ForgePort; cwd: string;

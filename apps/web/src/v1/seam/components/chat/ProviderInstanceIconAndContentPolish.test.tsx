@@ -15,11 +15,11 @@ import {
 import {
   GOAT_CONNECT_CLI_COMING_SOON_MESSAGE,
   GOAT_CONNECT_COMING_SOON,
-} from "../../../../../../packages/v1/shared/src/goatConnect";
-import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering";
-import { READABLE_LIGHT_THEME_NAME } from "../../lib/readableSyntaxTheme";
-import { ProjectIconBadge } from "../../../settings/projects/ProjectIconBadge";
-import { ProviderInstanceIcon, renderProviderGlyph } from "./ProviderInstanceIcon";
+} from "../../../../../../../packages/v1/shared/src/goatConnect";
+import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../../lib/diffRendering";
+import { READABLE_LIGHT_THEME_NAME } from "../../../lib/readableSyntaxTheme";
+import { ProjectIconBadge } from "../../../../settings/projects/ProjectIconBadge";
+import { ProviderInstanceIcon, renderProviderGlyph } from "../../../components/chat/ProviderInstanceIcon";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
