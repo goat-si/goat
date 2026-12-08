@@ -1,6 +1,5 @@
 import type { EngineHost } from "./engine.ts";
 import type { EngineEvent, ExternalMcpServer, LaunchSpec, McpEndpoint } from "./protocol.ts";
-import { imageBlockFromBase64 } from "./toolImages.ts";
 
 /**
  * Minimum trimmed length for generic environment / external MCP / extra secrets to be added to
@@ -21,19 +20,6 @@ const BEARER_OPEN_TOKEN_PATTERN = /Bearer\s+([^\s"']+)$/i;
 const LEADING_TOKEN_CHARS = /^[^\s"']+/;
 const BEARER_HOLDBACK_MAX = 256;
 const BEARER_PREFIX = "bearer";
-
-/**
- * Whether `value` is a tool image block whose `data` is image bytes: `{type: "image", mimeType,
- * data}` with base64 that decodes to a PNG, JPEG, GIF or WebP of the declared raster type. Its
- * `data` is binary, not text: exact-match secret rules would only corrupt the image (an 8+ byte
- * secret can occur in base64 by chance), so redaction leaves it alone and still walks the other
- * fields. Anything else under `data` (text, a non-image payload) is redacted as before.
- */
-function isImageDataBlock(value: Record<string, unknown>): boolean {
-  if (value.type !== "image" || typeof value.data !== "string" || typeof value.mimeType !== "string") return false;
-  const declared = value.mimeType.trim().toLowerCase().replace("image/jpg", "image/jpeg");
-  return imageBlockFromBase64(value.data)?.mimeType === declared;
-}
 
 export interface SafeHostParams {
   readonly mcp?: McpEndpoint | null;
@@ -187,15 +173,20 @@ export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions 
     if (Array.isArray(value)) return value.map(redactValue);
     if (value && typeof value === "object") {
       const record = value as Record<string, unknown>;
-      const imageData = isImageDataBlock(record);
+      // An image block whose base64 holds a known secret (by chance or not) is dropped whole: a
+      // replaced substring would only corrupt the picture, and the bytes must not pass unredacted.
+      // Its type stays (redacted); the host and clients read `image_omitted` as an image not kept.
+      if (record.type === "image" && typeof record.data === "string" && redactString(record.data) !== record.data) {
+        return {
+          type: "image_omitted",
+          ...(typeof record.mimeType === "string" ? { mimeType: redactString(record.mimeType) } : {}),
+          reason: "redacted",
+        };
+      }
       return Object.fromEntries(
         Object.entries(record).map(([k, v]) => [
           k,
-          imageData && k === "data"
-            ? v
-            : SENSITIVE_OBJECT_KEY.test(k) && typeof v !== "boolean"
-              ? "[redacted]"
-              : redactValue(v),
+          SENSITIVE_OBJECT_KEY.test(k) && typeof v !== "boolean" ? "[redacted]" : redactValue(v),
         ]),
       );
     }

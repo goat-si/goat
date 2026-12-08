@@ -64,27 +64,30 @@ test("Cursor generateImage shows the generated image with its path", () => {
   assert.equal(failed.type, "file_change");
 });
 
-test("redaction leaves image bytes whole and still redacts the text beside them", () => {
-  // A configured secret that happens to occur inside an image's base64 (review P2, lane ENG-MEDIA).
+test("an image whose bytes hold a known secret is dropped whole: never leaked, never corrupted", () => {
+  // A configured secret that occurs inside an image's base64, by chance or planted (lane ENG-MEDIA).
   const secret = PNG.slice(20, 36);
-  assert.ok(secret.length >= MIN_REDACTABLE_SECRET_LEN && PNG.includes(secret));
+  const other = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  assert.ok(secret.length >= MIN_REDACTABLE_SECRET_LEN && PNG.includes(secret) && !other.includes(secret));
   const events: EngineEvent[] = [];
   const safe = createSafeHost({ ...host, emit: (event: EngineEvent) => events.push(event) }, { env: {}, extraSecrets: [secret] });
   const output = [
     { type: "text", text: "key " + secret + " in text" },
     { type: "image", mimeType: "image/png", data: PNG },
-    // Not image bytes under an image block: treated as text and redacted.
-    { type: "image", mimeType: "image/png", data: "bm90" + secret },
-    // Declared type differs from the bytes: redacted as before.
-    { type: "image", mimeType: "image/gif", data: PNG },
+    { type: "image", mimeType: "image/png", data: other },
   ];
+  // A planted secret after a valid header, in a tool's input and nested in its output.
+  const planted = { type: "image", mimeType: "image/png", data: "iVBORw0KGgoA" + secret };
   safe.emit({ type: "item_completed", turnId: "turn", locator: null,
-    item: { id: "i", providerTurnId: "turn", nativeItemRef: { driver: "opencode", nativeId: null, strength: "none" }, parentItemId: null, status: "completed", title: null, startedAt: null, completedAt: null, updatedAt: "2026-01-01T00:00:00Z", type: "dynamic_tool", toolName: "snap", input: null, output } as never });
+    item: { id: "i", providerTurnId: "turn", nativeItemRef: { driver: "cursor", nativeId: null, strength: "none" }, parentItemId: null, status: "completed", title: null, startedAt: null, completedAt: null, updatedAt: "2026-01-01T00:00:00Z", type: "dynamic_tool", toolName: "snap", input: { args: { shot: planted } }, output: { content: output, structuredContent: { nested: [planted] } } } as never });
   const emitted = events.find((e) => e.type === "item_completed");
   assert.ok(emitted && emitted.type === "item_completed" && emitted.item.type === "dynamic_tool");
-  const blocks = (emitted.item as { output: Array<Record<string, string>> }).output;
-  assert.equal(blocks[0]!.text, "key [redacted] in text");
-  assert.equal(blocks[1]!.data, PNG);
-  assert.ok(!blocks[2]!.data!.includes(secret), blocks[2]!.data);
-  assert.ok(!blocks[3]!.data!.includes(secret));
+  assert.ok(!JSON.stringify(emitted).includes(secret), "no secret anywhere in the event");
+  const item = emitted.item as unknown as { input: { args: { shot: unknown } }; output: { content: Array<Record<string, string>>; structuredContent: { nested: unknown[] } } };
+  const omitted = { type: "image_omitted", mimeType: "image/png", reason: "redacted" };
+  assert.equal(item.output.content[0]!.text, "key [redacted] in text");
+  assert.deepEqual(item.output.content[1], omitted);
+  assert.deepEqual(item.output.content[2], { type: "image", mimeType: "image/png", data: other });
+  assert.deepEqual(item.input.args.shot, omitted);
+  assert.deepEqual(item.output.structuredContent.nested[0], omitted);
 });

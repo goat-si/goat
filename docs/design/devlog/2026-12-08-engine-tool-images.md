@@ -96,6 +96,9 @@ build (reads nothing there by design); mobile simulator (mobile reads the same s
    stored Muse sessions on this Mac hold no image tool calls.
 2. ACP agents that answer a read with an image outside the workspace (their own cache) stay text until one is seen.
 3. Command and file-change rows still cannot carry images (no image field in their contract).
-4. Fixed 2026-12-08: the engine helper's redaction (`apps/engine-helper/src/redact.ts` `isImageDataBlock`) leaves
-   the `data` of an image block whose base64 decodes to the declared raster type whole; text and any other
-   `data` are redacted as before (`apps/engine-helper/test/tool-images.test.ts`, failed before the fix).
+4. Fixed 2026-12-08: the engine helper's redaction (`apps/engine-helper/src/redact.ts` `createSafeHost`) drops an
+   image block whose base64 holds a known secret as `{"type": "image_omitted", "reason": "redacted"}`, wherever it
+   sits (output, input, nested), instead of replacing bytes inside it; other images pass unchanged and text is
+   redacted as before. A first version exempted image bytes from redaction; the review (Codex gpt-6.1-terra xhigh)
+   found a planted secret after a valid header would pass (P1), so no image bytes skip redaction now
+   (`apps/engine-helper/test/tool-images.test.ts`, failed before the fix).
