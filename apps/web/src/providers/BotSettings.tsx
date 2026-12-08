@@ -55,7 +55,7 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
   </>;
 }
 
-function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editable: boolean }) {
+export function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editable: boolean }) {
   const tr = useWebT();
   const cmd = useCardCommand(bot.botId + ":runtime-mode");
   return <BotCard title={tr("settings.bot.runtimeMode.title")} data="runtime-mode" busy={cmd.busy}>
