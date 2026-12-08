@@ -123,6 +123,7 @@ pub struct ScreenChild {
     output: BufReader<tokio::fs::File>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
+    surface_policy: Option<super::supervisor::SurfacePolicy>,
 }
 
 /// Per-run secret-vault policy enforced structurally at the host screen-cell dispatch boundary.
@@ -225,6 +226,7 @@ impl ScreenChild {
                 output,
                 site_notes: None,
                 phone_engine: None,
+                surface_policy: None,
             }
         };
         #[cfg(windows)]
@@ -240,6 +242,7 @@ impl ScreenChild {
                 output: BufReader::new(spawned.stdout),
                 site_notes: None,
                 phone_engine: None,
+                surface_policy: None,
             }
         };
         let handshake = async {
@@ -343,6 +346,10 @@ impl ScreenChild {
         phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
     ) {
         self.phone_engine = phone_engine;
+    }
+
+    pub(super) fn set_surface_policy(&mut self, policy: Option<super::supervisor::SurfacePolicy>) {
+        self.surface_policy = policy;
     }
 
     /// Start the wall budget only after the child has completed its handshake.
@@ -569,6 +576,7 @@ impl ScreenChild {
         let output = &mut self.output;
         let site_notes = self.site_notes.as_deref();
         let phone_engine = self.phone_engine.clone();
+        let surface_policy = self.surface_policy.clone();
         let env = CellEnv {
             thread,
             run_id,
@@ -591,6 +599,7 @@ impl ScreenChild {
             upload_roots,
             site_notes,
             phone_engine: &phone_engine,
+            surface_policy: &surface_policy,
             code_limits,
             app_limits,
             read_sem: &read_sem,

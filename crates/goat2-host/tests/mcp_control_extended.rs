@@ -1494,7 +1494,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
 
     let (_, token) = env.start_thread("skills", RuntimeMode::FullAccess).await;
 
-    // 1. skill.list returns goat:demo-skill and all 5 built-in skills enabled.
+    // 1. skill.list returns goat:demo-skill and all 8 registered built-in skills enabled.
     let initial = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
     assert_eq!(initial["status"], "ok", "{initial}");
 
@@ -1506,13 +1506,16 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     assert_eq!(demo["enabled"], true);
 
     let built_in_skills = initial["value"]["builtInSkills"].as_array().unwrap();
-    assert_eq!(built_in_skills.len(), 5);
+    assert_eq!(built_in_skills.len(), 8);
     for expected in [
         "computer-use",
         "browser",
         "screen-code",
         "goat-discipline",
         "goat-docs",
+        "code-mode",
+        "phone-use",
+        "artifacts",
     ] {
         let entry = built_in_skills
             .iter()
@@ -1675,6 +1678,47 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
         .find(|s| s["name"] == "browser")
         .unwrap();
     assert_eq!(browser_restored["enabled"], true);
+
+    // 4. Every registered built-in skill toggles the same way, including the ones that are not
+    // BuiltInSkillName variants (code-mode, phone-use, artifacts), with and without an explicit
+    // scope, and skill.list lists them.
+    for (i, name) in ["code-mode", "phone-use", "artifacts"]
+        .into_iter()
+        .enumerate()
+    {
+        let off = goat_call(
+            &env.mcp_url,
+            &token,
+            "skill.set_enabled",
+            json!({ "name": name, "enabled": false, "clientRequestId": format!("disable-extra-{i}") }),
+        )
+        .await;
+        assert_eq!(off["status"], "ok", "{off}");
+        assert_eq!(off["value"]["scope"], "built_in", "{off}");
+        assert_eq!(
+            off["value"]["disabledBuiltInSkills"],
+            json!([name]),
+            "{off}"
+        );
+        let listed = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
+        let entry = listed["value"]["builtInSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("{name} missing from skill.list: {listed}"))
+            .clone();
+        assert_eq!(entry["enabled"], false, "{entry}");
+        let on = goat_call(
+            &env.mcp_url,
+            &token,
+            "skill.set_enabled",
+            json!({ "name": name, "scope": "built_in", "enabled": true, "clientRequestId": format!("enable-extra-{i}") }),
+        )
+        .await;
+        assert_eq!(on["status"], "ok", "{on}");
+        assert_eq!(on["value"]["disabledBuiltInSkills"], json!([]), "{on}");
+    }
 
     env.shutdown().await;
 }

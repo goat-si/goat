@@ -352,3 +352,207 @@ async fn headless_host_screen_run_routes_tabs_through_fallback_helper() {
     );
     host.shutdown().await;
 }
+
+/// A host whose only tab route is the headless browser helper (no desktop relay), with a user
+/// thread in an active run, as in the test above.
+async fn helper_only_host(
+    dir: &TempDir,
+) -> (
+    crate::core::Host,
+    crate::api::Caller,
+    Arc<BrowserHelperClient>,
+) {
+    use crate::api::Caller;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use goat2_contracts::{EngineConfig, ModelSelection, RunId, RuntimeMode, ThreadKind};
+
+    let _ = crate::screen::test_support::ensure_helper();
+    let script = write_mock_script(dir, "gate_fallback.js", FULL_MOCK_SCRIPT);
+    let fake_browser = dir.path().join("fake-chrome");
+    fs::write(&fake_browser, "bin").unwrap();
+    let client = Arc::new(BrowserHelperClient::new(make_config(
+        script,
+        Some(fake_browser),
+    )));
+    let host_dir = dir.path().join("host-data");
+    fs::create_dir_all(&host_dir).unwrap();
+    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(&host_dir).unwrap().0);
+    let mut opts = HostOptions::new(
+        host_dir.clone(),
+        1,
+        "tok".into(),
+        dir.path().display().to_string(),
+    );
+    opts.browser_helper = Some(client.clone());
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let stall = StallRecorder::open(&host_dir).unwrap();
+    let host = Host::open(opts, store, fake, stall).unwrap();
+    let card = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Skill gate test".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+                interaction_mode: None,
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    let run_id = RunId::new("run-gate-1");
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(run_id.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: card.id.clone(),
+        run_id,
+        kind: ThreadKind::User,
+    };
+    (host, caller, client)
+}
+
+fn set_disabled_built_in(host: &crate::core::Host, disabled: &[&str]) {
+    let disabled: Vec<String> = disabled.iter().map(|s| (*s).to_owned()).collect();
+    host.inner
+        .settings
+        .update(move |s| s.disabled_built_in_skills = disabled.clone())
+        .expect("settings update");
+}
+
+async fn run_cell(
+    host: &crate::core::Host,
+    caller: &crate::api::Caller,
+    code: &str,
+) -> serde_json::Value {
+    use crate::api::{McpHost, SurfaceResult};
+    let res = host
+        .screen_run(
+            caller,
+            serde_json::from_value(json!({ "code": code })).unwrap(),
+            true,
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected screen_run ok: {res:?}");
+    };
+    value
+}
+
+const OPEN_TAB_CELL: &str = r#"
+    try {
+        const tab = await screen.openTab({ url: "http://127.0.0.1:4123/" });
+        return { opened: true };
+    } catch (e) {
+        return { code: e.code, nothingSent: e.nothingSent ?? null, nextStep: e.nextStep ?? null };
+    }
+"#;
+
+const LIST_APPS_CELL: &str = r#"
+    try { await screen.list_apps(); return { ok: true }; }
+    catch (e) { return { code: e.code }; }
+"#;
+
+#[tokio::test]
+async fn disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alone() {
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+
+    // Enabled: the helper opens the tab.
+    let value = run_cell(&host, &caller, OPEN_TAB_CELL).await;
+    assert_eq!(value["value"]["opened"], true, "{value}");
+
+    // Turned off between cells: the next tab call is refused before anything is sent.
+    set_disabled_built_in(&host, &["browser"]);
+    let value = run_cell(&host, &caller, OPEN_TAB_CELL).await;
+    assert_eq!(value["value"]["code"], "skill_disabled", "{value}");
+    assert_eq!(value["value"]["nothingSent"], true, "{value}");
+    assert!(value["value"]["nextStep"].as_str().is_some(), "{value}");
+    assert_eq!(value["availability"][0]["kind"], "tab");
+    assert_eq!(value["availability"][0]["available"], false, "{value}");
+    assert_eq!(
+        value["availability"][0]["code"], "skill_disabled",
+        "{value}"
+    );
+
+    // Browser off never blocks the app surface: its own (engine-missing) answer comes back.
+    let value = run_cell(&host, &caller, LIST_APPS_CELL).await;
+    assert_ne!(value["value"]["code"], "skill_disabled", "{value}");
+
+    // Computer use off refuses app calls; the browser can come back on independently.
+    set_disabled_built_in(&host, &["computer-use"]);
+    let value = run_cell(&host, &caller, LIST_APPS_CELL).await;
+    assert_eq!(value["value"]["code"], "skill_disabled", "{value}");
+    let value = run_cell(&host, &caller, OPEN_TAB_CELL).await;
+    assert_eq!(value["value"]["opened"], true, "{value}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_capability_mask_counts_the_headless_helper_as_a_browser() {
+    let dir = TempDir::new().unwrap();
+    let (host, _caller, _client) = helper_only_host(&dir).await;
+    assert!(!host.inner.screen_relay.is_attached());
+    assert!(host.inner.tab_port.tabs_ready());
+    let mut settings = host.inner.settings.get();
+    let mask = |settings: &goat2_contracts::HostSettings| {
+        crate::core::actor::compute_live_capability_mask(
+            &host, true, true, false, "codex", "codex", settings,
+        )
+    };
+    assert!(mask(&settings).screen_capable);
+    assert!(
+        mask(&settings).browser_capable,
+        "helper-ready tabs are a browser"
+    );
+    settings.disabled_built_in_skills = vec!["browser".into()];
+    assert!(
+        !mask(&settings).browser_capable,
+        "the skill toggle still wins"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disabled_code_mode_skill_turns_code_run_off_live() {
+    use crate::api::McpHost;
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    let grant = crate::api::McpGrant {
+        thread_id: caller.thread_id.clone(),
+        process_generation: 1,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some("claudeAgent".into()),
+        provider_instance_id: None,
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        client: None,
+    };
+    assert!(!host.is_code_mode_disabled_live(&grant));
+    set_disabled_built_in(&host, &["code-mode"]);
+    assert!(host.is_code_mode_disabled_live(&grant));
+    set_disabled_built_in(&host, &[]);
+    assert!(!host.is_code_mode_disabled_live(&grant));
+    host.shutdown().await;
+}

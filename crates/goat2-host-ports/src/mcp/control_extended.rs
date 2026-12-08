@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::{ErrorCode, SurfaceResult};
-use crate::skills::builtin::parse_built_in_skill;
+use crate::skills::builtin::{built_in_skill_names_for_display, canonical_built_in_skill_name};
 
 /// Returns `true` when `path` is handled by this module.
 pub fn handles(path: &str) -> bool {
@@ -369,10 +369,11 @@ pub fn validate_skill_set_enabled(name: &str, scope: Option<&str>) -> Result<(),
         None => Ok(()),
         Some("global") => Ok(()),
         Some("built_in") => {
-            if parse_built_in_skill(trimmed).is_none() {
+            if canonical_built_in_skill_name(trimmed).is_none() {
                 return Err(format!(
-                    "Unknown built-in skill '{}'. Expected one of: computer-use, browser, screen-code, goat-discipline, goat-docs.",
-                    crate::secrets::redact::redact_text(trimmed)
+                    "Unknown built-in skill '{}'. Expected one of: {}.",
+                    crate::secrets::redact::redact_text(trimmed),
+                    built_in_skill_names_for_display()
                 ));
             }
             Ok(())
@@ -817,4 +818,31 @@ pub fn validate_schema_keys(keys: &[String]) -> Result<(), SurfaceResult> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod skill_set_enabled_tests {
+    use super::validate_skill_set_enabled;
+
+    #[test]
+    fn every_registered_built_in_skill_validates_in_built_in_scope() {
+        for name in [
+            "code-mode",
+            "phone-use",
+            "artifacts",
+            "browser",
+            "goat-docs",
+        ] {
+            assert_eq!(
+                validate_skill_set_enabled(name, Some("built_in")),
+                Ok(()),
+                "{name}"
+            );
+        }
+        let err = validate_skill_set_enabled("nope", Some("built_in")).unwrap_err();
+        assert!(
+            err.contains("code-mode") && err.contains("artifacts"),
+            "{err}"
+        );
+    }
 }
