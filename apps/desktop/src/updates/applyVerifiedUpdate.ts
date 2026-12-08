@@ -67,7 +67,14 @@ export interface InPlaceUpdateRequest {
 }
 
 export type InPlaceUpdateResult =
-  | { readonly kind: "helper-spawned"; readonly method: InPlaceMethod; readonly targetPath: string; readonly logPath: string }
+  | {
+      readonly kind: "helper-spawned";
+      readonly method: InPlaceMethod;
+      readonly targetPath: string;
+      readonly logPath: string;
+      /** The helper that still reads the downloaded file after this app exits (Windows setup.exe). */
+      readonly helperPid?: number;
+    }
   | { readonly kind: "deferred" }
   | { readonly kind: "not-applicable" };
 
@@ -228,7 +235,7 @@ async function makeStagingDir(
   // Leftovers of attempts that ended over an hour ago; a disk image still mounted inside one is detached first.
   await sweepStaleStaging(updatesDir, deps, { platform });
   const dir = join(updatesDir, STAGING_PREFIX + randomBytes(6).toString("hex"));
-  const release = claimStagingDir(dir);
+  const release = await claimStagingDir(dir);
   try {
     await mkdir(dir, { mode: 0o700 });
     await chmod(dir, 0o700);
@@ -466,7 +473,13 @@ export async function applyVerifiedUpdateInPlace(
       }
       return { kind: "deferred" };
     }
-    return { kind: "helper-spawned", method, targetPath: win32.dirname(request.execPath), logPath: started.logPath };
+    return {
+      kind: "helper-spawned",
+      method,
+      targetPath: win32.dirname(request.execPath),
+      logPath: started.logPath,
+      ...(started.helperPid !== undefined ? { helperPid: started.helperPid } : {}),
+    };
   }
 
   let targetPath: string;

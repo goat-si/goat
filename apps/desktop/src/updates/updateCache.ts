@@ -1,4 +1,4 @@
-import { lstat, readdir, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 /**
@@ -46,4 +46,55 @@ export async function pruneUpdateCache(input: {
     );
   }
   return removed;
+}
+
+/** Records an artifact an installer may still read after this app exits (Windows setup.exe, an OS-opened installer). */
+export const HANDED_OFF_UPDATE_FILE = "handed-off-update.json";
+/** How long a handed-off artifact without a helper pid to watch stays protected. */
+export const HANDOFF_WITHOUT_PID_KEEP_MS = 24 * 60 * 60 * 1000;
+
+interface HandoffRecord {
+  readonly file: string;
+  readonly helperPid: number | null;
+  readonly at: number;
+}
+
+/**
+ * Written right after a handoff whose installer reads the cached artifact after this process is gone. A GOAT started
+ * while that helper still waits (for the old app, its host or another process in the install folder) never saw the
+ * handoff in memory; this record keeps its prunes away from the file.
+ */
+export async function writeHandoffRecord(updatesDir: string, record: HandoffRecord): Promise<void> {
+  const target = join(updatesDir, HANDED_OFF_UPDATE_FILE);
+  const temp = target + "." + String(process.pid) + ".tmp";
+  await writeFile(temp, JSON.stringify(record) + "\n", { mode: 0o600 });
+  await rename(temp, target);
+}
+
+function helperAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The handed-off artifact while its helper may still need it; a record past that is removed. */
+export async function liveHandoffArtifact(updatesDir: string, now: number): Promise<string | null> {
+  const path = join(updatesDir, HANDED_OFF_UPDATE_FILE);
+  let record: Partial<HandoffRecord>;
+  try {
+    record = JSON.parse(await readFile(path, "utf8")) as Partial<HandoffRecord>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    await rm(path, { force: true }).catch(() => undefined);
+    return null;
+  }
+  const pid = typeof record.helperPid === "number" && Number.isSafeInteger(record.helperPid) && record.helperPid > 0 ? record.helperPid : null;
+  const at = typeof record.at === "number" ? record.at : 0;
+  const live = pid !== null ? helperAlive(pid) : now - at < HANDOFF_WITHOUT_PID_KEEP_MS;
+  if (live && typeof record.file === "string" && record.file.length > 0) return record.file;
+  await rm(path, { force: true }).catch(() => undefined);
+  return null;
 }

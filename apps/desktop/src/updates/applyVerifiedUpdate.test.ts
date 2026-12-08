@@ -298,6 +298,7 @@ describe("applyVerifiedUpdateInPlace: Windows", () => {
       method: "windows-installer",
       targetPath: INSTALL_DIR,
       logPath: join(request.updatesDir, "install-helper.log"),
+      helperPid: FAKE_WINDOWS_HELPER_PID,
     });
     assert.equal(deps.calls.length, 0, "nothing is unpacked or run before the helper");
     assert.equal(deps.spawns.length, 1);

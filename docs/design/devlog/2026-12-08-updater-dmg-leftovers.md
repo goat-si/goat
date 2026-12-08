@@ -44,6 +44,12 @@ through electron-updater, which keeps its downloads in its own cache folder.
 - Cache: after a finished download only that artifact stays (plus one handed to a waiting helper, which the Windows
   installer still reads after exit); at startup every finished artifact goes except the one waiting to install, and
   partial downloads older than 2 days go (younger ones resume).
+- Review round 1 (Terra, xhigh) P1: on Windows the helper can still wait for the old app's host while a person starts
+  GOAT again, and that new process would prune the setup.exe the helper is about to run. After a handoff whose
+  installer reads the cached file after exit (windows-installer, OS-opened installers), the backend writes
+  updates/handed-off-update.json {file, helperPid, at}; every prune keeps that file while the helper pid lives (24 h
+  without a pid) and drops the record afterwards. P2: staging claims and mount checks compare real paths too
+  (/var vs /private/var).
 - New code lives in apps/desktop/src/updates/updateLeftovers.ts (loaded lazily, so startup does not load it) and
   apps/desktop/src/updates/updateCache.ts.
 
@@ -63,6 +69,9 @@ quit during staging, cache after download, startup sweep x3). After the fix (202
   install-time sweep; through the backend's startup sweep, a cache dmg mounted in /Volumes and one mounted in a fresh
   orphaned staging folder were ejected, the folder removed, old artifacts and a stale partial pruned, a fresh partial
   kept, and a dmg outside the cache stayed mounted (detached by hand afterwards); diskutil showed no leftover volume.
+- Round 1 fixes: the Windows test (helper alive -> a second backend on the same data folder keeps setup.exe) and the
+  path alias test failed on d8dafb52d0 and pass after; updates tests 199 pass, desktop pnpm test 1184 pass,
+  typecheck and ratchets exit 0.
 - Pre-existing race fixed in the same file: the macOS end-to-end helper test read the stub open log while the stub was
   still appending (1 failure in 3 full runs); the stub now writes a temp file and renames it in.
 NOT RUN: a packaged Nightly install end to end (needs a signed release on the feed); Windows and Linux real runs

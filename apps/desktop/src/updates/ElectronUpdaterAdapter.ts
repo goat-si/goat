@@ -122,6 +122,8 @@ export interface ElectronUpdaterAdapterOptions {
     info: DownloadedUpdateInfo,
     request: QuitAndInstallRequest,
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
+  /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
+  readonly protectedCacheFiles?: () => Promise<readonly string[]>;
 }
 
 interface PendingOffer {
@@ -876,7 +878,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       emitProgress(100);
       // One artifact in the cache: older releases and partial downloads of other offers go (an artifact handed to a
       // waiting helper stays).
-      await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
+      const protectedFiles = (await this.options.protectedCacheFiles?.().catch(() => null)) ?? [];
+      await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile, ...protectedFiles], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
       this.emit("update-downloaded", downloadedInfo);
       return [finalPath];
     } catch (error) {
@@ -982,7 +985,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   /** Startup: drops every cached artifact except the one waiting to install, and partial downloads gone stale. */
   async pruneCache(): Promise<readonly string[]> {
     if (this.downloadInFlight) return [];
-    const keep = [this.lastDownloaded?.file, this.handedOffFile];
+    const keep = [this.lastDownloaded?.file, this.handedOffFile, ...((await this.options.protectedCacheFiles?.()) ?? [])];
     const now = this.options.now?.() ?? Date.now();
     return pruneUpdateCache({ cacheDir: this.options.cacheDir, keep, partialMaxAgeMs: PARTIAL_DOWNLOAD_KEEP_MS, now, mayContinue: () => !this.downloadInFlight });
   }

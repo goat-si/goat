@@ -1,6 +1,6 @@
 import { execFile as nodeExecFile } from "node:child_process";
 import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
 
 /**
@@ -28,13 +28,22 @@ export interface AttachedImage {
 /** Staging folders this process is filling right now: no sweep detaches or removes anything inside them. */
 const stagingInUse = new Set<string>();
 
-/** Marks a staging folder as in use before it exists; the returned function releases it. */
-export function claimStagingDir(dir: string): () => void {
-  const key = resolve(dir);
-  stagingInUse.add(key);
+/**
+ * Marks a staging folder as in use before it exists, under every form of its path (as given and through the real
+ * path of its parent: hdiutil reports /private/var where the app said /var); the returned function releases it.
+ */
+export async function claimStagingDir(dir: string): Promise<() => void> {
+  const keys = [resolve(dir)];
+  const realParent = await realpath(dirname(resolve(dir))).catch(() => null);
+  if (realParent !== null) keys.push(join(realParent, basename(dir)));
+  for (const key of keys) stagingInUse.add(key);
   return () => {
-    stagingInUse.delete(key);
+    for (const key of keys) stagingInUse.delete(key);
   };
+}
+
+async function stagingClaimed(dir: string): Promise<boolean> {
+  return (await pathForms(dir)).some((form) => stagingInUse.has(form));
 }
 
 function isInside(child: string, root: string): boolean {
@@ -214,8 +223,12 @@ export async function detachImage(deps: LeftoverDeps, image: AttachedImage): Pro
   }
 }
 
-function mountedInUseStaging(image: AttachedImage): boolean {
-  return image.mountPoints.some((mount) => [...stagingInUse].some((dir) => isInside(resolve(mount), dir)));
+async function mountedInUseStaging(image: AttachedImage): Promise<boolean> {
+  for (const mount of image.mountPoints) {
+    const forms = await pathForms(mount);
+    if (forms.some((form) => [...stagingInUse].some((dir) => isInside(form, dir)))) return true;
+  }
+  return false;
 }
 
 async function helperStillWaiting(stagingDir: string): Promise<boolean> {
@@ -257,7 +270,7 @@ export async function sweepStaleStaging(updatesDir: string, deps: LeftoverDeps, 
     if (!name.startsWith(STAGING_PREFIX)) continue;
     const full = join(updatesDir, name);
     try {
-      if (stagingInUse.has(resolve(full))) continue;
+      if (await stagingClaimed(full)) continue;
       // A helper still waiting for its app to quit owns this folder, however old it is.
       if (await helperStillWaiting(full)) continue;
       const info = await lstat(full);
@@ -276,7 +289,7 @@ export async function sweepStaleStaging(updatesDir: string, deps: LeftoverDeps, 
         if (mounted.length > 0) images = undefined;
         if (!allDetached) continue;
       }
-      if (stagingInUse.has(resolve(full))) continue;
+      if (await stagingClaimed(full)) continue;
       await rm(full, { recursive: true, force: true });
       removed.push(name);
     } catch {
@@ -317,7 +330,7 @@ export async function sweepUpdateLeftovers(input: {
       for (const image of images) {
         const fromCache = insideAny(image.imagePath, cacheRoots);
         const mountedInUpdates = image.mountPoints.some((mount) => insideAny(mount, updatesRoots));
-        if ((!fromCache && !mountedInUpdates) || mountedInUseStaging(image)) continue;
+        if ((!fromCache && !mountedInUpdates) || (await mountedInUseStaging(image))) continue;
         if (await detachImage(input.deps, image)) ejected.push(image.imagePath);
         else stuck.push(image.imagePath);
       }

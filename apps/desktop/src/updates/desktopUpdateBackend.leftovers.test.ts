@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { createDesktopUpdaterBackend, type DesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
+import { claimStagingDir, sweepUpdateLeftovers } from "./updateLeftovers.ts";
 import { makeFakeInPlaceDeps, type FakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
 
@@ -182,6 +183,27 @@ describe("update cache", () => {
 });
 
 describe("startup sweep of update leftovers", () => {
+  it("never detaches an image inside a staging folder being filled, whatever form of its path hdiutil reports", async () => {
+    // Unresolved on purpose: on macOS tmpdir() is /var/..., and hdiutil reports the /private/var/... real path.
+    const dir = await mkdtemp(join(tmpdir(), "goat2-updater-claim-"));
+    tempDirs.push(dir);
+    const updatesDir = join(dir, "updates");
+    const staging = join(updatesDir, "staging-filling");
+    await mkdir(join(staging, "mnt"), { recursive: true });
+    const release = await claimStagingDir(staging);
+    const inPlace = makeFakeInPlaceDeps({
+      attached: [{ imagePath: join(await realpath(updatesDir), "cache", "u.dmg"), mountPoint: join(await realpath(staging), "mnt") }],
+    });
+    try {
+      const report = await sweepUpdateLeftovers({ platform: "darwin", updatesDir, cacheDir: join(updatesDir, "cache"), deps: inPlace });
+      assert.deepEqual(report, { ejected: [], stuck: [], removedStaging: [] });
+      assert.equal(inPlace.attached.length, 1);
+      assert.equal(await exists(staging), true);
+    } finally {
+      release();
+    }
+  });
+
   it("macOS: ejects cache images (also from /Volumes), leaves a person's own image, removes orphaned staging and old downloads", async () => {
     let paths = { dir: "", updatesDir: "", cacheDir: "" };
     const h = await macHarness((p) => {

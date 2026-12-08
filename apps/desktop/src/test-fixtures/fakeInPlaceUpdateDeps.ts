@@ -33,6 +33,8 @@ export interface FakeInPlaceOptions {
   readonly tarWrapper?: boolean;
   /** Windows: whether the fake PowerShell helper writes its ready marker (default) or never does. */
   readonly windowsHelper?: "ready" | "silent";
+  /** Windows: the pid the fake helper reports (default FAKE_WINDOWS_HELPER_PID). */
+  readonly windowsHelperPid?: number;
   /** Disk images already attached before the test runs (hdiutil info lists them). */
   readonly attached?: readonly FakeAttachedImage[];
   /** Holds every ditto call until it settles (an install caught in the middle of staging). */
@@ -182,8 +184,9 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
       const readyIndex = args.indexOf("-ReadyPath");
       if (readyIndex >= 0) {
         // The Windows helper proves it runs by writing its pid to the ready marker.
-        if (options.windowsHelper !== "silent") await writeFile(args[readyIndex + 1] as string, String(FAKE_WINDOWS_HELPER_PID));
-        return FAKE_WINDOWS_HELPER_PID;
+        const pid = options.windowsHelperPid ?? FAKE_WINDOWS_HELPER_PID;
+        if (options.windowsHelper !== "silent") await writeFile(args[readyIndex + 1] as string, String(pid));
+        return pid;
       }
       return undefined;
     },

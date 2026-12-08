@@ -22,6 +22,7 @@ import {
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
 import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
+import { liveHandoffArtifact, writeHandoffRecord } from "./updateCache.ts";
 import {
   createFileUpdateStorage,
   readSavedChannelSync,
@@ -546,6 +547,10 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     onBeforeQuitAndInstall: () => {
       quittingForUpdate = true;
     },
+    protectedCacheFiles: async () => {
+      const file = await liveHandoffArtifact(updatesDir, Date.now());
+      return file === null ? [] : [file];
+    },
     installUpdate: async (downloadedFile, info, request) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;
@@ -614,6 +619,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return deferred();
       } else if (applied.kind === "helper-spawned") {
         handedOff = true;
+        // The Windows helper runs setup.exe from the cache after this app exits, possibly after a new GOAT started.
+        if (applied.method === "windows-installer") await recordHandoff(downloadedFile, applied.helperPid ?? null);
         options.log?.(
           `updates: staged verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
         );
@@ -625,6 +632,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
           throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
         }
         handedOff = true;
+        await recordHandoff(downloadedFile, null);
         options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
       }
     } catch (error) {
@@ -635,6 +643,14 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       options.quitApp();
     }
     return undefined;
+  }
+
+  async function recordHandoff(file: string, helperPid: number | null): Promise<void> {
+    try {
+      await writeHandoffRecord(updatesDir, { file, helperPid, at: Date.now() });
+    } catch (error) {
+      options.log?.(`updates: could not record the handed-off update (a later start may prune it): ${String(error)}`);
+    }
   }
 
   async function runLeftoverSweep(): Promise<UpdateLeftoverSweep> {
