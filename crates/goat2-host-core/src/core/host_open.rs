@@ -533,6 +533,8 @@ impl Host {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 worktree_adoption_started: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
+                retiring_engines: Arc::new(Mutex::new(HashMap::new())),
+                retire_seq: std::sync::atomic::AtomicU64::new(0),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),

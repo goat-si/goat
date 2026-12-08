@@ -279,13 +279,22 @@ impl Host {
         if let Some(control_plane) = self.inner.control_plane.get() {
             Box::pin(control_plane.shutdown()).await;
         }
-        let sessions: Vec<_> = {
+        let (sessions, retiring): (Vec<_>, Vec<RetiringEngine>) = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.inner.secret_events.send(None);
-            sessions.drain().collect()
+            // Retired engines whose shutdown still runs are this host's engines too.
+            let retiring = self
+                .inner
+                .retiring_engines
+                .lock()
+                .expect("retiring engines")
+                .drain()
+                .map(|(_, engine)| engine)
+                .collect();
+            (sessions.drain().collect(), retiring)
         };
         self.inner.scheduled_tasks.notify_shutdown();
         #[cfg(test)]
@@ -360,6 +369,17 @@ impl Host {
                 }
             }
             set.abort_all();
+            // Retirements in flight end within the same budget (their own bound may run longer);
+            // those that do not are taken over below: group killed, then task aborted.
+            let mut retiring_left = Vec::new();
+            for mut engine in retiring {
+                if tokio::time::timeout_at(deadline, &mut engine.task)
+                    .await
+                    .is_err()
+                {
+                    retiring_left.push(engine);
+                }
+            }
             // Starts admitted before the fence end within the same budget: each one shuts its engine
             // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
             loop {
@@ -381,9 +401,10 @@ impl Host {
                 .drain()
                 .map(|(_, start)| start)
                 .collect();
-            (pending, stuck)
+            (pending, stuck, retiring_left)
         };
-        let (aborted_merges, (pending, stuck)) = tokio::join!(merge_shutdown, engine_shutdown);
+        let (aborted_merges, (pending, stuck, retiring_left)) =
+            tokio::join!(merge_shutdown, engine_shutdown);
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
         // Aborted starts are waited on below too: a start task holds a Host clone.
         let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
@@ -393,6 +414,17 @@ impl Host {
                 aborted.push(task);
             }
             groups.extend(start.group);
+        }
+        for engine in retiring_left {
+            // The withdrawal it may still wait on fails with the host's stop, not the engine's.
+            if let Some(host_stopped) = &engine.host_stopped {
+                host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(group) = engine.group {
+                kill_engine_group(group);
+            }
+            engine.task.abort();
+            aborted.push(engine.task.abort_handle());
         }
         for group in groups {
             kill_engine_group(group);

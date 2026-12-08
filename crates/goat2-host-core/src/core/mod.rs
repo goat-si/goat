@@ -127,6 +127,45 @@ struct StartInFlight {
     task: Option<tokio::task::AbortHandle>,
 }
 
+/// An engine session retired without waiting on it ([Host::retire_engine_session]) whose
+/// shutdown is still running.
+struct RetiringEngine {
+    /// Its withdrawal (if any) and shutdown, bounded, then the kill of its group if needed.
+    task: tokio::task::JoinHandle<()>,
+    group: Option<i32>,
+    /// Set when host shutdown ends the engine first (see [StopWithdrawal::host_stopped]).
+    host_stopped: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// P0-01.8: the memory withdrawal a stop waits for before it sends an engine's shutdown
+/// (`Actor::withdrawal_before_stop`), shared by the actor's stop and the retirement of an
+/// unresponsive session.
+pub(crate) struct StopWithdrawal {
+    /// Turns true once the withdrawal call has answered (or failed, or reached its bound) and
+    /// its result is counted.
+    pub(crate) ended: tokio::sync::watch::Receiver<bool>,
+    /// Set when the stop gave up waiting: a failure of the call after that is the stop's doing
+    /// and is not counted.
+    pub(crate) host_stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// How long the stop waits: the call's own bound and a margin for a call task that never got
+    /// to run.
+    pub(crate) wait: Duration,
+}
+
+impl StopWithdrawal {
+    /// Waits for the withdrawal's verdict within [Self::wait]; a wait that ends there marks the
+    /// stop as the cause of any later failure.
+    pub(crate) async fn wait(mut self) {
+        if tokio::time::timeout(self.wait, self.ended.wait_for(|ended| *ended))
+            .await
+            .is_err()
+        {
+            self.host_stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
@@ -833,6 +872,12 @@ pub struct Inner {
     starting: Mutex<HashMap<u64, StartInFlight>>,
     start_seq: std::sync::atomic::AtomicU64,
     starts_settled: tokio::sync::Notify,
+    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
+    /// shutdown has not ended yet, by retirement id. They are no longer in `sessions`; host
+    /// shutdown takes them with the live sessions, waits for them within its engine budget and
+    /// kills the process group of any that did not end before it stops their tasks.
+    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
+    retire_seq: std::sync::atomic::AtomicU64,
     pub bots: Mutex<Vec<BotProfile>>,
     pub bot: crate::bot::BotState,
     /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).

@@ -518,22 +518,76 @@ impl Host {
         true
     }
 
-    /// Ends an engine session the host stopped waiting on, off the actor: its shutdown runs on a
-    /// tracked task within [ENGINE_SHUTDOWN_BUDGET], and a session whose shutdown does not finish
-    /// in time has its process group killed, as on host shutdown
-    /// ([crate::core::host_lifecycle::kill_engine_group]).
-    pub(crate) fn retire_engine_session(&self, session: Arc<dyn goat2_engine_api::EngineSession>) {
+    /// Ends thread's engine session (process generation pgen) the host stopped waiting on, off the
+    /// actor, as the actor's stop would: it waits for the memory withdrawal (when the session's
+    /// memory was withdrawn) within that stop's bound, then for the shutdown within
+    /// [ENGINE_SHUTDOWN_BUDGET], and a session whose shutdown does not finish in time has its
+    /// process group killed ([crate::core::host_lifecycle::kill_engine_group]). The session
+    /// leaves the live sessions and is kept in the retiring ones until that ends, so host
+    /// shutdown still waits for it or kills it; once shutdown has begun, its group is killed at
+    /// once.
+    pub(crate) fn retire_engine_session(
+        &self,
+        thread: &ThreadId,
+        pgen: u64,
+        session: Arc<dyn goat2_engine_api::EngineSession>,
+        withdrawal: Option<StopWithdrawal>,
+    ) {
         let group = session.process_group_id();
-        let task = tokio::spawn(async move {
-            if tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, session.shutdown())
-                .await
-                .is_err()
-                && let Some(group) = group
-            {
+        let host_stopped = withdrawal.as_ref().map(|w| w.host_stopped.clone());
+        // Under the sessions lock, as host shutdown drains both: the engine is in exactly one of
+        // the two when shutdown takes them.
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if sessions.get(thread).is_some_and(|(p, _)| *p == pgen) {
+            sessions.remove(thread);
+        }
+        if self
+            .inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            drop(sessions);
+            // Host shutdown has taken the engines already and nothing waits on this one, which
+            // stopped answering: it ends with the host now.
+            if let Some(host_stopped) = host_stopped {
+                host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(group) = group {
                 crate::core::host_lifecycle::kill_engine_group(group);
             }
+            return;
+        }
+        let id = self
+            .inner
+            .retire_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let retiring = self.inner.retiring_engines.clone();
+        // Held while the task is spawned: it can only leave the map after it is in it.
+        let mut entries = retiring.lock().expect("retiring engines");
+        let task = tokio::spawn({
+            let retiring = retiring.clone();
+            async move {
+                if let Some(withdrawal) = withdrawal {
+                    withdrawal.wait().await;
+                }
+                if tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, session.shutdown())
+                    .await
+                    .is_err()
+                    && let Some(group) = group
+                {
+                    crate::core::host_lifecycle::kill_engine_group(group);
+                }
+                retiring.lock().expect("retiring engines").remove(&id);
+            }
         });
-        self.track(&task);
+        entries.insert(
+            id,
+            RetiringEngine {
+                task,
+                group,
+                host_stopped,
+            },
+        );
     }
 
     /// Sends a stop's own message, carrying the call's brain deadline as [commands::ask] does, and
