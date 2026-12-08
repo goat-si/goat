@@ -45,6 +45,20 @@ impl PeerPreviewViewers {
         }
     }
 
+    /// Whether `sub_id` may hold a viewer on this stream: it replaces one already here, or the
+    /// stream is under its per-connection cap.
+    pub(super) fn connection_room(&self, sub_id: &str) -> Result<(), PreviewViewerRefusal> {
+        if self.viewers.contains_key(sub_id)
+            || self.viewers.len() < crate::ws::MAX_PREVIEW_SUBS_PER_CONNECTION
+        {
+            return Ok(());
+        }
+        Err((
+            crate::ws::PREVIEW_VIEWER_LIMIT,
+            crate::ws::PREVIEW_CONNECTION_LIMIT_MESSAGE,
+        ))
+    }
+
     /// Takes a viewer slot for a new subscription. The caller has already removed any
     /// subscription under the same subId, so a replace never counts twice.
     pub(super) fn reserve(&self) -> Result<PreviewHostSlot, PreviewViewerRefusal> {
@@ -147,6 +161,16 @@ mod tests {
             MAX_PREVIEW_SUBS_PER_CONNECTION,
             "a refused viewer holds no host slot"
         );
+        // The stream checks this before its own subscription limit, so a fifth new viewer gets
+        // the local socket's reason, while re-subscribing a held subId still passes.
+        assert_eq!(
+            viewers.connection_room("s-extra"),
+            Err((
+                crate::ws::PREVIEW_VIEWER_LIMIT,
+                crate::ws::PREVIEW_CONNECTION_LIMIT_MESSAGE
+            )),
+        );
+        assert_eq!(viewers.connection_room("s0"), Ok(()));
     }
 
     #[test]

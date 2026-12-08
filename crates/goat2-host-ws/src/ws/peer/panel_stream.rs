@@ -154,6 +154,12 @@ pub(super) async fn panel_stream_connection(
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
                                 continue;
                             }
+                            // A new live view past this stream's viewer cap gets the local socket's
+                            // `preview_viewer_limit`, ahead of the stream-wide subscription limit.
+                            if let Err((reason, message)) = preview_subs.connection_room(&sub_id) {
+                                error(&tx, Some(sub_id), None, reason, message);
+                                continue;
+                            }
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
                                 continue;
@@ -588,7 +594,12 @@ pub(super) async fn panel_stream_connection(
                         ) => {
                             let replaced_sub_id = match &frame {
                                 ClientFrame::SubscribeSettings { sub_id, .. }
-                                | ClientFrame::SubscribeProviders { sub_id, .. } => {
+                                | ClientFrame::SubscribeProviders { sub_id, .. }
+                                    // The handler replaces an existing subId only once settings
+                                    // access passes; a refused frame leaves a live preview under that
+                                    // subId streaming, so its viewer slot must stay held.
+                                    if settings_peer_allowed(&app, &peer, &device_id) =>
+                                {
                                     Some(sub_id.clone())
                                 }
                                 _ => None,
