@@ -90,18 +90,35 @@ Fleet table's host menu.
 | goat2_feat_4437_machine_decommission | #4437 lane | contracts, fleet, peer RPC, host-core/service/cli, MCP, web Fleet | see PR (2026-12-08) |
 
 ## Verification Proofs
-Observed on the working tree over base `025fedd378` (2026-12-08, Linux VM):
-- `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission`: 9 passed (dry run changes nothing; confirm
-  and self guards; waits for B's run then tears down, leaves and forgets on its own; fail_if_busy then resume
-  without re-draining; abort while waiting; B refuses an undrained or misnamed finalize and answers a repeat with
-  its first receipt; unreachable B fails the drain then resumes, a member that stays is revoked; forget over Pen 2
-  and no self-forget; power-off hook preflight, dry-run argv and a real run without a shell).
-- `cargo test -p goat2-fleet --lib decommission` 8 passed; `-p goat2-host-service --lib decommission` 3 passed;
-  `-p goat2-contracts` machine_decommission 2 passed and `--test generated` 6 passed after
-  `GOAT2_CONTRACTS_BLESS=1` (2 new roots); `-p goat2-host-peer --lib access` passed.
-- `cargo test -p goat2-host-mcp-catalog -p goat2-host-mcp -p goat2-engine-claude -p goat2-host-cli` (see PR for the final run).
+Observed on the branch over merge base `025fedd378` (2026-12-08, Linux VM), final code at `5faf89591e`:
+- `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission`: 12 passed: dry run changes nothing; confirm
+  and self guards; waits for B's last run, then B wipes its own paths, starts its finalizer, leaves and A forgets it;
+  fail_if_busy then resume without re-draining; abort while waiting; B refuses an undrained, misnamed or different
+  teardown and answers a repeat with its first receipt; unreachable B fails the drain then resumes; a member that
+  stays is revoked; a finalizer that cannot start fails the stage before B leaves and a retry recovers; a path B
+  cannot remove stops its teardown before it leaves; a revoked machine is not powered off automatically; the
+  power-off hook's preflight, dry-run argv and real run without a shell; forget over Pen 2 and no self-forget.
+- Red first (each guard disabled, its test fails; restored, it passes): hub confirm guard, target not_drained guard,
+  finalizer-start failure, teardown_mismatch, own-wipe failure stop, teardown_unconfirmed power-off gate, symlinked
+  parent refusal (goat2-fleet), abort keeping a started stage (goat2-fleet).
+- `cargo test -p goat2-fleet --lib decommission` 9 passed; `-p goat2-host-service --lib decommission` 3 passed;
+  `cargo test -p goat2-contracts` all passed (2 new roots blessed with canonical fixtures).
+- `cargo test --no-fail-fast` over goat2-host-core, -peer, -mcp, -mcp-catalog, -service, goat2-fleet, -contracts,
+  -host-cli, -host-ws, -engine-claude, -engine-sdk, -engine-acp, -host-api, -host-ports, goat2-host: 3901 passed,
+  2 failed: the contracts roundtrip (fixtures for the new roots, fixed in `5faf89591e`, then all contracts tests
+  pass) and `restore_setup_race` (loaded-machine flake in untouched code; passes alone, 1/1).
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0 (Linux); `cargo fmt --all --check` clean.
 - apps/web: `vitest run src/fleet src/v1/seam/goat2/fleet` 22 files / 145 tests passed; `pnpm typecheck` passed;
-  `node scripts/check-web-i18n.ts` 0 problems; `node scripts/mcp-catalog-codegen.ts --write` in sync.
+  packages/contracts-rs `pnpm typecheck` passed; `node scripts/check-web-i18n.ts` 0 problems;
+  `node scripts/mcp-catalog-codegen.ts` in sync; `pnpm check:ratchets` passed (`manual-memo-hooks` 169/169,
+  `native-title-tooltips` 49/49); `node scripts/check-discipline.ts 025fedd378 HEAD` 0 findings.
+- Terra (gpt-6.1-terra xhigh) round 1: 5 P1 (one disputed: peer trust, accepted by the reviewer), all others fixed;
+  round 2: 4 P1, 3 fixed, 1 disputed (path-swap race, accepted as the same-user boundary); verification pass: the
+  lock gap (fixed: non-recursive final removal) and power-off on unconfirmed completion (gated on the machine's own
+  leave; the residual slow-finalizer case is an owner decision, see Decisions).
+NOT RUN: Windows and macOS clippy/tests (no Windows or macOS builder reachable from this VM; cfg-gated test literals
+reviewed by hand); a real VM decommission (service uninstall, systemd-run placement, real Pen leave and revoke);
+mobile (`apps/mobile` untouched).
 
 ## Open Gaps
 - Mobile Fleet has no decommission action yet (`apps/mobile` owned by other lanes; follow-up).
