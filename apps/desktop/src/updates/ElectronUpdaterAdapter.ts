@@ -957,7 +957,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
         const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request);
-        if (outcome !== "deferred") this.handedOffFile = downloaded.file;
+        // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
+        if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
         return outcome;
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {
