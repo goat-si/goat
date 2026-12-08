@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "Renommez les projets, configurez leurs modèles par défaut, archivez-les ou retirez-les.",
   "settings.search.pageProviders.description": "Configurez les fournisseurs d’agents de code, les comptes, les clés d’API et les modèles disponibles.",
   "settings.search.pageRoutines.description": "Configurez les valeurs par défaut globales des routines planifiées et vérifiez la disponibilité du planificateur de l’hôte.",
-  "settings.search.pageSecrets.description": "Stockez sur l’hôte des clés d’API, des jetons et des identifiants limités à une portée, en écriture seule.",
+  "settings.search.pageSecrets.description": "Enregistrez sur l’hôte des clés d’API, jetons et identifiants à portée limitée, en écriture seule. Les agents ne peuvent pas encore les utiliser.",
   "settings.search.pageSourceControl.description": "Inspectez les services Git détectés et configurez les valeurs par défaut de l’origine distante des arbres de travail au niveau de l’hôte.",
   "settings.search.pageStorage.description": "Utilisation du disque, règles de conservation du nettoyage automatique des arbres de travail, instantanés et nettoyage manuel.",
   "settings.search.pageVoice.description": "État du moteur vocal local, modèles vocaux installés, langue de dictée et préférences du push-to-talk.",

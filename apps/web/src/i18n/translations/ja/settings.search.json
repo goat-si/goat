@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "プロジェクトの名前変更、既定のプロジェクトモデルの設定、アーカイブ、削除を行います。",
   "settings.search.pageProviders.description": "コーディングエージェントのプロバイダー、アカウント、API キー、利用可能なモデルを設定します。",
   "settings.search.pageRoutines.description": "スケジュール済みルーティンのグローバルな既定値を設定し、ホストのスケジューラーの利用可否を確認します。",
-  "settings.search.pageSecrets.description": "書き込み専用の API キー、トークン、スコープ付き認証情報をホストに保存します。",
+  "settings.search.pageSecrets.description": "書き込み専用の API キー、トークン、スコープ付き認証情報をホストに保存します。エージェントはまだ使用できません。",
   "settings.search.pageSourceControl.description": "検出された Git サービスを確認し、ホストレベルのワークツリーのリモート origin の既定値を設定します。",
   "settings.search.pageStorage.description": "ディスク使用量、ワークツリーの自動クリーンアップの保持ルール、スナップショット、手動クリーンアップ。",
   "settings.search.pageVoice.description": "ローカル音声エンジンの状態、インストール済みの音声モデル、音声入力の言語、プッシュトゥトークの設定。",

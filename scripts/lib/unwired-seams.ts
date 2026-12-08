@@ -300,14 +300,28 @@ export function enumHelpers(text: string): Record<string, Map<string, Set<string
   return out;
 }
 
-/** Shipped TypeScript/JavaScript that may send or read a wire tag (tests, generated and lifted v1 packages excluded). */
+/**
+ * Shipped TypeScript/JavaScript that may send or read a wire tag (tests, generated and lifted v1 packages excluded).
+ * The GOAT 2 runtime the mobile app runs lives inside a lifted package (packages/v1/client-runtime/src/goat2/: the
+ * GOAT 2 session, fleet feed and wire) and speaks the GOAT 2 protocol, so it counts; its testing/ doubles do not.
+ */
 export function isShippedClientCode(file: string): boolean {
   if (!/\.[cm]?[jt]sx?$/u.test(file) || /\.d\.[cm]?ts$/u.test(file) || isTestCode(file)) return false;
   if (/(?:^|\/)(?:node_modules|dist|build|e2e|_?generated)\//u.test(file) || /\.(?:gen|generated)\.[cm]?[jt]sx?$/u.test(file)) return false;
-  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|v1\/)[^/]+\/src\/)/u.test(file);
+  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|v1\/)[^/]+\/src\/|packages\/v1\/client-runtime\/src\/goat2\/)/u.test(file);
 }
 
 const TS_LITERAL = /(["'\x60])([A-Za-z_][\w]*)\1/gu;
+
+/**
+ * HostFrame tags no UI client can receive, so the TS layer does not apply (the Rust layer still does). Each entry
+ * says why. An entry whose variant is gone is reported as stale:host_frame:<tag>.
+ */
+export const PEER_ONLY_HOST_FRAMES: Readonly<Record<string, string>> = {
+  mesh_hello:
+    "Peer-stream handshake between hosts: sent first on /mesh/* streams (goat2-host-ws ws/peer/*, goat2-host-memory " +
+    "memory/peer.rs) and checked by goat2-host-peer hello.rs; the UI and phone sockets never carry it.",
+};
 
 export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   const device = rustEnumVariants(must(repo, DEVICE_TYPES), "DeviceActionInput");
@@ -357,12 +371,15 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
     for (const variant of variants) {
       const tag = variantTag(variant, casing);
       if (!rustUses[kind]?.has(variant.name) && !stringTagUse(tag)) items.push("rust:" + prefix + ":" + variant.name);
-      if (!tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
+      const peerOnly = kind === "HostFrame" && Object.hasOwn(PEER_ONLY_HOST_FRAMES, tag);
+      if (!peerOnly && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
     }
   };
   check("DeviceActionInput", "device_action", device, "camel");
   check("ClientFrame", "client_frame", frames.ClientFrame, "snake");
   check("HostFrame", "host_frame", frames.HostFrame, "snake");
+  const hostTags = new Set(frames.HostFrame.map((v) => variantTag(v, "snake")));
+  for (const tag of Object.keys(PEER_ONLY_HOST_FRAMES)) if (!hostTags.has(tag)) items.push("stale:host_frame:" + tag);
   return items;
 }
 

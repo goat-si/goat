@@ -296,7 +296,8 @@ pub use thread_links::*;
 #[cfg(test)]
 mod host_config_tests;
 
-#[cfg(test)]
+// Every case drives a fake `gh` shell script, so the whole module is Unix-only.
+#[cfg(all(test, unix))]
 mod pr_base_provider_tests;
 
 #[cfg(test)]

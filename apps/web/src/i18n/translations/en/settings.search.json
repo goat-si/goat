@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "Rename projects, configure default project models, archive, or remove projects.",
   "settings.search.pageProviders.description": "Configure coding agent providers, accounts, API keys, and available models.",
   "settings.search.pageRoutines.description": "Configure global defaults for scheduled routines and inspect host scheduler availability.",
-  "settings.search.pageSecrets.description": "Store write-only API keys, tokens, and scoped credentials on the host.",
+  "settings.search.pageSecrets.description": "Save write-only API keys, tokens and scoped credentials on the host. Agents cannot use them yet.",
   "settings.search.pageSourceControl.description": "Inspect detected Git services and configure host-level worktree remote origin defaults.",
   "settings.search.pageStorage.description": "Disk usage, automatic worktree cleanup retention rules, snapshots, and manual cleanup.",
   "settings.search.pageVoice.description": "Local speech engine status, installed speech models, dictation language, and push-to-talk preferences.",
