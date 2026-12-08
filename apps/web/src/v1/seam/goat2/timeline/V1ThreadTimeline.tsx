@@ -73,6 +73,7 @@ import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
+import { CHAT_LANE_PADDING } from "./chatLanePadding.ts";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
@@ -179,13 +180,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
-
-/** The list's inline padding in a chat canvas (v1-entry.css `.messages-timeline-scroll`, less the scrollbar gutter
- *  these rows do not have), for rows drawn above the list. */
-const CHAT_LANE_PADDING = {
-  paddingInlineStart: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-start, 0px))",
-  paddingInlineEnd: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-end, 0px))",
-} as const;
 
 /** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -841,14 +835,11 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
-          {/* These two sit above the scrolling list, so they take its gutter and lane insets themselves (CHAT_LANE_PADDING)
-              and the rows' .chat-content-lane, as v1's parent divider does inside the list (MessagesTimeline.tsx). */}
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
               <TimelineSystemDivider
-                label={webT("timeline.forkedFrom")}
-                detail={forkedFromLink.title}
+                label={webT("timeline.forkedFrom")} detail={forkedFromLink.title}
                 icon={GitForkIcon}
                 actionLabel={webT("timeline.openParentThread")}
                 onAction={() => onOpenThread(forkedFromLink.threadId)}

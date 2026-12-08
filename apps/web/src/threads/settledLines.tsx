@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { LogLine } from "../host/wire.ts";
 import type { ThreadView } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
+import { CHAT_LANE_PADDING } from "../v1/seam/goat2/timeline/chatLanePadding.ts";
 
 const NO_LINES: readonly LogLine[] = [];
 
@@ -30,15 +31,13 @@ export function useSettledLines(view: ThreadView | undefined): SettledLines {
 
 /**
  * Stands in for a timeline whose history is still on its way (nothing kept to show yet). Its bars stand in the chat
- * column the rows will fill: the timeline's gutter plus ChatCanvas's lane insets (v1-entry.css
- * `.messages-timeline-scroll` in a chat canvas; the composer area's padding in ThreadMode), then v1's
- * `.chat-content-lane` (index.css: centred, capped at --chat-content-max-width), so the skeleton, the composer and the
+ * column the rows will fill (CHAT_LANE_PADDING, then v1's `.chat-content-lane`), so the skeleton, the composer and the
  * loaded rows share both edges with the details card open or closed.
  */
 export function TimelineReplaySkeleton() {
   const t = useWebT();
   return (
-    <div role="status" aria-label={t("thread.loadingAria")} data-timeline-replay-skeleton="" className="flex w-full min-w-0 flex-1 flex-col justify-end pb-6" style={SKELETON_LANE_PADDING}>
+    <div role="status" aria-label={t("thread.loadingAria")} data-timeline-replay-skeleton="" className="flex w-full min-w-0 flex-1 flex-col justify-end pb-6" style={CHAT_LANE_PADDING}>
       <span className="sr-only">{t("thread.loading")}</span>
       <div className="chat-content-lane flex flex-col gap-4">
         {[0, 1, 2].map((index) => (
@@ -51,10 +50,3 @@ export function TimelineReplaySkeleton() {
     </div>
   );
 }
-
-/** The thread timeline's inline padding (cqi of the thread pane) plus the lane insets ChatCanvas sets. */
-const SKELETON_LANE_PADDING = {
-  boxSizing: "border-box",
-  paddingInlineStart: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-start, 0px))",
-  paddingInlineEnd: "calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-end, 0px))",
-} as const;
