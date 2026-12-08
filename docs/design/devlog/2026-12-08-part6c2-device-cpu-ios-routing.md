@@ -27,3 +27,8 @@ Lane `goat2_part6c2_qemu_ios_hid_fixes`, base `origin/goat2` `6c49e20b8fe3`.
 - Tests added after a fix were proven by mutation (guard removed, test fails, guard restored): E1 claim `stopping`, E3 AVD-name match, lease-between-sweeps clock, boot-id match, claim activity check.
 - Stream at zero viewers: no change; `proxy_tests.rs` and `seam_tests.rs` already assert the upstream stream closes (`active_streams() == 0`) with the last viewer.
 
+
+## C: final review (Terra gpt-6.1-terra, xhigh)
+
+- Round 1 on `951756a7b6` FAIL. P1: the boot id was checked before a shutdown path that still awaited keep-awake restore and could fall back to a delayed serial-only `adb emu kill`. Fixed: `reclaim_idle_emulator` checks the boot id, restores keep-awake, checks it again as the last step, then sends one hub request (`operations::shutdown_android_via_hub`) with no adb fallback (test `idle_reclaim_rechecks_the_instance_right_before_the_kill`, mutation-proven). Residual bound: the hub request itself addresses the serial; a person would have to stop GOAT's emulator and start the same AVD on that console port within one local request. P2: persistent failures kept the hub alive; reclaim now gives up after 3 attempts (test `failing_idle_reclaim_gives_up_and_lets_the_hub_stop`).
+

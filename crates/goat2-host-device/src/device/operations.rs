@@ -627,30 +627,7 @@ pub async fn shutdown_device(
             }
         }
         DevicePlatform::Android => {
-            let result = post_hub_action(
-                http,
-                origin,
-                "/api/devices/shutdown",
-                &json!({ "platform": "android", "id": device_id }),
-                "shutdown",
-                ANDROID_SHUTDOWN_TIMEOUT,
-            )
-            .await
-            .and_then(|result| {
-                if result.ok {
-                    Ok(())
-                } else {
-                    Err(DeviceError::operation_failed(
-                        "shutdown",
-                        "hub_rejected",
-                        result
-                            .error
-                            .unwrap_or_else(|| "Android shutdown rejected.".to_owned()),
-                        true,
-                    ))
-                }
-            });
-            match result {
+            match shutdown_android_via_hub(http, origin, device_id).await {
                 Err(err) => {
                     if super::android_adb::emulator_exited(device_id).await {
                         Ok(())
@@ -664,6 +641,39 @@ pub async fn shutdown_device(
             }
         }
     }
+}
+
+/// One hub request that stops the Android emulator on `device_id`, with no adb fallback. Idle
+/// reclaim uses it alone so nothing stops that serial after its instance check.
+pub async fn shutdown_android_via_hub(
+    http: &reqwest::Client,
+    origin: &str,
+    device_id: &str,
+) -> Result<(), DeviceError> {
+    validate_udid(device_id)?;
+    post_hub_action(
+        http,
+        origin,
+        "/api/devices/shutdown",
+        &json!({ "platform": "android", "id": device_id }),
+        "shutdown",
+        ANDROID_SHUTDOWN_TIMEOUT,
+    )
+    .await
+    .and_then(|result| {
+        if result.ok {
+            Ok(())
+        } else {
+            Err(DeviceError::operation_failed(
+                "shutdown",
+                "hub_rejected",
+                result
+                    .error
+                    .unwrap_or_else(|| "Android shutdown rejected.".to_owned()),
+                true,
+            ))
+        }
+    })
 }
 
 /// Erase an existing iOS simulator in place (shuts down first if booted; never creates new simulators).

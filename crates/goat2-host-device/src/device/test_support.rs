@@ -166,6 +166,11 @@ pub struct FakeHubState {
     android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
     /// Boot generation per serial: bumped on every boot so each emulator instance has its own id.
     boot_generations: StdMutex<std::collections::HashMap<String, u64>>,
+    /// `(serial, reads)`: the emulator on `serial` restarts in place right after that many more
+    /// boot id reads (a person restarting it between GOAT's checks).
+    restart_after_reads: StdMutex<Option<(String, usize)>>,
+    /// When set, every Android shutdown request is logged and rejected.
+    reject_android_shutdowns: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -178,6 +183,8 @@ impl FakeHubState {
             stop: StdMutex::new(watch::channel(false).0),
             android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
             boot_generations: StdMutex::new(std::collections::HashMap::new()),
+            restart_after_reads: StdMutex::new(None),
+            reject_android_shutdowns: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -220,6 +227,19 @@ impl FakeHubState {
         self.bump_boot_generation(serial);
     }
 
+    /// Restarts the emulator on `serial` in place right after `reads` more boot id reads.
+    pub fn restart_after_boot_id_reads(&self, serial: &str, reads: usize) {
+        *self
+            .restart_after_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((serial.to_owned(), reads));
+    }
+
+    /// Makes every later Android shutdown request fail (logged, answered `ok: false`).
+    pub fn reject_android_shutdowns(&self) {
+        self.reject_android_shutdowns.store(true, Ordering::SeqCst);
+    }
+
     fn bump_boot_generation(&self, serial: &str) {
         *self
             .boot_generations
@@ -241,7 +261,28 @@ impl FakeHubState {
             .unwrap_or_else(|p| p.into_inner())
             .get(serial)
             .unwrap_or(&0);
-        running.then(|| format!("{serial}-boot-{generation}"))
+        let id = running.then(|| format!("{serial}-boot-{generation}"));
+        let restart = {
+            let mut pending = self
+                .restart_after_reads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match pending.as_mut() {
+                Some((s, reads)) if s == serial => {
+                    *reads = reads.saturating_sub(1);
+                    let due = *reads == 0;
+                    if due {
+                        *pending = None;
+                    }
+                    due
+                }
+                _ => false,
+            }
+        };
+        if restart {
+            self.bump_boot_generation(serial);
+        }
+        id
     }
 
     /// MJPEG responses the hub is still writing (a proxied stream that was cut drops to zero).
@@ -434,6 +475,9 @@ async fn hub_android_shutdown(
     let hold = state.android_shutdown_hold_ms.load(Ordering::SeqCst);
     if hold > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(hold)).await;
+    }
+    if state.reject_android_shutdowns.load(Ordering::SeqCst) {
+        return Json(json!({ "ok": false, "error": "emulator did not stop" }));
     }
     let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
     let ok = devices.iter_mut().find(|d| d.id == id).is_some_and(|dev| {

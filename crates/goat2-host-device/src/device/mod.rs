@@ -62,6 +62,9 @@ use self::toolchain::{DeviceToolKind, inspect_tool_versions, is_device_hub_insta
 const DEFAULT_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_HUB_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_EMULATOR_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Failed idle reclaims of one emulator before GOAT stops trying and leaves it running, so a
+/// broken shutdown never keeps the idle hub alive forever.
+const MAX_EMULATOR_RECLAIM_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownPolicy {
@@ -306,6 +309,8 @@ pub struct DeviceService {
     /// Boot id (`DeviceHost::emulator_boot_id`) of each emulator instance GOAT booted, keyed by
     /// `(host_id, serial)`. Idle reclaim stops a serial only while this id still matches.
     emulator_boot_ids: StdMutex<HashMap<(String, String), String>>,
+    /// Failed idle reclaims per emulator, keyed by `(host_id, serial)`.
+    emulator_reclaim_failures: StdMutex<HashMap<(String, String), u32>>,
     inner: Arc<StdMutex<DeviceServiceInner>>,
     events_tx: broadcast::Sender<DeviceServiceState>,
     media_stop_tx: watch::Sender<bool>,
@@ -579,6 +584,7 @@ impl DeviceService {
             shutdown_gate: StdMutex::new(std::collections::HashSet::new()),
             emulator_idle_since: StdMutex::new(HashMap::new()),
             emulator_boot_ids: StdMutex::new(HashMap::new()),
+            emulator_reclaim_failures: StdMutex::new(HashMap::new()),
             inner,
             events_tx,
             media_stop_tx,
@@ -794,9 +800,11 @@ impl DeviceService {
     /// a sweep (a lease restarts every idle clock). The shutdown runs under an exclusive hub claim,
     /// which blocks new leases (so an open waits and boots afresh after the shutdown instead of
     /// attaching to a dying emulator), and the `shutdown_gate`, which blocks session admission.
-    /// It is bound to the emulator instance: under the claim the device list is read again and a
-    /// serial is stopped only if the AVD GOAT booted still runs on it. Returns whether an idle
-    /// emulator GOAT booted is still running.
+    /// It is bound to the emulator instance: under the claim the device list is read again, and
+    /// the guest boot id recorded at GOAT's boot is checked as the last step before one hub
+    /// shutdown request (see `reclaim_idle_emulator`). Repeated failures give up after
+    /// `MAX_EMULATOR_RECLAIM_ATTEMPTS`. Returns whether an idle emulator GOAT booted is still
+    /// running.
     async fn reclaim_idle_goat_emulators(&self) -> bool {
         if !self.is_enabled() || self.host.hub_origin().await.is_none() {
             self.emulator_idle_since
@@ -852,6 +860,9 @@ impl DeviceService {
             Err(_) => None,
         };
         let Some(fresh) = fresh else {
+            for key in &due {
+                self.note_emulator_reclaim_failure(key);
+            }
             return true;
         };
         let still_idle: Vec<((String, String), String)> = self
@@ -869,33 +880,6 @@ impl DeviceService {
                 .filter(|key| since.contains_key(key))
                 .collect()
         };
-        // Instance check: the emulator on the serial must still report the boot id recorded when
-        // GOAT booted it. A different id (the same AVD restarted by a person) or none at all
-        // means it is not GOAT's emulator; its record is dropped and it is never reclaimed.
-        let mut verified = Vec::with_capacity(due.len());
-        for key in due {
-            let recorded = self
-                .emulator_boot_ids
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .cloned();
-            let current = self.host.emulator_boot_id(&key.1).await;
-            if recorded.is_some() && recorded == current {
-                verified.push(key);
-            } else {
-                tracing::info!(device_id = %key.1, "idle emulator is not the instance GOAT booted; leaving it running");
-                self.emulator_boot_ids
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&key);
-                self.emulator_idle_since
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&key);
-            }
-        }
-        let due = verified;
         let targets: Vec<(String, String)> = {
             let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
             let sessions = self
@@ -923,24 +907,19 @@ impl DeviceService {
             keys: targets.clone(),
         };
         for (host_id, device_id) in &targets {
-            let result = self
-                .shutdown_device_unleased(Some(host_id), device_id, ShutdownPolicy::OwnedOnly)
-                .await;
-            let mut since = self
-                .emulator_idle_since
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
             let key = (host_id.clone(), device_id.clone());
-            match result {
-                Ok(()) => {
+            match self.reclaim_idle_emulator(host_id, device_id).await {
+                Ok(true) => {
                     tracing::info!(device_id = %device_id, "Reclaimed idle GOAT-booted emulator");
-                    since.remove(&key);
+                    self.forget_idle_emulator(&key);
+                }
+                Ok(false) => {
+                    tracing::info!(device_id = %device_id, "idle emulator is not the instance GOAT booted; leaving it running");
+                    self.forget_idle_emulator(&key);
                 }
                 Err(err) => {
                     tracing::warn!(device_id = %device_id, error = %err.message, "idle emulator shutdown failed");
-                    if let Some(entry) = since.get_mut(&key) {
-                        entry.0 = Instant::now();
-                    }
+                    self.note_emulator_reclaim_failure(&key);
                 }
             }
         }
@@ -949,6 +928,83 @@ impl DeviceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_empty()
+    }
+
+    /// Stops one idle emulator GOAT booted if it is still the same instance. The guest boot id is
+    /// checked before the keep-awake restore and again as the last step before a single hub
+    /// shutdown request; no adb fallback runs afterwards, so no later serial-only kill can reach
+    /// an emulator that replaced GOAT's. `Ok(false)`: not GOAT's instance (or unknown), left running.
+    async fn reclaim_idle_emulator(
+        &self,
+        host_id: &str,
+        serial: &str,
+    ) -> Result<bool, DeviceError> {
+        let key = (host_id.to_owned(), serial.to_owned());
+        let Some(boot_id) = self
+            .emulator_boot_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let (ready, device) = self
+            .prepare_shutdown_device(Some(host_id), serial, ShutdownPolicy::OwnedOnly)
+            .await?;
+        if self.host.emulator_boot_id(&device.id).await.as_deref() != Some(boot_id.as_str()) {
+            return Ok(false);
+        }
+        self.android_keep_awake.restore_now(&device.id).await;
+        if self.host.emulator_boot_id(&device.id).await.as_deref() != Some(boot_id.as_str()) {
+            return Ok(false);
+        }
+        operations::shutdown_android_via_hub(self.host.http(), &ready.origin, &device.id).await?;
+        self.mark_device_stopped(&device.host_id, &device.id);
+        let _ = self.refresh(&ready).await;
+        Ok(true)
+    }
+
+    /// Drops every idle-reclaim record of one emulator: it is never reclaimed again unless GOAT
+    /// boots it anew.
+    fn forget_idle_emulator(&self, key: &(String, String)) {
+        self.emulator_boot_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
+        self.emulator_idle_since
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
+        self.emulator_reclaim_failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
+    }
+
+    /// Counts a failed reclaim: retry after another idle timeout, give up (leave it running)
+    /// after `MAX_EMULATOR_RECLAIM_ATTEMPTS`.
+    fn note_emulator_reclaim_failure(&self, key: &(String, String)) {
+        let failures = {
+            let mut map = self
+                .emulator_reclaim_failures
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let n = map.entry(key.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        if failures >= MAX_EMULATOR_RECLAIM_ATTEMPTS {
+            tracing::warn!(device_id = %key.1, "giving up idle reclaim of emulator; leaving it running");
+            self.forget_idle_emulator(key);
+        } else if let Some(entry) = self
+            .emulator_idle_since
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(key)
+        {
+            entry.0 = Instant::now();
+        }
     }
 
     /// Running Android emulators GOAT booted that nothing holds: no session, pending agent

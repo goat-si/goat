@@ -2022,3 +2022,56 @@ async fn idle_reclaim_never_stops_the_same_avd_restarted_on_its_serial() {
     );
     svc.shutdown_all().await;
 }
+
+/// C-gate: the same AVD restarted between GOAT's first instance check and the kill is not
+/// stopped: the boot id is checked again as the last step before the single hub request.
+#[tokio::test]
+async fn idle_reclaim_rechecks_the_instance_right_before_the_kill() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_millis(20));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+    fake.hub().restart_after_boot_id_reads("emulator-5556", 1);
+
+    assert!(
+        sweep_until(&svc, || fake.hub_stops() == 1, || {}).await,
+        "the hub stops once the replaced emulator is known not to be GOAT's"
+    );
+    assert!(
+        fake.hub().log().shutdowns.is_empty(),
+        "an emulator restarted after the first check must keep running"
+    );
+    svc.shutdown_all().await;
+}
+
+/// A reclaim that keeps failing gives up after a bounded number of attempts and leaves the
+/// emulator running, so the idle hub is not kept alive forever.
+#[tokio::test]
+async fn failing_idle_reclaim_gives_up_and_lets_the_hub_stop() {
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = emulator_reclaim_service(&tmp, fake.clone(), Duration::from_millis(20));
+    enable_device_support(&svc, false).await;
+    open_owned_emulator(&svc, "owned").await;
+    close_thread(&svc, "owned").await;
+    fake.hub().reject_android_shutdowns();
+
+    assert!(
+        sweep_until(&svc, || fake.hub_stops() == 1, || {}).await,
+        "the hub stops after the reclaim gives up"
+    );
+    assert_eq!(
+        fake.hub().log().shutdowns,
+        vec!["emulator-5556"; 3],
+        "three attempts, then GOAT leaves the emulator running"
+    );
+    svc.shutdown_all().await;
+}
