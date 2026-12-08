@@ -1,7 +1,7 @@
 # lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
 # GOAT 2 adaptations: rowsFilter after row derivation; owner 2026-12-03 viewport-bounded turn-memory receipts use timeline viewport measurements (docs/PROVENANCE.md).
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx 92f140c041dfa53864af0846d52dd8dfe415f0258114089bebcbe0786d7df8c8  # UX2 runtime i18n; Bot chat alignItemsAtEnd (lane BC 2026-12-07)
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx 63fb82016ff613a016ea1f6980a1b2c4920bcfe480db241be25d109db37bc839  # UX2 runtime i18n; Bot chat alignItemsAtEnd (lane BC 2026-12-07); ART-UX artifact chip row (artifact-cards)
 # GOAT 2 adaptation (lane F, owner P1 2026-12-01): a failed output read renders through seam OutputLoadError (v1's red line, or a calm muted line for output an older run never kept); one import + one line each, outputPanels.test.ts; checkpoint safety port: the inspector Roll back renders through seam CheckpointRollbackButton (one import + one block)
 adapted:apps/web/src/components/chat/V2ItemInspector.tsx 92035e5abca0a6b2eba4c348eb2c5ecfc8db74f72536f6b1c9223531f55a2c0e
 adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2ee488056ea324db8107119c82631fc201ee7e6f31cd2
@@ -12,7 +12,7 @@ apps/web/src/components/chat/HighlightedTokens.tsx
 pkg:@goat/client-runtime/state/item-support
 # P3-R / Part 12 Visualize html-render rows: Clean-Slate opaque-origin sandbox, MessageChannel bridge, viewport LRU & streaming patcher
 adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx 4778b954618c0d9cf0209b673d2dadeababf6d4970e59287fd89e263250d0fb8
-adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx bbe560ac4fb2b7b8ea751321d22920efcf332a0cc74f1a2e38739f864d42b8aa
+adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx d92936090585426daff9ea2ac68027d87ca0a3df00495d2ff021845f04701ba9  # ART-UX: Save as artifact names the page (sourceKey) for its chip
 adapted:apps/web/src/components/files/BrowserDocumentFrame.tsx 110f8c973617e1570e3a349e5569c3efd96641d2b996fec2a546028b9617b70e
 adapted:packages/shared/src/htmlRender.ts 5fe5656c5e4cfcf791aba1ffb26f81d5bedfdeefd91c675ee2f9ee9f50fdcca3
 apps/web/src/components/files/fileSurfaceChrome.tsx

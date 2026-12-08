@@ -52,6 +52,7 @@ fn create(store: &ArtifactStore, kind: ArtifactKind, storage: bool, text: &str) 
             title: "t".into(),
             kind,
             project_id: None,
+            project_from_thread: false,
             thread_id: None,
             origin: Default::default(),
             capabilities: ArtifactCapabilities {

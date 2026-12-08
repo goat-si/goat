@@ -109,6 +109,11 @@ import {
   turnThreadTargetsEqual,
   type TurnThreadTarget,
 } from "./turnThreadTargets";
+import {
+  attachTurnArtifactCards,
+  turnArtifactTargetsEqual,
+  type TurnArtifactTarget,
+} from "../../seam/components/chat/turnArtifactTargets";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -497,6 +502,14 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       targets: ReadonlyArray<TurnThreadTarget>;
+    }
+  | {
+      /** GOAT 2 (ART-UX): the artifacts the run created or updated, as chips after its answer. */
+      kind: "artifact-cards";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      targets: ReadonlyArray<TurnArtifactTarget>;
     }
   | {
       kind: "assistant-meta";
@@ -1128,7 +1141,10 @@ function attachTrailingToolGroupsToAssistant(
         lastTrailingWorkIndex = index;
         continue;
       }
-      if (candidate.kind === "thread-cards" && candidate.runId === runId) {
+      if (
+        (candidate.kind === "thread-cards" || candidate.kind === "artifact-cards") &&
+        candidate.runId === runId
+      ) {
         hasTrailingToolGroup = true;
         lastTrailingWorkIndex = index;
         continue;
@@ -2126,7 +2142,10 @@ export function deriveMessagesTimelineRows(input: {
 
   const result = placeCloudRunCard(
     attachTrailingToolGroupsToAssistant(
-      attachTurnThreadCards(nextRows, timelineEntries, collapsedFoldMemberIds),
+      attachTurnArtifactCards(
+        attachTurnThreadCards(nextRows, timelineEntries, collapsedFoldMemberIds),
+        timelineEntries,
+      ),
     ),
     input.cloudRun ?? null,
   );
@@ -2402,6 +2421,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "thread-cards":
       return turnThreadTargetsEqual(a.targets, (b as typeof a).targets);
+
+    case "artifact-cards":
+      return turnArtifactTargetsEqual(a.targets, (b as typeof a).targets);
 
     case "event":
       return (

@@ -460,3 +460,34 @@
   justify-content: center;
   width: 30px;
 }
+
+/* ART-UX: another machine's artifact while that machine is out of reach (ArtifactMachineOffline). */
+.artifact-viewer-offline {
+  align-items: center;
+  color: var(--fg-muted);
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.artifact-viewer-offline .artifact-restore {
+  margin-top: 6px;
+}
+
+/* ART-UX: the Artifacts page's well holds its own right side panel beside the hint, as a thread's well does. */
+.artifact-page-row {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.artifact-list-footer {
+  flex-shrink: 0;
+  padding: 0 8px;
+}

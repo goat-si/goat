@@ -86,3 +86,19 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
 | shell `frame-ancestors 'none'`, frame loads with zero CSP violations, `https://evil.example` blocked | desktop CSP unit test, Playwright CSP check, P1-C host Chrome test |
 | switch on by default, `GOAT2_ARTIFACTS_STORE=0` off | `crates/goat2-host/tests/artifacts_store_switch.rs` |
 
+
+## 5. ART-UX (2026-12-08): side panel everywhere, timeline chips, steady machine list
+
+- Every place that lists artifacts opens one in a right side panel: a thread's panel (sidebar "Artifacts (N)" rows,
+  timeline chips, "Save as artifact"), or, on the Artifacts page and with no thread open, the page's own panel (the
+  thread panel under the page key `goat2-artifacts-page`). The tab may name a version (`artifact` surface `version`).
+- Timeline chips: a turn's artifact.create / update / promote calls become one chip per artifact after its answer
+  (`turnArtifactTargets.ts`, `TurnArtifactCards.tsx`). The host keeps `outputMeta.artifact` (`CompactArtifactRef`:
+  artifactId, version, kind, title) on the tool row. A visual or page saved with "Save as artifact" gets the same chip
+  under it (`savedArtifacts.ts`).
+- Another machine's artifact that cannot be reached (`remote_unreachable`, `not_available`, or the fleet lists the
+  machine as not online) shows "<machine> is offline" with Try again (`ArtifactMachineOffline.tsx`).
+- The page's machine list: every fleet machine in one order (this machine, then by name); per-machine feed holds are
+  diffed, the feed reuses a machine's list object until that machine changes, and the footer counts answered/total
+  machines with the Connect Hub card.
+- artifact.create / promote default to the calling thread's project (host side) unless the call names one.

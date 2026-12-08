@@ -9,7 +9,8 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { createArtifact, useArtifactsFeed } from "../../../../artifacts/api.ts";
-import { openInArtifacts } from "../../../../artifacts/navigation.ts";
+import { rememberSavedArtifact } from "../../../../artifacts/savedArtifacts.ts";
+import { openArtifactWhereThePersonIs } from "./TurnArtifactCards.tsx";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -49,6 +50,8 @@ export function SaveAsArtifactButton(props: {
   /** The document to save (a live visual made standalone, or the page's text). */
   readonly load: () => Promise<string>;
   readonly size?: "icon-xs" | "icon-sm";
+  /** What was saved (a live visual's id, a page's attachment id): the chip under it opens the saved artifact. */
+  readonly sourceKey?: string | undefined;
 }) {
   const t = useWebT();
   const client = useOptionalHostClient();
@@ -80,12 +83,16 @@ export function SaveAsArtifactButton(props: {
         return;
       }
       setState("saved");
-      const target = { artifactId: answer.value.artifact.artifactId, machine };
+      const saved = answer.value;
+      const target = { artifactId: saved.artifact.artifactId, machine, title: saved.artifact.title, version: saved.version.version };
+      if (props.sourceKey !== undefined) {
+        rememberSavedArtifact(threadKey, props.sourceKey, { ...target, kind: saved.artifact.kind });
+      }
       toastManager.add({
         type: "success",
         title: t("artifacts.save.saved"),
         description: answer.value.artifact.title,
-        actionProps: { children: t("artifacts.viewer.openInArtifacts"), onClick: () => { openInArtifacts(target); } },
+        actionProps: { children: t("artifacts.save.open"), onClick: () => { openArtifactWhereThePersonIs(target, threadKey); } },
       });
     } catch (cause) {
       setState("idle");

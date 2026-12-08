@@ -377,6 +377,9 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         if let Some(screen_run) = read_screen_run_meta(data.get("screenRun")) {
             output.insert("screenRun".into(), screen_run);
         }
+        if let Some(artifact) = read_artifact_ref(&data) {
+            output.insert("artifact".into(), artifact);
+        }
     }
     let oversized = |output: &Map<String, Value>| {
         serde_json::to_vec(output).map_or(true, |bytes| bytes.len() > MAX_METADATA_BYTES)
@@ -512,6 +515,38 @@ fn read_inner_calls(value: Option<&Value>) -> Option<Vec<Value>> {
         out.push(Value::Object(row));
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// GOAT 2: the artifact an artifact path answered with (`{artifact, version, replayed}` from
+/// artifact.create / update / promote / restore, `{artifact, ...}` from read and delete), as
+/// `{artifactId, version, kind?, title?}`. The id must be `art_` and 32 lowercase hex digits; the
+/// version is `version.version`, else the artifact's `latestVersion`.
+fn read_artifact_ref(data: &Map<String, Value>) -> Option<Value> {
+    let artifact = data.get("artifact").filter(|a| is_object(a))?;
+    let id = as_str(get(artifact, "artifactId"))?;
+    let well_formed = id.len() == 36
+        && id.starts_with("art_")
+        && id[4..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !well_formed {
+        return None;
+    }
+    let version = data
+        .get("version")
+        .filter(|v| is_object(v))
+        .and_then(|v| non_negative_integer(get(v, "version")))
+        .or_else(|| non_negative_integer(get(artifact, "latestVersion")))?;
+    let mut row = Map::new();
+    row.insert("artifactId".into(), Value::String(id.to_owned()));
+    row.insert("version".into(), version);
+    if let Some(kind) = ascii_token(get(artifact, "kind"), 32) {
+        row.insert("kind".into(), Value::String(kind));
+    }
+    if let Some(title) = single_line_bounded(get(artifact, "title"), HTML_RENDER_MAX_TITLE_LENGTH) {
+        row.insert("title".into(), Value::String(title));
+    }
+    Some(Value::Object(row))
 }
 
 fn read_screen_run_meta(value: Option<&Value>) -> Option<Value> {

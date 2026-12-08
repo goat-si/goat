@@ -13,7 +13,7 @@ import * as P from "./paper/parts.tsx";
 import { RailArtifacts } from "./artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "./artifacts/ArtifactIcons.tsx";
 import { useArtifactsFeed } from "./artifacts/api.ts";
-import { onOpenInArtifacts } from "./artifacts/navigation.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "./artifacts/navigation.ts";
 import { shallowEqual, useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { INITIAL_COMPUTER_USE_STATE } from "./host/client.ts";
 import { useDesktopAgentCursor } from "./host/useDesktopAgentCursor.ts";
@@ -40,7 +40,7 @@ import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmp
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "./bot-home/botActiveWork.ts";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
-import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
+import { addComposerFolders, notifyFileAttachmentsUnavailable, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "./bot-home/BotSidebar.tsx";
@@ -259,7 +259,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
-  useEffect(() => onOpenInArtifacts((artifact) => setUi({ mode: "artifacts", artifact })), [setUi]);
+  useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
@@ -1048,8 +1048,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
-        selected={ui.artifact ?? null}
-        onSelect={(artifact) => setUi({ artifact })}
         projectTitle={(machine, projectId) => (machine ? null : projects?.find((p) => p.id === projectId)?.title ?? null)}
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>

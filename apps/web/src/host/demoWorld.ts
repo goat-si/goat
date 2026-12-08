@@ -2,6 +2,7 @@
 // Faces match the board avatars (2R-1: GOAT round/zinc, Reviewer squircle/ember, CI Watch bean/clay,
 // Release Notes hex/goat, Browser Hand cloud/moss, Standup shield/slate, Scout pebble/dusk).
 import { blankCard, item, line, type FakeThread, type FakeWorld } from "./fakeHost.ts";
+import { DEMO_ARTIFACT_IDS } from "./fakeArtifacts.ts";
 import type { BotProfile, LogLine, ThreadCard, TurnItem } from "./wire.ts";
 import type { Project } from "@goat2/contracts-rs";
 
@@ -573,5 +574,41 @@ export function withLongBotAnswer(w: FakeWorld): FakeWorld {
   );
   t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
   t.card = { ...t.card, appliedSeq: t.lines.length };
+  return w;
+}
+
+/**
+ * Scene "artifacts" (ART-UX, e2e/artifacts.spec.ts): a finished thread here creates its flicker report (artifact.create,
+ * logged as the host logs it: output omitted, outputMeta naming the artifact) and updates it through goat_call (v2), so
+ * its answer gets one artifact chip; a finished thread on Mac Studio makes that machine's dashboard, so a chip opens
+ * another machine's artifact through the connected host.
+ */
+export function withArtifactCalls(w: FakeWorld): FakeWorld {
+  const calls = (id: string, runId: string, t: string, entries: ReadonlyArray<{ readonly item: string; readonly toolName: string; readonly input: unknown; readonly ref: Record<string, unknown> }>): Array<[string, Ev]> =>
+    entries.map((e) => [t, { type: "item.completed", runId, engineLocator: null,
+      item: item(id, runId, e.item, t, { type: "dynamic_tool", toolName: e.toolName, input: e.input, outputOmitted: true, outputMeta: { artifact: e.ref } }) }]);
+  const finished = (id: string, title: string, machine: { nodeId: string; name: string } | null, ask: string, answer: string, made: Array<[string, Ev]>, h: number) => {
+    const card = { ...blankCard(id, "user", title, at(h, 10), { botId: null, parent: null, model: "gpt-6.1-sol", cwd: "/Users/jun/Developer/goat", projectId: "api-server" }),
+      ...(machine ? { machine } : {}), latestAnswerExcerpt: answer, settledAt: at(h, 12) };
+    w.threads[id] = thread(card, [
+      [at(h, 10), created(card)],
+      [at(h, 10), userIn("in-" + id, ask)],
+      [at(h, 10), { type: "run.started", runId: "run-" + id, inputIds: ["in-" + id], generation: 1, engineRef: null }],
+      ...made,
+      [at(h, 12), say(id, "run-" + id, id + "-a", at(h, 12), answer)],
+      [at(h, 12), { type: "run.finished", runId: "run-" + id, outcome: "completed" }],
+    ]);
+  };
+  const flicker = (version: number) => ({ artifactId: DEMO_ARTIFACT_IDS.flicker, version, kind: "html", title: "Sidebar flicker report" });
+  finished("t-art-report", "Write up the sidebar flicker", null, "Write the flicker findings up as a page.", "The flicker report is saved as an artifact (v2).",
+    calls("t-art-report", "run-t-art-report", at(14, 11), [
+      { item: "rep-create", toolName: "mcp__goat__goat_artifact_create", input: { title: "Sidebar flicker report", kind: "html", clientRequestId: "demo-art-1" }, ref: flicker(1) },
+      { item: "rep-update", toolName: "goat.goat_call", input: { path: "artifact.update", args: { artifactId: DEMO_ARTIFACT_IDS.flicker, expectedVersion: 1, clientRequestId: "demo-art-2" } }, ref: flicker(2) },
+    ]), 14);
+  finished("t-studio-dash", "Fleet load dashboard", { nodeId: "studio-node", name: "Mac Studio" }, "Make a dashboard of the fleet's load.", "The fleet load dashboard is saved as an artifact.",
+    calls("t-studio-dash", "run-t-studio-dash", at(13, 11), [
+      { item: "s1-art", toolName: "mcp__goat__goat_artifact_create", input: { title: "Fleet load dashboard", kind: "html", clientRequestId: "demo-art-s1" },
+        ref: { artifactId: DEMO_ARTIFACT_IDS.studio, version: 1, kind: "html", title: "Fleet load dashboard" } },
+    ]), 13);
   return w;
 }

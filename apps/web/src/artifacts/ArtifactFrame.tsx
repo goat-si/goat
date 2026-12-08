@@ -12,6 +12,7 @@ import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { openArtifactRender, type ArtifactRef } from "./api.ts";
 import "./artifacts.css";
+import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 
 const STORAGE_OPS = new Set(["get", "set", "delete", "keys"]);
 /** How long a replaced frame stays under the new one while that one fades in. */
@@ -174,13 +175,15 @@ export interface ArtifactFrameProps {
   readonly title: string;
   /** The artifact declared the storage capability: ask for the bridge. */
   readonly storage: boolean;
+  /** The owning machine's name when it is another machine: a render it cannot reach shows it offline. */
+  readonly machineLabel?: string | null;
 }
 
 export function ArtifactFrame(props: ArtifactFrameProps) {
   const { client, artifact, version, storage } = props;
   const [frames, setFrames] = useState<readonly FrameSlot[]>([]);
   const [visibleKey, setVisibleKey] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ readonly message: string; readonly offline: boolean } | null>(null);
   const keyRef = useRef(0);
   const visibleKeyRef = useRef<number | null>(null);
   visibleKeyRef.current = visibleKey;
@@ -194,9 +197,9 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     setError(null);
     void openArtifactRender(client, { artifactId, machine }, version, storage).then((answer) => {
       if (cancelled) return;
-      if (!answer.ok) { setError(answer.message); return; }
+      if (!answer.ok) { setError({ message: answer.message, offline: machine !== null && isMachineOfflineReason(answer.reason) }); return; }
       const src = resolveRenderUrl(answer.value.renderUrl, hostHttpBase());
-      if (!src) { setError("The artifact could not be opened."); return; }
+      if (!src) { setError({ message: "The artifact could not be opened.", offline: false }); return; }
       keyRef.current += 1;
       const slot: FrameSlot = { key: keyRef.current, render: answer.value, src };
       // At most the shown frame and the one fading in: an older pending frame is dropped (its port closes with it).
@@ -214,14 +217,15 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   };
 
   if (error && frames.length === 0) {
-    return <div className="artifact-frame-empty" data-artifact-frame-error="" role="status">{error}</div>;
+    if (error.offline) return <ArtifactMachineOffline machineLabel={props.machineLabel ?? machine?.name ?? machineKey} />;
+    return <div className="artifact-frame-empty" data-artifact-frame-error="" role="status">{error.message}</div>;
   }
   return (
     <div className="artifact-frame-stack" data-artifact-frame-stack="">
       {frames.map((slot) => (
         <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded} />
       ))}
-      {error ? <div className="artifact-frame-notice" role="status">{error}</div> : null}
+      {error ? <div className="artifact-frame-notice" role="status">{error.message}</div> : null}
     </div>
   );
 }
