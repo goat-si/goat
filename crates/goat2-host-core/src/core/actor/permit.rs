@@ -462,9 +462,12 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
-                    let capability_fence = host.inner.memory.send_fence_read().await;
-                    let policy_generation =
-                        host.inner.memory.policy_generation_for(&spec.thread_id);
+                    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
+                    let policy_generation = host
+                        .inner
+                        .secrets
+                        .memory()
+                        .policy_generation_for(&spec.thread_id);
                     let session_caps = crate::bot::capabilities::effective_thread_capabilities(
                         &host,
                         &spec.thread_id,
@@ -499,14 +502,19 @@ impl Actor {
                     .unwrap_or_default();
                     // P0-01.8: the memory policy this session's memory is gathered under; checked
                     // again right before the engine starts.
-                    let memory_generation =
-                        host.inner.memory.policy_generation_for(&spec.thread_id);
-                    let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
+                    let memory_generation = host
+                        .inner
+                        .secrets
+                        .memory()
+                        .policy_generation_for(&spec.thread_id);
+                    let memory_ceiling_at_build =
+                        host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
                     let mut is_bot_thread = false;
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
-                            let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
+                            let memory_ceiling =
+                                host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
                             let exclude_shared_memory =
                                 !crate::bot::capabilities::effective_thread_capabilities(
@@ -527,7 +535,7 @@ impl Actor {
                                 && let Some(resume_ref) = &spec.resume
                                 && let Some(persisted) =
                                     crate::memory::context::load_resumed_session_memory_state(
-                                        &host.inner.memory,
+                                        host.inner.secrets.memory(),
                                         &spec.thread_id,
                                         resume_ref,
                                         exclude_shared_memory,
@@ -551,7 +559,7 @@ impl Actor {
                                     thread_id: Some(spec.thread_id.clone()),
                                 };
                                 crate::memory::context::build_frozen_session_l1(
-                                    &host.inner.memory,
+                                    host.inner.secrets.memory(),
                                     &opts,
                                 )
                                 .await
@@ -640,8 +648,8 @@ impl Actor {
                             .resolve_for_driver_kind(
                                 &driver,
                                 &settings,
-                                Some(host.inner.secret_reader.as_ref()),
-                                &host.inner.approval_values,
+                                Some(host.inner.secrets.secret_reader().as_ref()),
+                                host.inner.secrets.approval_values(),
                             )
                             .await;
                         for skipped in &resolved.skipped {
@@ -806,8 +814,11 @@ impl Actor {
                                     // capability policy; never retry with the refused spec.
                                     spec.external_mcp_servers.clear();
                                     approval_guards.clear();
-                                    let generation =
-                                        host.inner.memory.policy_generation_for(&spec.thread_id);
+                                    let generation = host
+                                        .inner
+                                        .secrets
+                                        .memory()
+                                        .policy_generation_for(&spec.thread_id);
                                     let caps =
                                         crate::bot::capabilities::effective_thread_capabilities(
                                             &host,
@@ -824,8 +835,8 @@ impl Actor {
                                             .resolve_for_driver_kind(
                                                 &driver,
                                                 &host.inner.settings.get(),
-                                                Some(host.inner.secret_reader.as_ref()),
-                                                &host.inner.approval_values,
+                                                Some(host.inner.secrets.secret_reader().as_ref()),
+                                                host.inner.secrets.approval_values(),
                                             )
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
@@ -857,7 +868,7 @@ impl Actor {
                                 other => other,
                             }
                         } else {
-                            let fence = host.inner.memory.send_fence_read().await;
+                            let fence = host.inner.secrets.memory().send_fence_read().await;
                             if !capability_policy_current(
                                 &host,
                                 &spec.thread_id,

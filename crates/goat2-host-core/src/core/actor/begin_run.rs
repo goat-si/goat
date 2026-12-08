@@ -268,8 +268,13 @@ impl Actor {
             .await;
         // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
         // block) is gathered under; checked again right before the send.
-        let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
-        let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
+        let turn_memory_generation = self
+            .host
+            .inner
+            .secrets
+            .memory()
+            .policy_generation_for(&self.id);
+        let turn_memory_ceiling = self.host.inner.secrets.memory().thread_ceiling(&self.id);
         let personal_memory_allowed =
             crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
         let mut brief = (!native_compact)

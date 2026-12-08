@@ -11,7 +11,8 @@ impl Host {
         // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only). Here, not in
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.inner
-            .memory
+            .secrets
+            .memory()
             .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&self.inner))));
         self.start_worktree_adoption();
         let started = Instant::now();
@@ -78,7 +79,7 @@ impl Host {
         self.spawn_repository_identity_sync();
         self.spawn_repository_keys();
         crate::worktree::cleanup_run::start_schedule(self);
-        self.inner.memory.start_background();
+        self.inner.secrets.memory().start_background();
         self.inner
             .remote_mcp
             .start_if_enabled(Arc::new(self.clone()));
@@ -262,7 +263,7 @@ impl Host {
             task.abort();
         }
         self.inner.project_clones.shutdown();
-        self.inner.memory.shutdown();
+        self.inner.secrets.memory().shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
@@ -286,7 +287,7 @@ impl Host {
             self.inner
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            let _ = self.inner.secret_events.send(None);
+            let _ = self.inner.secrets.secret_events().send(None);
             // Retired engines whose shutdown still runs are this host's engines too.
             let retiring = self
                 .inner

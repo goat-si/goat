@@ -68,7 +68,8 @@ async fn a_peer_read_of_diagnostics_is_redacted_with_this_machines_values() {
         .expect("the snapshot carries some text");
     let _live = host
         .inner
-        .approval_values
+        .secrets
+        .approval_values()
         .register(&planted)
         .expect("registered");
     let SurfaceResult::Ok {

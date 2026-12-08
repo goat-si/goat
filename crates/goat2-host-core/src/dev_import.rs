@@ -894,8 +894,8 @@ pub fn run_import(
             // durably first, as the settings change does; when that cannot be recorded nothing
             // is imported.
             if !mem_cfg.0
-                && host.inner.memory.is_enabled()
-                && let Err(why) = host.inner.memory.revoke_frozen_memory()
+                && host.inner.secrets.memory().is_enabled()
+                && let Err(why) = host.inner.secrets.memory().revoke_frozen_memory()
             {
                 return Err(DevImportError::Internal(format!(
                     "Could not turn memory off for the imported settings: {why}."
@@ -909,7 +909,7 @@ pub fn run_import(
                     DevImportError::Internal("Could not save imported settings.".into())
                 })?;
             if wrote {
-                host.inner.memory.update_settings_v2(
+                host.inner.secrets.memory().update_settings_v2(
                     mem_cfg.0, mem_cfg.1, mem_cfg.2, mem_cfg.3, mem_cfg.4, mem_cfg.5,
                 );
                 // P0-01.8: the policy moved; each live session that carries the withdrawn
@@ -1103,17 +1103,23 @@ mod memory_turn_off_path_tests {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(300),
-                host.inner.memory.send_fence_read()
+                host.inner.secrets.memory().send_fence_read()
             )
             .await
             .is_err(),
             "a memory write was admitted while the cancelled import still runs"
         );
         release_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), host.inner.memory.send_fence_read())
-            .await
-            .expect("admitted once the import finished");
-        assert!(!host.inner.memory.is_enabled(), "the import finished");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            host.inner.secrets.memory().send_fence_read(),
+        )
+        .await
+        .expect("admitted once the import finished");
+        assert!(
+            !host.inner.secrets.memory().is_enabled(),
+            "the import finished"
+        );
         host.shutdown().await;
     }
 

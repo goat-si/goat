@@ -539,7 +539,7 @@ async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_contex
             vec![LogEvent::InputAccepted(private_input)],
         )
         .unwrap();
-    h.host.inner.memory.rebuild_index().await.unwrap();
+    h.host.inner.secrets.memory().rebuild_index().await.unwrap();
     h.host
         .inner
         .mcp_servers

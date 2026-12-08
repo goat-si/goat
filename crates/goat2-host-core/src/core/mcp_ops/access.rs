@@ -57,7 +57,12 @@ impl Host {
             return Ok(guard);
         }
         if let Some(client) = outside_client_for_caller(caller) {
-            if !self.inner.client_tokens.is_active(&client.token_id) {
+            if !self
+                .inner
+                .secrets
+                .client_tokens()
+                .is_active(&client.token_id)
+            {
                 return Err(Box::new(err(
                     ErrorCode::Unauthenticated,
                     "token_revoked",
@@ -218,7 +223,7 @@ impl Host {
         let thread_id = &caller.thread_id;
         let _vault_fence =
             if *outcome == RequestOutcome::Saved && outside_client_for_caller(caller).is_none() {
-                let permit = self.inner.memory.send_fence_read().await;
+                let permit = self.inner.secrets.memory().send_fence_read().await;
                 if !crate::bot::capabilities::effective_thread_capabilities(self, thread_id)
                     .personal_vaults
                 {

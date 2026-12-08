@@ -538,7 +538,7 @@ fn frozen_session_bot_lines(
     bot: &BotProfile,
     engine_ref: &EngineRef,
 ) -> Option<Vec<String>> {
-    let root = host.inner.memory.memory_root();
+    let root = host.inner.secrets.memory().memory_root();
     let rel = std::path::Path::new(SESSION_MEMORY_DIR).join(format!(
         "{}.json",
         goat2_memory::paths::sanitize_slug(bot.session_thread_id.as_str())
@@ -721,14 +721,15 @@ pub fn l1_delivered_bot_memory_lines(host: &Host, bot: &BotProfile) -> Vec<Strin
     let settings = host.inner.settings.get();
     let ceiling = host
         .inner
-        .memory
+        .secrets
+        .memory()
         .thread_ceiling(&bot.session_thread_id)
         .resolve(settings.memory_enabled, &ThreadKind::Bot);
     if ceiling == MemoryAccessCeiling::None {
         return Vec::new();
     }
     crate::memory::context::delivered_bot_memory_lines(
-        host.inner.memory.memory_root(),
+        host.inner.secrets.memory().memory_root(),
         bot.bot_id.as_str(),
     )
 }
@@ -800,8 +801,10 @@ pub fn rotation_reason_at(
     if record.rules.as_deref() != Some(rules_fingerprint().as_str()) {
         return Some("rules");
     }
-    let current_v2_rev =
-        notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+    let current_v2_rev = notes::v2_bot_memory_revision(
+        host.inner.secrets.memory().memory_root(),
+        bot.bot_id.as_str(),
+    );
     let memory_changed = current_v2_rev != record.bot_memory_revision;
     // What the session holds is its frozen L1; without it (the actor's write failed or is
     // late) a forget since the freeze cannot be ruled out, so the session is replaced.
@@ -1091,8 +1094,10 @@ fn build_with_handoff_options_and_range(
     } else {
         notes::NotesSnapshot::default()
     };
-    let bot_memory_revision =
-        notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+    let bot_memory_revision = notes::v2_bot_memory_revision(
+        host.inner.secrets.memory().memory_root(),
+        bot.bot_id.as_str(),
+    );
     let filtered_section = filter_notes_covered_by_l1(&snap.section(), l1_delivered_lines);
     // What the session is given, for [notes_withdrawn]: the notes the brief carries plus the L1
     // lines that are notes in force now (a line already replaced by a correction is not kept,
@@ -1115,7 +1120,7 @@ fn build_with_handoff_options_and_range(
     let kids = children(host, &bot.session_thread_id);
     let mut recent = tail(host, &bot.session_thread_id, exclude);
     if handoff.is_some() {
-        let values = &host.inner.approval_values;
+        let values = host.inner.secrets.approval_values();
         for entry in &mut recent {
             match entry {
                 Said::Person(t) | Said::Bot(t) => {
@@ -1324,9 +1329,11 @@ pub(crate) fn notes_allowed(host: &Host, thread: &ThreadId) -> bool {
     let Some(card) = host.inner.store.card(thread) else {
         return false;
     };
-    let enabled = host.inner.settings.get().memory_enabled && host.inner.memory.is_enabled();
+    let enabled =
+        host.inner.settings.get().memory_enabled && host.inner.secrets.memory().is_enabled();
     host.inner
-        .memory
+        .secrets
+        .memory()
         .thread_ceiling(thread)
         .resolve(enabled, &card.kind)
         != MemoryAccessCeiling::None
@@ -1622,7 +1629,8 @@ mod tests {
 
     fn frozen_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
         host.inner
-            .memory
+            .secrets
+            .memory()
             .memory_root()
             .join(SESSION_MEMORY_DIR)
             .join(format!(
@@ -1719,15 +1727,16 @@ mod tests {
         let section = record.notes_section.expect("the rendered notes section");
         assert!(with_memory.contains(&section));
 
-        host.inner.memory.update_settings(false, false);
+        host.inner.secrets.memory().update_settings(false, false);
         let (off, record) = build(&host, &bot, "deploy now", &[]);
         assert!(!off.contains("NOTE_UNDER_MEMORY_SWITCH"), "{off}");
         assert!(off.contains("## Standing notes\n(none)"), "{off}");
         assert!(record.standing_notes.is_empty() && record.notes_section.is_none());
 
-        host.inner.memory.update_settings(true, false);
+        host.inner.secrets.memory().update_settings(true, false);
         host.inner
-            .memory
+            .secrets
+            .memory()
             .set_thread_ceiling(bot.session_thread_id.clone(), MemoryAccessCeiling::None)
             .await
             .unwrap();
@@ -1932,8 +1941,10 @@ mod tests {
         // memory line): a deleted standing note still rotates at once.
         let mut only_notes = fresh.clone();
         only_notes.delivered_notes = None;
-        only_notes.bot_memory_revision =
-            notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+        only_notes.bot_memory_revision = notes::v2_bot_memory_revision(
+            host.inner.secrets.memory().memory_root(),
+            bot.bot_id.as_str(),
+        );
         only_notes.standing_notes = "- 2026-12-04: A note the person deleted".into();
         freeze_now(&host, &bot, &engine_ref);
         write_record(&host, &bot, &only_notes).unwrap();

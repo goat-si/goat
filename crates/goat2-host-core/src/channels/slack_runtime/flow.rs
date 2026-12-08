@@ -448,7 +448,7 @@ async fn conversation_thread(
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("message");
-    let capability_fence = host.inner.memory.send_fence_read().await;
+    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
     let created = create_thread(
         host,
         Some(thread_id.clone()),

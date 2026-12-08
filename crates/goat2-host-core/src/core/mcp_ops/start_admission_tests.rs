@@ -285,7 +285,13 @@ async fn stale_interrupt_fixture_with(
     })
     .await;
     if memory {
-        fx.host.inner.memory.rebuild_index().await.unwrap();
+        fx.host
+            .inner
+            .secrets
+            .memory()
+            .rebuild_index()
+            .await
+            .unwrap();
     }
     fx.fake.empty_interrupts_cancel_held_starts(true);
     let mut cards = fx.host.inner.cards_tx.subscribe();
@@ -622,7 +628,8 @@ async fn withdraw_child_memory(fx: &Fixture) {
     );
     fx.host
         .inner
-        .memory
+        .secrets
+        .memory()
         .set_thread_ceiling(fx.child.clone(), goat2_contracts::MemoryAccessCeiling::None)
         .await
         .unwrap();

@@ -7,7 +7,7 @@ pub(crate) fn try_vault_access(
     host: &Host,
     thread: &ThreadId,
 ) -> crate::screen::supervisor::VaultAccess {
-    let Some(permit) = host.inner.memory.try_send_fence_read() else {
+    let Some(permit) = host.inner.secrets.memory().try_send_fence_read() else {
         return crate::screen::supervisor::VaultAccess::Busy;
     };
     if effective_thread_capabilities(host, thread).personal_vaults {

@@ -242,7 +242,7 @@ impl Actor {
                 item,
             } => {
                 let summary = if kind == RequestKind::Approval {
-                    self.host.inner.approval_values.redact(&summary)
+                    self.host.inner.secrets.approval_values().redact(&summary)
                 } else {
                     summary
                 };

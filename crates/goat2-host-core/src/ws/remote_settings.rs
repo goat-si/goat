@@ -64,7 +64,11 @@ impl<'a> PeerSecretFilter<'a> {
             return "[REDACTED]".to_owned();
         }
         let refs: Vec<&str> = self.long_secrets.iter().map(String::as_str).collect();
-        redact_text_with_sorted(value, Some(self.host.inner.approval_values.as_ref()), &refs)
+        redact_text_with_sorted(
+            value,
+            Some(self.host.inner.secrets.approval_values().as_ref()),
+            &refs,
+        )
     }
 
     fn redact_opt(&self, slot: &mut Option<String>) {
@@ -784,7 +788,7 @@ pub(crate) async fn execute_peer_settings_frame(
             // Settings > Memory (MESH_CAP_UI_REMOTE_MEMORY): this machine's memory status as one
             // filtered snapshot (the asking host reads it again), and its memory commands.
             ClientFrame::SubscribeMemory { .. } => {
-                let status = host.inner.memory.watch_status().borrow().clone();
+                let status = host.inner.secrets.memory().watch_status().borrow().clone();
                 let mut value = serde_json::to_value(status)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value);
@@ -1206,7 +1210,13 @@ async fn refuse_hidden_memory_overwrite(
     let ClientFrame::MemoryWriteFile { path, content, .. } = frame else {
         return Ok(());
     };
-    let Ok(current) = host.inner.memory.read_file(path.clone(), false).await else {
+    let Ok(current) = host
+        .inner
+        .secrets
+        .memory()
+        .read_file(path.clone(), false)
+        .await
+    else {
         return Ok(());
     };
     if current.content == *content {

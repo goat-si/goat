@@ -43,18 +43,22 @@ impl Host {
                 LogEvent::RequestOpened(opened)
                     if opened.kind == goat2_contracts::RequestKind::Approval =>
                 {
-                    opened.summary = self.inner.approval_values.redact(&opened.summary);
+                    opened.summary = self.inner.secrets.approval_values().redact(&opened.summary);
                     if let Some(context) = &mut opened.context {
-                        *context = self.inner.approval_values.redact(context);
+                        *context = self.inner.secrets.approval_values().redact(context);
                     }
                     if let Some(item) = &mut opened.item {
                         actor::redact_approval_item(self, item);
                     }
                     if let Some(options) = &mut opened.options {
                         for option in options {
-                            option.label = self.inner.approval_values.redact(&option.label);
-                            option.consequence =
-                                self.inner.approval_values.redact(&option.consequence);
+                            option.label =
+                                self.inner.secrets.approval_values().redact(&option.label);
+                            option.consequence = self
+                                .inner
+                                .secrets
+                                .approval_values()
+                                .redact(&option.consequence);
                         }
                     }
                 }
@@ -84,7 +88,7 @@ impl Host {
     /// append also takes) stays bounded by the kept size. The originals of outputs the seal
     /// changed are kept for [Self::reseal_tool_outputs] ([Self::seal_tool_output]).
     pub(super) fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
-        let generation = self.inner.approval_values.generation();
+        let generation = self.inner.secrets.approval_values().generation();
         let mut originals = Vec::new();
         for (at, event) in events.iter_mut().enumerate() {
             if let LogEvent::ItemCompleted(done) = event {
@@ -115,7 +119,7 @@ impl Host {
         body: &mut goat2_contracts::TurnItemBody,
     ) -> Option<ToolOutput> {
         use goat2_contracts::TurnItemBody;
-        let values = &self.inner.approval_values;
+        let values = self.inner.secrets.approval_values();
         match body {
             TurnItemBody::CommandExecution {
                 output,
@@ -198,7 +202,7 @@ impl Host {
     /// `TOOL_OUTPUT_READ_MAX_BYTES`, 64 MiB, about 0.3 s in release, each) while other threads'
     /// appends wait, only when a registration races this append.
     pub(super) fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
-        if self.inner.approval_values.generation() == sealed.generation {
+        if self.inner.secrets.approval_values().generation() == sealed.generation {
             return;
         }
         for (at, original) in sealed.originals {
@@ -232,7 +236,7 @@ impl Host {
         let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let appended = self.inner.store.append(id, events)?;
@@ -276,7 +280,7 @@ impl Host {
         let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let appended = self.inner.store.append_if(id, expected, events)?;
@@ -301,7 +305,7 @@ impl Host {
         let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let Some(current) = self.inner.store.card(id) else {
@@ -366,7 +370,7 @@ impl Host {
     ) -> StoreResult<Option<Appended>> {
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         let mut safe_build = |card: &goat2_contracts::ThreadCard| {
             let mut events = build(card);
             crate::secrets::redact_tool_outputs(&mut events);
@@ -396,7 +400,7 @@ impl Host {
         let _watch_guard = self.inner.pr_watch_lock.lock().await;
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
             let watches = self
                 .inner
@@ -535,7 +539,7 @@ impl Host {
     /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
     pub(crate) fn item_started(&self, id: &ThreadId, mut item: Box<goat2_contracts::TurnItem>) {
         const MAX_RUNNING_ITEMS: usize = 4096;
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         actor::redact_approval_item(self, &mut item);
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
@@ -561,7 +565,7 @@ impl Host {
         run_id: &RunId,
         snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
     ) {
-        let _publication = self.inner.approval_values.publication();
+        let _publication = self.inner.secrets.approval_values().publication();
         let mut live = self.inner.live.lock().expect("live");
         let Some(entry) = live.get_mut(thread_id) else {
             return;

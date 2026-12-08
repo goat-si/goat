@@ -2730,14 +2730,20 @@ async fn vault_access_serializes_with_capability_revocation() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(100),
-            host.inner.memory.send_fence_pause()
+            host.inner.secrets.memory().send_fence_pause()
         )
         .await
         .is_err(),
         "a vault operation did not hold the policy fence"
     );
     drop(permit);
-    let policy_update = host.inner.memory.send_fence_pause().await.unwrap();
+    let policy_update = host
+        .inner
+        .secrets
+        .memory()
+        .send_fence_pause()
+        .await
+        .unwrap();
     assert!(matches!(
         crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id),
         crate::screen::supervisor::VaultAccess::Busy
@@ -2896,7 +2902,7 @@ async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
     let legacy_scope = super::caller_bot_memory_scope(&host, &caller);
     assert!(legacy_scope.exclude_shared_memory);
     let own = format!("bots/{}/MEMORY.md", bot.bot_id);
-    let own_path = host.inner.memory.memory_root().join(&own);
+    let own_path = host.inner.secrets.memory().memory_root().join(&own);
     std::fs::create_dir_all(own_path.parent().unwrap()).unwrap();
     std::fs::write(&own_path, "- BOT_LOCAL_SCOPE_TEST\n").unwrap();
     assert!(
@@ -5205,7 +5211,8 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
 
     let created = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .create(CreateClientTokenRequest {
             label: "ext-replay".into(),
             mode: Some(ClientTokenMode::FullAccess),
@@ -5216,7 +5223,12 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
             ttl_secs: Some(3600),
         })
         .unwrap();
-    let grant = host.inner.client_tokens.verify(&created.token).unwrap();
+    let grant = host
+        .inner
+        .secrets
+        .client_tokens()
+        .verify(&created.token)
+        .unwrap();
     let caller = Caller {
         process_generation: 1,
         thread_id: ThreadId::new(format!("client:{}", grant.token_id)),
@@ -5378,7 +5390,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
 
     let owner_created = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .create(CreateClientTokenRequest {
             label: "owner-remote".into(),
             mode: Some(ClientTokenMode::FullAccess),
@@ -5391,7 +5404,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
         .unwrap();
     let owner_grant = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .verify(&owner_created.token)
         .unwrap();
     let owner_caller = Caller {
@@ -5403,7 +5417,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
 
     let other_created = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .create(CreateClientTokenRequest {
             label: "other-remote".into(),
             mode: Some(ClientTokenMode::FullAccess),
@@ -5416,7 +5431,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
         .unwrap();
     let other_grant = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .verify(&other_created.token)
         .unwrap();
     let other_caller = Caller {

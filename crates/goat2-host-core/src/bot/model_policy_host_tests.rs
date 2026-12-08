@@ -800,7 +800,7 @@ async fn an_override_reply_passes_the_memory_send_fence() {
         .await
         .expect("the turn was prepared")
         .unwrap();
-    host.inner.memory.update_settings(false, false);
+    host.inner.secrets.memory().update_settings(false, false);
     release_tx.send(()).unwrap();
     eventually("the turn started", || !turn_models(&codex, &tid).is_empty()).await;
     let (texts, model) = turn_models(&codex, &tid).remove(0);

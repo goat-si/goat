@@ -488,7 +488,7 @@ impl Actor {
             item.as_ref().map(Box::as_ref),
         );
         let summary = if kind == RequestKind::Approval {
-            self.host.inner.approval_values.redact(&summary)
+            self.host.inner.secrets.approval_values().redact(&summary)
         } else {
             summary
         };

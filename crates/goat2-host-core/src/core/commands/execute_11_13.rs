@@ -620,7 +620,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
 }
 
 pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
-    let mem = &host.inner.memory;
+    let mem = host.inner.secrets.memory();
     let res = match frame {
         Command::MemoryListFiles {
             prefix,

@@ -47,7 +47,11 @@ fn host_secret_values(host: &Host) -> Vec<String> {
 pub(crate) fn redact_host_text(host: &Host, text: &str) -> String {
     let secrets = host_secret_values(host);
     let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-    redact_text_with_sorted(text, Some(host.inner.approval_values.as_ref()), &refs)
+    redact_text_with_sorted(
+        text,
+        Some(host.inner.secrets.approval_values().as_ref()),
+        &refs,
+    )
 }
 
 /// Recursively redacts a JSON value against live `ApprovalValues`, stored provider secrets,
@@ -55,7 +59,11 @@ pub(crate) fn redact_host_text(host: &Host, text: &str) -> String {
 pub(crate) fn redact_host_value(host: &Host, value: &mut Value) {
     let secrets = host_secret_values(host);
     let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-    redact_value_with_sorted(value, Some(host.inner.approval_values.as_ref()), &refs);
+    redact_value_with_sorted(
+        value,
+        Some(host.inner.secrets.approval_values().as_ref()),
+        &refs,
+    );
 }
 
 /// Deterministic internal command `clientRequestId` derived from caller thread, path, and key.

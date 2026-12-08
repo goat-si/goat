@@ -44,7 +44,7 @@ async fn open_host(data_dir: &Path, opts: Option<HostOptions>) -> (Host, Arc<Fak
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
     (host, fake)
 }
 
@@ -177,7 +177,8 @@ async fn a_restart_before_the_withdraw_message_withdraws_once_before_the_stop() 
     let thread = new_thread(&host, "withdraw-restart").await;
     let started = start_session(&host, &fake, &thread).await;
     host.inner
-        .memory
+        .secrets
+        .memory()
         .set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
         .await
         .unwrap();
@@ -337,7 +338,8 @@ async fn a_held_withdrawal_never_delays_another_and_stops_its_session_at_the_bou
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = open_host(dir.path(), None).await;
     host.inner
-        .memory_withdrawals
+        .secrets
+        .memory_withdrawals()
         .set_bound(Duration::from_secs(5));
     let slow = new_thread(&host, "withdraw-slow").await;
     let quick = new_thread(&host, "withdraw-quick").await;
@@ -457,7 +459,7 @@ async fn a_dev_import_that_turns_memory_off_withdraws_live_memory() {
     assert!(started.contains("<goat_memory"), "{started}");
     host.import_from_dev().await.expect("the import runs");
     assert!(
-        !host.inner.memory.is_enabled(),
+        !host.inner.secrets.memory().is_enabled(),
         "the import turned memory off"
     );
     until("the withdrawal ends", || {
@@ -545,7 +547,7 @@ fn every_memory_turn_off_and_ceiling_path_withdraws_live_memory() {
         );
     }
     // The receiver forms every_memory_turn_off_path_revokes_first matches (`memory.`, also as
-    // `inner.memory.` or a local binding, and `memory().`), plus a call by path.
+    // `inner.secrets.memory().` or a local binding, and `memory().`), plus a call by path.
     let ceiling_setters: Vec<&str> = sources
         .iter()
         .filter(|(_, code)| {

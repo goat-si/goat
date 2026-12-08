@@ -84,7 +84,7 @@ impl Host {
 
     /// Persistent external MCP client token store (`<data_dir>/client-tokens.json`).
     pub fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
-        &self.inner.client_tokens
+        self.inner.secrets.client_tokens()
     }
 
     /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
@@ -135,7 +135,7 @@ impl Host {
         &self,
         value: &str,
     ) -> Option<crate::secrets::approval_values::ApprovalValueRegistration> {
-        self.inner.approval_values.register(value)
+        self.inner.secrets.approval_values().register(value)
     }
 
     /// The future screen token issuer must expose only this registered wrapper.
@@ -143,7 +143,10 @@ impl Host {
         &self,
         value: String,
     ) -> Option<crate::secrets::approval_values::RegisteredScreenToken> {
-        self.inner.approval_values.register_screen_token(value)
+        self.inner
+            .secrets
+            .approval_values()
+            .register_screen_token(value)
     }
 
     /// The bot profiles now.

@@ -262,12 +262,12 @@ pub(super) async fn execute_9(
             // A write admitted before that does not finish in time refuses the change: going on
             // unfenced could let it deliver memory after memory was reported off.
             let memory_fence = if memory_enabled == Some(false) {
-                match host.inner.memory.send_fence_pause().await {
+                match host.inner.secrets.memory().send_fence_pause().await {
                     Some(fence) => {
                         // Every frozen session block built so far is revoked durably before the
                         // setting is stored (never reused for a resumed session, also after a
                         // restart); when that cannot be recorded the change is refused.
-                        if let Err(why) = host.inner.memory.revoke_frozen_memory() {
+                        if let Err(why) = host.inner.secrets.memory().revoke_frozen_memory() {
                             return Err(command_error(
                                 Reason::NotAllowed,
                                 format!("Memory was not turned off: {why}. Try again."),
@@ -463,7 +463,7 @@ pub(super) async fn execute_9(
             if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
                 next_memory_settings
             {
-                host.inner.memory.update_settings_v2(
+                host.inner.secrets.memory().update_settings_v2(
                     mem_on,
                     sync_on,
                     retention,

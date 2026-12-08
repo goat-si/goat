@@ -260,7 +260,7 @@ pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool 
 }
 
 pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {
-    let values = &host.inner.approval_values;
+    let values = host.inner.secrets.approval_values();
     let scrub_live_and_pattern = |text: &str| -> String {
         let without_live = values.redact(text);
         crate::secrets::redact::redact_text(&without_live)
@@ -436,7 +436,7 @@ pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::Turn
 /// recognise: approval_values), before the store keeps it in the item's blob (owner 2026-12-01). A
 /// dynamic tool's strings and keys are each redacted, so its JSON stays valid.
 pub(super) fn redact_tool_output_values(host: &Host, body: &mut TurnItemBody) {
-    let values = &host.inner.approval_values;
+    let values = host.inner.secrets.approval_values();
     match body {
         TurnItemBody::CommandExecution {
             output: Some(output),
@@ -1702,7 +1702,7 @@ impl Drop for Actor {
             wait.abort();
         }
         if self.session.take().is_some() {
-            self.host.inner.memory.on_session_ended();
+            self.host.inner.secrets.memory().on_session_ended();
         }
     }
 }
@@ -2708,7 +2708,7 @@ impl crate::engine::SendGate for MemorySendGate {
             return Err(crate::engine::SendRefused);
         };
         let host = Host { inner };
-        let fence = host.inner.memory.send_fence_read().await;
+        let fence = host.inner.secrets.memory().send_fence_read().await;
         if capability_policy_current(&host, &self.thread, self.capability_policy)
             && self.policies.iter().all(|&(generation, ceiling)| {
                 memory_send_allowed(&host, &self.thread, generation, ceiling)
@@ -2727,7 +2727,7 @@ fn capability_policy_current(
     policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
 ) -> bool {
     policy.is_none_or(|(generation, caps)| {
-        host.inner.memory.policy_generation_for(thread) == generation
+        host.inner.secrets.memory().policy_generation_for(thread) == generation
             && crate::bot::capabilities::effective_thread_capabilities(host, thread) == caps
     })
 }
@@ -2765,7 +2765,7 @@ fn memory_send_allowed(
     generation: u64,
     ceiling: crate::memory::LaunchMemoryCeiling,
 ) -> bool {
-    let memory = &host.inner.memory;
+    let memory = host.inner.secrets.memory();
     memory.policy_generation_for(thread) == generation
         && memory.is_enabled()
         && host.inner.settings.get().memory_enabled

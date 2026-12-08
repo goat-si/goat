@@ -65,12 +65,12 @@ pub fn production(
     let webhooks = Arc::new(
         webhooks::WebhookIngressGateway::with_store(clock.clone(), db.clone())
             .map_err(|e| e.to_string())?
-            .with_approval_values(host.inner.approval_values.clone()),
+            .with_approval_values(host.inner.secrets.approval_values().clone()),
     );
     let shares = Arc::new(
         share_links::GuestShareService::with_store(key, clock, db.clone())
             .map_err(|e| e.to_string())?
-            .with_approval_values(host.inner.approval_values.clone()),
+            .with_approval_values(host.inner.secrets.approval_values().clone()),
     );
     let state = GatewayHttp {
         host: host.clone(),

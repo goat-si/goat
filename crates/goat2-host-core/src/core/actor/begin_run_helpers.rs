@@ -154,7 +154,7 @@ impl Actor {
             let pending_for_handoff = pending.clone();
             let run_for_handoff = run_id.clone();
             let inputs_for_handoff = input_ids.to_vec();
-            let values = self.host.inner.approval_values.clone();
+            let values = self.host.inner.secrets.approval_values().clone();
             let prepared = match tokio::task::spawn_blocking(move || {
                 crate::core::handoff::prepare_provider_handoff(
                     store.as_ref(),
@@ -202,7 +202,7 @@ impl Actor {
                         card,
                         &pending,
                         Ok(ready),
-                        &self.host.inner.approval_values,
+                        self.host.inner.secrets.approval_values(),
                         &done_at,
                     ))
                 }
@@ -223,7 +223,7 @@ impl Actor {
                         card,
                         &pending,
                         Err(reason),
-                        &self.host.inner.approval_values,
+                        self.host.inner.secrets.approval_values(),
                         &done_at,
                     ))
                 }
@@ -394,7 +394,7 @@ impl Actor {
                     memory_enabled: memory_settings.memory_enabled
                         && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
                     thread_kind: card.kind.clone(),
-                    ceiling: self.host.inner.memory.thread_ceiling(&self.id),
+                    ceiling: self.host.inner.secrets.memory().thread_ceiling(&self.id),
                     incognito: false,
                     is_continuation: false,
                     is_bare_slash_command: is_slash,
@@ -427,7 +427,7 @@ impl Actor {
                             biased;
                             () = &mut notified => None,
                             recalled = crate::memory::recall::recall_for_turn(
-                                &self.host.inner.memory,
+                                self.host.inner.secrets.memory(),
                                 &recall_req,
                                 &mut dedup_set,
                             ) => recalled,
@@ -501,34 +501,48 @@ impl Actor {
     ) {
         self.host
             .inner
-            .memory
+            .secrets
+            .memory()
             .receipts()
-            .configure_persistence_root(self.host.inner.memory.memory_root());
+            .configure_persistence_root(self.host.inner.secrets.memory().memory_root());
         self.host
             .inner
-            .memory
+            .secrets
+            .memory()
             .begin_turn_receipt(&self.id, run_id.as_str());
         if let Some(frozen) = pending_provided_l1 {
             crate::memory::context::record_frozen_l1_receipt(
-                &self.host.inner.memory,
+                self.host.inner.secrets.memory(),
                 &self.id,
                 Some(run_id.as_str()),
                 frozen,
             );
         }
         let recalled_this_turn = if let Some((req, recalled)) = pending_recall_receipt {
-            crate::memory::recall::record_recall_receipt(&self.host.inner.memory, req, recalled);
+            crate::memory::recall::record_recall_receipt(
+                self.host.inner.secrets.memory(),
+                req,
+                recalled,
+            );
             true
         } else {
             false
         };
-        if self.host.inner.memory.receipts().has_receipts(&self.id) {
+        if self
+            .host
+            .inner
+            .secrets
+            .memory()
+            .receipts()
+            .has_receipts(&self.id)
+        {
             self.host
                 .inner
-                .memory
+                .secrets
+                .memory()
                 .receipts()
                 .persist_thread_receipts_async(
-                    self.host.inner.memory.memory_root().to_path_buf(),
+                    self.host.inner.secrets.memory().memory_root().to_path_buf(),
                     self.id.clone(),
                 );
         }
@@ -546,7 +560,7 @@ impl Actor {
                 live.last_user_message = Some(msg.clone());
             }
             crate::memory::context::persist_session_memory_state(
-                self.host.inner.memory.memory_root().to_path_buf(),
+                self.host.inner.secrets.memory().memory_root().to_path_buf(),
                 self.id.clone(),
                 crate::memory::context::PersistedSessionMemoryState {
                     engine_ref: live.engine_ref.clone(),

@@ -278,11 +278,11 @@ pub(super) async fn get_turn_item(
                     TurnItemBody::FileChange { patch: full, .. },
                 ) => {
                     *patch = full.map(|raw| {
-                        let scrubbed = if host.inner.approval_values.is_empty() {
+                        let scrubbed = if host.inner.secrets.approval_values().is_empty() {
                             raw
                         } else {
                             goat2_thread_store::scrub_unified_patch_with(&raw, |text| {
-                                host.inner.approval_values.redact(text)
+                                host.inner.secrets.approval_values().redact(text)
                             })
                         };
                         goat2_thread_store::scrub_unified_patch_with(
