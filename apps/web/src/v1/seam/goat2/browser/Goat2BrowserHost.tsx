@@ -67,6 +67,7 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
@@ -351,6 +352,8 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
+    // Tabs a thread on another machine opens there arrive in its screen_run cells, with or without the desktop bridge.
+    const unsubscribeRemoteTabs = client ? watchRemoteBrowserTabs(client) : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
       if (event.type === "browser_tab_owner" && event.closed) {
         const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
@@ -385,6 +388,7 @@ function useBrowserHostLifetime(): void {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
         unsubscribeCards?.();
+        unsubscribeRemoteTabs?.();
         unsubscribeSettings?.();
         unsubscribeCursors?.();
         unsubscribeHoldCursors?.();
@@ -471,6 +475,7 @@ function useBrowserHostLifetime(): void {
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
       unsubscribeCards?.();
+      unsubscribeRemoteTabs?.();
       unsubscribeSettings?.();
       unsubscribeCursors?.();
       unsubscribeHoldCursors?.();
