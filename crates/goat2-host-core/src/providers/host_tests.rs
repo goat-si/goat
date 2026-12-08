@@ -936,6 +936,107 @@ mod usage_tests {
         assert!(!wire.contains("acct-secret"), "no account id on the wire");
     }
 
+    /// OPENCODEX-USAGE (owner report 2026-12-08): a Codex session routed away from OpenAI (ocx)
+    /// reports an unavailable reading instead of the sign-in's limits
+    /// (goat2-engine-codex `read_usage`); the used-up limits the host held for the instance are
+    /// replaced at once, so the web shows no usage-limit banner for them, and stay replaced when
+    /// that session ends. Per-cwd routing: a later session on OpenAI's own service (another
+    /// project) reports the sign-in's limits again, and the latest report is what shows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routed_session_replaces_used_up_limits_the_host_held() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let wire_usage = |host: &Host| {
+            let list = serde_json::to_value(host.current_providers().unwrap()).unwrap();
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["instanceId"] == "codex")
+                .unwrap()["usage"]
+                .clone()
+        };
+        let used_up: ProviderUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "accountId": "acct-secret",
+            "checkedAt": "2026-12-08T00:00:01Z",
+            "windows": [{"id": "secondary", "kind": "weekly", "label": "Weekly limit",
+                "usedPercent": 100.0, "resetsAt": "2026-12-10T07:27:00Z",
+                "windowDurationMins": 10080, "exhausted": true}],
+        }))
+        .unwrap();
+        let native = super::UsageProducer::new("thread_native".into(), 1);
+        let routed = super::UsageProducer::new("thread_routed".into(), 1);
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            native.clone(),
+            used_up.clone(),
+        );
+        assert_eq!(wire_usage(&host)["windows"][0]["usedPercent"], 100.0);
+        let routed_reading: ProviderUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-08T00:00:02Z",
+            "windows": [],
+            "status": "unavailable",
+            "statusDetail": "Routed through http://127.0.0.1:10100: the Codex sign-in's own limits do not apply",
+        }))
+        .unwrap();
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            routed.clone(),
+            routed_reading,
+        );
+        let usage = wire_usage(&host);
+        assert_eq!(usage["status"], "unavailable", "{usage}");
+        assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
+        assert!(
+            usage["statusDetail"]
+                .as_str()
+                .is_some_and(|d| d.contains("127.0.0.1:10100")),
+            "{usage}"
+        );
+        // The native session ending marks only its own (replaced) report.
+        providers.usage_session_ended(&host, &native);
+        assert_eq!(wire_usage(&host)["status"], "unavailable");
+        // The routed session ending leaves its reading, stale: still no limits shown.
+        providers.usage_session_ended(&host, &routed);
+        let usage = wire_usage(&host);
+        assert_eq!(usage["status"], "stale", "{usage}");
+        assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
+        // A later session on OpenAI's own service reports the sign-in's limits again.
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_native".into(), 2),
+            used_up,
+        );
+        let usage = wire_usage(&host);
+        assert_eq!(usage.get("status"), None, "{usage}");
+        assert_eq!(usage["windows"][0]["usedPercent"], 100.0, "{usage}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn usage_status_detail_propagates_redacts_truncates_and_clears_on_stale() {
         use goat2_contracts::{MAX_USAGE_STATUS_DETAIL_CHARS, ProviderUsageStatus};
