@@ -26,7 +26,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, collectAcceptedClientRequestIds, isStaleCardUpdate, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
+import { MachineInterestCoordinator, collectAcceptedClientRequestIds, extractRemoteHostCapabilities, isStaleCardUpdate, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -584,6 +584,9 @@ export class HostClient {
     "patch_mcp_server",
     "remove_mcp_server",
   ]);
+  /** The host_status remote* flags (@goat2/client extractRemoteHostCapabilities) of the latest status; null without one.
+   * The fields below that read a remote* flag derive from it. */
+  private remoteCaps: RemoteHostCapabilities | null = null;
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
@@ -790,7 +793,9 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteProviderFlows?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; checkpointRevertMarkers?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const caps = event === "status" ? extractRemoteHostCapabilities(status) : null;
+      this.remoteCaps = caps;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -799,76 +804,54 @@ export class HostClient {
             ? false
             : null;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
-      this.remotePanelsSupported =
-        event === "status"
-          ? typed?.remotePanels === true
-          : event === "error"
-            ? false
-            : null;
+      this.remotePanelsSupported = caps ? caps.remotePanels : event === "error" ? false : null;
       this.remotePanels = this.remotePanelsSupported === true;
       if (this.remotePanelsSupported !== prevRemotePanelsSupported && this.snapshot.connection === "open") {
         this.syncDeferredRemotePanelWatches();
       }
       const prevRemoteSettingsSupported = this.remoteSettingsSupported;
-      this.remoteSettingsSupported =
-        event === "status"
-          ? typed?.remoteSettings === true
-          : event === "error"
-            ? false
-            : null;
+      this.remoteSettingsSupported = caps ? caps.remoteSettings : event === "error" ? false : null;
       this.remoteSettings = this.remoteSettingsSupported === true;
-      this.remoteProviderSetup = event === "status" && typed?.remoteProviderSetup === true;
+      this.remoteProviderSetup = caps?.remoteProviderSetup === true;
       const prevRemoteStorage = this.remoteStorageSupported;
-      this.remoteStorageSupported = event === "status" ? typed?.remoteStorage === true : event === "error" ? false : null;
+      this.remoteStorageSupported = caps ? caps.remoteStorage : event === "error" ? false : null;
       if (this.remoteStorageSupported !== prevRemoteStorage && this.snapshot.connection === "open") {
         this.remoteStorage.onCapabilityChanged();
       }
-      this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
-      this.remoteMcpEdit = event === "status" && typed?.remoteMcpEdit === true;
-      this.remoteSourceControl = event === "status" && typed?.remoteSourceControl === true;
-      this.remoteComputerUse = event === "status" && typed?.remoteComputerUse === true;
-      this.remoteDevices = event === "status" && typed?.remoteDevices === true;
-      this.remoteMemory = event === "status" && typed?.remoteMemory === true;
-      this.remoteArtifacts = event === "status" && typed?.remoteArtifacts === true;
-      this.remoteBots = event === "status" && typed?.remoteBots === true;
+      this.remoteSkillsMcp = caps?.remoteSkillsMcp === true;
+      this.remoteMcpEdit = caps?.remoteMcpEdit === true;
+      this.remoteSourceControl = caps?.remoteSourceControl === true;
+      this.remoteComputerUse = caps?.remoteComputerUse === true;
+      this.remoteDevices = caps?.remoteDevices === true;
+      this.remoteMemory = caps?.remoteMemory === true;
+      this.remoteArtifacts = caps?.remoteArtifacts === true;
+      this.remoteBots = caps?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
-      this.remoteProviderFlowsSupported =
-        event === "status"
-          ? typed?.remoteProviderFlows === true
-          : event === "error"
-            ? false
-            : null;
-      this.remoteMarkReadSupported =
-        event === "status" ? typed?.remoteMarkRead === true : null;
-      this.remoteThreadCommandsSupported =
-        event === "status" ? typed?.remoteThreadCommands === true : null;
-      this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
+      this.remoteProviderFlowsSupported = caps ? caps.remoteProviderFlows : event === "error" ? false : null;
+      this.remoteMarkReadSupported = caps?.remoteMarkRead ?? null;
+      this.remoteThreadCommandsSupported = caps?.remoteThreadCommands ?? null;
+      this.remoteDeleteArchiveSupported = caps?.remoteDeleteArchive ?? null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
-      this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
-      this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
-      this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
-      this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
-      this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
-      this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
-      this.remoteMergeAndReceiptsSupported = event === "status" ? typed?.remoteMergeAndReceipts === true : null;
-      this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
-      this.remoteWorktreeScriptsSupported = event === "status" ? typed?.remoteWorktreeScripts === true : null;
+      this.remoteSecretAnswersSupported = caps?.remoteSecretAnswers ?? null;
+      this.remoteAssetsSupported = caps?.remoteAssets ?? null;
+      this.remoteSkillsSupported = caps?.remoteSkills ?? null;
+      this.remoteSideChatForkSupported = caps?.remoteSideChatFork ?? null;
+      this.remoteMoreThreadCommandsSupported = caps?.remoteMoreThreadCommands ?? null;
+      this.remoteThreadWorkspaceSupported = caps?.remoteThreadWorkspace ?? null;
+      this.remoteMergeAndReceiptsSupported = caps?.remoteMergeAndReceipts ?? null;
+      this.remoteRemoveWorktreeSupported = caps?.remoteRemoveWorktree ?? null;
+      this.remoteWorktreeScriptsSupported = caps?.remoteWorktreeScripts ?? null;
       this.storageCleanupBackgroundSupported = event === "status" && typed?.storageCleanupBackground === true;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
-      this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
+      this.remotePreviewSupported = caps?.remotePreview ?? null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
       if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
       this.decisionFreeTextSupported = event === "status" ? typed?.decisionFreeText === true : null;
-      this.remoteThreadContextSupported =
-        event === "status"
-          ? typed?.remoteThreadContext === true
-          : event === "error"
-            ? false
-            : null;
+      this.remoteThreadContextSupported = caps ? caps.remoteThreadContext : event === "error" ? false : null;
       this.botModelPolicySupported = event === "status" ? hostStatusBotModelPolicy(status) : event === "error" ? false : null;
       if (this.remoteThreadContextSupported !== null || this.botModelPolicySupported !== null) {
         this.flushOutbox();
@@ -2804,9 +2787,10 @@ export class HostClient {
     return { body: { ...body, threadId: target.threadId, machine: target.machine } };
   }
 
-  /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
-  private remoteHostCapabilities() {
-    return { remoteMemory: this.remoteMemory, remoteArtifacts: this.remoteArtifacts, remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse, remoteWorktreeScripts: this.remoteWorktreeScriptsSupported };
+  /** The host status flags REMOTE_THREAD_OPS reads ("since"): every remote* flag of the latest status, the same set the
+   * phone runtime passes. */
+  private remoteHostCapabilities(): RemoteHostCapabilities | undefined {
+    return this.remoteCaps ?? undefined;
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
