@@ -106,7 +106,8 @@ async function stubBin(root: string, extra: Record<string, string> = {}): Promis
   await mkdir(dir, { recursive: true });
   const openLog = join(root, "open-calls.log");
   const scripts: Record<string, string> = {
-    open: '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> $GOAT2_TEST_OPEN_LOG\n',
+    // Written beside the log and renamed in: the test reads the log as soon as it exists, so it appears whole.
+    open: '#!/bin/sh\n{ cat $GOAT2_TEST_OPEN_LOG 2>/dev/null; for a in "$@"; do printf "%s\\n" "$a"; done; } > $GOAT2_TEST_OPEN_LOG.tmp && mv $GOAT2_TEST_OPEN_LOG.tmp $GOAT2_TEST_OPEN_LOG\n',
     ...extra,
   };
   for (const [name, body] of Object.entries(scripts)) {
@@ -439,6 +440,47 @@ describe("staging cleanup", () => {
     await applyVerifiedUpdateInPlace(f.request, makeFakeInPlaceDeps());
     assert.equal(await exists(waiting), true);
     assert.equal(await exists(orphan), false);
+  });
+
+  it("detaches a disk image still mounted inside an old staging folder before removing it, and no other image", async () => {
+    const f = await macFixture();
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    // An attempt that ended between hdiutil attach and its detach (the app quit mid-staging).
+    const orphan = join(f.updatesDir, "staging-orphan");
+    await mkdir(join(orphan, "mnt"), { recursive: true });
+    await mkdir(join(orphan, "x", "GOAT 2 (Nightly).app"), { recursive: true });
+    await utimes(orphan, old, old);
+    const downloads = join(f.root, "Downloads");
+    await mkdir(join(downloads, "mnt"), { recursive: true });
+    const ownDmg = join(downloads, "Someone Else.dmg");
+    const deps = makeFakeInPlaceDeps({
+      attached: [
+        { imagePath: join(f.updatesDir, "cache", "GOAT-2-nightly-0.1.0-darwin-arm64.dmg"), mountPoint: join(orphan, "mnt") },
+        { imagePath: ownDmg, mountPoint: join(downloads, "mnt") },
+      ],
+    });
+    const orphanDisk = deps.attached[0]!.dev;
+    await applyVerifiedUpdateInPlace(f.request, deps);
+    const detaches = deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args.at(-1));
+    assert.ok(detaches.includes(orphanDisk), "the orphaned staging image was detached");
+    assert.equal(await exists(orphan), false);
+    assert.deepEqual(deps.attached.map((image) => image.imagePath), [ownDmg], "a person's own disk image stays mounted");
+  });
+
+  it("keeps an old staging folder whose disk image will not detach", async () => {
+    const f = await macFixture();
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const orphan = join(f.updatesDir, "staging-busy");
+    await mkdir(join(orphan, "mnt"), { recursive: true });
+    await writeFile(join(orphan, "mnt", "on-the-volume"), "x");
+    await utimes(orphan, old, old);
+    const deps = makeFakeInPlaceDeps({
+      attached: [{ imagePath: join(f.updatesDir, "cache", "old.dmg"), mountPoint: join(orphan, "mnt"), stuck: true }],
+    });
+    await applyVerifiedUpdateInPlace(f.request, deps);
+    const detaches = deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args.slice(1, -1));
+    assert.deepEqual(detaches.slice(0, 2), [[], ["-force"]], "a plain detach, then a forced one");
+    assert.equal(await exists(join(orphan, "mnt", "on-the-volume")), true, "nothing is deleted through a mounted volume");
   });
 });
 

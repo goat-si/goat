@@ -3,6 +3,13 @@ import { basename, join } from "node:path";
 import type { ExecFileResult, InPlaceUpdateDeps } from "../updates/applyVerifiedUpdate.ts";
 
 /** Test double for the programs the in-place updater runs; records every call. */
+export interface FakeAttachedImage {
+  readonly imagePath: string;
+  readonly mountPoint: string;
+  /** Refuses every detach, forced too (a volume something keeps busy). */
+  readonly stuck?: boolean;
+}
+
 export interface FakeInPlaceOptions {
   readonly appName?: string;
   /** Extra top-level .app bundles the archive/disk image carries (ambiguity test). */
@@ -26,6 +33,10 @@ export interface FakeInPlaceOptions {
   readonly tarWrapper?: boolean;
   /** Windows: whether the fake PowerShell helper writes its ready marker (default) or never does. */
   readonly windowsHelper?: "ready" | "silent";
+  /** Disk images already attached before the test runs (hdiutil info lists them). */
+  readonly attached?: readonly FakeAttachedImage[];
+  /** Holds every ditto call until it settles (an install caught in the middle of staging). */
+  readonly dittoGate?: Promise<void>;
 }
 
 /** PID the fake Windows helper reports. */
@@ -35,6 +46,38 @@ export interface FakeInPlaceDeps extends InPlaceUpdateDeps {
   readonly calls: Array<{ readonly file: string; readonly args: readonly string[] }>;
   readonly spawns: Array<{ readonly file: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }>;
   readonly kills: number[];
+  /** What hdiutil info reports as attached right now (attach adds, detach removes). */
+  readonly attached: Array<{ readonly imagePath: string; readonly dev: string; readonly mountPoint: string; readonly stuck: boolean }>;
+}
+
+function xmlText(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** The shape of real hdiutil info -plist output: the whole disk first, then the mounted slice. */
+function hdiutilInfoPlist(attached: FakeInPlaceDeps["attached"]): string {
+  const images = attached.map((image) =>
+    [
+      "<dict>",
+      "<key>image-path</key><string>" + xmlText(image.imagePath) + "</string>",
+      "<key>removable</key><true/>",
+      "<key>system-entities</key><array>",
+      "<dict><key>content-hint</key><string>GUID_partition_scheme</string><key>dev-entry</key><string>" + image.dev + "</string></dict>",
+      "<dict><key>dev-entry</key><string>" + image.dev + "s1</string><key>mount-point</key><string>" + xmlText(image.mountPoint) + "</string></dict>",
+      "</array>",
+      "</dict>",
+    ].join("\n"),
+  );
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict><key>framework</key><string>683.160.3</string><key>images</key>",
+    images.length === 0 ? "<array/>" : "<array>\n" + images.join("\n") + "\n</array>",
+    "</dict>",
+    "</plist>",
+    "",
+  ].join("\n");
 }
 
 async function writeFakeApp(appDir: string, options: FakeInPlaceOptions): Promise<void> {
@@ -61,28 +104,44 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
   const calls: FakeInPlaceDeps["calls"] = [];
   const spawns: FakeInPlaceDeps["spawns"] = [];
   const kills: number[] = [];
+  let nextDisk = 4;
+  const attached: FakeInPlaceDeps["attached"] = (options.attached ?? []).map((image) => ({
+    imagePath: image.imagePath,
+    dev: "/dev/disk" + String(nextDisk++),
+    mountPoint: image.mountPoint,
+    stuck: image.stuck === true,
+  }));
   const ok = (stdout = "", stderr = ""): ExecFileResult => ({ stdout, stderr });
   const isStaged = (path: string) => path.includes("/staging-");
   return {
     calls,
     spawns,
     kills,
+    attached,
     async execFile(file, args) {
       calls.push({ file, args: [...args] });
       const last = args[args.length - 1] ?? "";
+      if (file === "hdiutil" && args[0] === "info") return ok(hdiutilInfoPlist(attached));
       if (file === "hdiutil" && args[0] === "attach") {
         const mount = args[args.indexOf("-mountpoint") + 1] as string;
         await populate(mount, options);
         await symlink("/Applications", join(mount, "Applications"));
+        attached.push({ imagePath: last, dev: "/dev/disk" + String(nextDisk++), mountPoint: mount, stuck: false });
         return ok();
       }
       if (file === "hdiutil" && args[0] === "detach") {
+        const index = attached.findIndex((image) => image.dev === last || image.mountPoint === last);
+        const image = attached[index];
+        if (image?.stuck === true) throw new Error("resource busy");
         if (options.detachFails === true && !args.includes("-force")) throw new Error("resource busy");
         if (options.forceDetachFails === true && args.includes("-force")) throw new Error("resource busy");
-        for (const name of await readdir(last)) await rm(join(last, name), { recursive: true, force: true });
+        const mountDir = image?.mountPoint ?? last;
+        if (index >= 0) attached.splice(index, 1);
+        for (const name of await readdir(mountDir).catch(() => [])) await rm(join(mountDir, name), { recursive: true, force: true });
         return ok();
       }
       if (file === "ditto") {
+        if (options.dittoGate !== undefined) await options.dittoGate;
         if (options.dittoFails === true) throw new Error("ditto failed");
         if (args[0] === "-xk") {
           await populate(last, options);
