@@ -182,9 +182,181 @@ fn synced_and_reachable_are_reported_once_per_change() {
             replays: 0,
             seq: 0,
             synced: true,
-            reachable: false
+            reachable: false,
+            attached: true,
         }
     );
+}
+
+/// The completed card the machine sends as its `i`th, at remote seq `i`.
+fn completed(i: u64) -> ThreadCard {
+    let mut c = card(&format!("done-{i}"), i);
+    c.status = goat2_contracts::ThreadStatus::Idle;
+    c.latest_run_outcome = Some(goat2_contracts::LatestRunOutcome::Completed);
+    c
+}
+
+/// P0-B: a link this host's policy closes (LRU, WORK_GRACE, summary) is Detached. The machine keeps its cards,
+/// generation and remote cursor, subscribers see it unreachable (never Left), the closed feed can neither write nor
+/// purge, and the next attach resumes the same projection.
+#[test]
+fn a_detached_machine_keeps_its_cards_and_cursor_and_resumes_without_a_reset() {
+    let hub = hub();
+    let mut a = hub.attach(machine("a")).unwrap();
+    sync(&mut a, &[("x", 1), ("y", 2)]);
+    let before = hub.answer(None).machines[0].clone();
+    let mut rx = hub.subscribe();
+    assert!(hub.detach("a"));
+    assert!(!hub.detach("a"), "already detached");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(RemoteEvent::Reachable { reachable: false, ref node_id }) if node_id == "a"
+    ));
+    assert!(rx.try_recv().is_err(), "no Left, no change");
+    // the closed link's late write lands nowhere; its late drop does not purge
+    a.apply(|p| (p.changed(card("late", 9)), ()));
+    drop(a);
+    assert!(rx.try_recv().is_err(), "a stale feed's drop is not a Left");
+    let held = hub.answer(None).machines[0].clone();
+    assert_eq!(
+        (held.cursor.clone(), held.changes.len()),
+        (before.cursor.clone(), 2)
+    );
+    assert!(!held.reachable);
+    assert!(!hub.counters()[0].attached);
+
+    // reattach: same generation, the link resumes from the saved remote cursor, a subscriber's cursor is a delta
+    let mut again = hub.attach(machine("a")).unwrap();
+    assert_eq!(hub.attach(machine("a")).err(), Some(AttachError::Attached));
+    let resume = again.apply(|p| (Vec::new(), p.resume_from()));
+    assert_eq!(resume, Some((Epoch::new("remote-1"), 2)));
+    again.apply(|p| (p.changed(card("z", 3)), ()));
+    let delta = hub.answer(Some(std::slice::from_ref(&before.cursor)));
+    assert_eq!(delta.machines[0].reset, None);
+    assert_eq!(ids(&delta.machines[0].changes), ["+z@3"]);
+    assert!(delta.gone.is_empty());
+}
+
+/// Left stays the purge: forget drops a detached machine too, with its one scoped reset event.
+#[test]
+fn forget_purges_attached_and_detached_machines_with_one_left() {
+    let hub = hub();
+    let mut a = hub.attach(machine("a")).unwrap();
+    let mut b = hub.attach(machine("b")).unwrap();
+    sync(&mut a, &[("x", 1)]);
+    sync(&mut b, &[("x", 1)]);
+    hub.detach("a");
+    let mut rx = hub.subscribe();
+    assert!(hub.forget("a"));
+    assert!(hub.forget("b"));
+    assert!(!hub.forget("a"));
+    let left: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|e| match e {
+            RemoteEvent::Left { machine, .. } => Some(machine.node_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left, ["a", "b"]);
+    drop((a, b));
+    assert!(rx.try_recv().is_err(), "the dropped feeds own nothing");
+    assert!(hub.answer(None).machines.is_empty());
+}
+
+/// Detached machines count against the machine cap; a full hub lets the one detached longest ago leave, and never
+/// an attached one.
+#[test]
+fn a_full_hub_evicts_the_longest_detached_machine_and_never_an_attached_one() {
+    let hub = RemoteCards::with_machine_cap(NonZeroUsize::new(10).unwrap(), 3);
+    let _a = hub.attach(machine("a")).unwrap();
+    let _b = hub.attach(machine("b")).unwrap();
+    let _c = hub.attach(machine("c")).unwrap();
+    assert_eq!(hub.attach(machine("d")).err(), Some(AttachError::Full));
+    hub.detach("c");
+    hub.detach("b");
+    let mut rx = hub.subscribe();
+    let _d = hub.attach(machine("d")).unwrap();
+    assert!(
+        matches!(rx.try_recv(), Ok(RemoteEvent::Left { machine, .. }) if machine.node_id == "c")
+    );
+    let nodes: Vec<String> = hub.counters().into_iter().map(|c| c.node_id).collect();
+    assert_eq!(nodes, ["a", "b", "d"]);
+}
+
+/// P0-B acceptance: 1,000 synthetic attach / LRU-evict / WORK_GRACE-expire cycles. Each cycle the machine
+/// finishes one more thread, then its link is closed by policy (alternating: detach before the old feed's drop, and
+/// the old feed dropping only after the next attach). 0 completed cards lost, 0 Left events (the only source of a
+/// machine-scoped `cards_reset` on a subscription), one generation throughout, and a subscriber's first cursor
+/// still catches up as a delta.
+#[test]
+fn thousand_detach_cycles_lose_no_completed_card_and_publish_no_left() {
+    const CYCLES: u64 = 1_000;
+    let hub = RemoteCards::new(NonZeroUsize::new(2_000).unwrap());
+    let mut rx = hub.subscribe();
+    let mut feed = hub.attach(machine("worker")).unwrap();
+    feed.apply(|p| (p.caught_up(Epoch::new("remote-1"), 0), ()));
+    let first = hub.answer(None).machines[0].cursor.clone();
+    let generation = first.epoch.clone();
+    let mut stale: Option<Feed> = None;
+    let (mut lefts, mut changes) = (0u64, 0u64);
+    for i in 1..=CYCLES {
+        // the link reopens from where the last one stopped
+        let resume = feed.apply(|p| (Vec::new(), p.resume_from()));
+        assert_eq!(resume, Some((Epoch::new("remote-1"), i - 1)), "cycle {i}");
+        feed.apply(|p| {
+            let mut out = p.changed(completed(i));
+            out.extend(p.caught_up(Epoch::new("remote-1"), i));
+            (out, ())
+        });
+        // LRU eviction on even cycles, WORK_GRACE expiry on odd ones: both are a detach
+        assert!(hub.detach("worker"), "cycle {i}");
+        if i % 2 == 0 {
+            drop(feed);
+        } else {
+            stale = Some(feed);
+        }
+        feed = hub.attach(machine("worker")).unwrap();
+        // the previous link's task is torn down late, after the new attach
+        if let Some(mut old) = stale.take() {
+            old.apply(|p| (p.changed(card("ghost", 999_999)), ()));
+            drop(old);
+        }
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                RemoteEvent::Left { .. } => lefts += 1,
+                RemoteEvent::Changes { .. } => changes += 1,
+                RemoteEvent::Reachable { .. } => {}
+            }
+        }
+    }
+    assert_eq!(lefts, 0, "no spurious Left (machine-scoped cards_reset)");
+    assert_eq!(
+        changes,
+        CYCLES + 1,
+        "the first sync, then one change event per completed card"
+    );
+    let answer = hub.answer(Some(std::slice::from_ref(&first)));
+    let held = &answer.machines[0];
+    assert_eq!(held.cursor.epoch, generation, "one projection generation");
+    assert_eq!(
+        held.reset, None,
+        "the first cursor still catches up as a delta"
+    );
+    let mut got: Vec<String> = held
+        .changes
+        .iter()
+        .map(|c| match c {
+            CardChange::Changed(card) => card.id.to_string(),
+            CardChange::Removed { thread_id, .. } => format!("-{thread_id}"),
+        })
+        .collect();
+    got.sort();
+    let mut want: Vec<String> = (1..=CYCLES).map(|i| format!("done-{i}")).collect();
+    want.sort();
+    assert_eq!(
+        got, want,
+        "0 completed cards lost, no ghost from a stale feed"
+    );
+    assert_eq!(hub.counters()[0].held, CYCLES as usize);
 }
 
 #[test]
