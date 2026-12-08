@@ -45,6 +45,9 @@ export abstract class FakeHostState {
   /** Lane WC: host_status.storageCleanupBackground, background confirms and storage_cleanup_run frames. Off until
    * serveCleanupRuns(), as on an older host that answers a confirm after its run. */
   protected cleanupRunsServed = false;
+  /** The remote-checkpoints scene: host_status remotePanels, remoteThreadCommands and remoteSideChatFork, and a ready
+   * checkpoint turn list from `vcs_diff` (scope turn), as a host that forwards a remote thread's checkpoints does. */
+  protected remoteCheckpointsServed = false;
   protected cleanupRunHeld = false;
   protected cleanupRun: StorageCleanupRun | null = null;
   protected cleanupRunSeq = 0;

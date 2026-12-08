@@ -245,6 +245,26 @@ impl Host {
                 .collect()
         }));
         forge.set_automatic_git_fetch_interval(initial_settings.automatic_git_fetch_interval);
+        // The Changes tab's `pr` scope diffs the thread's linked pull request (C-3b). Weakly held,
+        // like the store probe above: the forge outlives no host.
+        {
+            let forge = Arc::downgrade(&forge);
+            checkpoints.set_linked_pull_requests(Arc::new(move |thread: &ThreadId| {
+                let Some(forge) = forge.upgrade() else {
+                    return Vec::new();
+                };
+                forge
+                    .linked_thread_prs(thread)
+                    .into_iter()
+                    .map(|link| crate::checkpoint::LinkedPullRequestBranches {
+                        number: link.summary.number.get(),
+                        open: link.summary.state == goat2_contracts::PullRequestState::Open,
+                        head_branch: link.summary.head_branch,
+                        base_branch: link.summary.base_branch,
+                    })
+                    .collect()
+            }));
+        }
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
                 .skills_home_dir
@@ -432,16 +452,6 @@ impl Host {
                         pen_links,
                     ))),
                 ),
-                remote_update: Arc::new(crate::remote_update::RemoteUpdateCoordinator::open(
-                    opts.data_dir.join("remote-update-state.json"),
-                    std::num::NonZeroUsize::new(
-                        crate::remote_update::DEFAULT_HOST_PUSH_CONCURRENCY,
-                    )
-                    .expect("default host push concurrency is > 0"),
-                )),
-                remote_update_executor: Mutex::new(Arc::new(
-                    crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
-                )),
                 ssh_transport: Mutex::new(Arc::new(
                     crate::ssh::host_prepare::ProcessSshTransport::default(),
                 )),

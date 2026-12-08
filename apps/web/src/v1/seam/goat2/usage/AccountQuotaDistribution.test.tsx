@@ -13,6 +13,7 @@ import {
   UsageScopeContext,
   type UsageScopeContextValue,
 } from "../../../../usage/usageScopeContext.tsx";
+import { fleetUsageReadingEntry } from "../../../../usage/usageSources.ts";
 import { V1I18n } from "../i18n.tsx";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
@@ -316,5 +317,56 @@ describe("AccountQuotaDistribution in V1UsageScreen", () => {
     expect(
       remoteTokensHost.querySelector('[data-usage-remote-tokens-notice="cc-08"]')?.textContent,
     ).toContain("local host");
+  });
+
+  it("shows a selected offline machine's last fleet usage readings under its offline notice (P3-2)", () => {
+    const cached = [
+      fleetUsageReadingEntry({
+        instanceId: "codex-studio",
+        driver: "codex",
+        displayName: "Codex",
+        usage: {
+          providerInstanceId: "codex-studio",
+          checkedAt: "2026-12-07T10:00:00.000Z",
+          accountKey: "acct1_" + "5".repeat(32),
+          accountLabel: "s\u2022\u2022\u2022@example.com",
+          windows: [{ id: "5h", kind: "session", label: "5h window", usedPercent: 18, resetsAt: "2026-12-07T14:00:00.000Z" }],
+        },
+      }),
+    ];
+    const view = buildFleetAccountQuotaView({
+      sources: [
+        {
+          machine: { nodeId: "studio", name: "Mac Studio" },
+          isLocal: false,
+          state: "offline",
+          lastSeenAt: "2026-12-07T10:05:00.000Z",
+          feedStatus: "offline",
+          entries: cached,
+          entriesFrom: "fleetUsage",
+        },
+      ],
+      now: NOW,
+    });
+    const host = mountScopedScreen(
+      {
+        hasSidebar: true,
+        tab: "remaining",
+        onTabChange: vi.fn(),
+        selectedProvider: null,
+        onSelectProvider: vi.fn(),
+        selectedMachineId: "studio",
+        onSelectMachine: vi.fn(),
+        fleetView: view,
+        selectedMachine: view.machines[0] ?? null,
+        selectedMachineEntries: cached,
+        selectedMachineRefused: null,
+        selectedMachineIsRemote: true,
+      },
+      cached,
+    );
+    expect(host.querySelector('[data-usage-machine-offline="studio"]')?.textContent).toContain("Mac Studio is offline");
+    expect(host.textContent).toContain("5h window");
+    expect(host.textContent).toContain("82%");
   });
 });

@@ -12,7 +12,9 @@ import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, DecisionItem, KeybindingEntry, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, createMachineCounterStore, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController } from "../phones.ts";
+import { PullRequestRefreshesFeedController } from "../pullRequestRefreshes.ts";
 import { MemoryStatusFeedController } from "../memory.ts";
+import { FleetUsageFeedController } from "./fleetUsageFeed.ts";
 import type { FleetUpdateCommandType } from "../fleetUpdateRpc.ts";
 import { type WorkspaceFileScope, type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, type MachineOpenState, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, type AgentCursorFrameEvent, type BrowserOwnerEvent, type VcsAnswer, type CacheStorage, type CardWatcher, type HostSnapshot, newId, type TerminalWatch, type WorkspaceWatch, type PullRequestWatch, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameWatch } from "./shared.ts";
 
@@ -262,10 +264,14 @@ export abstract class HostClientState {
   protected previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   protected readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  /** Pull request refresh epochs (C-3b, pullRequestRefreshes.ts): subscribed while host_status says threadPrTracking. */
+  protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
   protected readonly artifactsFeed = new ArtifactsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed, (frame) => this.command(frame));
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
+  protected readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
     isOpen: () => this.snapshot.connection === "open",

@@ -865,7 +865,6 @@ async fn start_inner(
             http_guard.config().require_mcp_runtime_challenge,
         ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
-        .merge(crate::remote_update_dispatch::router(host.clone()))
         .merge(fleet_control_router(
             host.clone(),
             ui_token.clone(),

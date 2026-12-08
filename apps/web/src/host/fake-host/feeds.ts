@@ -249,7 +249,7 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
 
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.fleetUsageSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -290,6 +290,11 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
   serveCleanupRuns(opts: { hold?: boolean } = {}) {
     this.cleanupRunsServed = true;
     this.cleanupRunHeld = opts.hold === true;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Serve a remote thread's checkpoints, Restore/Undo and worktree forks as a host with the remote flags does. */
+  serveRemoteCheckpoints() {
+    this.remoteCheckpointsServed = true;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** Ends the running cleanup run: the preview's worktrees are removed, then the report and the run's end go out. */
@@ -389,6 +394,7 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
     this.projectCloneSubs.delete(subId);
     this.hostStatusSubs.delete(subId);
     this.fleetSubs.delete(subId);
+    this.fleetUsageSubs.delete(subId);
     this.phoneSubs.delete(subId);
     this.usageSubs.delete(subId);
     this.previewFrameSubs.delete(subId);

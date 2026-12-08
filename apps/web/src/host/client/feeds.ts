@@ -11,6 +11,7 @@ import type { MachineInterest, MachineRef, WorkspaceRestoreMode } from "@goat2/c
 import { backoffCeilingMs, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "./shared.ts";
 import { HostClientWorkspace } from "./workspace.ts";
+import type { FleetUsageFeed } from "./fleetUsageFeed.ts";
 
 export abstract class HostClientFeeds extends HostClientWorkspace {
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
@@ -375,6 +376,14 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   protected subscribeFleet() {
     this.fleetSubId = `fleet-${++this.subCounter}`;
     this.send({ type: "subscribe_fleet", subId: this.fleetSubId });
+  }
+
+  /**
+   * Every machine's provider limits (subscribe_fleet_usage, fleetUsageFeed.ts); the latest feed is replayed to a new
+   * watcher. An offline machine keeps its last readings with its state and lastSeenAt.
+   */
+  watchFleetUsage(cb: (feed: FleetUsageFeed) => void): () => void {
+    return this.fleetUsageFeed.watch(cb);
   }
   protected publishFleet(feed: FleetFeed) {
     this.lastFleet = feed;

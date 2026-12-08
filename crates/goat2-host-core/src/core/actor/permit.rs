@@ -439,7 +439,13 @@ impl Actor {
                     let code_mode_listed = has_goat_tools
                         && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
                         && host.inner.sandbox_probe.gate_reason().is_none()
-                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false);
+                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false)
+                        // The code-mode built-in skill turned off in Settings keeps the
+                        // <code_mode> block and the code-mode skill out of the session.
+                        && !settings
+                            .disabled_built_in_skills
+                            .iter()
+                            .any(|s| s == "code-mode");
                     let skill_caps = crate::skills::builtin::BuiltInSkillCapabilities {
                         screen_capable: has_goat_tools && screen_capable,
                         browser_available,

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceLiveView } from "../../seam/goat2/device/DeviceLiveView";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
-import { resetDeviceLiveViewsForTests } from "../../seam/goat2/device/deviceLiveViews";
+import { deviceLiveViewKey, deviceLiveViewOwner } from "../../seam/goat2/device/deviceLiveViews";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -124,7 +124,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
-  resetDeviceLiveViewsForTests();
+  // Every panel hands the device back when it unmounts, so no claim leaks into the next test.
+  expect(deviceLiveViewOwner(deviceLiveViewKey(ENV_ID, HOST_ID, DEVICE_ID))).toBeNull();
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });

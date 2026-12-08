@@ -43,8 +43,3 @@ export function deviceLiveViewOwner(key: string): string | null {
 export function useDeviceLiveViewOwner(key: string): string | null {
   return useSyncExternalStore(subscribe, () => deviceLiveViewOwner(key), () => null);
 }
-
-export function resetDeviceLiveViewsForTests(): void {
-  claims.clear();
-  emit();
-}

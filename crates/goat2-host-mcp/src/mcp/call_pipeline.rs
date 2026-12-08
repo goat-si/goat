@@ -701,12 +701,7 @@ impl Service {
             |id: &str| !id.trim().is_empty() && id.encode_utf16().count() <= 256;
         if matches!(
             path,
-            "remote_update.pre_stage"
-                | "remote_update.apply_staged_restart"
-                | "remote_update.rollback"
-                | "ssh.host_prepare"
-                | "ssh.host_add"
-                | "ssh.host_forget"
+            "ssh.host_prepare" | "ssh.host_add" | "ssh.host_forget"
         ) && args
             .get("clientRequestId")
             .and_then(Value::as_str)

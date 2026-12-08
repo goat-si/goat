@@ -50,6 +50,9 @@ export function sceneUi(scene: string): Partial<UiState> {
       return base;
     case "fleet-unified":
       return { ...base, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { tab: "table" } };
+    // P3-2 verification scene (not a board): Usage with an offline machine's last limits from the fleet usage feed.
+    case "usage-fleet-offline":
+      return { ...base, mode: "usage" };
     // M5 Remote MCP Connect & M6 Hosted Browser Workspace verification scenes (#363, #364 §4).
     case "fleet-remote-mcp":
       return { ...base, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { tab: "routing" } };

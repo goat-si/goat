@@ -1705,6 +1705,19 @@ pub enum VaultAccess {
 }
 pub type VaultPolicy = Arc<dyn Fn(&str) -> VaultAccess + Send + Sync>;
 
+/// Screen surfaces a host setting turned off (a built-in skill disabled in Settings): `tab` for
+/// `browser`, `phone` for `phone-use`, `app` for `computer-use`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisabledScreenSurfaces {
+    pub tab: bool,
+    pub phone: bool,
+    pub app: bool,
+}
+
+/// The host's check of which screen surfaces are off for a thread, read on every call so a
+/// toggle applies to the next call of any cell (`screen.run` and `code.run`).
+pub type SurfacePolicy = Arc<dyn Fn(&str) -> DisabledScreenSurfaces + Send + Sync>;
+
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
@@ -1715,6 +1728,7 @@ pub struct Supervisor {
     stop_generation: watch::Sender<u64>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     vault_policy: Mutex<Option<VaultPolicy>>,
+    surface_policy: Mutex<Option<SurfacePolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -1822,6 +1836,10 @@ impl Supervisor {
     pub fn set_vault_policy(&self, policy: VaultPolicy) {
         *self.vault_policy.lock().unwrap() = Some(policy);
     }
+    /// Installs the host's per-call check of which screen surfaces are turned off.
+    pub fn set_surface_policy(&self, policy: SurfacePolicy) {
+        *self.surface_policy.lock().unwrap() = Some(policy);
+    }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
         self.cursor_phases.as_ref()
@@ -1841,6 +1859,7 @@ impl Supervisor {
             stop_generation: watch::channel(0u64).0,
             secret_requests: Mutex::new(None),
             vault_policy: Mutex::new(None),
+            surface_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -2129,6 +2148,9 @@ impl Supervisor {
         let mut child = child.expect("child was spawned");
         child.child().set_site_notes(self.site_notes.clone());
         child.child().set_phone_engine(self.phone_engine.clone());
+        child
+            .child()
+            .set_surface_policy(self.surface_policy.lock().unwrap().clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = match secret_policy {

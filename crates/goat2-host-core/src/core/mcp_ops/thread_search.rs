@@ -19,17 +19,13 @@ impl Host {
                 "This thread cannot search conversation history.",
             );
         }
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-            Ok(Some(peer_host)) => {
-                return err(
-                    ErrorCode::Unavailable,
-                    "not_supported",
-                    format!("Remote thread.search on host '{peer_host}' is not available yet"),
-                );
-            }
-            Ok(None) => {}
-            Err(e) => return e,
-        }
+        // A search of another machine runs on that machine's index (Host::search_peer_threads)
+        // after the same argument checks as a local one.
+        let remote =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(remote) => remote,
+                Err(e) => return e,
+            };
         let query = args.query.trim();
         if query.is_empty() {
             return err(
@@ -79,6 +75,18 @@ impl Host {
             || caller_card
                 .as_ref()
                 .is_some_and(|c| c.kind == ThreadKind::Bot);
+        if let Some(peer) = &remote
+            && let Err(e) = remote_search_scope_check(
+                peer,
+                query,
+                offset,
+                args.project_id.is_some(),
+                args.all_projects,
+                is_bot_caller,
+            )
+        {
+            return e;
+        }
         let effective_project_id = if args.all_projects == Some(true) {
             None
         } else if args.project_id.is_some() {
@@ -156,16 +164,21 @@ impl Host {
             SurfaceResult::ok(payload)
         };
 
-        if let Some(search_result) = self
-            .search_threads(crate::search::SearchRequest {
-                query: query.to_owned(),
-                project_ids: effective_project_id.clone().map(|p| vec![p]),
-                limit,
-                offset,
-                ..Default::default()
-            })
-            .await
-        {
+        let request = crate::search::SearchRequest {
+            query: query.to_owned(),
+            project_ids: effective_project_id.clone().map(|p| vec![p]),
+            limit,
+            offset,
+            ..Default::default()
+        };
+        let searched = match &remote {
+            Some(peer) => match self.search_peer_threads(peer, request).await {
+                Ok(res) => Some(Ok(res)),
+                Err(e) => return e,
+            },
+            None => self.search_threads(request).await,
+        };
+        if let Some(search_result) = searched {
             return match search_result {
                 Ok(res) => {
                     let candidates: Vec<(serde_json::Value, serde_json::Value)> = res
@@ -309,4 +322,49 @@ impl Host {
             .collect();
         pack_search_page(candidates, total, upstream_next_offset, false)
     }
+}
+
+/// The extra rules of a `thread.search` with `host`. A project id names a project of one machine,
+/// so the caller's own project cannot be carried to another machine: a remote search names a
+/// project of that machine (`projectId`) or asks for all its projects (`allProjects: true`, or a
+/// bot's default). The peer also needs 2 or more characters and answers from its first 1,000
+/// matches.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+fn remote_search_scope_check(
+    peer: &str,
+    query: &str,
+    offset: usize,
+    has_project_id: bool,
+    all_projects: Option<bool>,
+    is_bot_caller: bool,
+) -> Result<(), SurfaceResult> {
+    let scoped =
+        has_project_id || all_projects == Some(true) || (all_projects.is_none() && is_bot_caller);
+    if !scoped {
+        return Err(err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            format!(
+                "Searching {peer} needs projectId (a project on that machine) or allProjects: true; this thread's own project is a project of this machine"
+            ),
+        ));
+    }
+    if query.chars().count() < 2 {
+        return Err(err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "query must be at least 2 characters when searching another machine",
+        ));
+    }
+    if offset >= crate::search::rules::MATCH_SCAN_LIMIT {
+        return Err(err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            format!(
+                "cursor is past the first {} matches another machine answers; narrow the query",
+                crate::search::rules::MATCH_SCAN_LIMIT
+            ),
+        ));
+    }
+    Ok(())
 }

@@ -2065,14 +2065,6 @@ impl WsHost for Host {
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }
-    fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
-        Some(self.remote_update())
-    }
-    fn remote_update_executor(
-        &self,
-    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
-        self.remote_update_executor()
-    }
     fn watch_memory_status(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {

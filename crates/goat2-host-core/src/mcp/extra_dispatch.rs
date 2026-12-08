@@ -115,16 +115,6 @@ fn handle_host_boxed<'a>(
         "environment.read" => Some(Box::pin(super::environment::handle_read(
             host, caller, args,
         ))),
-        "remote_update.status" => Some(Box::pin(handle_remote_update_status(host, caller, args))),
-        "remote_update.pre_stage" => {
-            Some(Box::pin(handle_remote_update_pre_stage(host, caller, args)))
-        }
-        "remote_update.apply_staged_restart" => Some(Box::pin(
-            handle_remote_update_apply_staged_restart(host, caller, args),
-        )),
-        "remote_update.rollback" => {
-            Some(Box::pin(handle_remote_update_rollback(host, caller, args)))
-        }
         _ => None,
     }
 }
@@ -396,9 +386,6 @@ use queue::*;
 
 mod ssh;
 pub(crate) use ssh::*;
-
-mod remote_update;
-use remote_update::*;
 
 // ------------------------------------------------------------------ Tests
 

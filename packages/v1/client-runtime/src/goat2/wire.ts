@@ -102,6 +102,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let botModelPolicySupported: boolean | null = null;
   /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
   let slackChannelSupported: boolean | null = null;
+  /** host_status.fleetUsage: the host serves subscribe_fleet_usage (lane goat2_p6_fleet_usage); null before a status. */
+  let fleetUsageSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -129,6 +131,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     threadPrTrackingSupported = null;
     botModelPolicySupported = null;
     slackChannelSupported = null;
+    fleetUsageSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -175,6 +178,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       threadPrTrackingSupported = frame.threadPrTracking === true;
       botModelPolicySupported = hostStatusBotModelPolicy(frame);
       slackChannelSupported = frame.slackChannel === true;
+      fleetUsageSupported = frame.fleetUsage === true;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -440,7 +444,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => remoteCaps?.remoteAssets ?? null, remoteSkills: () => remoteCaps?.remoteSkills ?? null, remotePreview: () => remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => remoteCaps?.remotePanels ?? null, remoteCapabilities: () => remoteCaps, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, threadPrTracking: () => threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => remoteCaps?.remoteAssets ?? null, remoteSkills: () => remoteCaps?.remoteSkills ?? null, remotePreview: () => remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, fleetUsage: () => fleetUsageSupported, remoteDeleteArchive: () => remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => remoteCaps?.remotePanels ?? null, remoteCapabilities: () => remoteCaps, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, threadPrTracking: () => threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

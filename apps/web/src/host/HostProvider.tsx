@@ -18,6 +18,7 @@ import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
+import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
@@ -74,7 +75,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
-    : scene === "artifacts" ? withArtifactCalls(withRichBlocks(demoWorld()))
+    : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
@@ -94,6 +95,13 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
   if (scene === "composer-attachments") fake.enableComposerAttachments();
   if (scene === "disk-usage") fake.enableDiskUsageScene();
+  if (scene === "usage-fleet-offline") {
+    // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its
+    // readings by the real clock, so they are stamped from it too.
+    const readAt = new Date();
+    fake.showFleetSnapshot(demoFleetUsageSnapshot(readAt));
+    fake.serveFleetUsage(demoFleetUsageMachines(readAt));
+  }
   if (scene === "artifacts-fleet") {
     // ART-UX (e2e/artifacts.spec.ts): eight machines whose artifact lists arrive at different times, one never.
     seedDemoArtifactFleet(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
@@ -105,6 +113,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     fake.showFleetSnapshot(demoFleetSnapshot());
   }
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
+  // Checkpoint Restore/Undo and Fork in a new worktree on Mac Studio's thread (PR #4611 evidence): the host forwards them.
+  if (scene === "remote-checkpoints") {
+    fake.serveRemoteCheckpoints();
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
   if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
   if (scene === "machine-picker") {
     // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).

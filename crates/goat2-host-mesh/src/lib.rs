@@ -1,17 +1,16 @@
 //! GOAT 2 host: the Pen 2 mesh glue, moved out of goat2-host (PART_HOT Wave 2 W2-mesh,
-//! `docs/lanes/PART_HOT_W2.md`): Pen links, remote card links, remote update (coordinator and
-//! dispatcher), paired phones, the raft control plane, the `list_refs` reader, the send-path trace,
+//! `docs/lanes/PART_HOT_W2.md`): Pen links, remote card links, paired phones, the raft control
+//! plane, the `list_refs` reader, the send-path trace,
 //! the Pen-backed federated search client and the dream leader oracle. goat2-host re-exports each
-//! module at its old path (`goat2_host::pen_links`, `::remote_links`, `::remote_update`,
-//! `::remote_update_dispatch`, `::phones`, `::control_plane`, `::vcs_refs`,
-//! `::search::federated::PenPeerSearchClient`, `::memory::dream`) and keeps the two pieces that name
-//! its `Host` or `WsHost`: `remote_update_dispatch::router` and `vcs_refs::reply_for_host`.
+//! module at its old path (`goat2_host::pen_links`, `::remote_links`, `::phones`,
+//! `::control_plane`, `::vcs_refs`, `::search::federated::PenPeerSearchClient`, `::memory::dream`)
+//! and keeps the piece that names its `Host` or `WsHost`: `vcs_refs::reply_for_host`.
 //!
 //! Files keep their goat2-host file names so every moved file is a git rename.
 
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_diagnostics as diagnostics;
-pub(crate) use goat2_host_kit::{http_guard, util};
+pub(crate) use goat2_host_kit::util;
 pub(crate) use goat2_host_secrets as secrets;
 mod remote_card_mirror;
 
@@ -38,8 +37,6 @@ pub mod pen_links;
 pub mod pen_node;
 pub mod phones;
 pub mod remote_links;
-pub mod remote_update;
-pub mod remote_update_dispatch;
 pub mod send_trace;
 pub mod vcs_refs;
 

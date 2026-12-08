@@ -12,7 +12,7 @@ import { demoFolderExists,demoListing } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
-import { encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
+import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
@@ -127,6 +127,15 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "fleet", subId: frame.subId, snapshot: this.fleetSnapshot() });
         return;
       }
+      case "subscribe_fleet_usage": {
+        if (this.fleetUsageMachines === null) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "the fleet usage feed is off" });
+          return;
+        }
+        this.fleetUsageSubs.add(frame.subId);
+        this.emit({ type: "fleet_usage", subId: frame.subId, seq: 1, machines: this.fleetUsageMachines });
+        return;
+      }
       case "subscribe_project_clones":
         this.projectCloneSubs.add(frame.subId);
         this.emit({ type: "project_clones", subId: frame.subId, clones: this.projectClones });
@@ -167,12 +176,19 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         }
         return;
       }
-      // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
-      case "vcs_diff":
+      // The demo host has no git folders: the Changes tab shows its "not a git repository" state. The remote-checkpoints
+      // scene answers a turn list instead: one checkpoint per finished run of the thread.
+      case "vcs_diff": {
+        const checkpointed = this.remoteCheckpointsServed && frame.scope === "turn" ? this.world.threads[frame.threadId] : undefined;
+        if (checkpointed) {
+          this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: demoTurnCheckpoints(checkpointed.lines, frame.runId) });
+          return;
+        }
         this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: {
           scope: frame.scope, state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
           message: "The demo host has no git folders." } });
         return;
+      }
       case "vcs_patch":
       case "vcs_diff_file_contents":
         this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });

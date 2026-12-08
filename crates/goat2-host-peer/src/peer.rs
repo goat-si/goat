@@ -47,6 +47,10 @@ pub const MESH_CAP_REMOTE_RESEND: &str = "remote_dispatch.resend/1";
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
 pub const MESH_CAP_REMOTE_DECISIONS: &str = "remote_dispatch.decisions/1";
+/// Peer serves `PeerRpcBody::HostDiagnostics`: an agent on another machine reads this machine's
+/// read-only diagnostics snapshot (`host.diagnostics` with `host`), redacted here before it is
+/// sent. Rescans are never run for another machine.
+pub const MESH_CAP_REMOTE_DIAGNOSTICS: &str = "remote_dispatch.diagnostics/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -114,8 +118,6 @@ pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_vi
 /// advertises this; the sender answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_ADD_PROJECT: &str = "ui_remote_panels.add_project/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
-/// Capability advertised only when a live remote-update transport executor is configured.
-pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
@@ -302,6 +304,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,
+    MESH_CAP_REMOTE_DIAGNOSTICS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -689,9 +692,6 @@ pub const PEER_RPC_PATH: &str = "/mesh/rpc";
 
 /// The peer router's authenticated Pen 2 multi-device memory sync path (never on UI listener).
 pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
-
-/// The peer router's authenticated Pen 2 remote-update dispatch path (never on UI listener).
-pub const PEER_REMOTE_UPDATE_PATH: &str = "/mesh/remote_update";
 
 /// The peer router's authenticated Pen 2 local-only thread search path (never on UI listener).
 pub const PEER_SEARCH_PATH: &str = "/mesh/search";

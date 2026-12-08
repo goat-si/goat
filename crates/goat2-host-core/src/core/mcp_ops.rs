@@ -1766,6 +1766,18 @@ impl McpHost for Host {
         if grant.code_mode_setting == goat2_contracts::ProviderCodeMode::Off {
             return true;
         }
+        // The code-mode built-in skill turned off in Settings refuses code.run in running
+        // sessions too (tools/list stays frozen for prompt-cache stability).
+        if self
+            .inner
+            .settings
+            .get()
+            .disabled_built_in_skills
+            .iter()
+            .any(|s| s == "code-mode")
+        {
+            return true;
+        }
         grant
             .provider_instance_id
             .as_deref()

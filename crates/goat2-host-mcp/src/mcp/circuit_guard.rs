@@ -126,21 +126,6 @@ pub(crate) fn circuit_key_for_call(
         ));
     }
 
-    // Remote update operations targeting an external machine: guard only when scoped to a
-    // non-local target (omitted target on `remote_update.status` reads the local snapshot).
-    if path.starts_with("remote_update.") {
-        let target = args
-            .get("target")
-            .or_else(|| args.get("host"))
-            .and_then(Value::as_str)
-            .and_then(sanitize_circuit_target)
-            .filter(|t| !is_local_host_alias(t))?;
-        return Some(circuit_breaker::CircuitKey::new(
-            format!("remote_update:{target}"),
-            path,
-        ));
-    }
-
     // Remote peer connection attempts.
     if path == "machine.connect" {
         let target = args

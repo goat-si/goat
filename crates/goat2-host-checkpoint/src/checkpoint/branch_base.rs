@@ -106,7 +106,7 @@ async fn tracked_remote_base_ref(cwd: &Path, ref_name: &str) -> Option<Base> {
 }
 
 /// v1 `findPrimaryRemoteName`: `origin` when it exists, else the first remote git lists.
-async fn primary_remote(cwd: &Path) -> Option<String> {
+pub(super) async fn primary_remote(cwd: &Path) -> Option<String> {
     let out = Git::new(cwd, ["remote"]).allow_nonzero().run().await.ok()?;
     if out.code != 0 {
         return None;

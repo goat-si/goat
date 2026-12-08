@@ -100,7 +100,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 
@@ -352,6 +352,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     READ_FALSE,
   );
   const canWriteWorkspace = !isRemoteThread || (remotePanelsSupported && card?.machine != null);
+  const remoteCheckpoints = useRemoteCheckpointControls(client, isRemoteThread, card?.machine != null);
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
   const runShellCommand = useCallback(
@@ -473,7 +474,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   // shellRuntime parkAtIdle, models.ts:252-266; ChatView.tsx:1458-1464 isWorking from that phase @ 916b5ccc1b2).
   const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
-  // Checkpoint rollback store & host turn discovery (local git repos only).
+  // Checkpoint rollback store & host turn discovery (git repos; a remote thread's when this host forwards it).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isRevertingCheckpoint = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
   const undoState = useCheckpointRollbackStore((state) => state.undoByThread[threadId] ?? null);
@@ -486,8 +487,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
   const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
-    cardAllowsRollback &&
-    !isRemoteThread &&
+    cardAllowsRollback && remoteCheckpoints.rollback &&
     client !== null;
 
   const hostCheckpoints = useThreadCheckpoints({
@@ -579,9 +579,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     fallbackBottom: variant === "bot" ? SCROLL_TO_END_GAP_PX : 12,
   });
 
-  // Turn Fork (`onForkFromRun`): worktree fork is local git repo only.
+  // Turn Fork (`onForkFromRun`): worktree fork needs a git repo (on the thread's machine when this host forwards it).
   const canForkIntoWorktree =
-    !isRemoteThread &&
+    remoteCheckpoints.worktreeFork &&
     (hostCheckpoints.loaded
       ? hostCheckpoints.isGitRepo
       : Boolean(card?.workspace?.branch || card?.workspace?.worktreePath));

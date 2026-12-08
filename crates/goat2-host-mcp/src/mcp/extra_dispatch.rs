@@ -63,12 +63,6 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
             args,
         )),
         // Remote update orchestration
-        "remote_update.status" => Some(check_decode::<RemoteUpdateStatusArgs>(args)),
-        "remote_update.pre_stage" => Some(check_decode::<RemoteUpdatePreStageArgs>(args)),
-        "remote_update.apply_staged_restart" => {
-            Some(check_decode::<RemoteUpdateApplyStagedRestartArgs>(args))
-        }
-        "remote_update.rollback" => Some(check_decode::<RemoteUpdateRollbackArgs>(args)),
         _ => None,
     }
 }
@@ -146,11 +140,7 @@ pub async fn dispatch(
         | "ssh.host_forget"
         | "docs.search"
         | "docs.read"
-        | "environment.read"
-        | "remote_update.status"
-        | "remote_update.pre_stage"
-        | "remote_update.apply_staged_restart"
-        | "remote_update.rollback" => {
+        | "environment.read" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }

@@ -20,10 +20,6 @@ type T = typeof webT;
 
 const machineLabel = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 
-export function remoteDeviceOutdatedMessage(machine: MachineRef): string {
-  return webT("deviceUi.remoteOutdated", { machine: machineLabel(machine) });
-}
-
 function deviceKind(t: T, device: DeviceSummary): string {
   if (device.platform === "ios") return t(device.physical ? "deviceUi.remoteKindIosDevice" : "deviceUi.remoteKindIosSimulator");
   return t(device.physical ? "deviceUi.remoteKindAndroidDevice" : "deviceUi.remoteKindAndroidEmulator");

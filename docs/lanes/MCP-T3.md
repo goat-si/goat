@@ -115,7 +115,7 @@ inputs (`core/pr_watch.rs:511`, `core/handoff.rs:927`) reach that label was not 
 
 GOAT 1 registers 311 paths, GOAT 2 153 paths plus 30 aliases. 198 GOAT 1 paths have no GOAT 2 path or alias of the
 same name; 70 GOAT 2 names are GOAT 2 only (mostly v1 tool-name aliases and GOAT 2 domains: `machine.*`, `code.run`,
-`remote_update.*`, `bot.*`).
+`bot.*`; `remote_update.*` was removed on 2026-12-08).
 
 ### 2.1 Behaviour of the two tools
 

@@ -71,9 +71,7 @@ pub(crate) use goat2_host_kit::{auth, http_guard, keep_awake, util};
 pub(crate) use goat2_host_memory as memory;
 #[cfg(test)]
 pub(crate) use goat2_host_mesh::pen_links;
-pub(crate) use goat2_host_mesh::{
-    phones, remote_links, remote_update, remote_update_dispatch, send_trace,
-};
+pub(crate) use goat2_host_mesh::{phones, remote_links, send_trace};
 #[cfg(test)]
 pub(crate) use goat2_host_ports::bot;
 pub(crate) use goat2_host_ports::{api, checkpoint, core, forge, mcp, terminal, vcs_refs};

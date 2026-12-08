@@ -35,10 +35,103 @@ pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(
     "Built in. On a turn whose message names $phone-use, agents get GOAT's screen.phone() mobile automation, safety, and recovery guidance. Off keeps it out of the $ menu and out of turns.",
 )];
 
-/// Returns true for every built-in skill slug registered by GOAT 2 (`computer-use`, `browser`,
-/// `screen-code`, `goat-discipline`, `goat-docs`, `code-mode`, `phone-use`).
+/// Whether a built-in skill follows a host capability or loads on demand when named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltInSkillKind {
+    /// Active when its host capability is attached for the session (and not disabled).
+    Capability,
+    /// Loaded on a turn whose message names it with `$` (and not disabled).
+    Named,
+}
+
+impl BuiltInSkillKind {
+    /// Wire name used by `skill.list`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Capability => "capability",
+            Self::Named => "named",
+        }
+    }
+}
+
+/// One built-in skill in [BUILT_IN_SKILL_REGISTRY].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltInSkillEntry {
+    /// Canonical kebab-case slug, the value stored in `HostSettings.disabled_built_in_skills`.
+    pub slug: &'static str,
+    pub kind: BuiltInSkillKind,
+    /// One-line description for `skill.list`.
+    pub description: &'static str,
+}
+
+/// The single list of built-in skills GOAT 2 ships. Validation, scope inference, canonical names
+/// and `skill.list` all read it, so every built-in skill can be turned off and on the same way.
+pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
+    BuiltInSkillEntry {
+        slug: "computer-use",
+        kind: BuiltInSkillKind::Capability,
+        description: "Operate admitted desktop application windows.",
+    },
+    BuiltInSkillEntry {
+        slug: "browser",
+        kind: BuiltInSkillKind::Capability,
+        description: "Observe and automate browser tabs.",
+    },
+    BuiltInSkillEntry {
+        slug: "screen-code",
+        kind: BuiltInSkillKind::Capability,
+        description: "Execute bounded JavaScript cells on screen targets.",
+    },
+    BuiltInSkillEntry {
+        slug: "goat-discipline",
+        kind: BuiltInSkillKind::Named,
+        description: "Development workflow discipline guidance invoked on demand.",
+    },
+    BuiltInSkillEntry {
+        slug: "goat-docs",
+        kind: BuiltInSkillKind::Named,
+        description: "Host documentation guidance invoked on demand.",
+    },
+    BuiltInSkillEntry {
+        slug: "code-mode",
+        kind: BuiltInSkillKind::Capability,
+        description: "Compose GOAT tool calls in one JavaScript cell (goat_run).",
+    },
+    BuiltInSkillEntry {
+        slug: "phone-use",
+        kind: BuiltInSkillKind::Capability,
+        description: "Automate iPhone, iOS Simulator and Android screens with screen.phone().",
+    },
+    BuiltInSkillEntry {
+        slug: "artifacts",
+        kind: BuiltInSkillKind::Capability,
+        description: "Create and revise durable GOAT artifacts.",
+    },
+];
+
+/// The registry entry for `name` (surrounding whitespace ignored), if it is a built-in skill.
+pub fn built_in_skill_entry(name: &str) -> Option<&'static BuiltInSkillEntry> {
+    let name = name.trim();
+    BUILT_IN_SKILL_REGISTRY.iter().find(|e| e.slug == name)
+}
+
+/// The canonical slug for `name` (surrounding whitespace ignored), if it is a built-in skill.
+pub fn canonical_built_in_skill_name(name: &str) -> Option<&'static str> {
+    built_in_skill_entry(name).map(|e| e.slug)
+}
+
+/// Every registered slug, comma separated, for error messages.
+pub fn built_in_skill_names_for_display() -> String {
+    BUILT_IN_SKILL_REGISTRY
+        .iter()
+        .map(|e| e.slug)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns true for every built-in skill slug in [BUILT_IN_SKILL_REGISTRY] (exact match).
 pub fn is_registered_built_in_skill_name(name: &str) -> bool {
-    parse_built_in_skill(name).is_some() || matches!(name, "code-mode" | "phone-use")
+    BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name)
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -82,7 +175,8 @@ pub fn is_named_built_in_skill(skill: BuiltInSkillName) -> bool {
 pub struct BuiltInSkillCapabilities {
     /// True when the engine driver/session grant allows `goat_screen_run` (`screen.run` listed).
     pub screen_capable: bool,
-    /// True when `screen_capable` and the browser tab relay is serving & attached.
+    /// True when `screen_capable` and browser tabs are ready (a desktop adapter attached to the
+    /// relay or the headless browser helper ready).
     pub browser_available: bool,
     /// True when `screen_capable` and the desktop app CUA engine is available on this host.
     pub computer_use_available: bool,
@@ -98,7 +192,8 @@ pub struct BuiltInSkillCapabilities {
 pub struct SessionCapabilityMask {
     /// `screen-code` capability active (`screen.run` listed and skill not disabled).
     pub screen_capable: bool,
-    /// `browser` capability active (browser relay serving & attached, skill not disabled).
+    /// `browser` capability active (browser tabs ready through the desktop relay or the headless
+    /// helper, skill not disabled).
     pub browser_capable: bool,
     /// `computer-use` capability active (desktop app engine present, setting enabled, skill not disabled).
     pub computer_use_enabled: bool,
@@ -1265,6 +1360,47 @@ pub fn materialize_capability_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_skill_is_registered_once_in_the_registry() {
+        for slug in [
+            "computer-use",
+            "browser",
+            "screen-code",
+            "goat-discipline",
+            "goat-docs",
+            "code-mode",
+            "phone-use",
+            "artifacts",
+        ] {
+            assert!(
+                is_registered_built_in_skill_name(slug),
+                "{slug} is a built-in skill"
+            );
+            assert_eq!(canonical_built_in_skill_name(slug), Some(slug));
+            assert_eq!(
+                canonical_built_in_skill_name(&format!("  {slug} ")),
+                Some(slug),
+                "names are trimmed"
+            );
+        }
+        assert_eq!(BUILT_IN_SKILL_REGISTRY.len(), 8);
+        let unique: HashSet<&str> = BUILT_IN_SKILL_REGISTRY.iter().map(|e| e.slug).collect();
+        assert_eq!(unique.len(), BUILT_IN_SKILL_REGISTRY.len());
+        // Every enum variant is in the registry under its canonical slug.
+        for skill in [
+            BuiltInSkillName::ComputerUse,
+            BuiltInSkillName::Browser,
+            BuiltInSkillName::ScreenCode,
+            BuiltInSkillName::GoatDiscipline,
+            BuiltInSkillName::GoatDocs,
+        ] {
+            assert!(unique.contains(built_in_skill_str(skill)));
+        }
+        assert!(!is_registered_built_in_skill_name("goat:browser"));
+        assert!(!is_registered_built_in_skill_name("Browser"));
+        assert_eq!(canonical_built_in_skill_name("unknown"), None);
+    }
 
     #[test]
     fn capability_resolution_respects_flags_and_disabled_list() {

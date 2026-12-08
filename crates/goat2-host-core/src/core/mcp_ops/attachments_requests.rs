@@ -479,23 +479,57 @@ impl Host {
     /// The [McpHost::mcp_host_diagnostics] effect.
     pub(super) async fn mcp_mcp_host_diagnostics(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         args: crate::api::HostDiagnosticsArgs,
     ) -> SurfaceResult {
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-            Ok(Some(peer_host)) => {
-                return err(
-                    ErrorCode::Unavailable,
-                    "not_supported",
-                    format!("Remote host.diagnostics on host '{peer_host}' is not available yet"),
+        let remote =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(remote) => remote,
+                Err(e) => return e,
+            };
+        let opts = match Self::host_diagnostics_options(
+            args.include_logs,
+            args.log_limit,
+            args.min_log_level,
+            args.log_category,
+            args.rescan_strays.unwrap_or(false),
+            args.rescan_storage.unwrap_or(false),
+        ) {
+            Ok(opts) => opts,
+            Err(e) => return e,
+        };
+        if let Some(peer_host) = remote {
+            // Another machine's snapshot is read only: a rescan starts work there, so it is asked
+            // for on that machine itself.
+            if opts.rescan_strays || opts.rescan_storage {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "rescanStrays and rescanStorage run only on this host; leave them out when passing host",
+                    false,
                 );
             }
-            Ok(None) => {}
-            Err(e) => return e,
+            return crate::mcp::remote_dispatch::host_diagnostics_remote(
+                self, caller, &peer_host, opts,
+            )
+            .await;
         }
-        let log_limit = match args.log_limit {
+        self.host_diagnostics_value(opts).await
+    }
+
+    /// Checks `host.diagnostics` options (here and for a peer's read of this machine).
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type
+    pub(crate) fn host_diagnostics_options(
+        include_logs: Option<bool>,
+        log_limit: Option<usize>,
+        min_log_level: Option<crate::diagnostics::HostLogLevel>,
+        log_category: Option<String>,
+        rescan_strays: bool,
+        rescan_storage: bool,
+    ) -> Result<crate::diagnostics::HostDiagnosticsOptions, SurfaceResult> {
+        let log_limit = match log_limit {
             Some(limit) if !(1..=crate::diagnostics::DEFAULT_RING_CAPACITY).contains(&limit) => {
-                return SurfaceResult::err(
+                return Err(SurfaceResult::err(
                     ErrorCode::InvalidRequest,
                     "invalid_params",
                     format!(
@@ -503,31 +537,37 @@ impl Host {
                         crate::diagnostics::DEFAULT_RING_CAPACITY
                     ),
                     false,
-                );
+                ));
             }
             Some(limit) => limit,
             None => 100,
         };
-        if args
-            .log_category
+        if log_category
             .as_deref()
             .is_some_and(|category| category.trim().is_empty())
         {
-            return SurfaceResult::err(
+            return Err(SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
                 "logCategory must be a non-empty string when provided",
                 false,
-            );
+            ));
         }
-        let opts = crate::diagnostics::HostDiagnosticsOptions {
-            include_logs: args.include_logs.unwrap_or(true),
+        Ok(crate::diagnostics::HostDiagnosticsOptions {
+            include_logs: include_logs.unwrap_or(true),
             log_limit,
-            min_log_level: args.min_log_level,
-            log_category: args.log_category,
-            rescan_strays: args.rescan_strays.unwrap_or(false),
-            rescan_storage: args.rescan_storage.unwrap_or(false),
-        };
+            min_log_level,
+            log_category,
+            rescan_strays,
+            rescan_storage,
+        })
+    }
+
+    /// This machine's diagnostics snapshot as the `host.diagnostics` answer.
+    pub(crate) async fn host_diagnostics_value(
+        &self,
+        opts: crate::diagnostics::HostDiagnosticsOptions,
+    ) -> SurfaceResult {
         let Some(snapshot) = crate::api::WsHost::diagnostics_snapshot(self, opts).await else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,

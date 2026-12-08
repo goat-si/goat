@@ -74,8 +74,10 @@ export abstract class HostClientConnection extends HostClientForge {
       }
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
+      this.pullRequestRefreshesFeed.onOpen();
       this.artifactsFeed.onOpen();
       this.memoryFeed.onOpen();
+      this.fleetUsageFeed.onOpen();
       this.hostStatusFeed.onOpen();
       this.remoteSettingsFeeds.onOpen();
       this.remoteStorage.onOpen();
@@ -104,8 +106,10 @@ export abstract class HostClientConnection extends HostClientForge {
       }
       this.usagePending.clear();
       this.phonesFeed.onClosed();
+      this.pullRequestRefreshesFeed.onClosed();
       this.artifactsFeed.onClosed();
       this.memoryFeed.onClosed();
+      this.fleetUsageFeed.onClosed();
       this.hostStatusFeed.onClosed();
       this.remoteSettingsFeeds.onClosed();
       this.machineInterest.onClosed();

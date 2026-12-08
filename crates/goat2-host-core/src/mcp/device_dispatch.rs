@@ -55,6 +55,9 @@ pub(crate) async fn authorize_device_access(
     host: &Host,
     caller: &Caller,
 ) -> Result<(), SurfaceResult> {
+    if phone_use_skill_disabled(host) {
+        return Err(phone_use_disabled_error());
+    }
     let Some(project_id) = resolve_caller_project(host, caller) else {
         return Err(device_access_disabled_error());
     };
@@ -76,6 +79,39 @@ fn device_access_disabled_error() -> SurfaceResult {
         AGENT_DEVICE_ACCESS_OFF,
         false,
     )
+}
+
+/// True when the phone-use built-in skill is turned off in Settings. Agents then cannot list,
+/// open or screenshot devices (screen.phone() is refused at the screen cell the same way);
+/// closing stays available so an agent can release a device.
+fn phone_use_skill_disabled(host: &Host) -> bool {
+    host.inner
+        .settings
+        .get()
+        .disabled_built_in_skills
+        .iter()
+        .any(|s| s == "phone-use")
+}
+
+fn phone_use_disabled_error() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "skill_disabled",
+        "Phone Use is off: the phone-use built-in skill is turned off in Settings. Turn it back on in Settings > Skills to list, open or screenshot devices.",
+        false,
+    )
+}
+
+/// The refusal for an agent device call right now, if any: the phone-use skill toggle first,
+/// then agent device access.
+async fn access_refusal<B: DeviceBackend + ?Sized>(backend: &B) -> Option<SurfaceResult> {
+    if backend.phone_use_disabled() {
+        return Some(phone_use_disabled_error());
+    }
+    if !backend.agent_access_allowed().await {
+        return Some(device_access_disabled_error());
+    }
+    None
 }
 
 fn device_support_disabled_error() -> SurfaceResult {
@@ -101,6 +137,10 @@ fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>>
 #[async_trait]
 trait DeviceBackend: Send + Sync {
     async fn agent_access_allowed(&self) -> bool;
+    /// The phone-use built-in skill is turned off in Settings (read live on every check).
+    fn phone_use_disabled(&self) -> bool {
+        false
+    }
     async fn state(&self) -> DeviceServiceState;
     async fn list(&self) -> Result<DeviceServiceState, DeviceError>;
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError>;
@@ -140,6 +180,9 @@ impl DeviceBackend for HostDeviceBackend<'_> {
             .devices()
             .agent_access_allowed_for(Some(&project_id))
             .await
+    }
+    fn phone_use_disabled(&self) -> bool {
+        phone_use_skill_disabled(self.host)
     }
     async fn state(&self) -> DeviceServiceState {
         self.host.devices().state().await
@@ -497,8 +540,8 @@ async fn handle_list<B: DeviceBackend + ?Sized>(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    if !backend.agent_access_allowed().await {
-        return Err(Box::new(device_access_disabled_error()));
+    if let Some(refusal) = access_refusal(backend).await {
+        return Err(Box::new(refusal));
     }
     let input: DeviceListArgs = parse_args(args)?;
     let state = backend.list().await.map_err(map_device_error)?;
@@ -541,8 +584,8 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
     // Check 1: before discovery/boot (v1 handlers.ts:213).
-    if !backend.agent_access_allowed().await {
-        return Err(Box::new(device_access_disabled_error()));
+    if let Some(refusal) = access_refusal(backend).await {
+        return Err(Box::new(refusal));
     }
     let input: DeviceOpenArgs = parse_args(args)?;
     let state = backend.list().await.map_err(map_device_error)?;
@@ -585,7 +628,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         .await
         .map_err(map_device_error)?;
     // Check 2: after boot/open, before building agent target metadata (v1 handlers.ts:232).
-    if !backend.agent_access_allowed().await {
+    if let Some(refusal) = access_refusal(backend).await {
         release_session(
             backend,
             caller.thread_id.as_str(),
@@ -593,7 +636,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
             session.device_id,
         )
         .await;
-        return Err(Box::new(device_access_disabled_error()));
+        return Err(Box::new(refusal));
     }
     let device = backend
         .state()
@@ -624,7 +667,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         }
     };
     // Check 3: right before returning daemon flags/credentials (v1 handlers.ts:268).
-    if !backend.agent_access_allowed().await {
+    if let Some(refusal) = access_refusal(backend).await {
         release_session(
             backend,
             caller.thread_id.as_str(),
@@ -632,7 +675,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
             device.id,
         )
         .await;
-        return Err(Box::new(device_access_disabled_error()));
+        return Err(Box::new(refusal));
     }
     let mut payload = json!({
         "device": device,
@@ -670,8 +713,8 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    if !backend.agent_access_allowed().await {
-        return Err(Box::new(device_access_disabled_error()));
+    if let Some(refusal) = access_refusal(backend).await {
+        return Err(Box::new(refusal));
     }
     let input: DeviceScreenshotArgs = parse_args(args)?;
     let state = backend.state().await;
