@@ -454,6 +454,10 @@ impl SpeechService {
             relay_backend,
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
         );
+        // The saved setting decides the preference; with no GPU backend the active one stays CPU.
+        service
+            .fallback
+            .set_preference(service.settings().acceleration.into());
         if let Some(launch) = helper_launch {
             service.attach_backend(Arc::new(helper::HelperSpeechBackend::new(
                 &service,
@@ -616,8 +620,15 @@ impl SpeechService {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         settings.save(&self.data_dir)?;
-        let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
-        *current = settings;
+        let acceleration = settings.acceleration;
+        let previous = {
+            let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
+            std::mem::replace(&mut *current, settings).acceleration
+        };
+        // Only a changed preference resets the fallback state: a model change keeps its history.
+        if acceleration != previous {
+            self.fallback.set_preference(acceleration.into());
+        }
         Ok(())
     }
 
