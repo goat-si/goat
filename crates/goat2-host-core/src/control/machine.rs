@@ -65,6 +65,13 @@ pub struct MachineDrainRegistry {
     corrupt_error: Option<String>,
     next_listener_id: AtomicU64,
     listeners: Mutex<BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>>,
+    /// This process's fence epoch and the count of drain changes since it started (#4438): a remote drain change
+    /// names the fence it read, and is refused once any change happened since, so a delayed request never undoes
+    /// a later one.
+    fence_epoch: String,
+    changes: AtomicU64,
+    /// Held while a fenced change checks the fence and applies, so two remote changes never interleave.
+    fenced: Mutex<()>,
 }
 
 impl std::fmt::Debug for MachineDrainRegistry {
@@ -106,6 +113,9 @@ impl MachineDrainRegistry {
             corrupt_error: None,
             next_listener_id: AtomicU64::new(1),
             listeners: Mutex::new(BTreeMap::new()),
+            fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
+            changes: AtomicU64::new(0),
+            fenced: Mutex::new(()),
         }
     }
 
@@ -182,7 +192,27 @@ impl MachineDrainRegistry {
             corrupt_error,
             next_listener_id: AtomicU64::new(1),
             listeners: Mutex::new(BTreeMap::new()),
+            fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
+            changes: AtomicU64::new(0),
+            fenced: Mutex::new(()),
         }
+    }
+
+    /// The current drain fence (#4438): it changes with every drain change on this registry and with every process
+    /// start, so a fence read earlier names exactly the state it was read in.
+    pub fn fence(&self) -> String {
+        format!(
+            "{}.{}",
+            self.fence_epoch,
+            self.changes.load(Ordering::SeqCst)
+        )
+    }
+
+    /// Run `apply` only while the fence still equals `expected` (checked and applied under one lock); None when
+    /// the fence moved on.
+    pub fn with_fence<T>(&self, expected: &str, apply: impl FnOnce() -> T) -> Option<T> {
+        let _held = self.fenced.lock().unwrap_or_else(|p| p.into_inner());
+        (self.fence() == expected).then(apply)
     }
 
     /// True if the backing drain-state file failed to read or parse on open (fail-closed mode).
@@ -283,6 +313,7 @@ impl MachineDrainRegistry {
             (next, changed)
         };
         if changed {
+            self.changes.fetch_add(1, Ordering::SeqCst);
             self.notify_listeners();
         }
         Ok(next)
@@ -639,6 +670,15 @@ pub fn apply_local_drain_action(
     action: MachineDrainAction,
 ) -> SurfaceResult {
     match action {
+        MachineDrainAction::Read => {
+            let state = drain_registry_for_host(host).state(node_id);
+            SurfaceResult::ok(json!({
+                "nodeId": node_id,
+                "drainState": state.as_str(),
+                "acceptingPlacements": state.is_accepting_placements(),
+                "scope": drain_scope_label(host, node_id),
+            }))
+        }
         MachineDrainAction::Cordon => cordon_machine(host, node_id),
         MachineDrainAction::Uncordon => uncordon_machine(host, node_id),
         MachineDrainAction::Drain => drain_machine(host, node_id, None),
@@ -648,8 +688,14 @@ pub fn apply_local_drain_action(
 
 /// Target side of `PeerRpcBody::MachineDrain` (#4438): another machine of the fleet asked this machine to
 /// apply `action` to itself. The new state is this machine's own (scope `local`), and it rides every
-/// later `/mesh/host_status` as `drainState`, so every hub sees it.
-pub(crate) fn apply_peer_drain_action(host: &Host, action: MachineDrainAction) -> SurfaceResult {
+/// later `/mesh/host_status` as `drainState`, so every hub sees it. A change must name the fence the sender
+/// read (`read` answers it); it is refused with `drain_changed` once the fence moved on, so a request that
+/// arrives late never undoes a later change. Every answer carries the current `fence`.
+pub(crate) fn apply_peer_drain_action(
+    host: &Host,
+    action: MachineDrainAction,
+    if_fence: Option<&str>,
+) -> SurfaceResult {
     let Some(me) = WsHost::this_machine(host) else {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
@@ -658,7 +704,35 @@ pub(crate) fn apply_peer_drain_action(host: &Host, action: MachineDrainAction) -
             true,
         );
     };
-    apply_local_drain_action(host, &me.node_id, action)
+    let registry = drain_registry_for_host(host);
+    let mut res = if action == MachineDrainAction::Read {
+        apply_local_drain_action(host, &me.node_id, action)
+    } else {
+        let Some(expected) = if_fence else {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "missing_fence",
+                "A drain change from another machine must name the drain fence it read.",
+                false,
+            );
+        };
+        registry
+            .with_fence(expected, || apply_local_drain_action(host, &me.node_id, action))
+            .unwrap_or_else(|| {
+                SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "drain_changed",
+                    "This machine's drain state changed since the request was made; nothing was changed. Read host.status and try again.",
+                    false,
+                )
+            })
+    };
+    if let SurfaceResult::Ok { ref mut value, .. } = res
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert("fence".into(), json!(registry.fence()));
+    }
+    res
 }
 
 fn clamp_message(message: &str) -> String {
@@ -699,11 +773,14 @@ pub async fn set_machine_drain(
     }
     let (reason, message) =
         match crate::mcp::remote_dispatch::machine_drain_rpc(host, node_id, action).await {
-            crate::mcp::remote_dispatch::MachineDrainAnswer::Answered(SurfaceResult::Ok {
-                value,
-                ..
-            }) => return record_fleet_drain(host, links.as_deref(), node_id, &value),
-            crate::mcp::remote_dispatch::MachineDrainAnswer::Answered(refusal) => return refusal,
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Answered(answer) => {
+                return match *answer {
+                    SurfaceResult::Ok { value, .. } => {
+                        record_fleet_drain(host, links.as_deref(), node_id, &value)
+                    }
+                    refusal => refusal,
+                };
+            }
             crate::mcp::remote_dispatch::MachineDrainAnswer::Outdated => (
                 "remote_outdated",
                 "The machine runs an older GOAT 2 that cannot change its own drain state from another machine; only this machine stops placing work there until it is updated.".to_owned(),
@@ -794,8 +871,11 @@ fn record_fleet_drain(
         links.record_target_drain_state(node_id, state);
     }
     host.inner.sched.touch();
-    if let Some(err) = kept {
+    let kept_note = kept.map(|err| {
         tracing::warn!(node = %node_id, %err, "could not drop this hub's outbound drain entry");
+        err
+    });
+    if let Some(err) = &kept_note {
         // A restrictive target state agrees with the kept exclusion; an active one does not, and this hub
         // would keep refusing the machine while reporting it active.
         if state.is_accepting_placements() {
@@ -810,19 +890,27 @@ fn record_fleet_drain(
             );
         }
     }
-    SurfaceResult::ok(json!({
+    let mut out = json!({
         "nodeId": node_id,
         "drainState": state.as_str(),
         "activeRuns": value.get("activeRuns").cloned().unwrap_or(Value::Null),
         "acceptingPlacements": state.is_accepting_placements(),
         "scope": "fleet",
         "fleetWide": true,
-    }))
+    });
+    // Agrees with the target now, but it would outlive a later uncordon from another hub: say so.
+    if let Some(err) = kept_note {
+        out["localExclusionKept"] = json!(true);
+        out["localExclusionMessage"] = json!(clamp_message(&format!(
+            "This host could not drop its own earlier exclusion ({err}); it keeps refusing the machine after the fleet resumes it until machine.uncordon succeeds here."
+        )));
+    }
+    SurfaceResult::ok(out)
 }
 
 /// The device id a drain call acts on: `host` (device id, Pen node id, unique name or `local`) or
 /// `nodeId`; both must name the same machine when both are given.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type, as in remote_settings::resolve_target
 fn resolve_drain_node(
     host: &Host,
     node_id: Option<&str>,

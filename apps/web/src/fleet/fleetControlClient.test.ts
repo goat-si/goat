@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import {
+  fallbackNoticeOf,
   fetchControlPlaneHealth,
   fetchFleetDrainStates,
   mergeSnapshotDrainStates,
@@ -273,5 +274,15 @@ describe("fleetControlClient", () => {
       root.unmount();
     });
     container.remove();
+  });
+});
+
+// #4438: a per-host notice only when this machine alone applied the change, worded for its direction.
+describe("fallbackNoticeOf", () => {
+  it("names each hub-local outcome and stays quiet when the machine itself changed", () => {
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: true, scope: "fleet" })).toBeUndefined();
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "cordoned", fleetWide: false, fallbackReason: "remote_outdated" })).toBe("older");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("unreachable");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "active", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("local_resume");
   });
 });

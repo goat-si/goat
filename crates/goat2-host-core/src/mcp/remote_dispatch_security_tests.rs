@@ -210,6 +210,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 "req-machine-drain",
                 PeerRpcBody::MachineDrain {
                     action: goat2_host_peer::rpc::MachineDrainAction::Cordon,
+                    if_fence: None,
                 },
             ),
         ),

@@ -2651,7 +2651,7 @@ async fn handle_peer_rpc_body(
                 }
             }
         }
-        PeerRpcBody::MachineDrain { action } => {
+        PeerRpcBody::MachineDrain { action, if_fence } => {
             // Another machine sets this machine's own drain state (#4438): full peers only, the same trust as
             // changing this machine's settings (checked again here for callers without the stream gate).
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
@@ -2665,7 +2665,7 @@ async fn handle_peer_rpc_body(
                     ),
                 );
             }
-            crate::control::machine::apply_peer_drain_action(host, action)
+            crate::control::machine::apply_peer_drain_action(host, action, if_fence.as_deref())
         }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,

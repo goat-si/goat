@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "Masquée",
   "fleet.visibility.hide": "Masquer la machine",
   "fleet.visibility.hideHidden": "Masquer les machines masquées ({count})",
+  "fleet.visibility.localResume": "Seule cette machine lui confie de nouveau du travail : {name} n'a pas été joint, les autres machines peuvent encore l'ignorer",
   "fleet.visibility.older": "Seule cette machine cesse d’y affecter du travail : {name} utilise une ancienne version de GOAT 2",
   "fleet.visibility.show": "Afficher la machine",
   "fleet.visibility.showHidden": "Afficher les machines masquées ({count})",

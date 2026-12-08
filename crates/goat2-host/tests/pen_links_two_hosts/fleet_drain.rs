@@ -85,6 +85,7 @@ async fn attach_hub_c(fx: &TwoHostFixture) -> HubC {
             tokio::time::Instant::now() < deadline,
             "hub C did not bind the remote in time"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (5 s) until hub C binds the remote; no deadline is armed on it
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     HubC {
@@ -292,6 +293,7 @@ impl PeerDialer for StubPeerDialer {
             return Err(RemoteDialError::UnknownPeer(host.to_owned()));
         }
         let asked = self.asked.clone();
+        let advertises_drain = self.advertises_drain;
         let mut capabilities: Vec<String> = vec![
             "cards".into(),
             "host_status".into(),
@@ -321,7 +323,21 @@ impl PeerDialer for StubPeerDialer {
             let _ = ws
                 .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
                 .await;
-            // Count any request that reaches it, then drop the stream without an answer.
+            // A current peer first answers the drain fence read, as the real one does.
+            if advertises_drain {
+                let Some(Ok(Message::Text(read))) = ws.next().await else {
+                    return;
+                };
+                let read: Value = serde_json::from_str(&read).unwrap();
+                assert_eq!(read["body"]["action"], "read", "{read}");
+                let answer = json!({
+                    "reqId": read["reqId"],
+                    "ok": true,
+                    "value": {"nodeId": REMOTE_DEVICE_ID, "drainState": "active", "fence": "stub.0"},
+                });
+                let _ = ws.send(Message::Text(answer.to_string().into())).await;
+            }
+            // Count the change request that reaches it, then drop the stream without an answer.
             if let Some(Ok(_)) = ws.next().await {
                 asked.fetch_add(1, Ordering::SeqCst);
             }
@@ -422,6 +438,10 @@ async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_excl
         machine_drain_state(&fx.local, REMOTE_DEVICE_ID),
         DrainState::Draining
     );
+    // host.status tells the two apart: this host excludes B, B itself still reports active.
+    let (row, _) = remote_row_and_placement(&fx.local).await;
+    assert_eq!(row["drainState"], "draining", "{row}");
+    assert_eq!(row["reportedDrainState"], "active", "{row}");
 
     // A lost uncordon changes nothing here: the exclusion stays until B answers.
     let res = set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Uncordon).await;
@@ -447,6 +467,66 @@ async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_excl
         machine_drain_state(&fx.local, REMOTE_DEVICE_ID),
         DrainState::Active
     );
+}
+
+#[tokio::test]
+async fn a_late_drain_request_never_undoes_a_later_change_on_the_target() {
+    let fx = setup_two_hosts().await;
+    bind_remote_drain_registry(&fx);
+    let b = drain_registry_for_host(&fx._remote);
+    let hub_a = Peer {
+        node_id: LOCAL_PEN_NODE.to_owned(),
+        name: "Local Mac".to_owned(),
+    };
+    let late = |fence: Option<String>| {
+        goat2_host::mcp::remote_dispatch::PeerRpcRequest::new(
+            "late-cordon",
+            goat2_host::mcp::remote_dispatch::PeerRpcBody::MachineDrain {
+                action: MachineDrainAction::Cordon,
+                if_fence: fence,
+            },
+        )
+    };
+
+    // A cordon request is made against B's fence of that moment, then delayed.
+    let read_then = b.fence();
+    // Meanwhile hub A drains B and resumes it fleet-wide.
+    ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Drain).await);
+    ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Uncordon).await);
+    assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Active);
+    assert_ne!(b.fence(), read_then);
+
+    // The late cordon arrives: B refuses it and stays active.
+    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
+        &fx._remote,
+        &hub_a,
+        late(Some(read_then)),
+        Some(&fx.remote_access),
+    )
+    .await;
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(answer.error.as_ref().unwrap().reason, "drain_changed");
+    assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Active);
+
+    // A change without a fence is refused; one naming the current fence applies.
+    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
+        &fx._remote,
+        &hub_a,
+        late(None),
+        Some(&fx.remote_access),
+    )
+    .await;
+    assert_eq!(answer.error.as_ref().unwrap().reason, "missing_fence");
+    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
+        &fx._remote,
+        &hub_a,
+        late(Some(b.fence())),
+        Some(&fx.remote_access),
+    )
+    .await;
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Cordoned);
+    assert_eq!(answer.value.unwrap()["fence"], json!(b.fence()));
 }
 
 #[tokio::test]

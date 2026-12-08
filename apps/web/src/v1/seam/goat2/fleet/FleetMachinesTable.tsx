@@ -410,7 +410,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             hidden={isHidden(machine.id)}
             onHideMachine={machine.id !== view.currentMachineId ? props.onHideMachine : undefined}
           />
-          {props.fallbackNotices?.[machine.id] ? <span role="status">{webT(props.fallbackNotices[machine.id] === "remote_outdated" ? "fleet.visibility.older" : "fleet.visibility.unreachable", { name: machine.label })}</span> : null}
+          {props.fallbackNotices?.[machine.id] ? <span role="status">{webT(props.fallbackNotices[machine.id] === "older" ? "fleet.visibility.older" : props.fallbackNotices[machine.id] === "local_resume" ? "fleet.visibility.localResume" : "fleet.visibility.unreachable", { name: machine.label })}</span> : null}
         </div>
       </div>
     );

@@ -160,6 +160,11 @@ pub enum PeerRpcBody {
     /// `/mesh/host_status` as `drainState`.
     MachineDrain {
         action: MachineDrainAction,
+        /// The receiver's drain fence the sender read just before (a `read` answer's `fence`). A change is
+        /// refused (`drain_changed`) once the receiver's fence moved on, so a delayed request never undoes a later
+        /// change. Required for every action except `read`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_fence: Option<String>,
     },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
@@ -539,6 +544,8 @@ impl PeerRpcBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineDrainAction {
+    /// Change nothing: answer the receiver's own drain state and its current fence.
+    Read,
     /// Refuse new placements; running work continues.
     Cordon,
     /// Back to active from cordoned, draining or drained (the reverse of every other action).
@@ -553,6 +560,7 @@ impl MachineDrainAction {
     /// The MCP path this action belongs to.
     pub fn path(self) -> &'static str {
         match self {
+            Self::Read => "host.status",
             Self::Cordon => "machine.cordon",
             Self::Uncordon => "machine.uncordon",
             Self::Drain => "machine.drain",

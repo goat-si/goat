@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "非表示",
   "fleet.visibility.hide": "マシンを非表示",
   "fleet.visibility.hideHidden": "非表示を隠す ({count})",
+  "fleet.visibility.localResume": "このマシンだけが再び作業を割り当てます：{name} に接続できなかったため、他のマシンはまだ除外する可能性があります",
   "fleet.visibility.older": "このマシンだけがそこでの作業の割り当てを停止します: {name} は古い GOAT 2 を使用しています",
   "fleet.visibility.show": "マシンを表示",
   "fleet.visibility.showHidden": "非表示を表示 ({count})",

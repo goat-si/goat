@@ -143,6 +143,16 @@ function extractMutationError(body: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+/** What a per-host notice says after a drain change only this machine applied (#4438). */
+export type FleetFallbackNotice = "older" | "unreachable" | "local_resume";
+
+/** The notice for a drain answer: none when the machine itself changed; a hub-local resume says the rest of the fleet may still skip it. */
+export function fallbackNoticeOf(result: FleetDrainMutationResult): FleetFallbackNotice | undefined {
+  if (result.fleetWide !== false) return undefined;
+  if (result.drainState === "active") return "local_resume";
+  return result.fallbackReason === "remote_outdated" ? "older" : "unreachable";
+}
+
 /** Sends a UI-token-authenticated drain-state mutation to `POST /api/fleet/{cordon|uncordon|drain|complete-drain}`. */
 export async function mutateFleetDrainState(
   config: FleetHostHttpConfig,
@@ -234,7 +244,7 @@ export interface FleetControlSyncResult {
   readonly onCordonMachine: ((machineId: string, cordoned: boolean) => Promise<void>) | undefined;
   readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
   readonly onHideMachine: ((machineId: string, hidden: boolean) => Promise<void>) | undefined;
-  readonly fallbackNotices: Readonly<Record<string, FleetDrainMutationResult["fallbackReason"]>>;
+  readonly fallbackNotices: Readonly<Record<string, FleetFallbackNotice | undefined>>;
   readonly onRetryControlPlane: (() => void) | undefined;
 }
 
@@ -252,7 +262,7 @@ export function useFleetControlSync(
   const [drainStates, setDrainStates] = useState<Readonly<Record<string, HostDrainState>> | null>(null);
   const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetDrainMutationResult["fallbackReason"]>>>({});
+  const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetFallbackNotice | undefined>>>({});
 
   const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
 
@@ -297,7 +307,7 @@ export function useFleetControlSync(
       cordoned ? "cordon" : "uncordon",
       machineId,
     );
-    setFallbackNotices((current) => ({ ...current, [machineId]: result.fleetWide === false && result.drainState !== "active" ? result.fallbackReason : undefined }));
+    setFallbackNotices((current) => ({ ...current, [machineId]: fallbackNoticeOf(result) }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
       if (result.drainState === "active") {
@@ -316,7 +326,7 @@ export function useFleetControlSync(
       draining ? "drain" : "uncordon",
       machineId,
     );
-    setFallbackNotices((current) => ({ ...current, [machineId]: result.fleetWide === false && result.drainState !== "active" ? result.fallbackReason : undefined }));
+    setFallbackNotices((current) => ({ ...current, [machineId]: fallbackNoticeOf(result) }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
       if (result.drainState === "active") {

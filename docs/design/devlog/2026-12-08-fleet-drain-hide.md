@@ -22,6 +22,8 @@ pickers) and shown again, without forgetting them. #4437 (full decommission) sta
   stored state in the hub's fleet database (also hub-local); GOAT 1 had no hide.
 
 ## Decisions
+- Ordering (review round 2): every remote drain change is a compare-and-set on the target's drain fence, so a request
+  that arrives after a later change is refused instead of undoing it.
 - New Pen 2 RPC `PeerRpcBody::MachineDrain { action }` (capability `fleet.machine_drain/1`), gated by
   `PeerCapability::ManageSettings` (owner-trusted full peers, same as remote settings writes). The target applies it
   to its own registry; its next host status carries the new `drainState` to every hub.
@@ -71,12 +73,19 @@ Observed on the working tree over base 3d5b73bc3f (2026-12-08, Linux VM):
 - Terra (gpt-6.1-terra xhigh) review round 1: two P1 (a lost answer read as a successful fallback; a failed drop of the
   hub's own exclusion after a fleet-wide uncordon was ignored) and two P2 (stale cached drainState after uncordon;
   fallback notice wording on uncordon). All four fixed with tests above.
+- Terra review round 2: P1 (host.status could not tell the target's own state from this hub's exclusion; a late
+  request could undo a later change) and two P2 (kept local entry under a restrictive target state; uncordon fallback
+  wording). Fixed: host.status entries carry reportedDrainState; the target's drain registry has a fence (process
+  epoch + change count); the hub reads it and sends the change with ifFence on the same stream, and the target applies
+  it only while the fence is unchanged (drain_changed otherwise, missing_fence without one); localExclusionKept is
+  reported; the web notice for a hub-local resume is its own copy (9 locales). Red first: with the fence check
+  disabled, fleet_drain::a_late_drain_request_never_undoes_a_later_change_on_the_target fails; restored, 6 of 6 pass.
+- Windows clippy on DESKTOP-7ITA50E at a6bf2fc4e4 found clippy::large_enum_variant (MachineDrainAnswer); fixed by
+  boxing; Linux cargo clippy --workspace --all-targets --locked -D warnings then passed.
 NOT RUN: GOAT Dev iPhone simulator check for the one-line mobile filter (Linux VM, no simulator).
 
 ## Open Gaps
 - Mobile shows no Hide/Show action yet; hidden machines are only left out of its machine list (hub-side flag).
-- A delayed cordon could still land on the target after a later uncordon from another call; the hub now reports such
-  a call as unknown_outcome and the caller reconciles with host.status. A target-side ordering stamp is a follow-up.
 - GOAT 1 also moved goal attempts off a draining host between runs (v1 host.drain); not part of #4438.
 - goat2-pen ls default filter and prune-revoked (Go pen/ CLI) and fleet-wide forget tombstones (#4437) remain open.
 

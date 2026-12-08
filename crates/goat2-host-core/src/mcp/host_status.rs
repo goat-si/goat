@@ -565,6 +565,13 @@ fn entry_from_peer_status(
     obj.insert("reachability".into(), json!("reachable"));
     obj.insert("serverVersion".into(), json!(status.server_version));
     obj.insert("drainState".into(), json!(drain_state.as_str()));
+    // The state the machine reports for itself (#4438), next to drainState, which also counts this host's own
+    // outbound exclusion: after an unknown drain outcome the two show whether the machine itself changed.
+    if host_id.is_some()
+        && let Some(reported) = status.drain_state
+    {
+        obj.insert("reportedDrainState".into(), json!(reported.as_str()));
+    }
     if let Some(ref relay) = relay_telemetry {
         obj.insert("relayTelemetry".into(), relay_telemetry_json(relay));
     }

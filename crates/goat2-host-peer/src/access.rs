@@ -531,13 +531,17 @@ mod tests {
         );
         // #4438: another machine drains or cordons this machine only as a full peer.
         for action in [
+            crate::rpc::MachineDrainAction::Read,
             crate::rpc::MachineDrainAction::Cordon,
             crate::rpc::MachineDrainAction::Uncordon,
             crate::rpc::MachineDrainAction::Drain,
             crate::rpc::MachineDrainAction::CompleteDrain,
         ] {
             assert_eq!(
-                required_peer_rpc_capability(&PeerRpcBody::MachineDrain { action }),
+                required_peer_rpc_capability(&PeerRpcBody::MachineDrain {
+                    action,
+                    if_fence: None
+                }),
                 PeerCapability::ManageSettings
             );
         }
