@@ -17,8 +17,10 @@ the coordinator lane).
 
 ## Decisions
 - Bare Markdown links get their own resolver (`resolveThreadLinkKey`): the source machine, then the one other
-  machine holding the id (this machine included), else ask the host (`locate_thread`). Two other holders also go
-  to the host, which names the owners. This follows GOAT 1 `packages/v1/shared/src/threadLinks.ts:171-192`; the
+  machine holding the id (this machine included), else ask the host (`locate_thread`). Two other holders open
+  neither (error toast, no lookup): the host's `locate_thread` answers "local" whenever this machine holds the id
+  (`crates/goat2-host-ws/src/ws/locate_thread.rs` `locate`), so it cannot settle that case (review round 2 P1).
+  This follows GOAT 1 `packages/v1/shared/src/threadLinks.ts:171-192`; the
   phone prefers this machine at step 2, which would open the wrong thread when this machine and B share an id
   (review round 1 P1).
 - `resolveThreadOpenKey` (child rows in ThreadMode, turn thread cards) stays as it was: a hostless child of a thread

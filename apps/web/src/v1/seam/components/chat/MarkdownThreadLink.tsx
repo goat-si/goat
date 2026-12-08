@@ -90,15 +90,21 @@ function MarkdownStandardThreadLink(props: {
     void navigate({ to: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}` });
   };
   const handleOpen = () => {
+    // Two machines other than the message's own hold the id: open neither (GOAT 1 threadLinks.ts:183-190). The host
+    // cannot settle it: locate_thread answers "local" whenever this machine holds the id (goat2-host-ws
+    // locate_thread.rs locate), so asking it would open this machine's thread anyway (review round 2 P1).
+    if (resolved?.ambiguous) {
+      toastManager.add({ type: "error", title: webT("chat.threadAmbiguous") });
+      return;
+    }
     // A held card or a scoped link opens its machine.
     if (heldKey !== null || scoped || !client) {
       go(targetEnvId, resolvedId);
       return;
     }
     // No card here names the id, even inside a thread on another machine (audit P1-2: opening that machine blindly
-    // waited forever when the thread ran elsewhere), or two other machines do (never guess between them): the host
-    // asks the machines it is linked to (locate_thread, bounded and cached; it also pins a cold card of a linked
-    // machine) and names the owners when more than one has it.
+    // waited forever when the thread ran elsewhere): the host asks the machines it is linked to (locate_thread,
+    // bounded and cached; it also pins a cold card of a linked machine) and names the owners when more than one has it.
     if (locating) return;
     setLocating(true);
     void client.locateThread(decodedId ?? rawThreadId).then((answer) => {
@@ -111,7 +117,7 @@ function MarkdownStandardThreadLink(props: {
       // A host without locate_thread (an older host refuses it as unsupported): inside a thread on another machine
       // the thread most likely runs there, as the phone's last step opens it (mobileThreadLinks.ts step 5); the open
       // view links that machine and says so when the card does not arrive. Any other failure says so.
-      if (!answer.ok && answer.error.reason === "unsupported" && contextNodeId !== null && !resolved?.ambiguous) {
+      if (!answer.ok && answer.error.reason === "unsupported" && contextNodeId !== null) {
         go(targetEnvId, resolvedId);
         return;
       }
