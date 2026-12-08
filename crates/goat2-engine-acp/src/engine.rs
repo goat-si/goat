@@ -1422,7 +1422,9 @@ impl AcpSession {
                 state.ordinal,
             )
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
-            let projector = projector.with_redaction(Arc::clone(&shared.tool_redaction));
+            let projector = projector
+                .with_redaction(Arc::clone(&shared.tool_redaction))
+                .with_workspace(shared.cwd.as_str());
             let outgoing_prompt = outgoing_v2_prompt(shared.init.get(), &blocks);
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
@@ -1585,7 +1587,9 @@ impl EngineSession for AcpSession {
                 state.ordinal,
             )
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
-            let projector = projector.with_redaction(Arc::clone(&shared.tool_redaction));
+            let projector = projector
+                .with_redaction(Arc::clone(&shared.tool_redaction))
+                .with_workspace(shared.cwd.as_str());
             let outgoing_prompt = None;
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),

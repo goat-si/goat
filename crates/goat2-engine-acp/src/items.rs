@@ -17,6 +17,7 @@
 //! streams separately, and the host keeps the one started item until the completion replaces it).
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{
@@ -25,6 +26,7 @@ use goat2_contracts::{
     TurnItemStatus, WebSearchResult,
 };
 use goat2_engine_api::EngineEvent;
+use goat2_engine_api::tool_media;
 use serde_json::{Map, Value, json};
 
 use crate::flavor::{AcpFlavor, BackgroundMutation, BackgroundStatus};
@@ -1302,63 +1304,103 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
 }
 
 /// Most image blocks one tool row's output holds (the host's `MAX_TOOL_OUTPUT_IMAGES_PER_ITEM`).
-const MAX_TOOL_ROW_IMAGES: usize = 8;
+#[cfg(test)]
+const MAX_TOOL_ROW_IMAGES: usize = tool_media::MAX_IMAGES;
 
-/// A finished DynamicTool row's output with `images` (image blocks) after what it already shows,
-/// in the shapes the host's tool image intake and the clients read: a text output becomes a text
-/// block followed by the images, a block list or an MCP `content` list gets them appended, any
-/// other value stays as `structuredContent` beside them. An omitted output stays omitted.
+/// The finished row's output with images after its text (goat2-engine-api
+/// `tool_media::append_tool_images`, the shapes the host's tool image intake and clients read).
 fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
-    let TurnItemBody::DynamicTool {
-        output,
-        output_omitted,
-        ..
-    } = body
-    else {
-        return;
+    tool_media::append_tool_images(body, images);
+}
+
+/// Image blocks a finished tool's result holds inline that its row would drop (lane ENG-MEDIA):
+/// an ACP image content block (`{"type": "content", "content": {"type": "image", ...}}`; GOAT 1
+/// showed it as `[ACP image (...)]` text, runtimeModel.ts:358-361) and an MCP image block in
+/// `rawOutput` (a block list or an MCP result's `content`), as the Codex block, each image once,
+/// at most [tool_media::MAX_IMAGES] and the row's base64 for [tool_media::MAX_TOTAL_BYTES].
+pub fn inline_result_images(state: &ToolState) -> Vec<Value> {
+    let max_chars = (tool_media::MAX_TOTAL_BYTES as usize).div_ceil(3) * 4;
+    let mut images: Vec<Value> = Vec::new();
+    let mut chars = 0usize;
+    let mut push = |block: Option<Value>| {
+        let Some(block) = block else { return };
+        let len = block["data"].as_str().map_or(0, str::len);
+        if images.len() >= tool_media::MAX_IMAGES
+            || chars.saturating_add(len) > max_chars
+            || images.iter().any(|kept| kept["data"] == block["data"])
+        {
+            return;
+        }
+        chars += len;
+        images.push(block);
     };
-    if images.is_empty() || *output_omitted == Some(true) {
-        return;
-    }
-    let is_image = |block: &Value| block.get("type").and_then(Value::as_str) == Some("image");
-    let append = |blocks: &mut Vec<Value>, images: Vec<Value>| {
-        let room =
-            MAX_TOOL_ROW_IMAGES.saturating_sub(blocks.iter().filter(|b| is_image(b)).count());
-        blocks.extend(images.into_iter().take(room));
-    };
-    match output.take() {
-        None => {
-            *output = Some(Value::Array(
-                images.into_iter().take(MAX_TOOL_ROW_IMAGES).collect(),
-            ))
-        }
-        Some(Value::String(text)) => {
-            let mut blocks = vec![json!({"type": "text", "text": text})];
-            append(&mut blocks, images);
-            *output = Some(Value::Array(blocks));
-        }
-        Some(Value::Array(mut blocks)) => {
-            append(&mut blocks, images);
-            *output = Some(Value::Array(blocks));
-        }
-        Some(Value::Object(mut map)) if map.get("content").is_some_and(Value::is_array) => {
-            if let Some(Value::Array(blocks)) = map.get_mut("content") {
-                append(blocks, images);
+    if let Some(Value::Array(content)) = &state.content {
+        for entry in content {
+            if entry.get("type").and_then(Value::as_str) == Some("content") {
+                push(
+                    entry
+                        .get("content")
+                        .and_then(tool_media::inline_image_block),
+                );
             }
-            *output = Some(Value::Object(map));
-        }
-        Some(Value::Object(map)) => {
-            *output = Some(json!({
-                "content": images.into_iter().take(MAX_TOOL_ROW_IMAGES).collect::<Vec<_>>(),
-                "structuredContent": Value::Object(map),
-            }));
-        }
-        Some(other) => {
-            let mut blocks = vec![json!({"type": "text", "text": other.to_string()})];
-            append(&mut blocks, images);
-            *output = Some(Value::Array(blocks));
         }
     }
+    let raw_blocks = match &state.raw_output {
+        Some(Value::Array(blocks)) => Some(blocks),
+        Some(Value::Object(map)) => map.get("content").and_then(Value::as_array),
+        _ => None,
+    };
+    for block in raw_blocks.into_iter().flatten() {
+        push(tool_media::inline_image_block(block));
+    }
+    images
+}
+
+/// The image a finished `read` row names in the thread's workspace (lane ENG-MEDIA): agents such
+/// as Copilot answer a read of an image with text only (`Viewed image file successfully.`) and
+/// name the file in `locations` or `rawInput`. Read with goat2-engine-api
+/// `tool_media::image_block_below` (only below `workspace`, link-free, one link, at most 10 MiB,
+/// sniffed), as GOAT 1 showed a workspace image a read row named (`viewedImagePath`,
+/// packages/provider-acp/src/server/subagentTranscript.ts:183-198).
+pub fn workspace_read_image(state: &ToolState, workspace: &Path) -> Option<Value> {
+    if state.kind.as_deref() != Some("read") || state.status.as_deref() != Some("completed") {
+        return None;
+    }
+    let mut paths: Vec<String> = Vec::new();
+    if let Some(Value::Array(locations)) = &state.locations {
+        paths.extend(
+            locations
+                .iter()
+                .take(4)
+                .filter_map(|location| text_field(location, "path")),
+        );
+    }
+    if let Some(input) = &state.raw_input {
+        for key in [
+            "path",
+            "file_path",
+            "filePath",
+            "absolute_path",
+            "absolutePath",
+        ] {
+            if let Some(path) = text_field(input, key) {
+                paths.push(path);
+            }
+        }
+    }
+    let mut tried: Vec<&str> = Vec::new();
+    for path in &paths {
+        if tried.contains(&path.as_str()) {
+            continue;
+        }
+        tried.push(path);
+        if let Some((block, _)) =
+            tool_media::image_block_below(workspace, path, tool_media::MAX_IMAGE_BYTES)
+        {
+            return Some(block);
+        }
+    }
+    None
 }
 
 /// The body of a tool shown running: [tool_body] without the output it reported so far (output
@@ -1701,6 +1743,9 @@ pub struct TurnProjector {
     tool_ordinals: HashMap<String, u32>,
     /// The session's GOAT MCP token and private home, kept out of MCP rows.
     redaction: Arc<crate::tool_redaction::ToolRedaction>,
+    /// The thread's workspace (the session's `cwd`): the only folder a read row's image is
+    /// read from ([workspace_read_image]).
+    workspace: Option<PathBuf>,
     /// [TOOL_OUTPUT_READ_MAX_BYTES]; tests set a smaller one to keep their memory small.
     output_read_max_bytes: usize,
 }
@@ -1738,6 +1783,7 @@ impl TurnProjector {
             chunk_paths_overflow: false,
             tool_ordinals: HashMap::new(),
             redaction: Arc::default(),
+            workspace: None,
             output_read_max_bytes: TOOL_OUTPUT_READ_MAX_BYTES,
         }
     }
@@ -1752,6 +1798,13 @@ impl TurnProjector {
     /// The secrets MCP rows must not show (the credential ruleset applies without them too).
     pub fn with_redaction(mut self, redaction: Arc<crate::tool_redaction::ToolRedaction>) -> Self {
         self.redaction = redaction;
+        self
+    }
+
+    /// The thread's workspace, whose images a finished read row may show ([workspace_read_image]).
+    pub fn with_workspace(mut self, workspace: impl Into<PathBuf>) -> Self {
+        let workspace = workspace.into();
+        self.workspace = workspace.is_absolute().then_some(workspace);
         self
     }
 
@@ -2167,19 +2220,31 @@ impl TurnProjector {
         let status = tool_status(&state, turn_end);
         let native_id = Some(state.tool_call_id.clone());
         let mut body = self.scrubbed_body(&state, tool_body(&state));
-        // Images the flavor read for this result join the output after redaction, so the
-        // credential rules never rewrite image bytes (the host stores them as thread blobs).
+        // Images join the output after redaction, so the credential rules never rewrite image
+        // bytes (the host stores them as thread blobs): the ones the flavor read from its own
+        // folder, else the ones the result holds inline but the row dropped, else the workspace
+        // image a read row names. A row already showing an image is left as it is.
         if state.is_terminal()
-            && matches!(
-                body,
-                TurnItemBody::DynamicTool {
-                    output_omitted: None | Some(false),
-                    ..
-                }
-            )
-            && let Some(hooks) = &self.hooks
+            && let TurnItemBody::DynamicTool {
+                output,
+                output_omitted: None | Some(false),
+                ..
+            } = &body
+            && !output.as_ref().is_some_and(tool_media::has_inline_images)
         {
-            let images = hooks.0.tool_result_images(&self.session_id, &state);
+            let mut images = match &self.hooks {
+                Some(hooks) => hooks.0.tool_result_images(&self.session_id, &state),
+                None => Vec::new(),
+            };
+            if images.is_empty() {
+                images = inline_result_images(&state);
+            }
+            if images.is_empty()
+                && let Some(workspace) = &self.workspace
+                && let Some(image) = workspace_read_image(&state, workspace)
+            {
+                images.push(image);
+            }
             append_tool_images(&mut body, images);
         }
         let title = self.tool_title(&state, &body);
