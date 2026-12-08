@@ -15,7 +15,7 @@ import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalize
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { enableLeaseFocusEmulation, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -709,13 +709,14 @@ export function createAutomationPorts(deps: {
         const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
         let focusEmulated = false;
+        const focusClaim = focusEmulationClaim(ref.tabId);
         const offs: Array<() => void> = [];
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
           if (focusEmulated) {
             focusEmulated = false;
-            void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+            releaseLeaseFocusEmulation(session, focusClaim);
           }
           leases.delete(leaseId);
           allLeases.delete(endLease);
@@ -735,7 +736,17 @@ export function createAutomationPorts(deps: {
             for (const listener of [...own]) listener({ kind: "cdp", ref, leaseId, method, params: projected });
           }),
         );
-        focusEmulated = await enableLeaseFocusEmulation(session, () => leaseLive && !disposed && !destroyed);
+        const waitForDialogOpen = deps.tabs.waitForDialogOpen;
+        focusEmulated = await enableLeaseFocusEmulation(
+          session,
+          () => leaseLive && !disposed && !destroyed,
+          {
+            hasOpen: () => deps.tabs.hasOpenDialog?.(ref.tabId) === true,
+            ...(waitForDialogOpen ? { waitForOpen: () => waitForDialogOpen(ref.tabId) } : {}),
+          },
+          undefined,
+          focusClaim,
+        );
         const lease: CdpLease = {
           leaseId,
           ref,
@@ -854,7 +865,8 @@ export function createAutomationPorts(deps: {
           draft = scrubPopupObservationDraft(draft);
           if (draft.url) recheck.tab.url = draft.url;
         }
-        const dialog = deps.tabs.observedDialog?.(ref.tabId) ?? null;
+        // Only a dialog that is still open is reported: an alert the tab already accepted cannot be answered.
+        const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
         const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
