@@ -82,7 +82,7 @@ impl NoPrRechecks {
         self.reads.remove(key);
     }
 
-    fn observe_revision(&mut self, key: &str, revision: Option<(String, Option<String>)>) {
+    fn observe_revision(&mut self, key: &str, revision: Option<(String, Option<String>)>) -> bool {
         if self.revisions.len() >= 10_000
             && !self.revisions.contains_key(key)
             && let Some(oldest) = self.revisions.keys().next().cloned()
@@ -93,7 +93,9 @@ impl NoPrRechecks {
             && previous != revision
         {
             self.reset(key);
+            return true;
         }
+        false
     }
 }
 
@@ -182,7 +184,7 @@ fn is_syncable_card(card: &ThreadCard) -> bool {
 }
 
 /// Automatic discovery skips child work; an explicit per-thread read remains available.
-/// GOAT 1 `ThreadPullRequestService.ts:145-153` excludes subagent children from sweeps.
+/// GOAT 1 `ThreadPullRequestService.ts:155-160` excludes subagent children from sweeps.
 fn is_periodic_card(card: &ThreadCard) -> bool {
     is_syncable_card(card) && card.kind != ThreadKind::Worker && card.parent.is_none()
 }
@@ -440,6 +442,7 @@ fn card_idle(card: &ThreadCard) -> Duration {
 
 struct SweepMember {
     id: ThreadId,
+    can_discover: bool,
     matching: bool,
     linked: bool,
     idle: Duration,
@@ -461,7 +464,7 @@ async fn periodic_plan(
         if !is_periodic_card(&card) {
             continue;
         }
-        let key = discovery_key(&card).unwrap_or_else(|| format!("missing-cwd:{}", id.as_str()));
+        let key = discovery_key(&card);
         let prs = host.forge().linked_thread_prs(&id);
         let linked = prs
             .iter()
@@ -477,8 +480,14 @@ async fn periodic_plan(
         });
         let idle = card_idle(&card);
         let active = card.active_run_id.is_some() || idle < Duration::from_secs(30 * 60);
+        if key.is_none() && !linked {
+            continue;
+        }
+        let can_discover = key.is_some();
+        let key = key.unwrap_or_else(|| format!("missing-cwd:{}", id.as_str()));
         groups.entry(key).or_default().push(SweepMember {
             id,
+            can_discover,
             matching,
             linked,
             idle,
@@ -500,17 +509,18 @@ async fn periodic_plan(
             ))
         })
         .collect();
-    let revisions: Vec<_> = stream::iter(
-        probes
-            .into_iter()
-            .map(|(key, cwd)| async move { (key, host.forge().discovery_revision(&cwd).await) }),
-    )
+    let revisions: Vec<_> = stream::iter(probes.into_iter().map(|(key, cwd)| async move {
+        let revision = host.forge().discovery_revision(&cwd).await;
+        (key, cwd, revision)
+    }))
     .buffer_unordered(SYNC_CONCURRENCY)
     .collect()
     .await;
     let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
-    for (key, revision) in revisions {
-        policy.no_pr.observe_revision(&key, revision);
+    for (key, cwd, revision) in revisions {
+        if policy.no_pr.observe_revision(&key, revision) {
+            host.forge().invalidate_discovery_cache_silent(&cwd, None);
+        }
     }
     if !force_discover {
         policy.no_pr.reads.retain(|key, _| groups.contains_key(key));
@@ -527,7 +537,9 @@ async fn periodic_plan(
     let candidates: Vec<_> = groups
         .iter()
         .filter_map(|(key, members)| {
-            members.iter().all(|member| !member.matching).then(|| {
+            (members.iter().any(|member| member.can_discover)
+                && members.iter().all(|member| !member.matching))
+            .then(|| {
                 (
                     key.clone(),
                     members
@@ -551,12 +563,13 @@ async fn periodic_plan(
             policy.no_pr.reset(&key);
         }
         for member in members {
-            let discover = force_discover
-                || if any_matching {
-                    !member.matching
-                } else {
-                    selected.contains(&key)
-                };
+            let discover = member.can_discover
+                && (force_discover
+                    || if any_matching {
+                        !member.matching
+                    } else {
+                        selected.contains(&key)
+                    });
             let due = member.linked
                 && policy
                     .fingerprints

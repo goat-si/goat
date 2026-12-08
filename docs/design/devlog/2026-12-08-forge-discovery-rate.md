@@ -7,3 +7,9 @@ The implementation in progress adds the grouped scheduler, worker exclusion, lin
 NOT RUN: current-tree integration, push-wake and request-count tests; host-core/forge/host clippy and checks; pr_sync/pr_watch, forge_wiring and host-forge suites.
 
 Follow-up WIP: the reactor now reads local HEAD and upstream identities once per empty branch group on each sweep, resetting the empty-result backoff when either changes. Host-mediated commits and pushes emit an immediate discovery invalidation. Matching-branch links are distinguished from unrelated linked PRs. Direct per-thread refresh remains available for worker threads. These changes have not yet been tested on the combined tree.
+
+The next implementation step invalidates the forge's negative cache when the locally observed HEAD or upstream identity changes, and treats a linked PR for a different branch separately from the current branch. The 20-thread request-count test was extended to cover an out-of-process commit and an explicit mutation invalidation. These latest changes still need the current-tree tests and gates; load has remained above the requested threshold.
+
+Current-tree integration: `cargo test -p goat2-host --test pr_card_state sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup` passed. It creates 20 threads on one branch, observes one forge lookup, commits outside GOAT and observes a new lookup, then sends the host invalidation and waits for the wake. The first version of the test failed because its cache reset raced the running reactor; the corrected test measures before startup and waits for the invalidation subscription before signalling. The scheduler ignores unusable cwd groups and does not confuse a different-branch linked PR with the current branch.
+
+NOT RUN: final current-tree policy/watch suites, forge_wiring, host-forge suite, host/core/forge clippy and host/core checks.

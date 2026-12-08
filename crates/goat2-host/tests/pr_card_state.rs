@@ -157,7 +157,39 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
         empty_activity(),
     );
     let driver = MockPrDriver::new(Vec::new());
-    let (host, _ws, server) = start_ws_host(data.path(), backend, driver.clone(), None).await;
+    // Do not start the reactor until the explicit sweep has been measured: thread-created
+    // notifications otherwise race with the test's cache reset.
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let mut options = HostOptions::new(
+        data.path().to_path_buf(),
+        1,
+        "ui-secret".into(),
+        data.path().to_string_lossy().into_owned(),
+    );
+    options.forge = Some(ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        helper: None,
+        pr_driver: Some(driver.clone()),
+        text_generator: None,
+        credential_source: None,
+        cli_credentials: None,
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    });
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data.path()).unwrap(),
+    )
+    .unwrap();
     for n in 0..20 {
         create_thread(&host, &format!("group-{n}"), &work).await;
     }
@@ -165,17 +197,33 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
     driver.discovery_calls.store(0, Ordering::SeqCst);
     host.sweep_pr_sync(false).await;
     assert_eq!(driver.discovery_calls.load(Ordering::SeqCst), 1);
+    std::fs::write(work.join("new-commit.txt"), "change\n").unwrap();
+    run_git(&work, &["add", "new-commit.txt"]);
+    run_git(&work, &["commit", "-m", "new commit"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        2,
+        "a new local HEAD must reset the empty-result backoff and cache"
+    );
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.forge().discovery_invalidation_receivers() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("discovery reactor did not subscribe");
     // The same invalidation is emitted by a successful push; an empty-result backoff must not
     // hide a PR that appeared after that push.
     host.forge().invalidate_discovery_cache(&work, None);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while driver.discovery_calls.load(Ordering::SeqCst) < 2 {
+        while driver.discovery_calls.load(Ordering::SeqCst) < 3 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("push invalidation did not wake discovery");
-    server.abort();
     host.shutdown().await;
 }
 
