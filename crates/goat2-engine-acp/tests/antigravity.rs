@@ -3664,3 +3664,204 @@ async fn a_background_command_that_never_reports_ends_the_run_after_the_hold() {
     assert_eq!(command.status, TurnItemStatus::Completed);
     run.handle.session.shutdown().await;
 }
+
+/// Antigravity offloads a tool's image to `brain/<conversation>/.system_generated/steps/<n>/media_*`
+/// and leaves only the path in the result. The tool row carries that image (the Codex
+/// `view_image` block shape) when the path is inside this session's own brain folder; a path
+/// outside it, another conversation's folder, a symlink, a hard link and an oversize file give no
+/// image, and every row keeps its text.
+#[cfg(unix)]
+#[tokio::test]
+async fn offloaded_tool_media_in_own_brain_folder_becomes_tool_image() {
+    const SESSION_ID: &str = "6bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const OTHER_ID: &str = "7bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I',
+        b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile dir");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let brain = profile_dir.join("antigravity-acp/brain").join(SESSION_ID);
+    let steps = brain.join(".system_generated/steps");
+    for n in ["3", "4", "5", "6", "7"] {
+        std::fs::create_dir_all(steps.join(n)).unwrap();
+    }
+    let shot = steps.join("3/media_0.png");
+    std::fs::write(&shot, PNG).unwrap();
+    // An image artifact the agent saved at the top of its own folder, named by a plain path.
+    let artifact = brain.join("chart.png");
+    std::fs::write(&artifact, PNG).unwrap();
+    // Outside the brain folder.
+    let outside = dir.path().join("outside.png");
+    std::fs::write(&outside, PNG).unwrap();
+    // Another conversation's brain folder in the same profile.
+    let other = profile_dir
+        .join("antigravity-acp/brain")
+        .join(OTHER_ID)
+        .join(".system_generated/steps/1/media_0.png");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, PNG).unwrap();
+    // A symlink and a hard link inside the own folder pointing out of it.
+    let link = steps.join("4/media_0.png");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let hard = steps.join("6/media_0.png");
+    std::fs::hard_link(&outside, &hard).unwrap();
+    // Over the 10 MiB tool image cap (sparse), with a PNG header.
+    let big = steps.join("5/media_0.png");
+    std::fs::write(&big, PNG).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&big)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    // Text that is not an image, under an image name.
+    let fake = steps.join("7/media_0.png");
+    std::fs::write(&fake, b"not an image").unwrap();
+
+    let file_uri = |path: &Path| format!("file://{}", path.to_str().unwrap().replace(' ', "%20"));
+    let tool = |id: &str, raw_output: Value| {
+        [
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id,
+                "title": "Running capture_browser_screenshot", "kind": "other",
+                "status": "in_progress", "rawInput": {"PageId": "p1"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "status": "completed", "rawOutput": raw_output}}),
+        ]
+    };
+    let mut script = Vec::new();
+    script.extend(tool(
+        "shot",
+        json!(format!("[Resource offloaded to {}]", file_uri(&shot))),
+    ));
+    script.extend(tool(
+        "artifact",
+        json!(format!(
+            "Saved the chart to {}.",
+            artifact.to_str().unwrap()
+        )),
+    ));
+    script.extend(tool(
+        "outside",
+        json!(format!("[Resource offloaded to {}]", file_uri(&outside))),
+    ));
+    script.extend(tool(
+        "other",
+        json!(format!("[Resource offloaded to {}]", file_uri(&other))),
+    ));
+    script.extend(tool(
+        "escape",
+        json!(format!(
+            "[Resource offloaded to {}/../../{OTHER_ID}/.system_generated/steps/1/media_0.png]",
+            brain.to_str().unwrap()
+        )),
+    ));
+    script.extend(tool(
+        "symlink",
+        json!(format!("[Resource offloaded to {}]", file_uri(&link))),
+    ));
+    script.extend(tool(
+        "hardlink",
+        json!(format!("[Resource offloaded to {}]", file_uri(&hard))),
+    ));
+    script.extend(tool(
+        "oversize",
+        json!(format!("[Resource offloaded to {}]", file_uri(&big))),
+    ));
+    script.extend(tool(
+        "fake",
+        json!(format!("[Resource offloaded to {}]", file_uri(&fake))),
+    ));
+    script.push(json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}}));
+    let script = write_script(dir.path(), &script);
+    let log = dir.path().join("log.jsonl");
+    let factory =
+        AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir))).with_mcp_bridge(
+            goat2_engine_acp::McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()),
+        );
+    let handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+    let mut run = Run {
+        handle,
+        log,
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    let (events, outcome) = turn(
+        &mut run,
+        input("take a screenshot"),
+        RuntimeMode::FullAccess,
+        &low(),
+        |_| None,
+    )
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let items = completed(&events);
+    let output_of = |id: &str| {
+        let item = items
+            .iter()
+            .find(|item| item.id.0.ends_with(&format!(":tool:{id}")))
+            .unwrap_or_else(|| panic!("tool {id} in {items:#?}"));
+        match &item.body {
+            TurnItemBody::DynamicTool { output, .. } => output.clone().expect("output"),
+            other => panic!("expected a dynamic tool row for {id}, got {other:?}"),
+        }
+    };
+    let images_of = |output: &Value| -> Vec<Value> {
+        output
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter(|b| b["type"] == "image")
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    use base64::Engine as _;
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(PNG);
+    for id in ["shot", "artifact"] {
+        let output = output_of(id);
+        let images = images_of(&output);
+        assert_eq!(images.len(), 1, "{id}: {output:#}");
+        assert_eq!(images[0]["mimeType"], "image/png", "{id}");
+        assert_eq!(images[0]["data"], png_b64.as_str(), "{id}");
+        // The text result stays beside the image.
+        let blocks = output.as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "text", "{id}: {output:#}");
+        assert!(
+            blocks[0]["text"].as_str().unwrap().contains("media_0.png")
+                || blocks[0]["text"].as_str().unwrap().contains("chart.png"),
+            "{id}: {output:#}"
+        );
+    }
+    for id in [
+        "outside", "other", "escape", "symlink", "hardlink", "oversize", "fake",
+    ] {
+        let output = output_of(id);
+        assert!(images_of(&output).is_empty(), "{id}: {output:#}");
+        assert!(
+            output.is_string(),
+            "{id} keeps its text as it was: {output:#}"
+        );
+    }
+    run.handle.session.shutdown().await;
+}

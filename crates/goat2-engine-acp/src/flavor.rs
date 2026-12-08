@@ -788,6 +788,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn normalize_tool_call(&self, tool: ToolState) -> ToolState {
         tool
     }
+    /// Image blocks (`{"type": "image", "mimeType", "data"}`, the shape of a Codex `view_image`
+    /// row) for media the agent saved in session `session_id`'s own folder and named in the
+    /// finished `tool`'s result. The projector appends them to the row's output beside its text.
+    fn tool_result_images(&self, _session_id: &str, _tool: &ToolState) -> Vec<Value> {
+        Vec::new()
+    }
     /// v1 `extractSubagentUpdate`: a tool call that starts or reports an agent-native subagent.
     /// The driver projects it as a subagent instead of a tool.
     fn extract_subagent(&self, _tool: &ToolState) -> Option<SubagentUpdate> {

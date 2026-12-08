@@ -1301,6 +1301,66 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
     }
 }
 
+/// Most image blocks one tool row's output holds (the host's `MAX_TOOL_OUTPUT_IMAGES_PER_ITEM`).
+const MAX_TOOL_ROW_IMAGES: usize = 8;
+
+/// A finished DynamicTool row's output with `images` (image blocks) after what it already shows,
+/// in the shapes the host's tool image intake and the clients read: a text output becomes a text
+/// block followed by the images, a block list or an MCP `content` list gets them appended, any
+/// other value stays as `structuredContent` beside them. An omitted output stays omitted.
+fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
+    let TurnItemBody::DynamicTool {
+        output,
+        output_omitted,
+        ..
+    } = body
+    else {
+        return;
+    };
+    if images.is_empty() || *output_omitted == Some(true) {
+        return;
+    }
+    let is_image = |block: &Value| block.get("type").and_then(Value::as_str) == Some("image");
+    let append = |blocks: &mut Vec<Value>, images: Vec<Value>| {
+        let room =
+            MAX_TOOL_ROW_IMAGES.saturating_sub(blocks.iter().filter(|b| is_image(b)).count());
+        blocks.extend(images.into_iter().take(room));
+    };
+    match output.take() {
+        None => {
+            *output = Some(Value::Array(
+                images.into_iter().take(MAX_TOOL_ROW_IMAGES).collect(),
+            ))
+        }
+        Some(Value::String(text)) => {
+            let mut blocks = vec![json!({"type": "text", "text": text})];
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+        Some(Value::Array(mut blocks)) => {
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+        Some(Value::Object(mut map)) if map.get("content").is_some_and(Value::is_array) => {
+            if let Some(Value::Array(blocks)) = map.get_mut("content") {
+                append(blocks, images);
+            }
+            *output = Some(Value::Object(map));
+        }
+        Some(Value::Object(map)) => {
+            *output = Some(json!({
+                "content": images.into_iter().take(MAX_TOOL_ROW_IMAGES).collect::<Vec<_>>(),
+                "structuredContent": Value::Object(map),
+            }));
+        }
+        Some(other) => {
+            let mut blocks = vec![json!({"type": "text", "text": other.to_string()})];
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+    }
+}
+
 /// The body of a tool shown running: [tool_body] without the output it reported so far (output
 /// text blocks and `rawOutput`), so the started item carries no output (EngineEvent::ItemStarted).
 /// Diffs stay: for an edit they are the change itself, as v1's running row shows it.
@@ -2106,7 +2166,16 @@ impl TurnProjector {
         let id = self.tool_item_id(&state.tool_call_id);
         let status = tool_status(&state, turn_end);
         let native_id = Some(state.tool_call_id.clone());
-        let body = self.scrubbed_body(&state, tool_body(&state));
+        let mut body = self.scrubbed_body(&state, tool_body(&state));
+        // Images the flavor read for this result join the output after redaction, so the
+        // credential rules never rewrite image bytes (the host stores them as thread blobs).
+        if state.is_terminal()
+            && matches!(body, TurnItemBody::DynamicTool { .. })
+            && let Some(hooks) = &self.hooks
+        {
+            let images = hooks.0.tool_result_images(&self.session_id, &state);
+            append_tool_images(&mut body, images);
+        }
         let title = self.tool_title(&state, &body);
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
         let item = match self.tool_ordinals.remove(&state.tool_call_id) {
@@ -3469,6 +3538,66 @@ mod tests {
                 .unwrap()
                 .contains("ARG_CANARY")
         );
+    }
+
+    /// Flavor images join a finished row's output in the shapes the host intake and clients read,
+    /// the text stays, the per-row image bound holds, and an omitted output stays omitted.
+    #[test]
+    fn tool_images_join_the_output_beside_its_text() {
+        let image = json!({"type": "image", "mimeType": "image/png", "data": "AAAA"});
+        let row = |output: Option<Value>, omitted: Option<bool>| TurnItemBody::DynamicTool {
+            tool_name: Some("t".into()),
+            input: json!({}),
+            output,
+            output_omitted: omitted,
+            tool_summary: None,
+            output_meta: None,
+        };
+        let output_of = |body: TurnItemBody| match body {
+            TurnItemBody::DynamicTool { output, .. } => output,
+            _ => unreachable!(),
+        };
+        let mut body = row(Some(json!("saved")), None);
+        append_tool_images(&mut body, vec![image.clone()]);
+        assert_eq!(
+            output_of(body),
+            Some(json!([{"type": "text", "text": "saved"}, image]))
+        );
+
+        let mut body = row(
+            Some(
+                json!({"content": [{"type": "text", "text": "a"}], "structuredContent": {"k": 1}}),
+            ),
+            None,
+        );
+        append_tool_images(&mut body, vec![image.clone()]);
+        assert_eq!(
+            output_of(body),
+            Some(
+                json!({"content": [{"type": "text", "text": "a"}, image], "structuredContent": {"k": 1}})
+            )
+        );
+
+        let mut body = row(Some(json!({"k": 1})), None);
+        append_tool_images(&mut body, vec![image.clone()]);
+        assert_eq!(
+            output_of(body),
+            Some(json!({"content": [image], "structuredContent": {"k": 1}}))
+        );
+
+        let mut body = row(
+            Some(json!([image, image, image, image, image, image, image])),
+            None,
+        );
+        append_tool_images(&mut body, vec![image.clone(), image.clone()]);
+        assert_eq!(
+            output_of(body).unwrap().as_array().unwrap().len(),
+            MAX_TOOL_ROW_IMAGES
+        );
+
+        let mut body = row(None, Some(true));
+        append_tool_images(&mut body, vec![image.clone()]);
+        assert_eq!(output_of(body), None);
     }
 
     /// The session's GOAT MCP token, the instance home and credential rules are applied to output.
