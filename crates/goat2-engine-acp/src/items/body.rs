@@ -16,8 +16,9 @@ use super::{ToolItemType, ToolState, item_type_for_kind};
 use crate::wire::text_field;
 
 /// The finished body for a tool call. It carries the tool's final output as reported (owner
-/// 2026-12-01: the store keeps it in a blob); [TurnProjector] redacts it and keeps it whole or omits it
-/// ([TOOL_OUTPUT_READ_MAX_BYTES]) before it leaves the driver.
+/// 2026-12-01: the store keeps it in a blob); [TurnProjector](super::TurnProjector) redacts it and
+/// keeps it whole or omits it ([TOOL_OUTPUT_READ_MAX_BYTES](super::TOOL_OUTPUT_READ_MAX_BYTES))
+/// before it leaves the driver.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
     if state.is_screen {
         let existing_meta = if state.is_terminal() {
