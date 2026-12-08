@@ -9,3 +9,11 @@ The screen regression `ComposerIssues.browser.test.tsx` failed before implementa
 On code head `52e989ccb9f602ea9a0f40ce46779db011aadad9` the workspace typecheck, ratchets, v1-lift, helper (193 + 275), fakeHost and composer unit tests (46), focused browser (3), contract bless (6), issue fixtures (12), roundtrip (44), fmt, clippy on touched stacked crates, host check, host-forge (416), and forge wiring (71) passed. No dSYM bundles were produced.
 
 NOT RUN: GH-35c remote-head verification and rebase after GH-35c lands; live GitHub search; independent review.
+
+## Published GH-35c stack
+
+Restacked on GH-35c `a11b69f35590ae4452c2315b12f527ae34f0b25e`, based on `8489e15004`. The published helper safely quotes query terms, so the composer now accepts punctuation while still rejecting control characters and oversized input. The punctuation regression failed before that adjustment and passed afterward; no issue-search contract or helper changes were needed.
+
+On code head `dfa417e93a2df1a72c2d1440f5414bad051943d1`, workspace typecheck, ratchets, v1-lift, helper tests (211 + 280), fakeHost and composer unit tests (47), browser tests (17), contract bless (6), issue fixtures (13), roundtrip (44), formatting, clippy, host check, host-forge (420), forge wiring (71), and remote-panel peer tests (11) passed. The first peer test filter selected zero tests; the corrected filter ran all 11. No dSYM bundles were found.
+
+NOT RUN: rebase onto `origin/goat2` after GH-35c lands; live GitHub search; independent review.
