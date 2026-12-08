@@ -37,3 +37,5 @@ After rebasing onto `98a2b38791`, contract blessing and roundtrips, host-core/ho
 The isolated `forge_wiring` rerun on `98a2b38791` passed all 72 tests, including the previously failing checkout case.
 
 Rebasing onto `b4ad334a5e` combined GH-32's PR-template peer test with the issue-write peer test. That integration also raised `forgePort.ts` above the file-length ratchet, so the existing issue-write transport was moved into `issueWriteDispatch.ts` with a regression for unknown mutation replies and unchanged read errors. Ratchets and web typecheck passed after the move; the combined contract blessing and 44 roundtrips passed.
+
+On `b4ad334a5e`, host-core/host test compilation and clippy for contracts and the touched host crates passed; the complete `forge_wiring` suite passed 73 tests with the scratch-isolation fix. Focused helper, browser, fake-host and guard tests passed, as did workspace typecheck before the port extraction and web typecheck afterward.
