@@ -3,8 +3,8 @@
 # --remap-path-prefix flags to RUSTFLAGS in $GITHUB_ENV (lifted from v1 .github/workflows/goat-nightly.yml:812-824,
 # cygpath -w on Windows). On Windows, also append -C target-feature=+crt-static so EXEs statically link the CRT; on
 # Linux/Unix, also export CFLAGS and CXXFLAGS with -ffile-prefix-map so C/C++ crates do not embed host/workspace paths.
-# goat2-release.yml desktop_other and the goat2-release-cache.yml warm-up both call this, so the warm-up builds with
-# byte-identical RUSTFLAGS/CFLAGS/CXXFLAGS and its cache is the one the release restores (rust-cache keys on them).
+# goat2-release.yml desktop_other calls this, so every release run builds with byte-identical RUSTFLAGS/CFLAGS/CXXFLAGS
+# and restores the cache an earlier goat2 run saved (rust-cache keys on them).
 set -euo pipefail
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 is_windows=0

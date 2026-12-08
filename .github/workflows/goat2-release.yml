@@ -1010,7 +1010,7 @@ jobs:
         run: bash scripts/release/rust-path-remap.sh
 
       # Hosted runners start cold (Windows x64 spent 44 min in "Build Rust host binaries", run 47281839209). They
-      # restore the dependency cache goat2-release-cache.yml saves on goat2 with the same toolchain set, RUST_TARGET,
+      # restore the dependency cache an earlier release run on goat2 saved with the same toolchain set, RUST_TARGET,
       # RUSTFLAGS and command; a tag run never saves (its cache would be scoped to the tag and never reused).
       - name: Remove toolchains other than the pinned 1.95
         if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
