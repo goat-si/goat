@@ -58,6 +58,24 @@ export {
   type FleetSummaryTransition,
 } from "./fleet.ts";
 export {
+  COUNTER_LIVE_MS,
+  COUNTER_RECENT_MS,
+  aggregateFleetCounts,
+  applyMachineCounterUpdate,
+  counterFreshness,
+  createMachineCounterStore,
+  isCurrentCounterUpdate,
+  machineCountsOfWork,
+  resolveAuthoritativeMachineCounts,
+  type CounterFreshness,
+  type FleetCounterAggregate,
+  type MachineCounterEntry,
+  type MachineCounterStore,
+  type MachineCountsSource,
+  type MachineThreadCounts,
+  type ResolvedMachineCounts,
+} from "./fleetCounters.ts";
+export {
   MachineInterestCoordinator,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,

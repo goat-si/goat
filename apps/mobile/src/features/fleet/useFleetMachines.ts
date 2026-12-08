@@ -5,6 +5,12 @@ import {
   type MobileFleetSnapshot,
 } from "@goat/client-runtime/goat2/fleet-interest";
 import { useSyncExternalStore } from "react";
+import {
+  createMachineCounterStore,
+  machineCountsOfWork,
+  type MachineCounterStore,
+  type MachineThreadCounts,
+} from "@goat2/client";
 import { presentThreadShell } from "@goat/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type {
@@ -29,6 +35,7 @@ import {
   mergeFleetEnvironmentInputs,
   type FleetActivityInput,
   type FleetEnvironmentInput,
+  type FleetHostCounts,
   type FleetMachineSummary,
   type FleetThreadActivityLike,
 } from "./fleetModel";
@@ -232,7 +239,7 @@ export function applyHotShellSummariesToNonLiveMachines(
   let changed = false;
   const merged = summaries.map((summary) => {
     const id = String(summary.environmentId);
-    if (options.liveMachineIds.has(id)) {
+    if (options.liveMachineIds.has(id) || summary.hostCounted) {
       return summary;
     }
     const cached = cachedById.get(id);
@@ -295,9 +302,32 @@ export interface UseFleetMachinesOptions {
   readonly hotShellSnapshot?: HotShellSnapshot | null;
 }
 
+/**
+ * Plane ① counters for the session's fleet machines (FLEET-P1-CLIENT-MONOTONIC-COUNTERS): each host work update goes
+ * through the monotonic reducer, so an out-of-order frame never regresses a machine's counts. `applied` holds the
+ * work objects already reduced, so a re-render does not count as a new arrival.
+ */
+export interface FleetHostCounters {
+  readonly store: MachineCounterStore;
+  readonly applied: WeakSet<object>;
+}
+
+export function createFleetHostCounters(): FleetHostCounters {
+  return { store: createMachineCounterStore(), applied: new WeakSet() };
+}
+
+const sessionFleetHostCounters = createFleetHostCounters();
+
+function hostCountsOf(counts: MachineThreadCounts): FleetHostCounts {
+  const { attention, ...rest } = counts;
+  return { ...rest, waiting: attention };
+}
+
 export function fleetSnapshotEnvironments(
   environments: ReadonlyArray<FleetEnvironmentInput>,
   fleetSnapshots: ReadonlyArray<MobileFleetSnapshot>,
+  counters: FleetHostCounters = sessionFleetHostCounters,
+  nowMs: number = Date.now(),
 ): ReadonlyArray<FleetEnvironmentInput> {
   const remoteEnvironments: FleetEnvironmentInput[] = [];
   for (const snapshot of fleetSnapshots) {
@@ -305,12 +335,28 @@ export function fleetSnapshotEnvironments(
     if (!transport) continue;
     for (const { status, work } of snapshot.machines) {
       if (status.machine.nodeId === snapshot.localNodeId) continue;
+      const environmentId = remoteMachineKey(transport.environmentId, status.machine.nodeId);
+      let hostCounts: FleetHostCounts | undefined;
+      if (work) {
+        const key = String(environmentId);
+        const held = counters.applied.has(work) ? counters.store.get(key) : undefined;
+        const entry =
+          held ??
+          counters.store.apply(key, {
+            nodeId: status.machine.nodeId,
+            counts: machineCountsOfWork(work),
+            receivedAtMs: nowMs,
+            offline: status.state !== "online",
+          });
+        counters.applied.add(work);
+        hostCounts = hostCountsOf(entry.counts);
+      }
       remoteEnvironments.push({
-        environmentId: remoteMachineKey(transport.environmentId, status.machine.nodeId),
+        environmentId,
         label: status.machine.name,
         connectionState: status.state === "online" ? "connected" : "disconnected",
         isEnabled: transport.isEnabled,
-        ...(work ? { hostCounts: { running: work.running, waiting: work.attention } } : {}),
+        ...(hostCounts ? { hostCounts } : {}),
       });
     }
   }
