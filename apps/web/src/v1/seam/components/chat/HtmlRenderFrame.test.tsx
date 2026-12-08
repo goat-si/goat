@@ -64,7 +64,7 @@ function fakeHost(lifeMs: number) {
   return { client, command, setConnection };
 }
 
-const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); }); // discipline-allow: test-fixed-sleep moved unchanged (W7); flushes React effects and the widget hydration debounce in jsdom, no fake child or deadline
 
 function docSrc(container: HTMLElement): string | null {
   return container.querySelector("[data-testid=html-render-doc]")?.getAttribute("src") ?? null;
