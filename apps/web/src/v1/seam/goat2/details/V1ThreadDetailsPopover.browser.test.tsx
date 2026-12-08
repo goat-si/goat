@@ -95,6 +95,14 @@ async function mount(projectId: string | null, width: number, cwd?: string, prov
   return button()!;
 }
 
+it("does not read pull requests while the details popover is closed", async () => {
+  let reads = 0;
+  installForgePort({ ...createTestForgePort({ enabled: true }), getThreadPullRequest: async () => { reads++; return { pullRequest: PR_OPEN }; } });
+  await mount(null, 600, "/repo");
+  expect(document.querySelector("[data-thread-pr-background]")).toBeNull();
+  expect(reads).toBe(0);
+});
+
 it("opens GOAT 1's 280px panel popover under the button for No project, and closes on Escape", async () => {
   const button = await mount(null, 600);
   // PRD part3/sidebar.md 8 perf budget: the popover opens within 100 ms. Measured in the page from the click event to the

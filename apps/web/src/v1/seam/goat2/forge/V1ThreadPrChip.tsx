@@ -31,7 +31,6 @@ import {
   PullRequestChecksList,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
-import { isThreadPrDiscoveryHeld } from "./threadPrDiscoveryHold.ts";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
@@ -40,13 +39,7 @@ const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, W
   pending: "threadPr.checks.pendingLabel",
 };
 
-const DISCOVERY_INTERVAL_MS = 60_000;
-const lastDiscovery = new Map<string, number>();
 const subscribeNoHost = () => () => {};
-
-export function resetThreadPrDiscoveryForTest(): void {
-  lastDiscovery.clear();
-}
 
 const CHECKS_STATE_SHORT_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.worst.checksPassed",
@@ -100,23 +93,12 @@ export function V1ThreadPrChip({
 }: V1ThreadPrChipProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, version } = useForgePort(client);
-  const running = useSyncExternalStore(
+  const { port, enabled, listVersion } = useForgePort(client);
+  const card = useSyncExternalStore(
     client?.subscribe ?? subscribeNoHost,
-    () => {
-      const card = client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined;
-      return Boolean(card?.activeRunId) || card?.status === "running";
-    },
-    () => false,
+    () => client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined,
+    () => undefined,
   );
-  const [settledRevision, setSettledRevision] = useState(0);
-  const runRef = useRef({ threadId, running });
-  const discoveryRef = useRef({ scope: "", settledRevision: 0 });
-  const discoveryFlight = useRef<{
-    scope: string;
-    version: number;
-    promise: ReturnType<typeof port.getThreadPullRequest>;
-  } | null>(null);
   const currentScope = `${threadId}\u0000${cwd ?? ""}`;
   const workspaceBranch = explicitCurrentBranch ?? resolveThreadCurrentBranch(client, threadId);
   const [gitStatusBranch, setGitStatusBranch] = useState<{
@@ -135,6 +117,7 @@ export function V1ThreadPrChip({
   const [unlinking, setUnlinking] = useState(false);
   const linking = usePullRequestLinking(GOAT2_ENVIRONMENT_ID);
   const scopeRef = useRef(currentScope);
+  const cardPrRef = useRef(card?.pullRequests);
   const checksTriggerRef = useRef<HTMLButtonElement | null>(null);
   const switcherItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const scopeMatches = prEntry.scope === currentScope;
@@ -159,20 +142,6 @@ export function V1ThreadPrChip({
       : undefined) ?? primarySummary;
   const activePopoverOpen = scopeMatches && popoverOpen;
 
-  // ratchet-allow react-effect-hooks -- refresh once after an observed run ends, respecting the per-thread throttle
-  useEffect(() => {
-    const previous = runRef.current;
-    runRef.current = { threadId, running };
-    if (!enabled || previous.threadId !== threadId || !previous.running || running) return;
-    const delay = Math.max(0, (lastDiscovery.get(threadId) ?? 0) + DISCOVERY_INTERVAL_MS - Date.now());
-    if (delay === 0) {
-      setSettledRevision((value) => value + 1);
-      return;
-    }
-    const timer = setTimeout(() => setSettledRevision((value) => value + 1), delay);
-    return () => clearTimeout(timer);
-  }, [threadId, running, enabled]);
-
   // ratchet-allow react-effect-hooks -- resets cross-thread PR state and fetches all linked PRs via thread_pull_request when forge is enabled
   useEffect(() => {
     if (scopeRef.current !== currentScope) {
@@ -191,27 +160,19 @@ export function V1ThreadPrChip({
       setPopoverOpen(false);
       return;
     }
-    let cancelled = false;
-    const discovery = discoveryRef.current;
-    const shouldDiscover = discovery.scope !== currentScope || discovery.settledRevision !== settledRevision;
-    discoveryRef.current = { scope: currentScope, settledRevision };
-    const last = lastDiscovery.get(threadId);
-    const refresh =
-      shouldDiscover &&
-      !isThreadPrDiscoveryHeld(threadId) &&
-      (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
-    if (refresh) lastDiscovery.set(threadId, Date.now());
-    // A discovery started before a port change (a link or unlink, a PR update) may answer with the old list.
-    const flight = discoveryFlight.current;
-    const pending = flight?.scope === currentScope && flight.version === version ? flight.promise : null;
-    const request = pending ?? port.getThreadPullRequest({ threadId, ...(refresh ? { refresh: true } : {}) });
-    if (refresh && !pending) {
-      discoveryFlight.current = { scope: currentScope, version, promise: request };
-      void request.then(
-        () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
-        () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
-      );
+    if (card) {
+      if (cardPrRef.current !== card.pullRequests) {
+        cardPrRef.current = card.pullRequests;
+        setDetailsByKey({});
+      }
+      const pullRequests = (card.pullRequests ?? []).map((pr) => ({
+        ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "",
+      }));
+      setPrEntry({ scope: currentScope, pullRequests });
+      return;
     }
+    let cancelled = false;
+    const request = port.getThreadPullRequest({ threadId });
     void request
       .then((res) => {
         if (cancelled) return;
@@ -244,7 +205,7 @@ export function V1ThreadPrChip({
     return () => {
       cancelled = true;
     };
-  }, [enabled, threadId, cwd, currentScope, version, port, workspaceBranch, settledRevision]);
+  }, [enabled, threadId, cwd, currentScope, listVersion, port, workspaceBranch, card]);
 
   const inspectedHost = inspectedSummary?.host ?? null;
   const inspectedRepo = inspectedSummary?.repository ?? null;

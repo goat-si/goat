@@ -304,7 +304,6 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
-    {!open && effectiveWritableThreadCwd(card).cwd && <div hidden data-thread-pr-background=""><V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
     <ChatCanvas composerOverlayElement={null}>
       <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
       {children}
