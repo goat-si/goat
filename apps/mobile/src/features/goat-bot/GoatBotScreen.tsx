@@ -787,7 +787,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     (answering.target === null
       ? hasDraft && intake === 0
       : text.trim().length > 0 && !answerBlockedByFiles);
-  const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
+  // The main bot's menu is its default model too: none on a chat tab (#4246).
+  const modelMenu = chatTabs?.chatThreadId
+    ? null
+    : goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode);
   const changeRuntimeMode = useCallback((runtimeMode: RuntimeMode) => {
     if (!session.historyEnvironmentId || !session.threadId) return;

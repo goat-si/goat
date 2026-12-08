@@ -433,3 +433,29 @@ it("channel.listBotThreads reads a member's Home rows from the live shell's card
   // The live shell already holds the cards, so no extra cards read is made.
   expect(rows.extraReads).toBe(0);
 });
+
+it("channel.listBotThreads lists the work a bot's chat tab started (#4246)", async () => {
+  const host = cardsHost([
+    ...CARDS,
+    card("t-open", { kind: "bot", botId: "bot-ops" }),
+    card("t-tab-work", {
+      title: "Tab work",
+      parent: { threadId: "t-open", byItemId: "i-9" },
+      lastActivityAt: "2026-12-05T05:00:00.000Z",
+      botWorkKind: "general",
+    }),
+  ]);
+  const ops = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "node" });
+        yield* wire.hello;
+        return yield* listGoat2BotThreads(wire, { botId: "bot-ops" as never });
+      }),
+    ),
+  );
+  const titles = Schema.decodeUnknownSync(ChannelListBotThreadsResult)(ops).rows.flatMap((row) =>
+    row.kind === "task" ? [row.task.title] : [],
+  );
+  expect(titles).toEqual(["Tab work", "Weekly report"]);
+});

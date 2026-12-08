@@ -115,10 +115,12 @@ function botWorkCards(
   bots: ReadonlyArray<Goat2BotProfile>,
   hostNodeId: string | undefined,
 ): ReadonlyArray<BotWorkCard> {
-  const sessionThreads = new Set(bots.map((bot) => bot.sessionThreadId));
+  // A bot's chats: its session thread and its chat tabs (#4246), each starting its own work.
+  const chatsOf = (bot: Goat2BotProfile) => [bot.sessionThreadId, ...(bot.chatTabs ?? []).map((tab) => tab.threadId)];
+  const sessionThreads = new Set(bots.flatMap(chatsOf));
   const work: Array<BotWorkCard> = [];
   for (const bot of bots) {
-    for (const card of selectGoat2ChildCards(cards, bot.sessionThreadId, hostNodeId)) {
+    for (const card of chatsOf(bot).flatMap((chat) => selectGoat2ChildCards(cards, chat, hostNodeId))) {
       if (card.archivedAt !== null || card.sideChatOf !== undefined) continue;
       if (!card.machine && sessionThreads.has(card.id)) continue;
       const updatedAt = iso(card.updatedAt) ?? new Date(0).toISOString();

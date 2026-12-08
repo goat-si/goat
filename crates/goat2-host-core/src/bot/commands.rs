@@ -56,6 +56,9 @@ struct ArchivedRoutines {
     /// True when `archive_bot` itself placed a stop-hold on the bot's session thread queue.
     #[serde(default, skip_serializing_if = "is_false")]
     held_queue_by_archive: bool,
+    /// The bot's chat tabs (#4246) whose queues `archive_bot` itself held; restore releases them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held_tab_queues: Vec<ThreadId>,
 }
 
 fn archived_routines_path(host: &Host, bot_id: &BotId) -> Option<std::path::PathBuf> {
@@ -730,14 +733,32 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         }
     }
 
-    // 2b. The bot's chat tabs (#4246) stop too; sends to them are refused while archived.
+    // 2b. The bot's chat tabs (#4246) stop the same way: their runs end, their queues are held
+    //    and emptied, and restore releases only the holds archiving placed. Sends to them are
+    //    refused while the bot is archived (bot_of_thread finds the bot through every tab).
     for tab in &bot.chat_tabs {
-        if host.inner.store.card(&tab.thread_id).is_some() {
-            let _ = crate::core::commands::ask(host, &tab.thread_id, |tx| Msg::Stop {
-                hold: false,
-                reply: Some(tx),
-            })
-            .await;
+        let tab_id = &tab.thread_id;
+        if host.inner.store.card(tab_id).is_none() {
+            continue;
+        }
+        let was_held = host.is_queue_held(tab_id);
+        let _ = crate::core::commands::ask(host, tab_id, |tx| Msg::Stop {
+            hold: true,
+            reply: Some(tx),
+        })
+        .await;
+        if !was_held && host.is_queue_held(tab_id) && !stored.held_tab_queues.contains(tab_id) {
+            stored.held_tab_queues.push(tab_id.clone());
+            stored_dirty = true;
+        }
+        if let Some(fold) = host.inner.store.fold(tab_id) {
+            for queued in fold.queued_inputs {
+                let input_id = queued.input_id;
+                let _ = crate::core::commands::ask(host, tab_id, |tx| {
+                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                })
+                .await;
+            }
         }
     }
 
@@ -833,6 +854,7 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             let partial = ArchivedRoutines {
                 paused_task_ids: remaining,
                 held_queue_by_archive: stored.held_queue_by_archive,
+                held_tab_queues: stored.held_tab_queues.clone(),
             };
             let _ = save_archived_routines(host, bot_id, &partial);
             return Err(command_error(Reason::Internal, err.to_string()));
@@ -842,6 +864,11 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     // 3. Release queue hold only if archive_bot itself placed it.
     if stored.held_queue_by_archive && host.inner.store.card(&thread_id).is_some() {
         let _ = crate::core::commands::ask(host, &thread_id, Msg::ResumeQueue).await;
+    }
+    for tab_id in &stored.held_tab_queues {
+        if host.inner.store.card(tab_id).is_some() {
+            let _ = crate::core::commands::ask(host, tab_id, Msg::ResumeQueue).await;
+        }
     }
     remove_archived_routines(host, bot_id);
 
