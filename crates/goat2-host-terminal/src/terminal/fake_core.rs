@@ -31,6 +31,10 @@ struct FakeState {
     kick: Option<Arc<tokio::sync::watch::Sender<u64>>>,
     /// The version each `hello` reported, in connection order.
     hellos: Vec<Option<String>>,
+    /// Never answer `server.status` (a core that hangs).
+    hang_status: bool,
+    /// Answer `server.status` with this result instead of the computed one.
+    status_result: Option<Value>,
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
     log: Vec<String>,
@@ -141,6 +145,16 @@ impl FakeCore {
     /// The version each `hello` reported, in connection order.
     pub fn hellos(&self) -> Vec<Option<String>> {
         self.state.lock().unwrap().hellos.clone()
+    }
+
+    /// From now on `server.status` gets no reply.
+    pub fn hang_status(&self) {
+        self.state.lock().unwrap().hang_status = true;
+    }
+
+    /// From now on `server.status` answers with `result`.
+    pub fn status_result(&self, result: Value) {
+        self.state.lock().unwrap().status_result = Some(result);
     }
 
     /// Ends every open connection, as a core that stops or restarts does.
@@ -417,9 +431,12 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 "server.status" => {
                     st.log.push("status".into());
                     let live = st.terminals.iter().filter(|t| t["state"] == "live").count();
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"core": {"id": "x", "name": "fake"},
-                        "live": live, "finished": st.terminals.len() - live, "holders": [], "holder": null,
-                        "version": st.hello_version}})
+                    let result = st.status_result.clone().unwrap_or_else(|| {
+                        json!({"core": {"id": "x", "name": "fake"}, "live": live,
+                            "finished": st.terminals.len() - live, "holders": [], "holder": null,
+                            "version": st.hello_version})
+                    });
+                    json!({"jsonrpc": "2.0", "id": id, "result": result})
                 }
                 "events.subscribe" => {
                     let channel = next_channel;
@@ -499,6 +516,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         let hold = match method {
             "terminal.get" => state.lock().unwrap().hold_get.take(),
             "terminal.kill" => state.lock().unwrap().hold_kill.take(),
+            "server.status" if state.lock().unwrap().hang_status => continue,
             _ => None,
         };
         if let Some((held, release)) = hold {

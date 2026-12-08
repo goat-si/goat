@@ -847,7 +847,10 @@ impl TerminalService {
             return Ok(Some(client.clone()));
         }
         let client = match HcClient::connect(&self.config.socket).await {
-            Ok((client, _)) => self.adopt_core(client).await?,
+            // Only a caller that may start a core may restart one: the close and reap paths
+            // (`try_existing_client`) run under short timeouts and must never start the core.
+            Ok((client, _)) if spawn_if_missing => self.adopt_core(client).await?,
+            Ok((client, _)) => client,
             Err(HcError::Unavailable(first)) => {
                 if !spawn_if_missing {
                     return Ok(None);
@@ -890,11 +893,13 @@ impl TerminalService {
         Ok(Some(client))
     }
 
-    /// A core that answered on the socket. When it runs an older `hc` than this host's (an app
-    /// update left the previous release's core running), no terminal runs in it, and this host has
-    /// not tried yet since it started, the core moves to this host's `hc` with `hc server restart`
-    /// and the new core's client is returned. Otherwise, or when the restart fails, the core is
-    /// kept and its version drift stays in [Self::daemon_diagnostics].
+    /// A core that answered on the socket, for a caller that may start a core. When it runs an
+    /// older `hc` than this host's (an app update left the previous release's core running), no
+    /// terminal runs in it, and this host has not tried yet since it started, the core moves to
+    /// this host's `hc` with `hc server restart` and the new core's client is returned. Otherwise,
+    /// or when the restart fails, the core is kept and its version drift stays in
+    /// [Self::daemon_diagnostics]. A count that fails or times out keeps the core and uses up the
+    /// attempt, so a core that hangs on it is asked once per host start.
     ///
     /// `server restart` (hc 0.1.22, measured from a 0.1.21 core) keeps running programs in their
     /// holder and finished terminals in the core, so a terminal opened by another client between
@@ -921,6 +926,7 @@ impl TerminalService {
                 return Ok(client);
             }
             Err(error) => {
+                self.older_core_restart_tried.store(true, Ordering::SeqCst);
                 tracing::warn!(
                     running_version = %running,
                     %error,
@@ -2629,22 +2635,37 @@ async fn stable_program(program: &Path, _data_dir: &Path) -> PathBuf {
     program.to_path_buf()
 }
 
+/// Each call of [running_terminals] gives up after this long (it runs under the connection lock).
+const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// How many terminals run in the core, anyone's: the larger of hc's `server.status` `live`
 /// count, the terminals its holders keep (programs a previous core handed over) and the live
-/// terminals `terminal.list` returns. An answer without a count is an error, never zero.
+/// terminals `terminal.list` returns. A missing or malformed count is an error, never zero.
 async fn running_terminals(client: &HcClient) -> Result<u64, HcError> {
-    let status = client.call("server.status", json!({})).await?;
-    let live = status.get("live").and_then(Value::as_u64).ok_or_else(|| {
-        HcError::Protocol(format!("server.status without a live count: {status}"))
-    })?;
-    let held: u64 = status
+    let status = client
+        .call_within("server.status", json!({}), COUNT_TIMEOUT)
+        .await?;
+    let malformed =
+        || HcError::Protocol(format!("server.status without terminal counts: {status}"));
+    let live = status
+        .get("live")
+        .and_then(Value::as_u64)
+        .ok_or_else(malformed)?;
+    let mut held = 0u64;
+    for holder in status
         .get("holders")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|holder| holder.get("terminals").and_then(Value::as_u64))
-        .sum();
-    let listed = client.call("terminal.list", json!({})).await?;
+        .ok_or_else(malformed)?
+    {
+        let terminals = holder
+            .get("terminals")
+            .and_then(Value::as_u64)
+            .ok_or_else(malformed)?;
+        held = held.saturating_add(terminals);
+    }
+    let listed = client
+        .call_within("terminal.list", json!({}), COUNT_TIMEOUT)
+        .await?;
     let listed = listed
         .get("terminals")
         .and_then(Value::as_array)

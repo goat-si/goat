@@ -26,7 +26,11 @@ that older core, the host moves it to its own `hc` once per host start, and keep
 - Version only, no binary path check: a same-version core from another path speaks the same protocol, and each
   channel's host starts it from its own data dir, so a path rule would restart it at every channel switch.
 - Running terminals = max(`server.status` `live`, sum of holders' `terminals`, non-finished `terminal.list`
-  records); a failed or malformed count keeps the core.
+  records); each call gives up after 2 s (it runs under the connection lock, `HcClient::call_within` forgets the
+  call), and a failed, timed-out or malformed count keeps the core and uses up the attempt.
+- Only callers that may start a core (`connect_client(true)`) may restart one. The close and reap paths
+  (`try_existing_client`) run under 5 s timeouts and must never start a core, so they adopt any core as it is
+  (review round 1, P1).
 - Bounded: the attempt flag is set before the restart and never cleared for the life of the service, so a failed
   restart, or an older core that wins the start, is reported and kept.
 - The restart runs the same `hc` the host would start a stopped core from (`program_to_start`: the stable copy in
@@ -44,6 +48,10 @@ that older core, the host moves it to its own `hc` once per host start, and keep
   `a_failed_restart_is_tried_once_per_host_start` failed on the baseline (no `server restart` call); the real-hc
   test `real_hc_older_core_moves_to_this_hosts_hc_once_no_terminal_runs` failed on the baseline (core stayed stale).
 - `cargo test -p goat2-host-terminal` -> all pass with the change.
+- Review round 1 (Codex terra xhigh) blocked on two P1s: an unbounded count under the connection lock, and restarts
+  from the never-start close/reap paths. Their tests (`an_older_core_that_hangs_on_the_count_is_kept_and_asked_once`,
+  `paths_that_never_start_a_core_never_restart_one`, plus P2 `an_older_core_whose_count_is_malformed_is_kept`)
+  failed on the round-1 commit and pass after the fix.
 - `GOAT2_HC_SMOKE_BIN=<hc 0.1.22> GOAT2_HC_SMOKE_OLD_BIN=<hc 0.1.21> cargo test -p goat2-host-terminal --lib
   terminal::tests::real_hc -- --ignored` -> 2 passed (Linux x86_64).
 - NOT RUN: the real-hc test on macOS (TCC stable copy path) and Windows (named pipe).

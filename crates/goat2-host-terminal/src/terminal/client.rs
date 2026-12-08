@@ -513,6 +513,26 @@ impl HcClient {
 
     /// One JSON-RPC call on channel 0.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, HcError> {
+        self.call_bounded(method, params, None).await
+    }
+
+    /// [Self::call] that gives up after `timeout`: the call is forgotten (a late reply is
+    /// dropped) and `HcError::Unavailable` is returned.
+    pub async fn call_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, HcError> {
+        self.call_bounded(method, params, Some(timeout)).await
+    }
+
+    async fn call_bounded(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, HcError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -523,24 +543,42 @@ impl HcClient {
             state.pending.insert(id, tx);
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if let Err(e) = self
-            .send_frame_confirmed(
-                0,
-                frame::DATA,
-                &serde_json::to_vec(&message).expect("json"),
-                None,
-            )
-            .await
-        {
+        let forget = || {
             self.inner
                 .state
                 .lock()
                 .expect("hc state")
                 .pending
                 .remove(&id);
-            return Err(e);
+        };
+        let exchange = async {
+            if let Err(e) = self
+                .send_frame_confirmed(
+                    0,
+                    frame::DATA,
+                    &serde_json::to_vec(&message).expect("json"),
+                    None,
+                )
+                .await
+            {
+                forget();
+                return Err(e);
+            }
+            rx.await.map_err(|_| HcError::Closed)?
+        };
+        let Some(timeout) = timeout else {
+            return exchange.await;
+        };
+        match tokio::time::timeout(timeout, exchange).await {
+            Ok(result) => result,
+            Err(_) => {
+                forget();
+                Err(HcError::Unavailable(format!(
+                    "{method}: no reply from the terminal core in {} ms",
+                    timeout.as_millis()
+                )))
+            }
         }
-        rx.await.map_err(|_| HcError::Closed)?
     }
 
     /// Takes the events of a stream channel (from an attach reply), including any that arrived early.

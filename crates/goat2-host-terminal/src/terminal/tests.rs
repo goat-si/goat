@@ -1783,3 +1783,86 @@ async fn real_hc_older_core_moves_to_this_hosts_hc_once_no_terminal_runs() {
     assert_eq!(now["live"], 0, "{now}");
     drop(terminals);
 }
+
+/// A core that answers `hello` but never answers the terminal count keeps its connection usable:
+/// the count gives up, the core is kept, and later connections do not ask again.
+#[tokio::test]
+async fn an_older_core_that_hangs_on_the_count_is_kept_and_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    core.hang_status();
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), terminals.list("thr_1"))
+        .await
+        .expect("a hung count must not hold the connection")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    core.drop_clients();
+    until_disconnected(&terminals).await;
+    terminals.list("thr_1").await.unwrap();
+
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+    assert_eq!(core.log().iter().filter(|l| *l == "status").count(), 1);
+    assert!(terminals.daemon_diagnostics().stale);
+}
+
+/// A status without usable counts (no `live`, holders without a count) is never read as zero.
+#[tokio::test]
+async fn an_older_core_whose_count_is_malformed_is_kept() {
+    for status in [
+        json!({"holders": []}),
+        json!({"live": 0}),
+        json!({"live": 0, "holders": [{"pid": 7}]}),
+        json!({"live": 0, "holders": [{"terminals": "1"}]}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+        core.set_version_file(dir.path().join("version"));
+        core.status_result(status.clone());
+        let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+        terminals.list("thr_1").await.unwrap();
+        assert_eq!(hc_calls(dir.path()), Vec::<String>::new(), "{status}");
+        assert!(terminals.daemon_diagnostics().stale, "{status}");
+    }
+    // Terminals a holder keeps count as running.
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+    core.status_result(json!({"live": 0, "holders": [{"pid": 7, "terminals": 1}]}));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+}
+
+/// The close and reap paths never start a core, so they never restart one either: an idle older
+/// core is left to the next caller that may start a core.
+#[tokio::test]
+async fn paths_that_never_start_a_core_never_restart_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+    terminals
+        .terminals_under_path(std::path::Path::new("/work"))
+        .await
+        .unwrap();
+    terminals.close_thread("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+    assert!(!core.log().iter().any(|l| l == "status"));
+    assert!(terminals.daemon_diagnostics().stale);
+
+    // The connection those paths made is reused; once it ends, a caller that may start a core
+    // moves it.
+    core.drop_clients();
+    until_disconnected(&terminals).await;
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    assert!(!terminals.daemon_diagnostics().stale);
+}
