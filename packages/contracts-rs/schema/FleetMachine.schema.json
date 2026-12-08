@@ -47,6 +47,117 @@
       ],
       "type": "object"
     },
+    "FleetLiveHead": {
+      "description": "One live thread of a machine as the fleet sees it without a card link (goat2-mesh `LiveHead`, same JSON).",
+      "properties": {
+        "activityBucket30s": {
+          "description": "`floor(updatedAt seconds / 30)`: token streaming inside a bucket never changes a head.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "launchedByNodeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsYouKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentThreadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerInstanceId": {
+          "type": "string"
+        },
+        "requestHash": {
+          "description": "16 hex characters; changes when a new request opens (the request text never crosses the fleet plane).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FleetLiveHeadStatus"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "titleShort": {
+          "description": "At most 48 characters.",
+          "type": "string"
+        },
+        "unreadAttention": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "titleShort",
+        "status",
+        "providerInstanceId",
+        "activityBucket30s"
+      ],
+      "type": "object"
+    },
+    "FleetLiveHeadStatus": {
+      "description": "A live head's state; `needs_you` ranks ahead of `running`.",
+      "enum": [
+        "needs_you",
+        "running"
+      ],
+      "type": "string"
+    },
+    "FleetLiveHeads": {
+      "description": "A machine's published live heads (Plane ①) as the hub verified them: heads sorted by `threadId`, at most\n[MAX_FLEET_LIVE_HEADS]; `overflow` counts live threads the machine's cap left out. `(storeEpoch, digestSeq)` only\ngrows for one machine, and `contentHash` (64 lowercase hex, SHA-256) changes exactly when heads or overflow do.",
+      "properties": {
+        "contentHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "digestSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heads": {
+          "items": {
+            "$ref": "#/$defs/FleetLiveHead"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "overflow": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "storeEpoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "storeEpoch",
+        "digestSeq",
+        "heads",
+        "overflow",
+        "contentHash"
+      ],
+      "type": "object"
+    },
     "FleetMachineWork": {
       "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.\n`counters` (P1, absent from older hosts) is the host's authoritative per-thread tally ([ThreadCounters]).",
       "properties": {
@@ -609,6 +720,10 @@
         "boolean",
         "null"
       ]
+    },
+    "liveHeads": {
+      "$ref": "#/$defs/FleetLiveHeads",
+      "description": "The machine's live heads (Plane ①, FLEET-WIRE-2): its `running` and `needs_you` threads as the hub last\nverified them, held without a card link. Absent when the hub holds no digest for the machine (an older peer,\nor none pulled yet)."
     },
     "sample": {
       "anyOf": [

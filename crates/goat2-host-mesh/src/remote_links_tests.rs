@@ -46,6 +46,54 @@ fn machine_named(node: &str, name: &str) -> MachineRef {
     serde_json::from_value(serde_json::json!({"nodeId": node, "name": name})).unwrap()
 }
 
+#[test]
+fn persistent_mirror_reopens_cards_cursor_and_empty_machine_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cards.sqlite");
+    let links = RemoteLinks::with_cache(&path).unwrap();
+    let hub = links.hub();
+    let mut feed = hub.attach(machine_named("m", "Named machine")).unwrap();
+    feed.apply(|p| {
+        p.begin_replay();
+        (p.changed(card("x", 7)), ())
+    });
+    feed.apply(|p| (p.caught_up(Epoch::new("epoch"), 8), ()));
+    feed.apply(|p| (p.changed(card("x", 9)), ()));
+    assert!(hub.detach("m"));
+    let mut empty = hub.attach(machine_named("empty", "Empty machine")).unwrap();
+    empty.apply(|p| {
+        p.begin_replay();
+        (p.caught_up(Epoch::new("epoch"), 0), ())
+    });
+    assert!(hub.detach("empty"));
+    links.stop_all();
+    drop(feed);
+    drop(empty);
+    drop(hub);
+    drop(links);
+    let reopened = RemoteLinks::with_cache(&path).unwrap();
+    let hub = reopened.hub();
+    let answer = hub.answer(None);
+    assert_eq!(answer.machines.len(), 2);
+    assert_eq!(answer.machines[0].machine.name, "Empty machine");
+    assert_eq!(answer.machines[1].machine.name, "Named machine");
+    assert!(!answer.machines[1].reachable);
+    assert_eq!(answer.machines[1].changes.len(), 1);
+    let mut feed = hub.attach(machine("m")).unwrap();
+    assert_eq!(
+        feed.apply(|p| (vec![], p.resume_from())),
+        Some((Epoch::new("epoch"), 9))
+    );
+}
+
+#[test]
+fn cache_open_failure_keeps_an_usable_memory_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let links =
+        RemoteLinks::with_cache_or_default(&dir.path().join("missing").join("cache.sqlite"));
+    assert!(links.hub().attach(machine("m")).is_ok());
+}
+
 /// What the fake remote saw on one connection: the bearer token and the subscribe frame.
 type Seen = (Option<String>, serde_json::Value);
 

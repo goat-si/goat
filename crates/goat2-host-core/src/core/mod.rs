@@ -495,6 +495,9 @@ pub struct Inner {
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
+    /// This machine's live heads (Plane ①, FLEET-WIRE-2): its running and needs-you threads as compact heads, kept by
+    /// the same card task as [Self::fleet_work] and announced on `/mesh/host_status`. None until seeded.
+    live_heads: Mutex<Option<goat2_mesh::live_heads::LiveHeadTracker>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.

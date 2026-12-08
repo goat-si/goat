@@ -2612,6 +2612,14 @@ impl WsHost for Host {
         self.inner.machine.get()?.as_ref().ok().cloned()
     }
 
+    fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
+        Host::live_heads_poke(self)
+    }
+
+    fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
+        Host::live_heads_digest(self)
+    }
+
     async fn handle_peer_rpc(
         &self,
         peer: &crate::ws::peer::Peer,

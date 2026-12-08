@@ -42,6 +42,34 @@ fn all(cache: &RemoteCardCache) -> Vec<ThreadCard> {
 }
 
 #[test]
+fn machine_inventory_and_cards_survive_reopen() {
+    let (dir, mut cache) = open();
+    let cards = [idle("later", 7), idle("earlier", 2)];
+    cache
+        .atomic_replace_machine_with_generation("b", "epoch", "epoch", 8, &cards)
+        .unwrap();
+    cache
+        .atomic_replace_machine_with_generation("a", "epoch", "epoch", 0, &[])
+        .unwrap();
+    drop(cache);
+    let cache = RemoteCardCache::open(dir.path().join("remote.sqlite")).unwrap();
+    let machines = cache.list_machines().unwrap();
+    assert_eq!(
+        machines
+            .iter()
+            .map(|m| m.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(machines[1].cursor.remote_seq, 8);
+    assert_eq!(
+        cache.load_machine_cards("b").unwrap(),
+        [idle("earlier", 2), idle("later", 7)]
+    );
+    assert!(cache.load_machine_cards("a").unwrap().is_empty());
+}
+
+#[test]
 fn detach_and_resume_a_thousand_times_loses_no_completed_cards() {
     let (dir, mut cache) = open();
     let cards: Vec<_> = (0..32)

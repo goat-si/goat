@@ -292,6 +292,7 @@ impl PenLinks {
                     ) {
                         return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
                     }
+                    self.observe_live_heads(pen_node_id, device_id, member_gen, &status);
                     return Ok(status);
                 }
                 Err(PeerStatusError::Unreachable(reason)) => {
@@ -432,6 +433,7 @@ impl PenLinks {
         ) {
             return Err(PeerStatusError::NotFound);
         }
+        self.observe_live_heads(pen_node_id, device_id, member_gen, &status);
         Ok(status)
     }
 
