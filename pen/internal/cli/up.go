@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -322,6 +323,7 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func sameRelays(states []daemon.RelayState, want []string) bool {
+	states = slices.DeleteFunc(slices.Clone(states), func(r daemon.RelayState) bool { return r.Source != "" })
 	if len(states) != len(want) {
 		return false
 	}

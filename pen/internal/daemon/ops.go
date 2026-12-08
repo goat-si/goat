@@ -314,6 +314,7 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 		return err
 	}
 	if changed {
+		d.forgetLearnedRelays()
 		d.startUplinks()
 	}
 	d.viewChanged()

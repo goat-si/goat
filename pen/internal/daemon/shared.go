@@ -177,6 +177,7 @@ func (d *Daemon) setRelays(list []string) (Status, error) {
 		if err := d.saveConfig(); err != nil {
 			return Status{}, err
 		}
+		d.forgetLearnedRelays()
 		d.startUplinks()
 	}
 	return d.status(), nil

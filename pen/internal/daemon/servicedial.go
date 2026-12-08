@@ -124,7 +124,8 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	if tok == "" {
 		tok = LoadEntitlementToken(d.st)
 	}
-	sec, used, winner, err := OpenServicePath(relay.WithEntitlement(dctx, tok), d.relays(), d.id, m, req.Name)
+	plan := d.relayPlan()
+	sec, used, winner, err := openServicePathFallback(relay.WithEntitlement(dctx, tok), plan.mesh(), plan.fallback, d.id, m, req.Name)
 	// The dial is over: stop the reader now (a read still waiting is interrupted), so the bytes it kept go to the frame
 	// reader at once and it does not wait for one more byte.
 	dialing.Store(false)
@@ -178,6 +179,7 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		return
 	}
 	reply(map[string]string{"t": "ready", "nodeId": m.NodeID, "noisePub": m.NoisePub, "path": PathLine(used, winner)})
+	d.noteMemberRelay(used)
 	if raw.SetWriteDeadline(time.Time{}) != nil {
 		sec.Close(wire.CodeNormal)
 		return

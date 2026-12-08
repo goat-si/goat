@@ -161,6 +161,11 @@ func runRelayLs(stdout, stderr io.Writer) int {
 	var s daemon.Status
 	if err := daemon.Call(st, daemon.Request{Op: "status"}, &s); err == nil {
 		for _, r := range s.Relays {
+			if r.Source != "" {
+				// Added by relay recovery, not in config.json: learned (a member answered there) or fallback.
+				fmt.Fprintf(stdout, "%s\tuplink %s\t%s\n", r.URL, r.Uplink, r.Source)
+				continue
+			}
 			fmt.Fprintf(stdout, "%s\tuplink %s\n", r.URL, r.Uplink)
 		}
 		return 0

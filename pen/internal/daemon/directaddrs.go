@@ -66,7 +66,7 @@ func (d *Daemon) serveAddrs(sec *session.Secure, a addrsAdmission) {
 		sec.Close(wire.CodeNotAdmitted)
 		return
 	}
-	rec, err := directaddrs.EncodeWithRelays(d.directCandidates(), relays.Allowed(d.relays()))
+	rec, err := directaddrs.EncodeWithRelays(d.directCandidates(), relays.Allowed(d.relayPlan().mesh()))
 	if err != nil {
 		d.opt.Logf("addrs: %v", err)
 		sec.Close(wire.CodeOffline)

@@ -202,6 +202,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		}
 		defer d.unregister(k)
 		d.markSeen(sec.RemoteStatic, true, relayOf(c))
+		d.noteMemberRelay(relayOf(c))
 		switch sec.Payload.Stream {
 		case "tcp":
 			d.serveTCP(ctx, sec, relayOf(c))
