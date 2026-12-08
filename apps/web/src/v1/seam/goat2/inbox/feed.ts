@@ -14,7 +14,13 @@ import type {
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
 } from "@goat/client-runtime/state/thread-requests";
-import { approvalRequestKind, trimNonEmpty } from "@goat2/client";
+import {
+  approvalRequestKind,
+  decisionItemCommonFields,
+  sanitizeDecisionOptions,
+  sanitizeUserInputQuestion,
+  trimNonEmpty,
+} from "@goat2/client";
 import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
 import { resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import {
@@ -124,36 +130,9 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
   } as FeedItem["from"];
 }
 
+/** The shared question rules (@goat2/client); the web dock reads a missing multiSelect as single select. */
 function sanitizeHostQuestion(question: UserInputQuestion, index: number): ThreadUserInputQuestion {
-  const id = trimNonEmpty(question.id) ?? `question-${index + 1}`;
-  const header = trimNonEmpty(question.header) ?? trimNonEmpty(question.question) ?? "Question";
-  const text = trimNonEmpty(question.question) ?? header;
-  const options = Array.isArray(question.options)
-    ? question.options.flatMap((option) => {
-        const label =
-          trimNonEmpty(option.label) ?? trimNonEmpty(option.value) ?? trimNonEmpty(option.description);
-        if (label === undefined) return [];
-        const description = trimNonEmpty(option.description) ?? label;
-        return [
-          {
-            label,
-            description,
-            ...(typeof option.value === "string" ? { value: option.value } : {}),
-            ...(typeof option.preview === "string" ? { preview: option.preview } : {}),
-          },
-        ];
-      })
-    : [];
-  return {
-    id,
-    header,
-    question: text,
-    options,
-    multiSelect: question.multiSelect === true,
-    ...(typeof question.allowCustomAnswer === "boolean" ? { allowCustomAnswer: question.allowCustomAnswer } : {}),
-    ...(typeof question.initialAnswer === "string" ? { initialAnswer: question.initialAnswer } : {}),
-    ...(typeof question.required === "boolean" ? { required: question.required } : {}),
-  };
+  return { ...sanitizeUserInputQuestion(question, index), multiSelect: question.multiSelect === true };
 }
 
 function projectHostDecisionItem(
@@ -190,14 +169,7 @@ function projectHostDecisionItem(
     ...(parentThreadTitle !== undefined ? { parentThreadTitle } : {}),
   } as FeedItem["from"];
 
-  const options = Array.isArray(item.options)
-    ? item.options.flatMap((option) => {
-        const id = trimNonEmpty(option.id);
-        const label = trimNonEmpty(option.label);
-        if (id === undefined || label === undefined) return [];
-        return [{ id, label, consequence: typeof option.consequence === "string" ? option.consequence : "" }];
-      })
-    : [];
+  const options = sanitizeDecisionOptions(item.options);
 
   const isPending = item.source === "pending_request" || item.pending !== undefined;
   const pending = isPending
@@ -226,21 +198,10 @@ function projectHostDecisionItem(
     id: item.id,
     source: isPending ? "pending_request" : "decision",
     from,
-    title: trimNonEmpty(item.title) ?? "Request",
-    context: typeof item.context === "string" ? item.context : "",
+    ...decisionItemCommonFields(item),
     options,
-    recommended: typeof item.recommended === "string" ? item.recommended : null,
-    requiredProfile: item.humanRequired ? "person" : "agent",
-    expiresAt: typeof item.expiresAt === "string" ? item.expiresAt : null,
     status: "open",
-    answer: typeof item.answer === "string" ? item.answer : null,
-    answeredBy: typeof item.answeredBy === "string" ? item.answeredBy : null,
-    ...(typeof item.answeredByLabel === "string" ? { answeredByLabel: item.answeredByLabel } : {}),
-    createdAt: item.createdAt,
-    updatedAt: item.updatedAt,
-    humanRequired: Boolean(item.humanRequired),
     routedTo,
-    ...(item.escalation !== undefined ? { escalation: item.escalation } : {}),
     ...(pending !== undefined ? { pending } : {}),
   } as unknown as FeedItem;
 }

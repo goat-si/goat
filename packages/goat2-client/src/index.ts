@@ -66,6 +66,15 @@ export {
   type ChildSubagentStatus,
   type ParsedChildWakeHeader,
 } from "./childSubagents.ts";
+export {
+  decisionItemCommonFields,
+  sanitizeDecisionOptions,
+  sanitizeUserInputQuestion,
+  type DecisionItemCommonFields,
+  type ProjectedDecisionOption,
+  type ProjectedQuestionOption,
+  type ProjectedUserInputQuestion,
+} from "./decisionProjection.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
   acceptPhoneHello,
