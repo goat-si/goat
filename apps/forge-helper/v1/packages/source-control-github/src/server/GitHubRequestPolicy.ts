@@ -177,10 +177,12 @@ export function isRateLimited(input: {
   );
 }
 
-export function rateLimitKind(input: { headers: Readonly<Record<string, string | undefined>>; body?: string; graphqlErrors?: ReadonlyArray<{ readonly message?: unknown }> }): "primary" | "secondary" {
+export function rateLimitKind(input: { headers: Readonly<Record<string, string | undefined>>; body?: string; graphqlErrors?: ReadonlyArray<{ readonly type?: unknown; readonly message?: unknown }> }): "primary" | "secondary" {
   const explicitSecondary = /secondary rate limit|abuse detection mechanism/i;
   if (explicitSecondary.test(input.body ?? "") || (input.graphqlErrors ?? []).some((error) => typeof error.message === "string" && explicitSecondary.test(error.message))) return "secondary";
-  return input.headers["x-ratelimit-remaining"] === "0" ? "primary" : "secondary";
+  if (input.headers["x-ratelimit-remaining"] === "0" || (input.graphqlErrors ?? []).some((error) => error.type === "RATE_LIMITED" || (typeof error.message === "string" && /\b(?:api )?rate limit (?:already )?exceeded\b/i.test(error.message)))) return "primary";
+  // Without primary evidence, a named 403/429 refusal is treated conservatively as secondary.
+  return "secondary";
 }
 
 function namesLimit(text: unknown): boolean {
@@ -307,20 +309,26 @@ export const make = Effect.gen(function* () {
           const limitKey = primary ? { ...key, resource: reportedResource } : key;
           const lease = !primary ? leases.host : reportedResource === input.resource ? leases.bucket : yield* limits.check(limitKey, { allowPaused: true });
           const recorded = yield* limits.recordRateLimit({ ...limitKey, lease, retryAt, decayIntervalMs: 900_000, ...(primary ? {} : { minimumCooldownMs: 60_000 }) });
+          // A routing mismatch must fence both the reported bucket and this request's route.
+          // Both keys are included in the helper's persisted pause report.
+          const routeRecorded = primary && reportedResource !== input.resource
+            ? yield* limits.recordRateLimit({ ...bucketKey, lease: leases.bucket, retryAt: recorded.retryAt, decayIntervalMs: 900_000 })
+            : recorded;
+          const until = Math.max(recorded.retryAt, routeRecorded.retryAt);
           const headerResource = answer.headers["x-ratelimit-resource"];
           const resource = headerResource === "core" || headerResource === "graphql" || headerResource === "search" || headerResource === "code_search" ? headerResource : "unknown";
           const historyKey = `${host}\0${scope || fingerprint}`;
           yield* Ref.update(history, (state) => {
             const next = new Map(state.byScope);
             if (next.size >= 64 && !next.has(historyKey)) { const oldest = next.keys().next().value; if (oldest !== undefined) next.delete(oldest); }
-            const event: GitHubRefusal = { sequence: state.next, operation, status: answer.status ?? 0, resource, hasRetryAfter: answer.headers["retry-after"] !== undefined, hasReset: answer.headers["x-ratelimit-reset"] !== undefined, kind: primary ? "primary" : "secondary", attempt: recorded.attempt, until: recorded.retryAt };
+            const event: GitHubRefusal = { sequence: state.next, operation, status: answer.status ?? 0, resource, hasRetryAfter: answer.headers["retry-after"] !== undefined, hasReset: answer.headers["x-ratelimit-reset"] !== undefined, kind: primary ? "primary" : "secondary", attempt: recorded.attempt, until };
             next.set(historyKey, [...(next.get(historyKey) ?? []), event].slice(-32));
             return { next: state.next + 1, byScope: next };
           });
-          yield* Effect.annotateCurrentSpan({ "github.rate_limited": true, "github.retry_at": recorded.retryAt });
+          yield* Effect.annotateCurrentSpan({ "github.rate_limited": true, "github.retry_at": until });
           return yield* new GitHubApiRateLimitError({
             ...context,
-            retryAt: recorded.retryAt,
+            retryAt: until,
           });
         }
         case "Unauthorized":

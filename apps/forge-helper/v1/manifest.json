@@ -1197,9 +1197,9 @@
       "path": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstreamSha256": "e78b16fe23b1ac9024a970005da9158906e3f6580c0fdbbd461d55e4c95f932f",
-      "sha256": "be763cc6e2848310ef78d01590a147068ac65a719668ceb09b7dbd441a0f2a62",
+      "sha256": "2ef8592eaed3b6bbfc21b6bffc5131fac8454af1a134393689f753818dddead8",
       "kind": "adapted",
-      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata."
+      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata. Fence a mismatched routing bucket and classify GraphQL primary evidence."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubRest.test.ts",

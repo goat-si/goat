@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isIssueResult, isIssueCommentPage, isIssueSearchPage, validIssueCreatedSince, validIssueAccountId } from "./drivers/github-issue.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
@@ -82,6 +83,26 @@ export function createServer(options: ServerOptions) {
   let closing: Promise<void> | undefined;
   let disposal: Promise<void> | undefined;
   const credentialFence = new HelperCredentialFence();
+  // Serialize snapshots per admitted credential. The revision is global to this helper
+  // generation, so it remains monotonic for each credential without retaining its secret.
+  const snapshotQueues = new Map<string, Promise<void>>();
+  let nextSnapshotRevision = 0;
+  async function withSnapshot<T>(credential: CredentialSnapshot, capture: () => Promise<T>): Promise<{ value: T; revision: number }> {
+    const key = createHash("sha256").update(JSON.stringify([credential.provider, credential.origin, credential.account, credential.sourceFingerprint, credential.credentialId ?? null, credential.generation ?? null, credential.value])).digest("hex");
+    const previous = snapshotQueues.get(key);
+    let release: () => void = () => {};
+    const tail = new Promise<void>((resolve) => { release = resolve; });
+    snapshotQueues.set(key, tail);
+    try {
+      if (previous) await previous;
+      const value = await capture();
+      if (nextSnapshotRevision >= Number.MAX_SAFE_INTEGER) throw new ForgeError("transport");
+      return { value, revision: ++nextSnapshotRevision };
+    } finally {
+      release();
+      if (snapshotQueues.get(key) === tail) snapshotQueues.delete(key);
+    }
+  }
   const dispose = (): Promise<void> => {
     if (disposal !== undefined) return disposal;
     try { disposal = Promise.resolve(driver?.dispose?.()).then(() => {}, () => {}); }
@@ -207,7 +228,7 @@ export function createServer(options: ServerOptions) {
       operations.delete(entry);
       entry.releaseOperation();
       late.delete(id);
-      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled"), ...(isObject(frame) && Array.isArray(frame.refusals) ? { refusals: frame.refusals } : {}), ...(isObject(frame) && Array.isArray(frame.pauses) && frame.pauses.length ? { pauses: frame.pauses } : {}) } : frame);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled"), ...(isObject(frame) && Array.isArray(frame.refusals) ? { refusals: frame.refusals } : {}), ...(isObject(frame) && Array.isArray(frame.pauses) ? { pauses: frame.pauses } : {}), ...(isObject(frame) && Array.isArray(frame.quota) ? { quota: frame.quota } : {}), ...(isObject(frame) && typeof frame.snapshotRevision === "number" ? { snapshotRevision: frame.snapshotRevision } : {}) } : frame);
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
@@ -216,33 +237,37 @@ export function createServer(options: ServerOptions) {
       let quota: ReadonlyArray<QuotaReport> | undefined;
       let refusals: ReturnType<typeof parseRefusalReport> | undefined;
       try {
-        if (heldCredential !== undefined && driver?.refusalReport) {
-          const observed = parseRefusalReport(await driver.refusalReport(heldCredential, AbortSignal.timeout(1_000)));
-          if (credentialFence.contains(observed)) throw new ForgeError("transport");
-          refusals = observed;
-        }
-        if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
-          quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
-          if (credentialFence.contains(quota)) throw new ForgeError("transport");
-        }
-        if (heldCredential !== undefined && driver?.pauseUpdates) {
-          reported = true;
-          const updates = parsePauses(await driver.pauseUpdates(heldCredential, AbortSignal.timeout(1_000)));
-          const identity = {
-            provider: heldCredential.provider, origin: heldCredential.origin, account: heldCredential.account,
-            sourceFingerprint: heldCredential.sourceFingerprint,
-            ...(heldCredential.credentialId === undefined ? {} : { credentialId: heldCredential.credentialId, generation: heldCredential.generation }),
-          };
-          const observed = updates.map((update) => ({ identity, ...update }));
-          if (credentialFence.contains(observed)) throw new ForgeError("transport");
-          pauses = observed;
+        let snapshotRevision: number | undefined;
+        if (heldCredential !== undefined && (driver?.refusalReport || driver?.quotaReport || driver?.pauseUpdates)) {
+          const held = heldCredential;
+          const snapshot = await withSnapshot(held, async () => {
+            if (driver?.refusalReport) {
+              const observed = parseRefusalReport(await driver.refusalReport(held, AbortSignal.timeout(1_000)));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              refusals = observed;
+            }
+            if (driver?.quotaReport) {
+              const observed = parseQuotaReport(await driver.quotaReport(held, AbortSignal.timeout(1_000)));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              quota = observed;
+            }
+            if (driver?.pauseUpdates) {
+              const updates = parsePauses(await driver.pauseUpdates(held, AbortSignal.timeout(1_000)));
+              const identity = { provider: held.provider, origin: held.origin, account: held.account, sourceFingerprint: held.sourceFingerprint, ...(held.credentialId === undefined ? {} : { credentialId: held.credentialId, generation: held.generation }) };
+              const observed = updates.map((update) => ({ identity, ...update }));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              pauses = observed;
+              reported = true;
+            }
+          });
+          snapshotRevision = snapshot.revision;
         }
         const code = safeCode(cause);
         const retryAt = cause instanceof ForgeError ? cause.retryAt : undefined;
         const acceptedRuns = cause instanceof ForgeError ? cause.acceptedRuns : undefined;
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
-        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }), ...(refusals === undefined ? {} : { refusals }) };
+        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }), ...(refusals === undefined ? {} : { refusals }), ...(snapshotRevision === undefined ? {} : { snapshotRevision }) };
         if (cause === undefined && method === "pr.list" && result !== undefined && !credentialFence.contains(result)) {
           const key = parsePullRequestListRequest(params).key;
           let page = result as PullRequestListResult;
@@ -279,7 +304,7 @@ export function createServer(options: ServerOptions) {
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
-      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}), ...(refusals === undefined ? {} : { refusals }) }); }
+      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(refusals === undefined ? {} : { refusals }) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(

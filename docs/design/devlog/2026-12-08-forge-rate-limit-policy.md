@@ -13,3 +13,11 @@ NOT RUN: full helper suite, workspace typecheck, ratchets, v1-lift, contracts bl
 Rebased onto `1394bb6c3ea343deda51d0d9d6b88e88f911263d`, including the landed host-forge module split. On code head `1b34ace086fdc14b771f82225d7c4a9718d4013f`, the helper suite (226 + 302), workspace typecheck, ratchets, v1-lift, `check:v1`, formatting, contracts bless (6) and roundtrip (45), clippy on the touched host crates, host check, host-forge (437), and the host-diagnostics handler test passed. The late-response tests cover cancellation, retention of new refusal and pause records, rejection of stale pause resurrection, and a credential canary in pause metadata. A helper process test timed out under high load in an earlier run and passed on a full rerun. An incremental cargo test was started while the load was above the lane threshold and stopped; it was rerun successfully after load dropped.
 
 NOT RUN: live GitHub rate-limit verification; cross-platform host verification.
+
+## Review fixes in progress
+
+The route-mismatch fake transport, GraphQL primary-without-headers fake transport, host reversed-snapshot/restart case, and same-credential snapshot capture race all failed before their fixes. Mismatched primary refusals now fence both the reported resource and the request's route; both pauses survive helper restart. GraphQL `RATE_LIMITED` and explicit primary wording count as primary; explicit secondary wording takes precedence, and otherwise ambiguous refusals default to secondary.
+
+The helper serializes quota/pause snapshot capture for the same credential and attaches a monotonic helper-generation revision. The host validates revisions and only applies a newer snapshot, for normal and canceled replies. Refusal events retain their independent sequence and logging. Snapshot revision eviction keeps credentials with outstanding replies so a stale in-flight response cannot become current after cache churn.
+
+NOT RUN: final rebased gates and live GitHub rate-limit verification.

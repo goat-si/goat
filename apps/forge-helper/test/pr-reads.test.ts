@@ -192,7 +192,7 @@ test("a refusal recorded before cancellation still reaches host diagnostics", as
     send(2, "pr.get", { ...key, credential: { provider: "github", origin: "https://example.test", account: "alice", sourceFingerprint: "fixture", value: "secret-canary" } }); await started;
     send(3, "cancel", { targetId: 2 });
     for (let i = 0; i < 10 && !replies.some((r) => r.id === 3); i++) await tick();
-    const result = replies.find((r) => r.id === 2); assert.deepEqual(result?.refusals, [refusal]); assert.equal((result?.pauses as Array<{ mechanism: string }>)[0]?.mechanism, "rate-limit-backoff"); assert.ok(!JSON.stringify(result).includes("secret-canary"));
+    const result = replies.find((r) => r.id === 2); assert.deepEqual(result?.refusals, [refusal]); assert.ok(typeof result?.snapshotRevision === "number" && result.snapshotRevision > 0); assert.equal((result?.pauses as Array<{ mechanism: string }>)[0]?.mechanism, "rate-limit-backoff"); assert.ok(!JSON.stringify(result).includes("secret-canary"));
   } finally { await server.close(); }
 });
 

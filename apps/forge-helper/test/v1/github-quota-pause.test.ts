@@ -169,3 +169,38 @@ test("an untrusted resource header never reaches refusal diagnostics", async () 
     assert.equal(report[0]?.resource, "unknown"); assert.equal(report[0]?.kind, "secondary"); assert.equal(report[0]?.status, 403); assert.ok(!JSON.stringify(report).includes(token));
   } finally { await h.runtime.dispose(); }
 });
+
+test("a primary resource mismatch blocks the request route and survives restart", async () => {
+  const reset = Math.floor(Date.now() / 1000) + 600;
+  const first = harness(() => ({ status: 403, headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) }, body: { message: "API rate limit exceeded" } }));
+  const second = harness(() => ({ body: { data: { p0: { nameWithOwner: "acme/web", pullRequest: pr } } } }));
+  try {
+    const owner = credential("mismatch-fixture"); const old = await makeGitHubAdapter(first.runtime);
+    await assert.rejects(old.writePullRequest!("pr.watch_fingerprints", key, { items }, owner, signal()));
+    await assert.rejects(old.writePullRequest!("pr.watch_fingerprints", key, { items }, owner, signal()));
+    assert.equal(first.requests.length, 1, "the same route must be paused");
+    const pauses = await old.pauseUpdates(owner, signal());
+    assert.deepEqual(pauses.map((p) => p.mechanism).sort(), ["primary-core", "primary-graphql"]);
+    const fresh = await makeGitHubAdapter(second.runtime); await fresh.restorePauses(owner, pauses, signal());
+    await assert.rejects(fresh.writePullRequest!("pr.watch_fingerprints", key, { items }, owner, signal()));
+    assert.equal(second.requests.length, 0, "a restarted helper must retain the route pause");
+  } finally { await first.runtime.dispose(); await second.runtime.dispose(); }
+});
+
+test("GraphQL RATE_LIMITED with no quota headers pauses GraphQL rather than core", async () => {
+  const h = harness((request) => request.url.endsWith("/graphql")
+    ? { body: { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] } }
+    : { body: { number: 7, html_url: "https://github.com/acme/web/issues/7", title: "Issue", state: "open", state_reason: null, body: "", comments: 0, user: null, labels: [], assignees: [] } });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime); const owner = credential("graphql-fixture");
+    await assert.rejects(adapter.writePullRequest!("pr.watch_fingerprints", key, { items }, owner, signal()));
+    assert.equal((await adapter.getIssue!(key, owner, signal())).number, 7);
+    assert.deepEqual((await adapter.refusalReport(owner, signal())).map((event) => event.kind), ["primary"]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("ambiguous rate-limit text remains secondary, but explicit secondary text wins over a GraphQL type", async () => {
+  const { rateLimitKind } = await import("../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts");
+  assert.equal(rateLimitKind({ headers: {}, graphqlErrors: [{ message: "rate limit" }] }), "secondary");
+  assert.equal(rateLimitKind({ headers: { "x-ratelimit-remaining": "0" }, body: "secondary rate limit", graphqlErrors: [{ type: "RATE_LIMITED" }] }), "secondary");
+});
