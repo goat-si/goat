@@ -1166,6 +1166,9 @@ fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool 
 #[cfg(test)]
 mod stall_stop_fence_tests;
 
+#[cfg(test)]
+mod checkpoint_stop_tests;
+
 struct ActiveRun {
     run_id: RunId,
     turn_id: String,

@@ -14,6 +14,62 @@ pub(super) type RecallReceipt = (
     crate::memory::recall::TurnRecallOutput,
 );
 
+/// Runs `work` to its end unless Stop marks the start cancelled first (`stopped`, woken through
+/// `notify` by [Host::stop_pending_start]); then `work` is dropped where it waits and this
+/// returns false. A Stop already marked before the first poll drops it unpolled.
+pub(super) async fn run_unless_stopped(
+    stopped: &std::sync::atomic::AtomicBool,
+    notify: &tokio::sync::Notify,
+    work: impl std::future::Future<Output = ()>,
+) -> bool {
+    tokio::pin!(work);
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        tokio::select! {
+            () = &mut work => return true,
+            () = &mut notified => {}
+        }
+    }
+}
+
+/// Clears a start's stop registration ([Host::set_start_hold_pending]) when the start is dropped
+/// before it clears the registration itself; [Self::disarm] once it has.
+pub(super) struct StartWatchGuard {
+    host: Host,
+    thread: ThreadId,
+    run_id: RunId,
+    armed: bool,
+}
+
+impl StartWatchGuard {
+    pub(super) fn new(host: &Host, thread: &ThreadId, run_id: &RunId) -> Self {
+        Self {
+            host: host.clone(),
+            thread: thread.clone(),
+            run_id: run_id.clone(),
+            armed: true,
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartWatchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.host
+                .clear_start_hold_pending(&self.thread, Some(&self.run_id));
+        }
+    }
+}
+
 /// This turn's recalled memory, recorded only once the turn is accepted.
 pub(super) struct TurnRecall {
     pub(super) newly_recalled_keys: Vec<(String, String)>,

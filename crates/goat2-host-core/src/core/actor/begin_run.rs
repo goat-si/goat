@@ -151,15 +151,42 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // Stop is watched from here on: the pre-run checkpoint below can take seconds on a large
+        // repository (the previous run's seal, the undo refs, the baseline capture), and a Stop
+        // that finds no pending start waits behind it in this actor's mailbox. Registered now, a
+        // Stop marks this start cancelled at once, the checkpoint wait ends, and the start ends as
+        // stopped before it reaches the engine (carried over at the second registration below).
+        let (stopped_before_publish, checkpoint_stop_notify) = self.host.set_start_hold_pending(
+            &self.id,
+            self.pgen,
+            Some(&run_id),
+            Some(Arc::clone(&session)),
+        );
+        // The registration holds the engine session in the host's runtime: if this start is
+        // dropped before it clears it below (the host shutting down drops the actor mid-start),
+        // the guard clears it, so the session cannot keep the host alive.
+        let mut start_watch = helpers::StartWatchGuard::new(&self.host, &self.id, &run_id);
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
-        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run.
+        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run. A Stop
+        // abandons it: its git children are killed on drop and nothing is reserved, exactly as
+        // when the budget runs out, and no run of this start reaches the engine.
         match &checkpoint_cwd {
             Ok(cwd) => {
-                self.host
-                    .inner
-                    .checkpoints
-                    .before_run_with(&self.id, cwd, &run_id, previous_run)
-                    .await;
+                let checkpoint = self.host.inner.checkpoints.before_run_with(
+                    &self.id,
+                    cwd,
+                    &run_id,
+                    previous_run,
+                );
+                if !helpers::run_unless_stopped(
+                    &stopped_before_publish,
+                    &checkpoint_stop_notify,
+                    checkpoint,
+                )
+                .await
+                {
+                    tracing::info!(thread = %self.id, run = %run_id, "stopped during the pre-run checkpoint; the checkpoint was abandoned");
+                }
             }
             Err(err) => {
                 tracing::warn!(
@@ -319,6 +346,11 @@ impl Actor {
             Some(&run_id),
             Some(Arc::clone(&session)),
         );
+        // A Stop taken by the first registration (during the checkpoint or the preparation after
+        // it) applies to this one too: publishing the run above cleared that registration.
+        if stopped_before_publish.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.host.stop_pending_start(&self.id).await;
+        }
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -581,6 +613,7 @@ impl Actor {
             }
         };
         self.host.clear_start_hold_pending(&self.id, Some(&run_id));
+        start_watch.disarm();
         let stopped_by_person = stopped_during_start.load(std::sync::atomic::Ordering::SeqCst);
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
