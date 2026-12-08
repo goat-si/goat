@@ -1,0 +1,112 @@
+// Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
+import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
+import { useEffect, useState } from "react";
+import { firstHealthyProviderSelection, useLastUsedModelSelection, useNewThreadTarget, writePersistedLastUsedModel } from "@v1/surfaces";
+import type { RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { ThreadCard } from "../../host/wire.ts";
+import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
+import { useProviderLock } from "../../providers/lock.ts";
+import { interactionModeAvailable } from "../planMode.ts";
+import { selectionForMachine } from "../newThreadRemote.ts";
+import type { ThreadColumnRun, ThreadMachineArg, ThreadProviderEntries } from "./threadColumnHelpers.ts";
+
+/** The model shown and chosen in a thread column: an open thread's model change, or a new thread's pick. */
+export function useThreadModelSelection({ card, newTarget, providerEntries }: {
+  readonly card: ThreadCard | null;
+  readonly newTarget: ReturnType<typeof useNewThreadTarget>;
+  readonly providerEntries: ThreadProviderEntries;
+}) {
+  const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
+  // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
+  // and both providers support context handoff; a new thread picks freely.
+  const providerLock = useProviderLock(card);
+  // NEW-CHAT-MODEL-01: pre-select last-used model/effort on New Chat (falling back to welcome default or first healthy provider).
+  const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null);
+  const selectionMachine = newTarget.selectionMachineKey;
+  const setNewSelection = (selection: Selection | null) => {
+    setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
+    if (selection && !newTarget.machine) writePersistedLastUsedModel(selection);
+  };
+  const lastUsedModel = useLastUsedModelSelection();
+  const savedDefault = useWelcomeDefault();
+  const localNewChatFallback: Selection | null = newTarget.machine
+    ? null
+    : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
+      ? lastUsedModel
+      : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
+        ? savedDefault
+        : firstHealthyProviderSelection(providerEntries);
+  const newSelection =
+    selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
+    (newTarget.machine ? null : localNewChatFallback);
+  const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
+  const handleThreadModelChange = modelChange.change
+    ? (next: Selection) => {
+        if (card && !card.machine) writePersistedLastUsedModel(next);
+        modelChange.change?.(next);
+      }
+    : null;
+  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange };
+}
+
+/** Runtime mode and plan mode of a thread column: a new thread's choice, or an open thread's mode applied from its next turn. */
+export function useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection }: {
+  readonly card: ThreadCard | null;
+  readonly newTarget: ReturnType<typeof useNewThreadTarget>;
+  readonly setNewSelection: (selection: Selection | null) => void;
+  readonly run: ThreadColumnRun;
+  readonly threadMachine: ThreadMachineArg;
+  readonly providerEntries: ThreadProviderEntries;
+  readonly displayedSelection: Selection | null | undefined;
+}) {
+  // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
+  // as v1 applies project defaults to a fresh draft.
+  useEffect(() => {
+    const m = newTarget.modelSelection;
+    if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
+    // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value (project + default), as said above
+  }, [newTarget.modelKey]);
+  // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
+  // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
+  const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  const cardMode = card?.engine.runtimeMode;
+  useEffect(() => { if (modePending && (modePending.threadId !== card?.id || modePending.mode === cardMode)) setModePending(null); }, [modePending, card?.id, cardMode]);
+  const runtimeMode = card ? (modePending?.threadId === card.id ? modePending.mode : card.engine.runtimeMode) : newRuntimeMode;
+  const changeRuntimeMode = (mode: RuntimeModeKnown) => {
+    if (!card) { setNewRuntimeMode(mode); return; }
+    if (mode === runtimeMode) return;
+    const threadId = card.id;
+    setModePending({ threadId, mode });
+    void run({ type: "change_thread", threadId, runtimeMode: mode, ...threadMachine }).then((r) => {
+      if (!r.ok) setModePending((p) => (p?.threadId === threadId && p.mode === mode ? null : p));
+    });
+  };
+  const [newInteractionMode, setNewInteractionMode] = useState<"default" | "plan">("default");
+  const [interactionPending, setInteractionPending] = useState<{ threadId: string; mode: "default" | "plan" } | null>(null);
+  const effectiveCardMode = card?.interactionMode === "plan" ? "plan" : "default";
+  // ratchet-allow react-effect-hooks -- Clear optimistic state when the host acknowledges the mode or the thread changes.
+  useEffect(() => {
+    if (interactionPending && (interactionPending.threadId !== card?.id || interactionPending.mode === effectiveCardMode)) setInteractionPending(null);
+  }, [interactionPending, card?.id, effectiveCardMode]);
+  const planModeEnabled = interactionModeAvailable({
+    bot: card?.kind === "bot",
+    remote: Boolean(card ? card.machine : newTarget.machine),
+    supported: providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)?.planMode?.supported === true,
+  });
+  const interactionMode = !planModeEnabled ? "default" : card
+    ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)
+    : newInteractionMode;
+  const changeInteractionMode = (mode: "default" | "plan") => {
+    if (!planModeEnabled) return;
+    if (!card) { setNewInteractionMode(mode); return; }
+    if (mode === interactionMode) return;
+    const threadId = card.id;
+    setInteractionPending({ threadId, mode });
+    void run({ type: "change_thread", threadId, interactionMode: mode, ...threadMachine }).then((r) => {
+      if (!r.ok) setInteractionPending((p) => p?.threadId === threadId && p.mode === mode ? null : p);
+    });
+  };
+  return { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode };
+}

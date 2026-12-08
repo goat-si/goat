@@ -67,6 +67,68 @@ pnpm --filter @goat/mobile run ios:testflight
 pnpm --filter @goat/mobile run ios:simulator-release
 ```
 
+## Simulator boot gate before every upload (mandatory)
+
+Build 29945313 reached TestFlight with a Hermes crash on the splash screen (#4433, an
+`Intl.PluralRules` call in `apps/mobile/src/i18n/safeGT.ts`). Debug builds and Metro did not show
+it, because only the Release Hermes bundle ran that code path. Before every TestFlight upload, build the
+same head as an unsigned Release simulator app, boot it, and confirm it gets past the splash screen
+into the live UI with 0 JS errors. If the gate fails, do not upload.
+
+```bash
+(
+set -euo pipefail                           # any failed step fails the gate
+VARIANT=${VARIANT:-production}              # or VARIANT=preview
+case "$VARIANT" in
+  production) BUNDLE_ID=si.goat.goat2.mobile ;;
+  preview) BUNDLE_ID=si.goat.goat2.mobile.preview ;;
+  *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
+esac
+BUILD=${BUILD:-$(( $(date +%s) / 60 ))}     # pinned so the output path is known
+SIM="GOAT Dev iPhone"                       # or "iPhone 17e"; never create a per-task simulator
+OUT="$HOME/.cache/goat2/scratch/${LANE:-release}/sim-gate"   # this lane's own scratch folder
+rm -rf "$OUT"; mkdir -p "$OUT"
+LOG_PID=""
+trap '[ -z "$LOG_PID" ] || kill "$LOG_PID" 2>/dev/null || true; xcrun simctl shutdown "$SIM" 2>/dev/null || true' EXIT
+node scripts/mobile-testflight.ts --simulator --variant "$VARIANT" --build-number "$BUILD"
+APP=$(find "apps/mobile/.testflight/$VARIANT-$BUILD/DerivedData/Build/Products/Release-iphonesimulator" \
+  -maxdepth 1 -name '*.app' -print -quit)
+test -n "$APP"                              # this build produced an app
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE_ID"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$BUILD"
+xcrun simctl bootstatus "$SIM" -b           # boots if needed and waits until boot finishes
+xcrun simctl uninstall "$SIM" "$BUNDLE_ID" || true   # never launch an older install
+xcrun simctl install "$SIM" "$APP"
+xcrun simctl spawn "$SIM" log stream --style ndjson \
+  --predicate 'subsystem == "com.facebook.react.log" AND (messageType == error OR messageType == fault)' \
+  > "$OUT/js-errors.ndjson" &
+LOG_PID=$!
+sleep 3; kill -0 "$LOG_PID"                 # the error stream is running
+xcrun simctl launch "$SIM" "$BUNDLE_ID"
+sleep 20                                    # cold Hermes start, then the first screen
+xcrun simctl spawn "$SIM" launchctl list > "$OUT/launchctl.txt"
+grep -q "UIKitApplication:$BUNDLE_ID" "$OUT/launchctl.txt"   # still running: no crash
+xcrun simctl io "$SIM" screenshot "$OUT/release.png"
+kill -0 "$LOG_PID"                          # the stream covered the whole run
+if grep -q '"subsystem":"com.facebook.react.log"' "$OUT/js-errors.ndjson"; then
+  echo "JS errors during boot: $OUT/js-errors.ndjson" >&2; exit 1
+fi
+echo "simulator gate passed: $OUT/release.png"
+)
+```
+
+The gate passes only when the block prints `simulator gate passed` and the screenshot shows the live
+app UI with the splash screen gone. Any failed step (build, app identity, boot, install, launch, a
+crash, a dead log stream or a JS error) stops the block with a non-zero exit. Attach the screenshot to
+the release PR or the upload report with
+`scripts/pr-evidence-upload.sh <pr-number> ~/.cache/goat2/scratch/<lane>/sim-gate/release.png`; never commit it.
+
+The same rule applies to every mobile PR: the PR Evidence check
+(`.github/workflows/pr-evidence.yml`) fails a PR that changes production code under `apps/mobile/`
+until its description embeds an iOS Simulator screenshot of the current head, taken past the splash
+screen and uploaded with `scripts/pr-evidence-upload.sh` from that head (for a fork without push
+access, a maintainer boots the head and uploads). Evidence from an older head does not count.
+
 ### Build numbers and archive verification
 
 - `CURRENT_PROJECT_VERSION` (`CFBundleVersion`) defaults to minutes since the Unix epoch. Two runs

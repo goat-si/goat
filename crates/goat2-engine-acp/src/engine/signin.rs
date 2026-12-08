@@ -1,0 +1,224 @@
+//! [SigninPending]: a start that failed after the agent sent a sign-in link.
+
+use super::*;
+
+/// A start that failed after the agent sent the person a sign-in link (final review finding 7).
+/// v1 hands such a link to the provider's runtime coordinator, which outlives the failed start
+/// (registry adapter.ts:425-436; the probe keeps it too, probe.ts:461-487). GOAT 2 hands it to
+/// the host as a session-scoped `AuthRequired` on this handle, so it stays until the person
+/// resolves it or the session stops. The turn that caused the start is declined with the start
+/// error; a later turn starts the agent again and then runs on it.
+pub(super) struct SigninPending {
+    factory: AcpEngineFactory,
+    spec: SessionSpec,
+    /// P0-01.8: the session's gate ([EngineFactory::start_gated]), for the later start.
+    session_gate: Option<Arc<dyn SendGate>>,
+    events: mpsc::UnboundedSender<EngineEvent>,
+    /// The start error, answered to the first turn.
+    error: Mutex<Option<String>>,
+    /// The agent once a later start worked.
+    live: Mutex<Option<Arc<AcpSession>>>,
+    stopped: AtomicBool,
+    /// One start at a time.
+    starting: tokio::sync::Mutex<()>,
+}
+
+impl SigninPending {
+    pub(super) fn handle(
+        factory: AcpEngineFactory,
+        spec: SessionSpec,
+        session_gate: Option<Arc<dyn SendGate>>,
+        error: EngineError,
+        links: Vec<EngineEvent>,
+    ) -> EngineHandle {
+        let (events, rx) = mpsc::unbounded_channel();
+        for link in links {
+            let _ = events.send(link);
+        }
+        // A resumable session stays the card's pointer; without one there is none yet.
+        let engine_ref = spec.resume.clone().unwrap_or_else(|| EngineRef {
+            driver: factory.flavor.engine_driver(),
+            id: String::new(),
+        });
+        EngineHandle {
+            session: Box::new(Self {
+                factory,
+                spec,
+                session_gate,
+                events,
+                error: Mutex::new(Some(error.to_string())),
+                live: Mutex::new(None),
+                stopped: AtomicBool::new(false),
+                starting: tokio::sync::Mutex::new(()),
+            }),
+            events: rx,
+            engine_ref,
+        }
+    }
+
+    pub(super) fn live(&self) -> Option<Arc<AcpSession>> {
+        self.live.lock().expect("live").clone()
+    }
+
+    /// [EngineSession::start_turn]; P0-01.8: the start goes through the session's gate (a
+    /// refusal starts no agent and declines with SEND_REFUSED), the turn through `gate`.
+    pub(super) async fn start_turn_with(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let starting = self.starting.lock().await;
+        if self.stopped.load(Ordering::SeqCst) {
+            return TurnStartResult::Declined {
+                reason: "the agent process has ended".into(),
+            };
+        }
+        if let Some(live) = self.live() {
+            drop(starting);
+            return live.start_turn_with(inputs, settings, gate).await;
+        }
+        if let Some(reason) = self.error.lock().expect("error").take() {
+            return TurnStartResult::Declined { reason };
+        }
+        match self
+            .factory
+            .start_inner_gated(self.spec.clone(), self.session_gate.clone())
+            .await
+        {
+            Ok(started) => {
+                let live = Arc::new(started.session);
+                *self.live.lock().expect("live") = Some(Arc::clone(&live));
+                let mut agent_events = started.events;
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    while let Some(event) = agent_events.recv().await {
+                        if events.send(event).is_err() {
+                            return;
+                        }
+                    }
+                });
+                drop(starting);
+                live.start_turn_with(inputs, settings, gate).await
+            }
+            Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            },
+            Err(failure) => {
+                for link in signin_links(failure.events) {
+                    let _ = self.events.send(link);
+                }
+                TurnStartResult::Declined {
+                    reason: failure.error.to_string(),
+                }
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl EngineSession for SigninPending {
+    fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        self.live()?.live_capabilities()
+    }
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, None).await
+    }
+
+    /// P0-01.8: as [AcpSession], and the later start goes through the session's gate.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, gate).await
+    }
+
+    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+        match self.live() {
+            Some(live) => live.steer(turn_id, inputs).await,
+            None => SteerResult::Declined {
+                reason: "the agent has not started".into(),
+            },
+        }
+    }
+
+    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        match self.live() {
+            Some(live) => live.interrupt(turn_id).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
+        match self.live() {
+            Some(live) => live.answer_request(key, answer).await,
+            None => Err(EngineError::Unavailable(format!("no open request {key}"))),
+        }
+    }
+
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        match self.live() {
+            Some(live) => live.set_config(settings).await,
+            // The next start applies the turn's settings.
+            None => Ok(()),
+        }
+    }
+
+    fn group_rss_bytes(&self) -> Option<u64> {
+        self.live().and_then(|live| live.group_rss_bytes())
+    }
+
+    fn uses_os_group_rss(&self) -> bool {
+        self.live().is_some_and(|live| live.uses_os_group_rss())
+    }
+
+    fn process_group_id(&self) -> Option<i32> {
+        self.live().and_then(|live| live.process_group_id())
+    }
+
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        match self.live() {
+            Some(live) => live.read_subagent_detail(item_id).await,
+            None => Ok(None),
+        }
+    }
+
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.live()
+            .map_or(goat2_engine_api::ProgramStatus::Unknown, |live| {
+                live.program_status()
+            })
+    }
+
+    fn is_exited(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) || self.live().is_some_and(|live| live.is_exited())
+    }
+
+    async fn shutdown(&self) {
+        let _starting = self.starting.lock().await;
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match self.live() {
+            Some(live) => live.shutdown().await,
+            None => {
+                let _ = self.events.send(EngineEvent::Exited {
+                    reason: "shutdown".into(),
+                });
+            }
+        }
+    }
+}

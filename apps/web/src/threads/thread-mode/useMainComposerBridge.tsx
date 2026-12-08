@@ -1,0 +1,121 @@
+// The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
+import { useEffect, useRef, useState } from "react";
+import { useV1ThreadComposerState } from "@v1/surfaces";
+import type { ThreadCard } from "../../host/wire.ts";
+import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
+import { useComposerDock } from "../../requests/useDock.tsx";
+import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
+import { useWebLocale, webT } from "../../i18n/index.ts";
+import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
+import type { HostSnapshot } from "../../host/client.ts";
+import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
+
+/** Publishes a main thread's composer for its side chat and Browser Ask, and gives a side chat its Send to main thread button. */
+export function useMainComposerBridge({ card, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted }: {
+  readonly card: ThreadCard | null;
+  readonly sideChatOf: ThreadCard | undefined;
+  readonly dock: Pick<ReturnType<typeof useComposerDock>, "active" | "onInput">;
+  readonly modelPending: boolean;
+  readonly snap: { readonly connection: HostSnapshot["connection"] };
+  readonly followUp: ThreadColumnFollowUp;
+  readonly draft: string;
+  readonly inputRef: ThreadComposerInputRef;
+  readonly locale: ReturnType<typeof useWebLocale>;
+  readonly editing: string | null;
+  readonly composer: ReturnType<typeof useV1ThreadComposerState>;
+  readonly remoteThreadContextSupported: ReturnType<typeof useRemoteThreadContextSupported>;
+  readonly setError: (message: string | null) => void;
+  readonly mounted: { readonly current: boolean };
+}) {
+  // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
+  // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
+  // open approval cannot be declined while the host is not connected.
+  const followUpBlocked = dock.active === "question" ? "Answer the main thread's question first."
+    : modelPending ? "The main thread's model change is still being applied."
+    : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
+    : null;
+  const followUpRef = useRef(followUp);
+  followUpRef.current = followUp;
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
+  const typeRef = useRef({ draft, onInput: dock.onInput });
+  typeRef.current = { draft, onInput: dock.onInput };
+  // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
+  // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
+  const publishes = card === null ? sideChatOf === undefined : !card.sideChatOf && sideChatOf === undefined;
+  useEffect(() => {
+    if (!publishes) return;
+    return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
+      blocked: card ? followUpBlocked : webT("context.startFirst", undefined, locale),
+      send: (text, options) =>
+        cardRef.current
+          ? followUpRef.current(
+              cardRef.current,
+              text,
+              options?.contextRecords?.length ? { contextRecords: options.contextRecords } : undefined,
+            )
+          : Promise.resolve(false),
+      getDraft: () => typeRef.current.draft,
+      focusAtEnd: () => inputRef.current?.focusAtEnd(),
+      // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
+      insert: (text) => {
+        const typed = typeRef.current;
+        typed.onInput(draftWithInsert(typed.draft, text));
+        requestAnimationFrame(() => {
+          inputRef.current?.focusAtEnd();
+        });
+      },
+      // Wave B-2 "Edit from here": replaces the draft with the chosen message and focuses the composer.
+      replaceDraft: (text) => {
+        typeRef.current.onInput(text);
+        requestAnimationFrame(() => {
+          inputRef.current?.focusAtEnd();
+        });
+      },
+    });
+  }, [publishes, card?.id, followUpBlocked]);
+  // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
+  // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
+  // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
+  const mainComposer = useMainComposer(sideChatOf?.id ?? null);
+  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
+  const [sendingToMain, setSendingToMain] = useState(false);
+  const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
+  const sendToMain = async () => {
+    const snapshot = composer.snapshotForSend();
+    const text = composer.buildSubmitPayload(snapshot.text).trim();
+    if (!canSendToMain || !mainComposer || !text) return;
+    const unsupportedRemote = remoteThreadContextUnsupportedError(
+      snapshot.contextRecords,
+      remoteThreadContextSupported,
+      locale,
+    );
+    if (unsupportedRemote) {
+      setError(unsupportedRemote);
+      return;
+    }
+    setSendingToMain(true);
+    try {
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
+        setError(null);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      }
+    } finally { if (mounted.current) setSendingToMain(false); }
+  };
+  const toMain = sideChatOf ? (
+    // An icon button beside send (the side panel's composer is narrow); the name is in its aria-label.
+    <button
+      type="button"
+      data-send-to-main=""
+      aria-label={toMainBlocked ? webT("thread.sendToMainBlocked", { reason: toMainBlocked }, locale) : webT("thread.sendToMain", undefined, locale)}
+      aria-disabled={!canSendToMain}
+      onClick={() => void sendToMain()}
+      className="cursor-pointer transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
+      style={{ alignItems: "center", background: "transparent", border: "0.5px solid var(--goat2-card-border, #E2E2E2)", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, padding: 0, width: 28 }}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </button>
+  ) : null;
+  return { toMain };
+}

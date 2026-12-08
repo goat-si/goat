@@ -1,0 +1,372 @@
+//! Launch and handshake: tool fallback hints, skill read roots, the agent launch, start and
+//! handshake failures, replayed session updates and sign-in links.
+
+use super::*;
+
+/// Grok tool-search discovery hint alone (used when `$GOAT_ACP_MCP_CALL` is not configured).
+pub(super) const GOAT_ACP_SEARCH_TOOL_HINT: &str =
+    "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`.";
+
+/// v1 `GOAT_ACP_TOOL_FALLBACK` (`packages/provider-core/src/server/orchestrationInstructions.ts:59-60`),
+/// adapted for GOAT 2's native `goat2-acp-mcp-bridge` CLI (`$GOAT_ACP_MCP_CALL`).
+pub const GOAT_ACP_TOOL_FALLBACK: &str = "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`. Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
+
+pub(super) fn has_acp_tool_fallback_hint(text: &str) -> bool {
+    text.contains("acp-mcp-call") || text.contains("search_tool")
+}
+
+pub(super) fn references_goat_orchestration(text: &str) -> bool {
+    text.contains("## GOAT orchestration") || text.contains("goat_describe")
+}
+
+/// Append [GOAT_ACP_TOOL_FALLBACK] (or [GOAT_ACP_SEARCH_TOOL_HINT] when `$GOAT_ACP_MCP_CALL` is
+/// unavailable) to ACP instructions when GOAT MCP is active and the session carries GOAT
+/// orchestration instructions without already naming the fallback.
+pub(super) fn with_acp_tool_fallback(
+    append: Option<String>,
+    preamble: Option<String>,
+    has_mcp: bool,
+    has_bridge_call: bool,
+) -> (Option<String>, Option<String>) {
+    if !has_mcp {
+        return (append, preamble);
+    }
+    let already_present = append.as_deref().is_some_and(has_acp_tool_fallback_hint)
+        || preamble.as_deref().is_some_and(has_acp_tool_fallback_hint);
+    if already_present {
+        return (append, preamble);
+    }
+    let hint = if has_bridge_call {
+        GOAT_ACP_TOOL_FALLBACK
+    } else {
+        GOAT_ACP_SEARCH_TOOL_HINT
+    };
+    if let Some(text) = append {
+        if references_goat_orchestration(&text) {
+            return (Some(format!("{text}\n\n{hint}")), preamble);
+        }
+        return (Some(text), preamble);
+    }
+    if let Some(text) = preamble {
+        if references_goat_orchestration(&text) {
+            return (None, Some(format!("{text}\n\n{hint}")));
+        }
+        return (None, Some(text));
+    }
+    (None, None)
+}
+
+/// Collect deduplicated, existing read-only skill directories from `SessionSkills` for ACP
+/// client filesystem reads (`fs/read_text_file`).
+///
+/// Includes `skills.skill_dirs` in order, plus parent directories of materialized built-in skill
+/// files (`screen_code_skill_path`, `browser_skill_path`, `computer_use_skill_path`) when not
+/// already covered by an earlier root.
+pub(super) fn collect_skill_read_roots(skills: &goat2_engine_api::SessionSkills) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut canonical_roots: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let duplicate = if skip_if_covered {
+            canonical_roots
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_roots.contains(&canonical)
+        };
+        if !duplicate {
+            roots.push(dir.to_path_buf());
+            canonical_roots.push(canonical);
+        }
+    };
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    roots
+}
+
+/// Merge per-session readable attachment files with immutable read-only skill roots for
+/// `fs/read_text_file`.
+pub(super) fn readable_roots_for_client_read(
+    attachments: &[PathBuf],
+    skill_read_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(attachments.len() + skill_read_roots.len());
+    roots.extend(attachments.iter().cloned());
+    roots.extend(skill_read_roots.iter().cloned());
+    roots
+}
+
+/// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
+pub(crate) fn launch_for(
+    flavor: &dyn AcpFlavor,
+    spec: &SessionSpec,
+) -> Result<Launch, EngineError> {
+    let mut command = flavor.launch(spec)?;
+    for (name, value) in spec.skills.safe_env() {
+        command.env.retain(|(n, _)| n != &name);
+        command.env.push((name, value));
+    }
+    if let Some(over) = spec.launch() {
+        if let Some(binary) = &over.binary {
+            command.program = binary.clone();
+        }
+        if !over.args.is_empty() {
+            command.args = over.args.clone();
+        }
+        for (name, value) in &over.env {
+            command.env.retain(|(n, _)| n != name);
+            command.env.push((name.clone(), value.clone()));
+        }
+    }
+    flavor.finish_launch_for(spec, &mut command)?;
+    let mut launch = Launch::new(command.program).without_host_identity();
+    launch.args = command.args.into_iter().map(Into::into).collect();
+    launch.cwd = Some(PathBuf::from(&spec.engine.cwd));
+    launch.remove_env(command.env_remove);
+    launch.env_set = command
+        .env
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    Ok(launch)
+}
+
+#[cfg(test)]
+pub(super) fn handshake_error(
+    step: &str,
+    error: agent_client_protocol::Error,
+    stderr: &str,
+    extra_secrets: &[String],
+) -> EngineError {
+    handshake_error_with_exit(step, error, stderr, None, extra_secrets)
+}
+
+/// T3Code #48917: when the child process exits before `step` (`initialize`, `authenticate`,
+/// `session setup`) completes, surface the process exit status explicitly alongside the last
+/// stderr lines instead of a generic transport EOF/interrupt error.
+pub(super) fn handshake_error_with_exit(
+    step: &str,
+    error: agent_client_protocol::Error,
+    stderr: &str,
+    exit_status: Option<&str>,
+    extra_secrets: &[String],
+) -> EngineError {
+    let tail: String = stderr
+        .lines()
+        .rev()
+        .take(5)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let head = match exit_status.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(status) => format!("{step}: agent exited before {step} completed ({status}): {error}"),
+        None => format!("{step}: {error}"),
+    };
+    let raw = if tail.is_empty() {
+        head
+    } else {
+        format!("{head}\n{tail}")
+    };
+    EngineError::StartFailed(crate::stderr::redact_extra_secrets(&raw, extra_secrets))
+}
+
+/// P0-01.8: a start whose instructions the send gate refused; nothing with them was written.
+pub(super) fn refused() -> EngineError {
+    EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+}
+
+pub(super) fn is_refusal(error: &EngineError) -> bool {
+    matches!(error, EngineError::NotAllowed(reason) if is_send_refused(reason))
+}
+
+/// A failed start, with the initialize result when the agent got that far.
+pub(crate) struct StartFailure {
+    pub error: EngineError,
+    pub init: Option<InitializeInfo>,
+    /// What the agent emitted before failing (sign-in URLs); None when it never started.
+    pub events: Option<mpsc::UnboundedReceiver<EngineEvent>>,
+    /// True when the failure was a transient transport/process/stale-lock error eligible for a
+    /// bounded retry on flavors that opt in (e.g. Antigravity). Never true for auth-required,
+    /// invalid configuration, unsupported protocol, or version refusals.
+    pub retryable: bool,
+}
+
+impl StartFailure {
+    pub(super) fn new(
+        error: EngineError,
+        init: Option<InitializeInfo>,
+        events: mpsc::UnboundedReceiver<EngineEvent>,
+    ) -> Self {
+        Self {
+            error,
+            init,
+            events: Some(events),
+            retryable: false,
+        }
+    }
+
+    pub(super) fn retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
+    }
+}
+
+impl From<EngineError> for StartFailure {
+    fn from(error: EngineError) -> Self {
+        Self {
+            error,
+            init: None,
+            events: None,
+            retryable: false,
+        }
+    }
+}
+
+impl HandshakeFailure {
+    pub(super) fn permanent(error: EngineError) -> Self {
+        Self {
+            error,
+            retryable: false,
+        }
+    }
+
+    pub(super) fn transient(error: EngineError) -> Self {
+        Self {
+            error,
+            retryable: true,
+        }
+    }
+}
+
+impl From<EngineError> for HandshakeFailure {
+    fn from(error: EngineError) -> Self {
+        Self::permanent(error)
+    }
+}
+
+/// True when a `session/update` notification explicitly marks itself as historical replay
+/// (`_meta.isReplay: true`, `update._meta.isReplay: true`, or `update.isReplay: true`).
+pub(super) fn session_update_is_replay(params: &Value) -> bool {
+    let is_true = |v: Option<&Value>| v == Some(&Value::Bool(true));
+    if is_true(params.get("_meta").and_then(|m| m.get("isReplay"))) {
+        return true;
+    }
+    if let Some(update) = params.get("update")
+        && (is_true(update.get("isReplay"))
+            || is_true(update.get("_meta").and_then(|m| m.get("isReplay"))))
+    {
+        return true;
+    }
+    false
+}
+
+/// Startup metadata updates that legitimately arrive before the first `session/prompt` turn
+/// or while `session/load` is in flight. Everything else before the first turn or while
+/// `session/load` is in flight is historical replay and must be dropped.
+pub(super) fn is_startup_metadata_update(params: &Value) -> bool {
+    matches!(
+        params
+            .get("update")
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str),
+        Some(
+            "current_mode_update"
+                | "config_option_update"
+                | "available_commands_update"
+                | "usage_update"
+                | "session_info_update"
+        )
+    )
+}
+
+/// True when a `session/update` notification must be suppressed: always for explicit replay
+/// frames, and for non-metadata updates while `session/load` is in flight or before the first
+/// live turn starts.
+pub(super) fn should_drop_session_update(params: &Value, pre_turn: bool) -> bool {
+    session_update_is_replay(params) || (pre_turn && !is_startup_metadata_update(params))
+}
+
+pub(super) struct LoadingSessionGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> LoadingSessionGuard<'a> {
+    pub(super) fn enter(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self { flag }
+    }
+}
+
+impl Drop for LoadingSessionGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+/// True when a `session/resume` or `session/load` error indicates the persisted session id is
+/// stale or missing (e.g. after a hard process kill or account re-login), so opening a fresh
+/// session can recover cleanly instead of trapping the thread. Requires session-specific wording
+/// so missing models, files, or credentials are never misclassified as a stale session.
+pub(super) fn is_stale_session_error(error: &agent_client_protocol::Error) -> bool {
+    if is_auth_required(error) || error.code == agent_client_protocol::ErrorCode::METHOD_NOT_FOUND {
+        return false;
+    }
+    let msg = error.message.to_ascii_lowercase();
+    msg.contains("session not found")
+        || msg.contains("no such session")
+        || msg.contains("unknown session")
+        || msg.contains("invalid session")
+        || msg.contains("session expired")
+        || msg.contains("session does not exist")
+        || (msg.contains("session")
+            && (msg.contains("not found") || msg.contains("does not exist")))
+}
+
+/// How a probe's start failure names an agent that wants a sign-in.
+pub(crate) const AUTH_REQUIRED_PREFIX: &str = "authentication required";
+
+/// The sign-in links a failed start sent (session-scoped `AuthRequired` with a URL), in order.
+/// Link-less sign-in notices are left out: the host would let one replace the link.
+pub(super) fn signin_links(
+    events: Option<mpsc::UnboundedReceiver<EngineEvent>>,
+) -> Vec<EngineEvent> {
+    let Some(mut events) = events else {
+        return Vec::new();
+    };
+    let mut links = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let EngineEvent::AuthRequired {
+            url: Some(url),
+            message,
+            ..
+        } = event
+        {
+            // The agent that asked is gone, so there is nothing to answer.
+            links.push(EngineEvent::AuthRequired {
+                turn_id: None,
+                url: Some(url),
+                message,
+                key: None,
+            });
+        }
+    }
+    links
+}
