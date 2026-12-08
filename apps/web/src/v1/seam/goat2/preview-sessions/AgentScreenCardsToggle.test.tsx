@@ -207,3 +207,15 @@ it("Stop all in a remote thread stops that machine's desktop and never this host
   expect(state.stop).not.toHaveBeenCalled();
   expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
 });
+
+it("Stop all in a remote thread leaves this host's active desktop to the global Esc and stops only that machine", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const key = ':remote:["mac-studio","rt"]';
+  state.cards = [{ ...card, id: "local-app", threadId: "local" } as never, { ...card, id: "remote-app", threadId: key, keepLive: true, runId: "r", machine } as never];
+  state.desktopActive = true;
+  await act(async () => root.render(<AgentScreenCardsToggle threadId={key} />));
+  await click('[aria-label="Stop desktop computer use"]');
+  expect(state.stop).not.toHaveBeenCalled();
+  expect(state.command).toHaveBeenCalledTimes(1);
+  expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+});

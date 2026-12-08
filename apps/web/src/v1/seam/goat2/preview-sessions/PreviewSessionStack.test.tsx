@@ -608,3 +608,14 @@ it("stops a remote desktop on its own machine and a local one on this host", () 
   expect(stopComputerUse).toHaveBeenCalledWith("Stopped by user");
   expect(command).toHaveBeenCalledTimes(1);
 });
+
+it("Escape on a remote desktop card stops its machine while this host's desktop is active too", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const remote: PreviewCard = { ...card, id: "remote-app", threadId: ':remote:["mac-studio","rt"]', machine };
+  const onStop = vi.fn();
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[card, remote]} onStop={onStop} desktopActive />));
+  const article = container.querySelectorAll<HTMLElement>('article[data-card-kind="desktop"]')[1];
+  await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledWith(remote);
+});

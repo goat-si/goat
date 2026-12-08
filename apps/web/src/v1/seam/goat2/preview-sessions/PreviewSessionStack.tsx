@@ -622,9 +622,16 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 setExpanded(null);
                 return;
               }
+              // A remote desktop card stops its own machine on Escape, also while this host's desktop is active: the
+              // global Esc (capture phase) has already stopped this host's desktop then, never the other machine's.
+              if (card.kind === "desktop" && card.machine && status !== "stopped" && status !== "paused") {
+                event.preventDefault();
+                event.stopPropagation();
+                onStop(card);
+                return;
+              }
               // Host-wide desktop emergency stop always takes priority over per-card browser/device Escape.
-              // A remote desktop card stops its own machine (the host-wide Esc stops only this one).
-              if ((card.kind === "browser" || card.kind === "device" || (card.kind === "desktop" && card.machine)) && status !== "stopped" && status !== "paused" && !hasActiveDesktop) {
+              if ((card.kind === "browser" || card.kind === "device") && status !== "stopped" && status !== "paused" && !hasActiveDesktop) {
                 event.preventDefault();
                 event.stopPropagation();
                 onStop(card);

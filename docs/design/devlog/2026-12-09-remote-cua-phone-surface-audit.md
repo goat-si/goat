@@ -13,7 +13,7 @@ agent card stack (PiP) on the chat canvas. "Before" is the state at `d4036f5e68`
 | CUA | Desktop + Web | Local | none | `apps/web/src/v1/seam/goat2/preview-sessions/livePictureSource.ts:142`, `crates/goat2-host-ws/src/ws/preview.rs:118` | - | wired |
 | CUA | Desktop + Web | Remote | UI card collection | `preview-sessions/useComputerUseSessions.ts:74` (`!card.machine`) dropped every remote card; host relay `crates/goat2-host-ws/src/ws/remote_panel/stream.rs:513` and `apps/web/src/host/client/watches.ts:258` already carried `machine` | P1 | **fixed in Cycle 1** |
 | CUA | Desktop + Web | Remote | Stop / Take over / Stop all targeted this host | `preview-sessions/surfaceStopControls.ts:86` called local `stopComputerUse`; `AgentScreenCardsToggle.tsx:36` counted any desktop card as local | P1 (once cards show) | **fixed in Cycle 1** |
-| CUA | Desktop + Web | Remote | per-card Esc for a remote desktop card; global Esc stays this host only by design | `PreviewSessionStack.tsx:622` | P2 | **fixed in Cycle 1** (card Esc stops its machine) |
+| CUA | Desktop + Web | Remote | per-card Esc for a remote desktop card; global Esc stays this host only by design | `PreviewSessionStack.tsx:622` | P2 | **fixed in Cycle 1** (Esc on a focused remote card stops its machine, also while this host's desktop is active; the capture-phase global Esc still stops this host first) |
 | CUA | Desktop + Web | Remote | agent cursor overlay of a remote desktop: remote cursor frames are not relayed to the person's host | `useComputerUseSessions.ts` cursor subscription (`subscribeAgentCursor`) only sees local runs | P2 | open |
 | CUA | Desktop + Web | Remote | Resume after a remote stop is not offered on the card (the thread view offers it: `apps/web/src/threads/thread-mode/computerUse.ts:16`) | `PreviewSessionStack.tsx` `showResume` | P2 | open |
 | CUA | Mobile | Local | none | `apps/mobile/src/features/threads/thread-work-log.tsx:982` opens `ThreadBrowserPreview` with `surface: desktop`; `apps/mobile/src/features/browser/useGoat2LiveView.ts:252` | - | wired |
@@ -32,17 +32,17 @@ remote thread's `screen.app()` targets become desktop cards whose `threadId` is 
 `HostClient.subscribePreviewFrames`, `liveViewTakeControl`, `handoff_take_over` route to that machine) and which
 carry `machine`. Remote browser tabs and the unresolved placeholder stay out (browser lane). The hook subscribes only
 local threads (`ids`); a remote card appears once the open thread loaded its view. Card Stop, Take over, Esc and
-the header Stop all send `stop_computer_use` with `machine` (the frame `thread-mode/computerUse.ts` already uses);
+the header Stop all (which in a remote thread no longer stops this host) send `stop_computer_use` with `machine` (the frame `thread-mode/computerUse.ts` already uses);
 this host's emergency stop no longer pauses or blanks another machine's card; the info button names the machine with
 the remote dot.
 
-Red first: 6 new tests failed on `d4036f5e68` (3 in `useComputerUseSessions.test.tsx`, 2 in
-`PreviewSessionStack.test.tsx`, 1 in `AgentScreenCardsToggle.test.tsx`, the last one showing Stop all called this
+Red first: 8 new tests (2 added after review round 1 P1s: Stop all in a remote thread with this host's desktop active; Esc on a remote card with this host's desktop active) failed on `d4036f5e68` (3 in `useComputerUseSessions.test.tsx`, 3 in
+`PreviewSessionStack.test.tsx`, 2 in `AgentScreenCardsToggle.test.tsx`, the last one showing Stop all called this
 host's `stopComputerUse` for a remote card). One old assertion that pinned remote cards out of the projection was
 updated to the new contract.
 
-Checks run: `vitest run src/v1/seam/goat2/preview-sessions/` 22 files / 150 tests pass; `pnpm typecheck` (apps/web)
-pass; `pnpm check:ratchets` pass.
+Checks run: `vitest run src/v1/seam/goat2/preview-sessions/` (plus `src/threads/ThreadMode.cua.test.ts`) 23 files / 156 tests pass; `pnpm typecheck` (apps/web) passes for this diff, its only
+errors are 4 in `src/app/Workspace.tsx` already red on base `324369849a` (#4568); `pnpm check:ratchets` pass.
 
 NOT RUN: two-host live check (remote `screen.app()` on a second Mac with this web build); Electron dev app; mobile
 remote CUA/browser on a simulator (no mobile code changed); browser project tests (`*.browser.test.tsx`).

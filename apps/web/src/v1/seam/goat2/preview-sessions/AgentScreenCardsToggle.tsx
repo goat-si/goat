@@ -21,6 +21,7 @@ import {
   stopDeviceTarget,
 } from "./surfaceStopControls.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
@@ -34,9 +35,12 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
   const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
   const hasDevice = deviceSessions.length > 0;
-  // This host's desktop: its own cards only. A desktop card of another machine is stopped on that machine below.
+  // This host's desktop: its own cards only, and never from a thread of another machine, whose Stop all stops that
+  // machine (below). The global Esc still stops this host's desktop from anywhere.
+  const remoteView = threadKeyParts(threadId) !== null;
   const localCards = cards.filter((card) => !card.machine);
   const hasDesktopActive =
+    !remoteView &&
     !stopped &&
     ((desktopActive ?? localCards.some((card) => card.kind === "desktop" && card.status !== "stopped")) ||
       localCards.some((card) => card.kind === "desktop" && card.keepLive === true && !!card.runId));
