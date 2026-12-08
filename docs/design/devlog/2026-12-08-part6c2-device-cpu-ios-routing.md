@@ -9,7 +9,7 @@ Lane `goat2_part6c2_qemu_ios_hid_fixes`, base `origin/goat2` `6c49e20b8fe3`.
 | Typed action entry | `crates/goat2-host-device/src/device/mod.rs` `DeviceService::run_action` | resolves from `state.devices`, which includes physical iOS rows (`record_physical_ios_devices`), then calls `operations::run_action` with only the platform | refuse `physical && Ios` with `device_action_unavailable/unsupported` before readiness and after resolve, same as `prepare_shutdown_device` |
 | simctl runner | `crates/goat2-host-device/src/device/actions.rs` `run_action` | every non-Android platform goes to `xcrun simctl` | unchanged; the service never hands it a physical UDID |
 | Emulator spawn args | `crates/goat2-host-device/src/device/android_env.rs` `build_emulator_extra_args` -> `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS` (`local_host.rs`) | `-gpu host` on macOS/Windows, software GPU on headless Linux, `-no-snapshot-save`; no core cap | add `-cores min(4, host cores)` unless the operator's existing value already sets `-cores` |
-| Idle reclaim | `mod.rs` `reclaim_idle_if_due` (sweeper) | stops the idle hub and physical iOS streams; never stops emulators | also stop Android emulators GOAT booted (`booted_by`) once no session, pending agent release, boot or hub lease (stream/RPC) has touched them for `emulator_idle_timeout` (default 10 min), through the `OwnedOnly` shutdown path and `shutdown_gate`; simulators and person-started emulators are never touched |
+| Idle reclaim | `mod.rs` `reclaim_idle_if_due` (sweeper) | stops the idle hub and physical iOS streams; never stops emulators | **cut from this PR** (see Scope cut below) |
 | Stream at 0 viewers | `hub_proxy.rs` per-connection proxy, `serve_emu_idle.rs` | upstream stream closes with the last viewer (`proxy_tests.rs` and `seam_tests.rs` assert `active_streams() == 0`) | no change; existing tests are the regression guard |
 
 `JxaHidAction` / `crates/goat2-phone/src/macos_bridge.rs`: never existed in goat2 (`git log -S JxaHidAction` empty on every ref); it lives in `lidge-jun/agent-iphone`. Skipped, confirmed by the coordinator.
@@ -32,3 +32,10 @@ Lane `goat2_part6c2_qemu_ios_hid_fixes`, base `origin/goat2` `6c49e20b8fe3`.
 
 - Round 1 on `951756a7b6` FAIL. P1: the boot id was checked before a shutdown path that still awaited keep-awake restore and could fall back to a delayed serial-only `adb emu kill`. Fixed: `reclaim_idle_emulator` checks the boot id, restores keep-awake, checks it again as the last step, then sends one hub request (`operations::shutdown_android_via_hub`) with no adb fallback (test `idle_reclaim_rechecks_the_instance_right_before_the_kill`, mutation-proven). Residual bound: the hub request itself addresses the serial; a person would have to stop GOAT's emulator and start the same AVD on that console port within one local request. P2: persistent failures kept the hub alive; reclaim now gives up after 3 attempts (test `failing_idle_reclaim_gives_up_and_lets_the_hub_stop`).
 
+## Scope cut: automatic idle emulator reclaim (C round 2)
+
+C round 2 on `e21bbb8df0` kept a P1: the guest `boot_id` is restored from a Quick Boot snapshot, so two instances started from the same snapshot can share it, and the hub's shutdown request addresses only the serial (up to a 45 s timeout). No process-instance-bound shutdown exists in goat2 (the external `expo-device-hub` owns the emulator process), so automatic reclaim cannot be made safe here. Per the owner's cap (cut scope after the last round) and the reviewer's recommendation, the reclaim, its exclusive hub claim, boot-id plumbing and tests were removed; the PR keeps the physical iOS `run_action` fix and the `-cores` cap. Follow-up: idle emulator reclaim needs a hub (or GOAT-spawned emulator) API that stops a specific process instance, for example by PID from the emulator discovery file plus process start time.
+
+## Verification
+
+See the PR description for the exact head, commands and results.

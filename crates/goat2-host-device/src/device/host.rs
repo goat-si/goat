@@ -31,11 +31,6 @@ pub trait DeviceHost: Send + Sync + 'static {
     async fn stop_hub(&self);
     async fn shutdown(&self);
     async fn install_tool(&self, tool: DeviceToolKind) -> Result<(), DeviceError>;
-    /// Boot id of the running emulator on `serial` (new on every boot), used to stop only the
-    /// emulator instance GOAT booted. `None` when it cannot be read.
-    async fn emulator_boot_id(&self, serial: &str) -> Option<String> {
-        super::android_adb::emulator_boot_id(serial).await
-    }
 }
 
 #[async_trait]

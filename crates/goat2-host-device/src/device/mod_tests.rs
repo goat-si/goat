@@ -1445,28 +1445,3 @@ async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
         );
     }
 }
-
-/// The idle emulator claim refuses when a lease was admitted and released after the sweep read
-/// the hub's activity, so a short RPC or stream in that gap is never missed.
-#[test]
-fn exclusive_claim_refuses_after_a_lease_came_and_went_since_the_sweep_read() {
-    let tracker = IdleTracker::new();
-    let seen = tracker.last_activity();
-    std::thread::sleep(Duration::from_millis(2));
-    {
-        let mut state = tracker.hub.lock().unwrap();
-        state.active_leases += 1;
-        state.last_activity = Instant::now();
-    }
-    drop(HubLeaseGuard {
-        tracker: tracker.clone(),
-    });
-    assert!(tracker.try_claim_exclusive(seen).is_none());
-    let fresh = tracker.last_activity();
-    let claim = tracker
-        .try_claim_exclusive(fresh)
-        .expect("no activity since the read: the claim is taken");
-    assert!(*tracker.hub_stopping.borrow());
-    drop(claim);
-    assert!(!*tracker.hub_stopping.borrow());
-}
