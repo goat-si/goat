@@ -54,10 +54,46 @@ P3 (a static exemption cannot notice a future UI path that starts emitting `mesh
 static audit. C-gate on b0240497af681cae695e360c5541fb569a1368b2 PASS, no findings; it reran the tests (10 / 10), the
 audit (exit 0, 4 / 4) and `pnpm check:ratchets` (exit 0) and confirmed the tests fail without the change.
 
+## 2026-12-09 P2: the last three non-device frames retired
+
+Base `origin/goat2` 542abc26aa (after #4623). Branch `goat2_close_3_unwired_frames`.
+
+Audit (Rust `goat2-contracts`, `goat2-host-ws`, `goat2-host-core`; TS `packages/contracts-rs`,
+`packages/goat2-client`, `packages/v1/client-runtime`, `apps/web`, `apps/mobile` read only):
+
+| Item | Finding | Decision |
+|---|---|---|
+| `set_cards_open`, `launch_fold` | The host served them only after a client asked with `subscribe_cards.options.foldLaunched`; no shipped client ever did (web, phone session and mobile all fold client-side). The web render cost that motivated it (PERF-P0-05) is 0 renders client-side already. Turning it on needs `set_cards_open` on every group or thread open, which lives in the web sidebar or `apps/mobile` UI. | Retired: `ClientFrame::SetCardsOpen`, `HostFrame::LaunchFold`, `CardsOptions.foldLaunched` / `open`, `CardKey`, `LaunchFoldSummary`, `LaunchDot`, `LaunchDotState`, `ROUTINE_CARD_FIELDS`, `CARDS_OPEN_MAX`, `LAUNCH_FOLD_DOTS_MAX`, `ws/push_fold.rs` and the fold hooks in the cards feed. push/1 coalescing and `options.known` unchanged. |
+| `bot_proposal_changed` | Emitted on every cards stream, read by no client. The only consumer would be the phone's GOAT 1 proposal card through a synthesized `goat_bot_event` notification: a visible mobile change outside this non-visual slice. | Retired the wire frame (coordinator chose option A). `list_bot_proposals` / `resolve_bot_proposal` and the internal `CardUpdate::BotProposalChanged` stay; a proposal card lane adds a live push back with the client that reads it. |
+
+Compatibility: no shipped client sends `set_cards_open` or `foldLaunched`; a client that did would now get a decode
+error (`bad_frame`). A client on an older contract still lists the two host frames, which this host no longer sends.
+
+Proofs on 36a3f78e68 (code; this devlog commit follows it):
+
+- Red first: `cargo test -p goat2-contracts --test push_budget` with the new
+  `retired_launch_fold_and_proposal_push_are_refused` failed on the base (`{"foldLaunched":true}` decoded); after: 6
+  passed. `packages/goat2-client` `vitest run src/wire.test.ts` with `HOST_TYPES` expected to lack both host frames
+  failed (1 failed, 5 passed); after: 31 files, 219 tests passed.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed; regenerated bindings and schemas.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-contracts -p goat2-host-ws`: 967 passed, 0 failed (host-ws lib 262,
+  including the 8 remaining push/1 tests). `cargo check -p goat2-host --tests`: exit 0.
+- `cargo fmt --all -- --check` exit 0; `cargo clippy -p goat2-contracts -p goat2-host-ws -p goat2-host-core
+  --all-targets -- -D warnings` exit 0.
+- `pnpm -r --if-present typecheck` exit 0; `packages/v1/client-runtime` `vp test run src/goat2/wire.test.ts` 25 passed.
+- `node scripts/audit-unwired-seams.ts --update-baseline`: device-action-and-frame-parity 4 -> 1
+  (`ts:device_action:shake`). `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts` 0 findings.
+- Review (Codex `xai/grok-4.7`, read-only, one round on 36a3f78e68): PASS, no P0/P1. P3: proposal events no longer cut
+  a coalescing window short (nothing is sent for them now); lane docs still describe the fold (dated retirement notes
+  added to goat2_perf_host_push, goat2_perf_mobile_fleet, goat2_perf_renderer, goat2_p7_bot_screens).
+
+NOT RUN: full `cargo test -p goat2-host-core` and `cargo test --workspace` (host-core lost two match arms only; clippy
+--all-targets compiles it); mobile simulator (no `apps/mobile` change); Playwright.
+
 ## Open Gaps
 
-1. `bot_proposal_changed`: GOAT 2 proposal card for web and mobile (lift of GOAT 1 GoatBotProposalCard, list and
-   resolve via `list_bot_proposals` / `resolve_bot_proposal`). Visual; needs a UI lane.
-2. `set_cards_open` / `launch_fold`: client opt-in to the host launch fold; needs the sidebar's closed-group summary
-   to accept the host's (perf devlog 2026-12-08 Open Gap 3).
-
+1. Bot proposal card for web and mobile (lift of GOAT 1 GoatBotProposalCard, list and resolve via
+   `list_bot_proposals` / `resolve_bot_proposal`). Visual; needs a UI lane, which adds a live proposal push with its
+   reader.
+2. Host launch fold: retired 2026-12-09. A lane that wants phone bandwidth savings from folding brings a new opt-in
+   together with the client half (restore point: `crates/goat2-host-ws/src/ws/push_fold.rs` at 542abc26aa).
