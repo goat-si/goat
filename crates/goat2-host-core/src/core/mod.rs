@@ -222,9 +222,59 @@ pub(crate) enum StartDispatchPhase {
 pub(crate) struct PendingStart {
     pub(crate) run_id: RunId,
     pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
+    /// Set by any stop of this start (a person's Stop or task.cancel); [PendingStart::stop_cause]
+    /// says which.
     pub(crate) stopped_by_person: Arc<std::sync::atomic::AtomicBool>,
+    /// The first stop's cause, written before [PendingStart::stopped_by_person] is set.
+    pub(crate) stop_cause: Arc<Mutex<Option<StartStopCause>>>,
     pub(crate) stop_notify: Arc<tokio::sync::Notify>,
     pub(crate) phase: StartDispatchPhase,
+}
+
+/// Why a start was stopped while `begin_run` waited on it, and what its run records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StartStopCause {
+    /// A person's Stop: the run ends stopped by a person.
+    Person,
+    /// `task.cancel`: the run records the cancel's reason and origin, as a cancel of a running
+    /// run does (`Msg::CancelTask`).
+    Cancel {
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    },
+}
+
+impl StartStopCause {
+    /// `run.finished` `stoppedBy` of the stopped run.
+    pub(crate) fn stopped_by(&self) -> Option<goat2_contracts::StoppedBy> {
+        match self {
+            Self::Person => Some(goat2_contracts::StoppedBy::Person),
+            Self::Cancel { stopped_by, .. } => stopped_by.clone(),
+        }
+    }
+
+    /// The reason a run the engine never took finishes with.
+    pub(crate) fn unstarted_reason(&self) -> String {
+        match self {
+            Self::Person => "stopped".to_owned(),
+            Self::Cancel { reason, .. } => reason.clone().unwrap_or_else(|| "cancelled".to_owned()),
+        }
+    }
+
+    /// The interruption (reason, stoppedBy) an accepted run records. A cancel without a reason
+    /// records none, as `Msg::CancelTask` on a running run does.
+    pub(crate) fn interruption(
+        &self,
+    ) -> Option<(Option<String>, Option<goat2_contracts::StoppedBy>)> {
+        match self {
+            Self::Person => Some((None, Some(goat2_contracts::StoppedBy::Person))),
+            Self::Cancel {
+                reason: Some(reason),
+                stopped_by,
+            } => Some((Some(reason.clone()), stopped_by.clone())),
+            Self::Cancel { reason: None, .. } => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for PendingStart {

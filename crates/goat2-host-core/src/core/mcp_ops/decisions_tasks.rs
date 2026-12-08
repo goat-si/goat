@@ -410,13 +410,9 @@ impl Host {
                 return *e;
             }
         };
-        let result = match ask(self, &card.id, |tx| Msg::CancelTask {
-            reason: reason.clone(),
-            stopped_by: None,
-            reply: tx,
-        })
-        .await
-        {
+        // Never queued behind a child start in flight (`begin_run` awaiting the engine): that
+        // start is cancelled out of band, like StopThread does.
+        let result = match self.cancel_task(&card.id, reason.clone(), None).await {
             Ok(outcome) => SurfaceResult::ok(json!({
                 "taskId": card.id,
                 "threadId": card.id,

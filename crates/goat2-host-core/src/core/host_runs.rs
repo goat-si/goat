@@ -78,9 +78,14 @@ impl Host {
         process_generation: u64,
         run_id: Option<&RunId>,
         session: Option<Arc<dyn goat2_engine_api::EngineSession>>,
-    ) -> (Arc<std::sync::atomic::AtomicBool>, Arc<tokio::sync::Notify>) {
+    ) -> (
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<tokio::sync::Notify>,
+        Arc<Mutex<Option<StartStopCause>>>,
+    ) {
         let stopped_by_person = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_notify = Arc::new(tokio::sync::Notify::new());
+        let stop_cause = Arc::new(Mutex::new(None));
         let mut changed = false;
         self.runtime_update(id, |rt| {
             if rt.process_generation != process_generation {
@@ -92,6 +97,7 @@ impl Host {
                     run_id: run.clone(),
                     session: sess,
                     stopped_by_person: stopped_by_person.clone(),
+                    stop_cause: stop_cause.clone(),
                     stop_notify: stop_notify.clone(),
                     phase: StartDispatchPhase::Preparing,
                 }),
@@ -104,7 +110,7 @@ impl Host {
         if changed {
             self.refresh_overlay_card(id);
         }
-        (stopped_by_person, stop_notify)
+        (stopped_by_person, stop_notify, stop_cause)
     }
 
     /// Atomically transitions a pending start from `Preparing` to `Dispatching` right before
@@ -159,12 +165,61 @@ impl Host {
     /// still preparing) or interrupted (when already dispatching), and `Msg::Stop` never
     /// deadlocks behind it.
     pub(crate) async fn stop_pending_start(&self, id: &ThreadId) -> Option<RunId> {
+        self.stop_pending_start_for(id, StartStopCause::Person)
+            .await
+    }
+
+    /// `task.cancel` on a thread: a start in flight inside `begin_run` is cancelled at once, out
+    /// of band (see [Host::stop_pending_start]), with the cancel's reason and origin for its run,
+    /// and the queue held so the inputs do not start again; `Msg::CancelTask` follows unawaited
+    /// for the rest of its work once `begin_run` is done. Otherwise the actor answers as before.
+    pub(crate) async fn cancel_task(
+        &self,
+        id: &ThreadId,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> Result<actor::CancelTaskOutcome, actor::Refusal> {
+        let cause = StartStopCause::Cancel {
+            reason: reason.clone(),
+            stopped_by: stopped_by.clone(),
+        };
+        if let Some(run_id) = self.stop_pending_start_for(id, cause).await {
+            let (reply, _unawaited) = oneshot::channel();
+            let _ = self.send(
+                id,
+                Msg::CancelTask {
+                    reason,
+                    stopped_by,
+                    reply,
+                },
+            );
+            return Ok(actor::CancelTaskOutcome {
+                cancelled: true,
+                status: "cancelled",
+                stopped_run_id: Some(run_id),
+            });
+        }
+        commands::ask(self, id, |reply| Msg::CancelTask {
+            reason,
+            stopped_by,
+            reply,
+        })
+        .await
+    }
+
+    async fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
         let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
         self.runtime_update(id, |rt| {
             if rt.fenced.is_some() {
                 return;
             }
             if let Some(pending) = rt.pending_start.as_mut() {
+                // The first stop decides what the run records.
+                pending
+                    .stop_cause
+                    .lock()
+                    .expect("start stop cause")
+                    .get_or_insert(cause);
                 pending
                     .stopped_by_person
                     .store(true, std::sync::atomic::Ordering::SeqCst);

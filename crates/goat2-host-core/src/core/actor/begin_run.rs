@@ -313,12 +313,9 @@ impl Actor {
             // the driver is still waiting out counts for this run.
             self.publish_starting_run(&run_id, pgen, slot, binding_hints);
         }
-        let (stopped_during_start, start_stop_notify) = self.host.set_start_hold_pending(
-            &self.id,
-            pgen,
-            Some(&run_id),
-            Some(Arc::clone(&session)),
-        );
+        let (stopped_during_start, start_stop_notify, start_stop_cause) = self
+            .host
+            .set_start_hold_pending(&self.id, pgen, Some(&run_id), Some(Arc::clone(&session)));
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -581,7 +578,15 @@ impl Actor {
             }
         };
         self.host.clear_start_hold_pending(&self.id, Some(&run_id));
-        let stopped_by_person = stopped_during_start.load(std::sync::atomic::Ordering::SeqCst);
+        let start_stopped = stopped_during_start.load(std::sync::atomic::Ordering::SeqCst);
+        // Who stopped the start while it waited: a person's Stop, or task.cancel with its reason.
+        let start_stop = start_stopped.then(|| {
+            start_stop_cause
+                .lock()
+                .expect("start stop cause")
+                .clone()
+                .unwrap_or(crate::core::StartStopCause::Person)
+        });
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
         if !matches!(result, TurnStartResult::Accepted { .. }) {
@@ -649,38 +654,37 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
-                    stopping: stopped_by_person,
+                    stopping: start_stopped,
                     no_cascade: false,
                     cascade_hold: false,
-                    interrupted_by: stopped_by_person.then(|| {
-                        Box::new(InterruptedBy {
-                            reason: None,
-                            stopped_by: Some(goat2_contracts::StoppedBy::Person),
-                        })
-                    }),
+                    interrupted_by: start_stop
+                        .as_ref()
+                        .and_then(crate::core::StartStopCause::interruption)
+                        .map(|(reason, stopped_by)| Box::new(InterruptedBy { reason, stopped_by })),
                     steers: RunSteers::default(),
                     digest_capture: Box::new(digest_capture),
                 });
-                if stopped_by_person {
+                if start_stopped {
                     self.set_held(true);
                     self.host.set_run_stop(&self.id, &accepted_run_id, false);
                     self.interrupt_or_fence(&accepted_turn_id).await;
                 }
             }
             TurnStartResult::Declined { .. } | TurnStartResult::RefusedUnowned { .. }
-                if stopped_by_person =>
+                if let Some(stop) = start_stop =>
             {
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
                 let run_id_for_report = run_id.clone();
+                let reason = stop.unstarted_reason();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
-                    stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                    stopped_by: stop.stopped_by(),
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Interrupted,
-                    reason: Some("stopped".to_owned()),
+                    reason: Some(reason.clone()),
                     model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
@@ -690,7 +694,7 @@ impl Actor {
                 self.after_run(
                     Some(run_id_for_report),
                     ChildResultStatus::Interrupted,
-                    Some("stopped"),
+                    Some(&reason),
                 )
                 .await;
                 self.apply_deferred_bot_switch().await;
@@ -865,7 +869,7 @@ impl Actor {
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.
                 Box::pin(self.finish_run(RunOutcome::KnownUnknown, Some(reason))).await;
-                if stopped_by_person {
+                if start_stopped {
                     self.set_held(true);
                 }
                 // A continuation is never resent: a resend would go out as a fresh prompt (the
