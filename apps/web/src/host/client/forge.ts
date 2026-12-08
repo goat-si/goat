@@ -3,6 +3,7 @@ import type { ForgeGithubAppAction } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ProviderCommandBody } from "../../providers/wire.ts";
 import type { GitActionProgressEvent, MachineRef } from "@goat2/contracts-rs";
+import type { PrActionScope } from "../forgePrActionTypes.ts";
 import { type CommandOptions, newId } from "./shared.ts";
 import { HostClientSettings } from "./settings.ts";
 
@@ -206,12 +207,12 @@ export abstract class HostClientForge extends HostClientSettings {
     return this.command({ type: "pull_request_assignee_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
-  pullRequestMilestoneCandidates(input: import("../../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: { query?: string } }, clientRequestId = newId()): Promise<CommandResult> {
+  pullRequestMilestoneCandidates(input: PrActionScope & { input: { query?: string } }, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_milestone_candidates", ...rest, ...this.panelThreadFields(threadId, machine) } as unknown as CommandBody, clientRequestId, { readOnly: true });
   }
 
-  pullRequestSetMilestone(input: import("../../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: { milestone: number | null; expectedAccountId?: string } }, clientRequestId = newId()): Promise<CommandResult> {
+  pullRequestSetMilestone(input: PrActionScope & { input: { milestone: number | null; expectedAccountId?: string } }, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_set_milestone", ...rest, ...this.panelThreadFields(threadId, machine) } as unknown as CommandBody, clientRequestId);
   }
