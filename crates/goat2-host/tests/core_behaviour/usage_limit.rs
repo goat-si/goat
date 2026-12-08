@@ -1,0 +1,668 @@
+//! Domain 3 P1: `EngineEvent::UsageLimited` -> thread-level `RequestKind::UsageLimit` card
+//! lifecycle, `HostSettings.snooze_limited_threads`, and `HostSettings.auto_resume_limited_threads`.
+
+use super::*;
+use goat2_contracts::{
+    InputAccepted, InputId, NeedsYou, RequestKind, RequestOutcome, RunOutcome, ThreadStatus,
+};
+use goat2_host::engine::{EngineEvent, TurnOutcome};
+
+fn future_rfc3339(offset_ms: i64) -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + offset_ms;
+    goat2_host::thread_actions::format_ms(ms)
+}
+
+async fn set_usage_limit_settings(
+    t: &T,
+    key: &str,
+    snooze: Option<bool>,
+    auto_resume: Option<bool>,
+) {
+    let mut payload = serde_json::json!({
+        "type": "update_settings",
+        "reqId": format!("r-{key}"),
+        "clientRequestId": key,
+    });
+    if let Some(v) = snooze {
+        payload["snoozeLimitedThreads"] = serde_json::json!(v);
+    }
+    if let Some(v) = auto_resume {
+        payload["autoResumeLimitedThreads"] = serde_json::json!(v);
+    }
+    let frame: ClientFrame = serde_json::from_value(payload).unwrap();
+    t.host.command(frame).await.unwrap();
+}
+
+fn emit_usage_limited(t: &T, id: &ThreadId, message: &str, reset_at: Option<String>) {
+    let turn_id = t.fake.active_turn(id).expect("active turn");
+    assert!(t.fake.emit(
+        id,
+        EngineEvent::UsageLimited {
+            turn_id: Some(turn_id),
+            message: message.to_owned(),
+            reset_at,
+        },
+    ));
+}
+
+fn fail_active_turn(t: &T, id: &ThreadId, reason: &str) {
+    let turn_id = t.fake.active_turn(id).expect("active turn");
+    assert!(t.fake.emit(
+        id,
+        EngineEvent::TurnFinished {
+            turn_id,
+            outcome: TurnOutcome::Failed {
+                reason: reason.to_owned(),
+            },
+        },
+    ));
+}
+
+fn open_usage_limits(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RequestOpened> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .filter(|r| r.kind == RequestKind::UsageLimit)
+        .collect()
+}
+
+fn withdrawn_usage_limits(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RequestResolved> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RequestResolved(r)
+                if r.request_id.as_str().starts_with("usage_limit:")
+                    && r.outcome == RequestOutcome::Withdrawn =>
+            {
+                Some(r)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_starts(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunStarted> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RunStarted(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_finishes(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RunFinished(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_stop() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-card-settings", Some(true), Some(false)).await;
+    let id = start_user_thread(&t, "ul-card-start", Some("check status")).await;
+    eventually("running", || running(&t, &id)).await;
+
+    let reset_at = future_rfc3339(600_000);
+    emit_usage_limited(
+        &t,
+        &id,
+        "5-hour usage limit reached.",
+        Some(reset_at.clone()),
+    );
+
+    eventually("usage_limit request opened", || {
+        !open_usage_limits(&t, &id).is_empty()
+    })
+    .await;
+    let reqs = open_usage_limits(&t, &id);
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].run_id, None, "thread-level request");
+    assert_eq!(reqs[0].expires_at.as_deref(), Some(reset_at.as_str()));
+    assert_eq!(reqs[0].summary, "5-hour usage limit reached.");
+
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(card.status, ThreadStatus::NeedsYou);
+    assert_eq!(
+        card.needs_you,
+        Some(NeedsYou {
+            kind: RequestKind::UsageLimit,
+            summary: "5-hour usage limit reached.".into(),
+        })
+    );
+    assert_eq!(card.open_asks, 0);
+    assert_eq!(card.snoozed_until.as_deref(), Some(reset_at.as_str()));
+
+    // Another turn's late item must NOT clear the active turn's usage limit.
+    let mut other = late_text(&id, "other-turn-item", "noise");
+    other.status = goat2_contracts::TurnItemStatus::Completed;
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: "unrelated-turn".into(),
+            item: Box::new(other),
+            locator: None,
+        },
+    ));
+    // discipline-allow: test-fixed-sleep negative assertion window confirming other-turn events do not clear usage_limit
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        open_usage_limits(&t, &id).len(),
+        1,
+        "other-turn events must not withdraw usage_limit"
+    );
+
+    // Active-turn model output withdraws the usage limit AND clears the actor-owned snooze.
+    let active_turn = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::TextDelta {
+            turn_id: active_turn,
+            item_id: "answer-1".into(),
+            text: "recovered".into(),
+        },
+    ));
+    eventually("usage_limit withdrawn on active-turn output", || {
+        open_usage_limits(&t, &id).is_empty()
+            && t.host.store().card(&id).unwrap().snoozed_until.is_none()
+    })
+    .await;
+    assert_eq!(withdrawn_usage_limits(&t, &id).len(), 1);
+
+    // Emitting UsageLimited again and then StopThread also withdraws cleanly.
+    emit_usage_limited(&t, &id, "Hit again", Some(future_rfc3339(600_000)));
+    eventually("second usage_limit opened", || {
+        open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "r-ul-stop".into(),
+            client_request_id: "ul-stop".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("stopped withdraws usage_limit", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(run_finishes(&t, &id)[0].outcome, RunOutcome::Interrupted);
+    assert_eq!(withdrawn_usage_limits(&t, &id).len(), 2);
+}
+
+#[tokio::test]
+async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_snooze() {
+    let t = setup(manual()).await;
+    // Default: snooze_limited_threads is false.
+    let id_off = start_user_thread(&t, "ul-snooze-off", Some("go off")).await;
+    eventually("off running", || running(&t, &id_off)).await;
+    let reset_off = future_rfc3339(600_000);
+    emit_usage_limited(&t, &id_off, "Limited while off", Some(reset_off));
+    fail_active_turn(&t, &id_off, "Limited while off");
+    eventually("off failed with open usage_limit", || {
+        run_finishes(&t, &id_off).len() == 1 && open_usage_limits(&t, &id_off).len() == 1
+    })
+    .await;
+    let card_off = t.host.store().card(&id_off).unwrap();
+    assert_eq!(
+        card_off.snoozed_until, None,
+        "snooze_limited_threads=false must not snooze"
+    );
+
+    // Enable snooze_limited_threads: a usage-limited thread is snoozed until reset_at.
+    set_usage_limit_settings(&t, "ul-snooze-enable", Some(true), Some(false)).await;
+    let id_on = start_user_thread(&t, "ul-snooze-on", Some("go on")).await;
+    eventually("on running", || running(&t, &id_on)).await;
+    let reset_on = future_rfc3339(600_000);
+    emit_usage_limited(&t, &id_on, "Limited while on", Some(reset_on.clone()));
+    eventually("on snoozed", || {
+        t.host
+            .store()
+            .card(&id_on)
+            .unwrap()
+            .snoozed_until
+            .as_deref()
+            == Some(reset_on.as_str())
+    })
+    .await;
+
+    // If the user manually unsnoozes, a duplicate UsageLimited for the same reset_at does NOT
+    // re-snooze it.
+    let unsnooze: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "unsnooze_thread",
+        "reqId": "r-unsnooze",
+        "clientRequestId": "ul-manual-unsnooze",
+        "threadId": id_on,
+    }))
+    .unwrap();
+    t.host.command(unsnooze).await.unwrap();
+    assert_eq!(t.host.store().card(&id_on).unwrap().snoozed_until, None);
+    emit_usage_limited(&t, &id_on, "Duplicate limit", Some(reset_on.clone()));
+    // discipline-allow: test-fixed-sleep negative assertion window confirming manual unsnooze is not overwritten
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        t.host.store().card(&id_on).unwrap().snoozed_until,
+        None,
+        "manual unsnooze must not be clobbered for the same reset_at"
+    );
+
+    // If the user sets a manual snooze, clearing the limit must NOT clear the user's snooze.
+    let manual_until = future_rfc3339(1_200_000);
+    let snooze: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "snooze_thread",
+        "reqId": "r-manual-snooze",
+        "clientRequestId": "ul-manual-snooze",
+        "threadId": id_on,
+        "snoozedUntil": manual_until,
+    }))
+    .unwrap();
+    t.host.command(snooze).await.unwrap();
+    assert!(t.fake.finish_turn(&id_on, "done"));
+    eventually("finished and cleared limit", || {
+        run_finishes(&t, &id_on).len() == 1 && open_usage_limits(&t, &id_on).is_empty()
+    })
+    .await;
+    assert_eq!(
+        t.host
+            .store()
+            .card(&id_on)
+            .unwrap()
+            .snoozed_until
+            .as_deref(),
+        Some(manual_until.as_str()),
+        "manual snooze must survive usage_limit clearance"
+    );
+}
+
+#[tokio::test]
+async fn auto_resume_stays_manual_when_off_and_resumes_immediately_when_enabled() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-auto-off", Some(false), Some(false)).await;
+    let id = start_user_thread(&t, "ul-auto-off-thread", Some("ship patch")).await;
+    eventually("run 1 active", || running(&t, &id)).await;
+
+    let reset_at = future_rfc3339(180);
+    emit_usage_limited(&t, &id, "Usage limit hit", Some(reset_at));
+    fail_active_turn(&t, &id, "Usage limit hit");
+    eventually("run 1 failed with usage_limit open", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+
+    // Wait well past reset_at with auto_resume_limited_threads=false: no 2nd run may start.
+    // discipline-allow: test-fixed-sleep negative assertion window past reset_at confirming auto_resume=false stays manual
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        run_starts(&t, &id).len(),
+        1,
+        "auto_resume_limited_threads=false must stay manual past reset_at"
+    );
+    assert_eq!(open_usage_limits(&t, &id).len(), 1);
+
+    // Enabling auto_resume_limited_threads AFTER reset_at passed must immediately resume the due
+    // thread without waiting for another card change.
+    set_usage_limit_settings(&t, "ul-auto-enable", None, Some(true)).await;
+    eventually("auto-resumed into run 2", || {
+        run_starts(&t, &id).len() == 2 && running(&t, &id) && open_usage_limits(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(withdrawn_usage_limits(&t, &id).len(), 1);
+    assert!(t.fake.finish_turn(&id, "shipped"));
+    eventually("run 2 completed", || run_finishes(&t, &id).len() == 2).await;
+    assert_eq!(run_finishes(&t, &id)[1].outcome, RunOutcome::Completed);
+
+    // Also prove manual RetryThread works while auto_resume_limited_threads=false.
+    set_usage_limit_settings(&t, "ul-auto-off-2", Some(false), Some(false)).await;
+    let id_manual = start_user_thread(&t, "ul-manual-retry", Some("manual retry me")).await;
+    eventually("manual run 1 active", || running(&t, &id_manual)).await;
+    emit_usage_limited(
+        &t,
+        &id_manual,
+        "Manual limit",
+        Some(future_rfc3339(600_000)),
+    );
+    fail_active_turn(&t, &id_manual, "Manual limit");
+    eventually("manual run 1 failed", || {
+        run_finishes(&t, &id_manual).len() == 1 && open_usage_limits(&t, &id_manual).len() == 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::RetryThread {
+            machine: None,
+            req_id: "r-ul-manual-retry".into(),
+            client_request_id: "ul-manual-retry-cmd".into(),
+            thread_id: id_manual.clone(),
+            skip_setup: None,
+            expected_run_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("manual retry started run 2", || {
+        run_starts(&t, &id_manual).len() == 2
+            && running(&t, &id_manual)
+            && open_usage_limits(&t, &id_manual).is_empty()
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id_manual, "manual done"));
+    eventually("manual run 2 completed", || {
+        run_finishes(&t, &id_manual).len() == 2
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snooze_and_auto_resume_together_snooze_until_reset_then_wake_and_resume() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-both-on", Some(true), Some(true)).await;
+    let id = start_user_thread(&t, "ul-both-thread", Some("finish after reset")).await;
+    eventually("run 1 active", || running(&t, &id)).await;
+
+    let reset_at = future_rfc3339(350);
+    emit_usage_limited(&t, &id, "Usage limit", Some(reset_at.clone()));
+    fail_active_turn(&t, &id, "Usage limit");
+    eventually("failed and snoozed", || {
+        run_finishes(&t, &id).len() == 1
+            && open_usage_limits(&t, &id).len() == 1
+            && t.host.store().card(&id).unwrap().snoozed_until.as_deref() == Some(reset_at.as_str())
+    })
+    .await;
+
+    // At reset_at, the wake timer retires the snooze and auto-resumes the thread.
+    eventually("woken and auto-resumed", || {
+        run_starts(&t, &id).len() == 2
+            && running(&t, &id)
+            && open_usage_limits(&t, &id).is_empty()
+            && t.host.store().card(&id).unwrap().snoozed_until.is_none()
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done after reset"));
+    eventually("run 2 completed", || run_finishes(&t, &id).len() == 2).await;
+    assert_eq!(run_finishes(&t, &id)[1].outcome, RunOutcome::Completed);
+}
+
+#[tokio::test]
+async fn auto_resume_does_not_fire_when_another_request_is_open() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-other-req", Some(false), Some(true)).await;
+    let id = start_user_thread(&t, "ul-other-req-thread", Some("need approval")).await;
+    eventually("run 1 active", || running(&t, &id)).await;
+
+    let reset_at = future_rfc3339(150);
+    emit_usage_limited(&t, &id, "Usage limit", Some(reset_at));
+    fail_active_turn(&t, &id, "Usage limit");
+    eventually("run 1 failed with usage_limit open", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+
+    // Open a non-usage-limit thread-level Question request before/around reset: auto-resume must
+    // skip while another request is open.
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
+                computer_use_app: None,
+                opened_at: None,
+                request_id: "ask-block-1".into(),
+                run_id: None,
+                item_id: None,
+                kind: RequestKind::Question,
+                summary: "Confirm action?".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
+                handoff: None,
+                code_cell_approval: None,
+            })],
+        )
+        .unwrap();
+
+    // discipline-allow: test-fixed-sleep negative assertion window past reset_at confirming open non-usage-limit ask blocks auto-resume
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        run_starts(&t, &id).len(),
+        1,
+        "auto-resume must not fire while a non-usage-limit request is open"
+    );
+    assert_eq!(open_usage_limits(&t, &id).len(), 1);
+}
+
+#[tokio::test]
+async fn multi_input_usage_limit_replays_in_one_run_and_recovers_from_partial_crash_across_restart()
+{
+    let mut t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-crash-off", Some(false), Some(false)).await;
+    let id = start_user_thread(&t, "ul-crash-thread", None).await;
+    // Queue two Collect inputs so run 1 carries BOTH inputs together.
+    send(&t, &id, "ul-collect-1", "part one", InputMode::Collect).await;
+    send(&t, &id, "ul-collect-2", "part two", InputMode::Collect).await;
+    eventually("run 1 active with two inputs", || {
+        running(&t, &id) && run_starts(&t, &id).len() == 1
+    })
+    .await;
+    let run1 = run_starts(&t, &id)[0].clone();
+    assert_eq!(
+        run1.input_ids.len(),
+        2,
+        "expected both Collect inputs in run 1: {run1:?}"
+    );
+
+    let reset_at = future_rfc3339(150);
+    emit_usage_limited(&t, &id, "Multi-input limit", Some(reset_at));
+    fail_active_turn(&t, &id, "Multi-input limit");
+    eventually("run 1 failed with usage_limit open", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+
+    // Simulate a mid-retry crash: retry input 1 of 2 AND an unrelated interleaved human input
+    // were persisted while RequestKind::UsageLimit is still open (before input 2 and withdrawal).
+    let partial_retry_id = InputId::new(format!("retry:{}:{}", run1.run_id, run1.input_ids[0]));
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                LogEvent::InputAccepted(InputAccepted {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    input_id: partial_retry_id.clone(),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "part one".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: partial_retry_id.as_str().to_owned(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: false,
+                    model_override: None,
+                }),
+                LogEvent::InputAccepted(InputAccepted {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    input_id: InputId::new("in-interleaved"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "interleaved later".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "ul-interleaved".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: false,
+                    model_override: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+    // Restart the host while auto_resume_limited_threads is still FALSE:
+    // usage_limit_retry_pending() MUST hold the partially admitted retry from starting prematurely!
+    let dir = t._dir.take().unwrap();
+    let path = dir.path().to_path_buf();
+    t.host.shutdown().await;
+    drop(t);
+
+    let reopened = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+    // discipline-allow: test-fixed-sleep negative assertion window confirming partial retry stays held across restart
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        run_starts(&reopened, &id).len(),
+        1,
+        "partial retry admission must NOT start prematurely while UsageLimit is open and auto_resume is off"
+    );
+    assert_eq!(open_usage_limits(&reopened, &id).len(), 1);
+
+    // Now enable auto_resume_limited_threads: recovery admits the missing 2nd retry input,
+    // withdraws UsageLimit, and starts ONE run carrying BOTH original inputs together!
+    set_usage_limit_settings(&reopened, "ul-crash-auto-on", None, Some(true)).await;
+    eventually("recovered run 2 active", || {
+        run_starts(&reopened, &id).len() == 2
+            && running(&reopened, &id)
+            && open_usage_limits(&reopened, &id).is_empty()
+    })
+    .await;
+    let run2 = run_starts(&reopened, &id)[1].clone();
+    let expected_retry_1 = InputId::new(format!("retry:{}:{}", run1.run_id, run1.input_ids[0]));
+    let expected_retry_2 = InputId::new(format!("retry:{}:{}", run1.run_id, run1.input_ids[1]));
+    assert_eq!(
+        run2.input_ids,
+        vec![expected_retry_1, expected_retry_2],
+        "both retried inputs must replay together in ONE run, separate from the interleaved input"
+    );
+
+    // Finish run 2 -> interleaved message runs cleanly in run 3.
+    assert!(reopened.fake.finish_turn(&id, "retried both"));
+    eventually("interleaved runs in run 3", || {
+        run_starts(&reopened, &id).len() == 3 && running(&reopened, &id)
+    })
+    .await;
+    assert_eq!(
+        run_starts(&reopened, &id)[2].input_ids,
+        vec![InputId::new("in-interleaved")]
+    );
+    assert!(reopened.fake.finish_turn(&id, "interleaved done"));
+    eventually("all 3 runs completed", || {
+        run_finishes(&reopened, &id).len() == 3
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn auto_resume_preserves_manual_snooze_while_manual_retry_unsnoozes() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-manual-snz-settings", Some(true), Some(false)).await;
+    let id = start_user_thread(&t, "ul-manual-snz-auto", Some("auto keep snooze")).await;
+    eventually("run 1 active", || running(&t, &id)).await;
+
+    // Emit usage limit with auto_resume off so the manual snooze is guaranteed to be applied
+    // before auto-resume fires (deterministic even under heavy CPU load).
+    let reset_at = future_rfc3339(150);
+    emit_usage_limited(&t, &id, "Usage limit", Some(reset_at));
+    fail_active_turn(&t, &id, "Usage limit");
+    eventually("run 1 failed with usage_limit", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+
+    let longer_manual = future_rfc3339(1_200_000);
+    let snooze: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "snooze_thread",
+        "reqId": "r-longer-manual",
+        "clientRequestId": "ul-longer-manual",
+        "threadId": id,
+        "snoozedUntil": longer_manual,
+    }))
+    .unwrap();
+    t.host.command(snooze).await.unwrap();
+    assert_eq!(
+        t.host.store().card(&id).unwrap().snoozed_until.as_deref(),
+        Some(longer_manual.as_str())
+    );
+    assert_eq!(run_starts(&t, &id).len(), 1);
+
+    // Enable auto-resume: it triggers once reset_at passes, starts run 2, withdraws UsageLimit,
+    // AND preserves the longer manual snooze.
+    set_usage_limit_settings(&t, "ul-manual-snz-auto-on", None, Some(true)).await;
+    eventually("auto-resumed into run 2", || {
+        run_starts(&t, &id).len() == 2 && running(&t, &id) && open_usage_limits(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(
+        t.host.store().card(&id).unwrap().snoozed_until.as_deref(),
+        Some(longer_manual.as_str()),
+        "auto-resume must not clear a user's manual snooze"
+    );
+    assert!(t.fake.finish_turn(&id, "done quietly"));
+    eventually("run 2 completed", || run_finishes(&t, &id).len() == 2).await;
+
+    // By contrast, an explicit manual RetryThread DOES unsnooze the thread.
+    set_usage_limit_settings(&t, "ul-manual-snz-off", Some(false), Some(false)).await;
+    let id_manual = start_user_thread(&t, "ul-manual-snz-retry", Some("manual unsnooze")).await;
+    eventually("manual run 1 active", || running(&t, &id_manual)).await;
+    emit_usage_limited(&t, &id_manual, "Usage limit", Some(future_rfc3339(600_000)));
+    fail_active_turn(&t, &id_manual, "Usage limit");
+    eventually("manual run 1 failed", || {
+        run_finishes(&t, &id_manual).len() == 1 && open_usage_limits(&t, &id_manual).len() == 1
+    })
+    .await;
+    let manual_snooze_2 = future_rfc3339(1_200_000);
+    let snooze2: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "snooze_thread",
+        "reqId": "r-manual-snooze-2",
+        "clientRequestId": "ul-manual-snooze-2",
+        "threadId": id_manual,
+        "snoozedUntil": manual_snooze_2,
+    }))
+    .unwrap();
+    t.host.command(snooze2).await.unwrap();
+    t.host
+        .command(ClientFrame::RetryThread {
+            machine: None,
+            req_id: "r-manual-retry-unsnooze".into(),
+            client_request_id: "ul-manual-retry-unsnooze".into(),
+            thread_id: id_manual.clone(),
+            skip_setup: None,
+            expected_run_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("manual retry unsnoozed and started run 2", || {
+        run_starts(&t, &id_manual).len() == 2
+            && running(&t, &id_manual)
+            && t.host
+                .store()
+                .card(&id_manual)
+                .unwrap()
+                .snoozed_until
+                .is_none()
+    })
+    .await;
+}

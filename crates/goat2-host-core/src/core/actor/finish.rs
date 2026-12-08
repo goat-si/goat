@@ -370,6 +370,34 @@ impl Actor {
                 && outcome != RunOutcome::Completed
         });
         self.publish_wait(kept_wait);
+        let keep_usage_limit = outcome == RunOutcome::Failed
+            && (run.usage_limited
+                || run
+                    .wait
+                    .given_up()
+                    .is_some_and(|f| f.class == goat2_contracts::ProviderFailureClass::UsageLimit));
+        if keep_usage_limit {
+            // Keep open RequestKind::UsageLimit across a failed usage-limited run. If this run
+            // owns an active usage-limit snooze, refresh snoozedAt in this commit so
+            // `lastRunCompletedAt` never appears newer than `snoozedAt`.
+            if let Some((owned_until, owned_at)) = self.usage_limit_snooze.clone()
+                && let Some(card) = self.host.inner.store.card(&self.id)
+                && card.snoozed_until.as_deref() == Some(owned_until.as_str())
+                && card.snoozed_at.as_deref() == Some(owned_at.as_str())
+            {
+                let refreshed_at =
+                    crate::thread_actions::format_ms(crate::thread_actions::now_ms());
+                events.push(LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        snoozed_at: Some(Some(refreshed_at.clone())),
+                        ..Default::default()
+                    },
+                )));
+                self.usage_limit_snooze = Some((owned_until, refreshed_at));
+            }
+        } else {
+            events.extend(self.withdraw_usage_limit_events("the run ended"));
+        }
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),

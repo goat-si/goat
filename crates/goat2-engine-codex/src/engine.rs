@@ -676,6 +676,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
+        | EngineEvent::UsageLimited { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
         | EngineEvent::ContinuationWithdrawn { .. }
@@ -720,6 +721,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         | EngineEvent::ToolWait { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
+        | EngineEvent::UsageLimited { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
         | EngineEvent::SubagentUpdate { turn_id, .. } => {
             if let Some(turn) = turn_id {
@@ -836,6 +838,15 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             turn_id,
             url: url.map(text),
             message: diagnostic(message),
+        },
+        EngineEvent::UsageLimited {
+            turn_id,
+            message,
+            reset_at,
+        } => EngineEvent::UsageLimited {
+            turn_id,
+            message: diagnostic(message),
+            reset_at,
         },
         EngineEvent::TokenUsage { turn_id, usage } => EngineEvent::TokenUsage { turn_id, usage },
         EngineEvent::ProviderRetry {

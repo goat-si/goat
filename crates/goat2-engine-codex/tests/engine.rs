@@ -8605,3 +8605,91 @@ async fn direct_goal_control_resume_preserves_drained_non_active_goal_without_we
     ));
     finish(h).await;
 }
+
+#[tokio::test]
+async fn usage_limit_failed_turn_emits_usage_limited_with_reset_at_before_turn_finished() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = t.entries.clone();
+    let complete_pos = entries
+        .iter()
+        .position(|e| method_of(e) == Some("turn/completed"))
+        .expect("turn/completed");
+    let turn_id = recorded_turn(&t);
+    let thread_id = recorded_thread(&t);
+    let future_reset_secs: i64 = 1_900_000_000;
+    entries.insert(
+        complete_pos,
+        emit(json!({
+            "method": "account/rateLimits/updated",
+            "params": {
+                "rateLimits": {
+                    "primary": {
+                        "usedPercent": 100.0,
+                        "windowDurationMins": 300,
+                        "resetsAt": future_reset_secs
+                    },
+                    "secondary": null
+                }
+            }
+        })),
+    );
+    entries[complete_pos + 1] = emit(json!({
+        "method": "turn/completed",
+        "params": {
+            "threadId": thread_id,
+            "turn": {
+                "id": turn_id,
+                "items": [],
+                "status": "failed",
+                "error": {
+                    "message": "You have reached your Codex usage limit.",
+                    "codexErrorInfo": "usageLimitExceeded"
+                }
+            }
+        }
+    }));
+    let t = synthetic("usage-limit-failed", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let started = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let events = until(&mut h, is_finished).await;
+    let ul_pos = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EngineEvent::UsageLimited {
+                    turn_id: Some(t),
+                    message,
+                    reset_at: Some(r),
+                } if *t == turn_id && message.contains("usage limit") && r.ends_with('Z')
+            )
+        })
+        .unwrap_or_else(|| panic!("expected UsageLimited with reset_at in {events:#?}"));
+    let fin_pos = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EngineEvent::TurnFinished {
+                    outcome: TurnOutcome::Failed { .. },
+                    ..
+                }
+            )
+        })
+        .expect("TurnFinished(Failed)");
+    assert!(
+        ul_pos < fin_pos,
+        "UsageLimited must arrive before TurnFinished(Failed)"
+    );
+    finish(h).await;
+}

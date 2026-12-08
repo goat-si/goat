@@ -99,6 +99,16 @@ pub(crate) fn progress(message: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// True when `error` is a Codex usage or rate limit failure (`usageLimitExceeded`,
+/// `rateLimitExceeded`, or HTTP 429).
+pub(crate) fn is_usage_limit(error: &TurnError) -> bool {
+    let code = error_code(error.codex_error_info.as_ref());
+    matches!(
+        code.as_deref(),
+        Some("usageLimitExceeded" | "rateLimitExceeded")
+    ) || http_status(error.codex_error_info.as_ref()) == Some(429)
+}
+
 /// The class of a failure Codex is still retrying (v1 codexRetryFailureClass): a usage or rate
 /// limit, a refused entitlement, a connection (HTTP or response stream) or the provider.
 fn class(code: Option<&str>, info: Option<&Value>, message: &str) -> ProviderFailureClass {

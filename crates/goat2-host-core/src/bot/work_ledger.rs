@@ -163,6 +163,11 @@ pub struct WorkEntry {
     /// person, so no stall is reported until a read settles its asks ([WorkLedger::sync_asks]).
     #[serde(default)]
     pub asks_unread: bool,
+    /// True while the worker is paused on a provider usage limit (`RequestKind::UsageLimit` open):
+    /// keeps the entry `WorkState::Running` (`WaitingReset`), holds its lane, and pauses stall
+    /// alerts until the limit clears or the worker is stopped.
+    #[serde(default)]
+    pub waiting_usage_limit: bool,
     /// The worker's current run, as its card showed it: a launched worker's report must belong
     /// to it ([super::watchdog]).
     #[serde(default)]
@@ -668,6 +673,7 @@ impl WorkLedger {
             silent_alerted: false,
             asks: BTreeMap::new(),
             asks_unread: false,
+            waiting_usage_limit: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
@@ -1013,6 +1019,7 @@ impl WorkLedger {
                 silent_alerted: false,
                 asks: BTreeMap::new(),
                 asks_unread: false,
+                waiting_usage_limit: false,
                 run: None,
                 last_card_seq: 0,
                 report_checked_seq: 0,
@@ -1064,6 +1071,7 @@ impl WorkLedger {
             silent_alerted: false,
             asks: BTreeMap::new(),
             asks_unread: false,
+            waiting_usage_limit: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
@@ -1175,6 +1183,7 @@ impl WorkLedger {
             silent_alerted: false,
             asks: BTreeMap::new(),
             asks_unread: false,
+            waiting_usage_limit: false,
             run: Some(run),
             last_card_seq: 0,
             report_checked_seq: checked,
@@ -1270,6 +1279,28 @@ impl WorkLedger {
         changed
     }
 
+    /// Mark whether the live worker entry is paused waiting for a usage-limit reset. Leaving the
+    /// wait resets the stall clock so resumed work is not immediately flagged as stalled.
+    pub fn set_waiting_usage_limit(
+        &mut self,
+        thread: &ThreadId,
+        waiting: bool,
+        now_ms: i64,
+    ) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        if e.waiting_usage_limit == waiting {
+            return false;
+        }
+        e.waiting_usage_limit = waiting;
+        e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+        e.stall_alerted = false;
+        e.stall_waited = false;
+        true
+    }
+
     /// The worker's card shows open asks its fold could not give: hold its stall clock until a
     /// read settles them ([Self::sync_asks]). Returns whether anything changed.
     pub fn asks_unread(&mut self, thread: &ThreadId) -> bool {
@@ -1294,6 +1325,7 @@ impl WorkLedger {
             e.ended_at_ms.get_or_insert(now_ms);
             e.asks.clear();
             e.asks_unread = false;
+            e.waiting_usage_limit = false;
         }
         if held_lane {
             self.promote(&bot, now_ms)

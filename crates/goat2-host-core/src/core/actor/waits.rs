@@ -135,7 +135,8 @@ impl Actor {
             }
             EngineEvent::SubagentUpdate { turn_id, .. }
             | EngineEvent::TokenUsage { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
-            EngineEvent::AuthRequired { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
+            EngineEvent::AuthRequired { turn_id, .. }
+            | EngineEvent::UsageLimited { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
             EngineEvent::SteerUpdated { turn_id, .. } => (Some(turn_id.as_str()), Signal::Activity),
             EngineEvent::ToolWait {
                 turn_id,
@@ -171,6 +172,10 @@ impl Actor {
             _ if turn.is_some_and(|t| t != run.turn_id) => Signal::Activity,
             other => other,
         };
+        let active_output = matches!(
+            signal,
+            Signal::Output | Signal::Text | Signal::ToolWait(_, true)
+        );
         let now = crate::core::provider_wait::Now::read();
         // Republished only when something was or is shown (a delta is the common case).
         let was_shown = run.wait.shown();
@@ -226,6 +231,13 @@ impl Actor {
                 engine_locator: None,
                 blob: None,
             }))]);
+        }
+        if active_output
+            && let Phase::Running(run) = &mut self.phase
+            && run.usage_limited
+        {
+            run.usage_limited = false;
+            self.on_usage_limit_cleared("usage limit cleared");
         }
         if let Phase::Running(run) = &self.phase
             && (was_shown || run.wait.shown())

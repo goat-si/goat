@@ -562,8 +562,23 @@ impl Inner {
                     .and_then(Value::as_str)
                     .is_some_and(|text| text.starts_with("Failed to authenticate")));
         let usage_limit = turn.usage_limit;
+        let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
+        let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
         let mut outcome = result_outcome(message, interrupted, usage_limit);
+        let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
+        if !auth_failure
+            && !usage_limit_emitted
+            && (status_429 || usage_limit)
+            && let TurnOutcome::Failed { reason } = &outcome
+        {
+            let reset_at = usage_limit_reset_at.or_else(|| self.cached_usage_limit_reset_at());
+            self.emit(EngineEvent::UsageLimited {
+                turn_id: Some(turn_id.clone()),
+                message: reason.clone(),
+                reset_at,
+            });
+        }
         if auth_failure && !matches!(outcome, TurnOutcome::Interrupted) {
             let text = signed_out_message(
                 &self.cwd,

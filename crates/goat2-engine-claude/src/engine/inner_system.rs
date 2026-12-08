@@ -66,12 +66,48 @@ impl Inner {
                     return;
                 };
                 self.report_turn_started(state);
-                let (failure, retry) = api_retry(message);
+                let (mut failure, retry) = api_retry(message);
+                let is_usage_limit =
+                    failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
+                let reset_at = if is_usage_limit {
+                    let resolved = failure
+                        .reset_at
+                        .clone()
+                        .flatten()
+                        .or_else(|| {
+                            state
+                                .turn
+                                .as_ref()
+                                .and_then(|t| t.usage_limit_reset_at.clone())
+                        })
+                        .or_else(|| self.cached_usage_limit_reset_at());
+                    if failure.reset_at.is_none() && resolved.is_some() {
+                        failure.reset_at = Some(resolved.clone());
+                    }
+                    if let Some(turn) = state.turn.as_mut() {
+                        turn.usage_limit = true;
+                        if turn.usage_limit_reset_at.is_none() {
+                            turn.usage_limit_reset_at = resolved.clone();
+                        }
+                        turn.usage_limit_emitted = true;
+                    }
+                    resolved
+                } else {
+                    None
+                };
+                let usage_msg = is_usage_limit.then(|| failure.message.clone());
                 self.emit(EngineEvent::ProviderRetry {
-                    turn_id,
+                    turn_id: turn_id.clone(),
                     failure,
                     retry,
                 });
+                if let Some(message) = usage_msg {
+                    self.emit(EngineEvent::UsageLimited {
+                        turn_id: Some(turn_id),
+                        message,
+                        reset_at,
+                    });
+                }
             }
             _ => {}
         }

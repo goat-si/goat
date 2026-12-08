@@ -156,7 +156,7 @@ pub fn decide(
             if fold
                 .open_requests
                 .iter()
-                .any(|r| r.kind != RequestKind::Question)
+                .any(|r| !matches!(r.kind, RequestKind::Question | RequestKind::UsageLimit))
             {
                 return Err(refuse(format!(
                     "Thread {id} has a pending approval and cannot be snoozed."

@@ -2050,7 +2050,33 @@ impl Translator {
                                 }
                                 for scrubbed in self.redactor.apply(event) {
                                     self.observe(&scrubbed);
+                                    let usage_limited = match &scrubbed {
+                                        EngineEvent::ItemCompleted { turn_id, item, .. } => {
+                                            match &item.body {
+                                                goat2_contracts::TurnItemBody::Error {
+                                                    failure,
+                                                    ..
+                                                } if failure.class
+                                                    == goat2_contracts::ProviderFailureClass::UsageLimit =>
+                                                {
+                                                    Some(EngineEvent::UsageLimited {
+                                                        turn_id: Some(turn_id.clone()),
+                                                        message: failure.message.clone(),
+                                                        reset_at: failure
+                                                            .reset_at
+                                                            .clone()
+                                                            .flatten(),
+                                                    })
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    };
                                     let _ = events.send(scrubbed);
+                                    if let Some(limited) = usage_limited {
+                                        let _ = events.send(limited);
+                                    }
                                 }
                             }
                             Err(problem) => self.remember(format!("dropped event: {problem}")),
@@ -2173,6 +2199,11 @@ impl Translator {
                 turn_id: optional_text("turnId"),
                 url: optional_text("url"),
                 message: text("message")?,
+            },
+            "usage_limited" => EngineEvent::UsageLimited {
+                turn_id: optional_text("turnId"),
+                message: text("message")?,
+                reset_at: optional_text("resetAt"),
             },
             "token_usage" => EngineEvent::TokenUsage {
                 turn_id: optional_text("turnId"),

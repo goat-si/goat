@@ -184,6 +184,8 @@ struct Turn {
     saw_text: bool,
     auth_failure: bool,
     usage_limit: bool,
+    usage_limit_reset_at: Option<String>,
+    usage_limit_emitted: bool,
     held_result: Option<Value>,
     /// A result Claude sent before a queued steer ran; the turn continues.
     absorbed_result: bool,
@@ -250,6 +252,8 @@ impl Turn {
             saw_text: false,
             auth_failure: false,
             usage_limit: false,
+            usage_limit_reset_at: None,
+            usage_limit_emitted: false,
             held_result: None,
             absorbed_result: false,
             prompt_started: prompt_uuid.is_none(),

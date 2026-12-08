@@ -84,6 +84,24 @@ impl Inner {
         }
     }
 
+    /// Latest future `resets_at` among exhausted windows cached for this instance.
+    pub(super) fn cached_usage_limit_reset_at(&self) -> Option<String> {
+        let now_ms = util::now_ms();
+        let cache = self.usage_cache.lock().ok()?;
+        let entry = cache.get(&self.provider_instance_id)?;
+        entry
+            .windows
+            .iter()
+            .filter(|w| w.exhausted.unwrap_or(w.used_percent >= 100.0))
+            .filter_map(|w| {
+                let at = w.resets_at.as_ref()?;
+                let ms = util::parse_rfc3339_ms(at)?;
+                (ms > now_ms).then(|| (ms, at.clone()))
+            })
+            .max_by_key(|(ms, _)| *ms)
+            .map(|(_, at)| at)
+    }
+
     /// Every reason that leaves the driver is redacted: Claude's errors can echo request headers.
     pub(super) fn emit(&self, mut event: EngineEvent) {
         let redact = |text: &mut String| *text = self.redact_secrets(text);
@@ -97,7 +115,8 @@ impl Inner {
                 status: SteerStatus::Cancelled { reason },
                 ..
             } => redact(reason),
-            EngineEvent::AuthRequired { message, .. } => redact(message),
+            EngineEvent::AuthRequired { message, .. }
+            | EngineEvent::UsageLimited { message, .. } => redact(message),
             EngineEvent::ProviderRetry { failure, .. } => {
                 redact(&mut failure.message);
                 if let Some(code) = failure.code.as_mut() {

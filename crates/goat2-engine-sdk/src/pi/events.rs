@@ -864,6 +864,17 @@ impl Translator {
                     .and_then(Value::as_u64)
                     .unwrap_or(attempt as u64)
                     .clamp(attempt as u64, u32::MAX as u64) as u32;
+                let safe_message =
+                    super::failure::safe(s(record, "errorMessage"), "Pi provider request failed.");
+                if super::failure::class_of(&safe_message).0
+                    == goat2_contracts::ProviderFailureClass::UsageLimit
+                {
+                    out.push(EngineEvent::UsageLimited {
+                        turn_id: Some(turn_id.into()),
+                        message: safe_message.clone(),
+                        reset_at: None,
+                    });
+                }
                 self.retry = Some((
                     ProviderRetry {
                         attempt,
@@ -872,7 +883,7 @@ impl Translator {
                             record.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
                         ),
                     },
-                    super::failure::safe(s(record, "errorMessage"), "Pi provider request failed."),
+                    safe_message,
                 ));
             }
             "auto_retry_end" => {
@@ -940,12 +951,20 @@ impl Translator {
                 let outcome = if self.interrupted || record["aborted"] == true {
                     TurnOutcome::Interrupted
                 } else if let Some(reason) = self.failure.take() {
-                    if super::failure::class_of(&reason).1 {
+                    let (failure_class, auth_required) = super::failure::class_of(&reason);
+                    if auth_required {
                         out.push(EngineEvent::AuthRequired {
                             key: None,
                             turn_id: Some(turn_id.into()),
                             url: None,
                             message: reason.clone(),
+                        });
+                    }
+                    if failure_class == goat2_contracts::ProviderFailureClass::UsageLimit {
+                        out.push(EngineEvent::UsageLimited {
+                            turn_id: Some(turn_id.into()),
+                            message: reason.clone(),
+                            reset_at: None,
                         });
                     }
                     let id = format!("error:{turn_id}:{}", self.ordinal);
@@ -2242,5 +2261,31 @@ mod no_raw_text_tests {
         assert_eq!(sub.0.as_deref(), Some("gpt-5.4-mini"));
         assert_eq!(sub.1, Some(12_345));
         assert_eq!(sub.2.as_deref(), Some("All clear."));
+    }
+
+    #[test]
+    fn pi_usage_limit_auto_retry_emits_usage_limited_event() {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
+        let events = t.translate(
+            &json!({
+                "type": "auto_retry_start",
+                "attempt": 1,
+                "maxAttempts": 5,
+                "delayMs": 3000,
+                "errorMessage": "429 Too Many Requests: usage limit exceeded"
+            }),
+            "turn-ul",
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                EngineEvent::UsageLimited {
+                    turn_id: Some(turn),
+                    message,
+                    ..
+                } if turn == "turn-ul" && message == "Pi usage limit reached."
+            )),
+            "expected UsageLimited from Pi auto_retry_start: {events:?}"
+        );
     }
 }

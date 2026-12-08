@@ -1850,6 +1850,7 @@ fn a_run_whose_start_is_gone_is_bounded_by_the_run_before_it() {
         started_at_ms: None,
         by_person: false,
         start_exact: false,
+        usage_limited: false,
     };
     let mut ends = vec![end("r1", T0 + 10), end("r2", T0 + 20), end("r3", T0 + 30)];
     let starts = std::collections::HashMap::from([("r2".to_owned(), T0 + 15)]);
@@ -1868,6 +1869,7 @@ fn only_a_known_start_lets_a_timed_report_count() {
         started_at_ms: None,
         by_person: false,
         start_exact: false,
+        usage_limited: false,
     }];
     fill_starts(&mut ends, &std::collections::HashMap::new(), T0);
     assert!(!ends[0].start_exact, "inferred");
@@ -4292,5 +4294,139 @@ async fn list_bot_work_is_answered_on_the_command_path() {
         .expect("answered");
         assert_eq!(off.bot_work, Some(Vec::new()), "no rows while switched off");
     }
+    host.shutdown().await;
+}
+
+/// A worker whose run fails while `RequestKind::UsageLimit` stays open remains `Running` in the
+/// work ledger (`waiting_usage_limit: true`), keeps its lane occupied, renders as
+/// `BotWorkState::WaitingReset` with `resume_at`, does not trigger false `Stalled` or
+/// `SilentDeath` alerts while waiting for reset, and settles normally once the limit clears.
+#[tokio::test]
+async fn usage_limited_worker_stays_running_as_waiting_reset_until_resumed_or_cleared() {
+    use goat2_contracts::{BotWorkState, RequestOutcome, RequestResolved, RunFinished, RunOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (b, _, card) = worker(&host, "Nightly Audit");
+    let run_id = RunId::new("run-ul-1");
+    let reset_at = "2027-01-15T09:00:00.000Z";
+    host.store()
+        .append(
+            &card.id,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: run_id.clone(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
+                    computer_use_app: None,
+                    opened_at: Some("2027-01-15T08:30:00.000Z".into()),
+                    request_id: RequestId::new("usage_limit:1:run-ul-1"),
+                    run_id: None,
+                    item_id: None,
+                    kind: RequestKind::UsageLimit,
+                    summary: "Usage limit reached.".into(),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: None,
+                    expires_at: Some(reset_at.into()),
+                    secret: None,
+                    handoff: None,
+                    code_cell_approval: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let running_card = host.store().card(&card.id).unwrap();
+    watchdog::observe(&host, &running_card, T0);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingReset);
+
+    // The run fails with the thread-level UsageLimit request still open.
+    host.store()
+        .append(
+            &card.id,
+            vec![LogEvent::RunFinished(RunFinished {
+                run_id: run_id.clone(),
+                outcome: RunOutcome::Failed,
+                stopped_by: None,
+                reason: Some("Usage limit reached.".into()),
+                token_usage: None,
+                model_unavailable: None,
+            })],
+        )
+        .unwrap();
+    let limited_idle = host.store().card(&card.id).unwrap();
+    assert!(limited_idle.active_run_id.is_none());
+    watchdog::observe(&host, &limited_idle, T0 + MIN);
+
+    let entry = work_ledger::with(&host, |l| l.entry_for_thread(&card.id).cloned()).unwrap();
+    assert_eq!(
+        entry.state,
+        WorkState::Running,
+        "lane stays occupied while waiting for reset"
+    );
+    assert!(entry.waiting_usage_limit);
+    let rows = watchdog::work_rows(&host, &b);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, BotWorkState::WaitingReset);
+    assert_eq!(rows[0].resume_at.as_deref(), Some(reset_at));
+
+    // Watchdog tick long past stall threshold must NOT fire Stalled while waiting_usage_limit.
+    watchdog::tick(&host, T0 + 2 * HOUR);
+    let entry_after_tick =
+        work_ledger::with(&host, |l| l.entry_for_thread(&card.id).cloned()).unwrap();
+    assert_eq!(entry_after_tick.state, WorkState::Running);
+    assert!(!entry_after_tick.stall_alerted);
+
+    // Once the UsageLimit request is withdrawn and a resumed run completes, the worker settles.
+    let run_id_2 = RunId::new("run-ul-2");
+    host.store()
+        .append(
+            &card.id,
+            vec![
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: RequestId::new("usage_limit:1:run-ul-1"),
+                    outcome: RequestOutcome::Withdrawn,
+                    option_id: None,
+                    text: Some("usage limit reset; auto-resuming".into()),
+                    answers: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: run_id_2.clone(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let resumed_card = host.store().card(&card.id).unwrap();
+    watchdog::observe(&host, &resumed_card, T0 + 2 * HOUR + MIN);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    host.store()
+        .append(
+            &card.id,
+            vec![LogEvent::RunFinished(RunFinished {
+                run_id: run_id_2,
+                outcome: RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            })],
+        )
+        .unwrap();
+    let finished_card = host.store().card(&card.id).unwrap();
+    watchdog::observe(&host, &finished_card, T0 + 2 * HOUR + 2 * MIN);
+    let ended = work_ledger::with(&host, |l| l.entry_for_thread(&card.id).cloned()).unwrap();
+    assert_eq!(ended.state, WorkState::Ended);
+    assert!(!ended.waiting_usage_limit);
     host.shutdown().await;
 }

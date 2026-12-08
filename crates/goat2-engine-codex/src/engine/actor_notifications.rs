@@ -158,14 +158,36 @@ impl Actor {
                                 reason: CREDENTIALS_REJECTED_REASON.into(),
                             }
                         }
-                        Some(TurnStatusWire::Failed) => TurnOutcome::Failed {
-                            reason: n
+                        Some(TurnStatusWire::Failed) => {
+                            if let Some(err) = n
                                 .turn
                                 .error
                                 .as_ref()
-                                .map(|e| e.message.clone())
-                                .unwrap_or_else(|| "the turn failed".into()),
-                        },
+                                .filter(|e| crate::retry::is_usage_limit(e))
+                            {
+                                let reset_at = self.usage.usage_limit_reset_at(now_ms());
+                                let message = err
+                                    .additional_details
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|d| !d.is_empty())
+                                    .unwrap_or(&err.message)
+                                    .to_owned();
+                                self.emit(EngineEvent::UsageLimited {
+                                    turn_id: Some(host_turn.clone()),
+                                    message,
+                                    reset_at,
+                                });
+                            }
+                            TurnOutcome::Failed {
+                                reason: n
+                                    .turn
+                                    .error
+                                    .as_ref()
+                                    .map(|e| e.message.clone())
+                                    .unwrap_or_else(|| "the turn failed".into()),
+                            }
+                        }
                         _ => TurnOutcome::Failed {
                             reason: "Codex ended the turn without a final status".into(),
                         },
@@ -410,14 +432,37 @@ impl Actor {
                 if let Some(owned) = self.owned.as_mut()
                     && owned.turn_id == n.turn_id
                 {
-                    let (failure, retry) = crate::retry::retry(&n.error, owned.retry_attempt);
+                    let (mut failure, retry) = crate::retry::retry(&n.error, owned.retry_attempt);
                     owned.retry_attempt = Some(retry.attempt);
                     let turn_id = owned.host_turn.clone();
+                    let is_usage_limit =
+                        failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
+                    let reset_at = if is_usage_limit {
+                        let resolved = failure
+                            .reset_at
+                            .clone()
+                            .flatten()
+                            .or_else(|| self.usage.usage_limit_reset_at(now_ms()));
+                        if failure.reset_at.is_none() && resolved.is_some() {
+                            failure.reset_at = Some(resolved.clone());
+                        }
+                        resolved
+                    } else {
+                        None
+                    };
+                    let usage_msg = is_usage_limit.then(|| failure.message.clone());
                     self.emit(EngineEvent::ProviderRetry {
-                        turn_id,
+                        turn_id: turn_id.clone(),
                         failure,
                         retry,
                     });
+                    if let Some(message) = usage_msg {
+                        self.emit(EngineEvent::UsageLimited {
+                            turn_id: Some(turn_id),
+                            message,
+                            reset_at,
+                        });
+                    }
                 }
             }
             Notification::ServerRequestResolved { request_id, .. } => {

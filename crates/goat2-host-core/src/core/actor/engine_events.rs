@@ -399,8 +399,20 @@ impl Actor {
             // Bound by the event-forwarding task as soon as it arrives (it can precede the
             // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
-            // Shown and timed by [Self::watch_engine_event].
-            EngineEvent::ProviderRetry { .. } | EngineEvent::ToolWait { .. } => {}
+            // Shown and timed by [Self::watch_engine_event]; a usage-limit retry also opens the
+            // thread-level `usage_limit` request (idempotent).
+            EngineEvent::ProviderRetry {
+                turn_id, failure, ..
+            } => {
+                if failure.class == goat2_contracts::ProviderFailureClass::UsageLimit {
+                    self.on_usage_limited(
+                        Some(turn_id),
+                        failure.message,
+                        failure.reset_at.flatten(),
+                    );
+                }
+            }
+            EngineEvent::ToolWait { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)
@@ -481,6 +493,11 @@ impl Actor {
                 url,
                 message,
             } => self.on_auth_required(turn_id, key, url, message).await,
+            EngineEvent::UsageLimited {
+                turn_id,
+                message,
+                reset_at,
+            } => self.on_usage_limited(turn_id, message, reset_at),
             EngineEvent::SubagentUpdate {
                 turn_id,
                 subagent_id,

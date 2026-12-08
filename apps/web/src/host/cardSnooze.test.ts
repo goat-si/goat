@@ -29,8 +29,31 @@ describe("one snooze rule for every screen (host rules.rs is_snoozed)", () => {
     expect(cardSnoozed(snoozed({ ...question, needsYouAt: at(-20), snoozedAt: null }), NOW)).toBe(false);
   });
 
-  it("any request other than a question wakes it", () => {
+  it("any request other than a question or standalone usage limit wakes it", () => {
     expect(cardSnoozed(snoozed({ needsYou: { kind: "approval" }, needsYouAt: at(-20) }), NOW)).toBe(false);
+    expect(
+      cardSnoozed(
+        snoozed({ status: "needs_you", needsYou: { kind: "usage_limit" }, openAsks: 0 }),
+        NOW,
+      ),
+    ).toBe(true);
+    expect(
+      cardSnoozed(
+        snoozed({ status: "needs_you", needsYou: { kind: "usage_limit" }, openAsks: 1 }),
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      cardSnoozed(
+        snoozed({
+          status: "needs_you",
+          needsYou: { kind: "usage_limit" },
+          openAsks: 0,
+          openResends: 1,
+        } as SnoozeFields),
+        NOW,
+      ),
+    ).toBe(false);
   });
 
   it("a run that failed after the snooze wakes it; one that failed before keeps it", () => {

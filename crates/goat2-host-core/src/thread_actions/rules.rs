@@ -90,6 +90,9 @@ pub fn is_snoozed(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
                 (Some(at), Some(opened)) if card.open_asks <= 1 => opened > at,
                 _ => true,
             },
+            // A standalone usage limit keeps its snooze until reset; any real ask or resend
+            // alongside it still wakes the thread.
+            RequestKind::UsageLimit => card.open_asks > 0 || card.open_resends.unwrap_or(0) > 0,
             _ => true,
         };
         if woke {
@@ -368,10 +371,11 @@ pub fn settlement_admission(
     // owner parity decision 2026-11-29: settling while the engine has an open approval or
     // question is refused).
     let blocking = open_requests.iter().any(|r| {
-        r.kind != RequestKind::Question
-            || r.item_id.is_some()
-            || r.run_id.is_some()
-            || engine_requests.contains(&r.request_id)
+        !matches!(r.kind, RequestKind::Question | RequestKind::UsageLimit)
+            || (r.kind == RequestKind::Question
+                && (r.item_id.is_some()
+                    || r.run_id.is_some()
+                    || engine_requests.contains(&r.request_id)))
     });
     let queued = pending.iter().any(|q| !is_automatic(q, continuations));
     let blocker = if blocking {
