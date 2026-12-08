@@ -75,3 +75,8 @@ formatting passed. The host test-target check and remaining refreshed gates are 
 On `8d524eb7b6`, workspace typecheck, ratchets, v1-lift, all-target clippy, and the
 host-core/host test-target check passed. The standalone full forge suite passed all 418
 tests and the host wiring suite passed all 71 tests. The picker browser suite passed nine.
+
+Rebased onto `4ff50f2b10`, preserving deployment and parent helper capabilities. Four helper
+tests, formatting, 55 fake-host/port unit tests, nine browser tests, workspace typecheck,
+ratchets, v1-lift, six generated-contract tests and 44 round trips passed. The standalone
+host check was held by the load gate at 16.94. Earlier full Rust gates were on `8d524eb7b6`.
