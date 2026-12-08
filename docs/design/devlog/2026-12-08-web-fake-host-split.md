@@ -45,3 +45,12 @@ under 1,000 lines, with identical exports and zero behavior change.
 
 ## Open Gaps
 - None known. PR to `goat2` waits for the coordinator to lift the release freeze.
+
+## 2026-12-08 merge of goat2 (PR #4563 conflict)
+- `origin/goat2` gained fakeHost.ts changes (appearance push, phone relay, LAN bind error/hold, host-status hold,
+  `settingsSnapshot`, typed appearance frames). Resolved by merging `origin/goat2` (no rebase or force push) and
+  regenerating `fake-host/` from goat2's `fakeHost.ts` (3,899 lines) with name-based split points; the `fake-host/` diff
+  against the previous tip is exactly the upstream change set. Largest file `commands-start.ts`, 712 lines.
+- Proofs on the merge commit: web typecheck (tsc + v1) pass; unit tests of `src/host` plus every fakeHost-referencing
+  test file 226 files / 1,849 tests pass; `check:ratchets` pass; `check-discipline origin/goat2 HEAD` 0 findings.
+- NOT RUN: browser-project tests and Playwright e2e.
