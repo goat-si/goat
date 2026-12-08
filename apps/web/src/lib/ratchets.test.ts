@@ -17,7 +17,7 @@ import {
   type RatchetFinding,
   type RatchetId,
 } from "../../../../scripts/lib/ratchets.ts";
-import { pinnedLiftSeamFiles } from "../../../../scripts/lib/ratchet-source.ts";
+import { MIGRATED_LIFT_SEAM_FILES, pinnedLiftSeamFiles } from "../../../../scripts/lib/ratchet-source.ts";
 
 function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
   return {
@@ -82,6 +82,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts")).toBe(false);
     expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/state/runtime.ts")).toBe(true);
     expect(isBudgetedFile("apps/web/src/v1/seam/packages/shared/src/themePalettes.ts")).toBe(true);
+    for (const file of MIGRATED_LIFT_SEAM_FILES) expect(isBudgetedFile(file)).toBe(false);
 
     const dir = mkdtempSync(join(tmpdir(), "ratchet-pins-"));
     try {
