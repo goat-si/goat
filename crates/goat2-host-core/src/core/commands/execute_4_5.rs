@@ -446,6 +446,9 @@ pub(super) async fn execute_5(
                     None => None,
                 };
                 if runtime_mode.is_some() || follow_up_mode.is_some() {
+                    crate::bot::commands::check_bot_runtime_mode(runtime_mode.as_ref())
+                        .map_err(Refused::from)?;
+                    let picked = runtime_mode.is_some();
                     let runtime_changed = runtime_mode.is_some();
                     change_maybe_serialized(
                         host,
@@ -459,6 +462,17 @@ pub(super) async fn execute_5(
                     .await?;
                     if runtime_changed && let Some(desk) = host.cua_desk() {
                         desk.bump_live_frames();
+                    }
+                    // The bot chat's runtime mode picker sets the bot's own default too, as its
+                    // model picker does (#4407), so Settings and the profile show what the thread runs.
+                    if picked {
+                        crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                            b.runtime_mode = crate::bot::commands::thread_runtime_mode(
+                                host,
+                                &b.session_thread_id,
+                            )
+                        })
+                        .map_err(store_error)?;
                     }
                 }
                 if let Some(selection) = applied {

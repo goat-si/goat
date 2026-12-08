@@ -7630,6 +7630,17 @@
           "minLength": 1,
           "type": "string"
         },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
+        },
         "tools": {
           "anyOf": [
             {
@@ -13612,6 +13623,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
         },
         "type": {
           "const": "create_bot",

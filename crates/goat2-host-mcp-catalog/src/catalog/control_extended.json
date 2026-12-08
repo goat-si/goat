@@ -258,7 +258,7 @@
     "path": "bot.update",
     "name": "goat_bot_update",
     "summary": "Update an existing bot's configuration.",
-    "description": "Update an existing bot's name, purpose, face, default model selection, or instructions by botId. Always requires explicit single-call bot.write person approval (even in full-access; never silently covered by settings.write) and clientRequestId. Reconcile with bot.read.",
+    "description": "Update an existing bot's name, purpose, face, default model selection, instructions, or runtime mode by botId. Always requires explicit single-call bot.write person approval (even in full-access; never silently covered by settings.write) and clientRequestId. Reconcile with bot.read.",
     "guide": "Patch an existing bot's configuration on this machine. Requires botId and clientRequestId. Always opens an explicit single-call Approve/Decline bot.write approval card naming the botId without consuming the key (even in full-access; never silently covered by settings.write session approvals). Reconcile with bot.read after an uncertain outcome.",
     "effect": "destructive",
     "capability": "settings.write",
@@ -375,6 +375,16 @@
           "type": "string",
           "maxLength": 16384,
           "description": "Optional updated custom instructions for the bot."
+        },
+        "runtimeMode": {
+          "type": "string",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "description": "Optional runtime mode for the bot's own thread (how its tool calls are approved). At most the calling thread's own mode; it never widens the bot's capabilities, tools or memory isolation."
         },
         "clientRequestId": {
           "type": "string",

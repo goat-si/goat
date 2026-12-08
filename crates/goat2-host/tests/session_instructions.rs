@@ -486,6 +486,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
     let (host, fake, _store, _dir) = host(true, true).await;
     let created = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: "bot-create".into(),
             client_request_id: "bot-create".into(),
@@ -514,6 +515,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         .expect("bot_id");
 
     host.command(ClientFrame::UpdateBot {
+        runtime_mode: None,
         machine: None,
         tools: None,
         req_id: "bot-update".into(),

@@ -78,6 +78,8 @@ function makeHost(remoteBots: boolean) {
       if (frame.type === "update_bot") {
         const target = macB.find((b) => b.botId === (frame as { botId: string }).botId);
         if (target) Object.assign(target, { name: (frame as { name?: string }).name ?? target.name });
+        const runtimeMode = (frame as { runtimeMode?: string }).runtimeMode;
+        if (target && runtimeMode) Object.assign(target, { runtimeMode });
         reply(reqId, { bot: target });
       }
       if (frame.type === "get_machine_new_thread_options") reply(reqId, { machineNewThreadOptions: { providers: [] } });
@@ -90,7 +92,7 @@ function makeHost(remoteBots: boolean) {
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const end of mounted.splice(0)) await end(); });
 
-async function mount(client: HostClient, transport: Transport) {
+async function mount(client: HostClient, transport: Transport, botId: string | null = null) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -100,7 +102,7 @@ async function mount(client: HostClient, transport: Transport) {
       children: createElement(SettingsScopeProvider, {
         pathname: SETTINGS_BOTS_CHANNELS_PATH, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
         children: createElement(BotsChannelsSettingsMain, {
-          botId: null, channel: null, availableBots: [], onSelectBot: () => {}, onOpenChannel: () => {},
+          botId, channel: null, availableBots: [], onSelectBot: () => {}, onOpenChannel: () => {},
           onOpenSettings: () => {}, onBotDeleted: () => {},
         }),
       }),
@@ -134,6 +136,20 @@ describe("Settings > Bots & Channels on another machine", () => {
     const direct = await client.command({ type: "list_bots", machine: MAC_B } as never);
     expect(direct.ok).toBe(false);
     expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it("sets Mac B's bot runtime mode from its settings page", async () => {
+    const { client, transport, sent, macB } = makeHost(true);
+    const container = await mount(client, transport, "bot_b_scribe");
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Runtime mode"]');
+    expect(select?.value).toBe("full-access");
+    await act(async () => {
+      select!.value = "auto";
+      select!.dispatchEvent(new Event("change", { bubbles: true }));
+      await flush();
+    });
+    expect(forMacB(sent).find((f) => f.type === "update_bot")).toMatchObject({ botId: "bot_b_scribe", runtimeMode: "auto", machine: MAC_B });
+    expect(macB.find((b) => b.botId === "bot_b_scribe")).toMatchObject({ runtimeMode: "auto" });
   });
 
   it("scopes bot commands to Mac B, reads its bots again after a change, and refuses anything else here", async () => {

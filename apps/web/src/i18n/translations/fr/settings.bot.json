@@ -93,6 +93,8 @@
   "settings.bot.picker.unsaved": "Non enregistré",
   "settings.bot.remoteOn": "Bots et canaux de {machine}, lus et modifiés là-bas.",
   "settings.bot.remoteUnavailable": "Impossible d’ouvrir d’ici les bots et canaux de {machine} pour l’instant : {machine} est hors ligne, ou GOAT 2 sur cette machine doit être mis à jour.",
+  "settings.bot.runtimeMode.supervised": "Supervisé",
+  "settings.bot.runtimeMode.title": "Mode d’exécution",
   "settings.bot.save": "Enregistrer",
   "settings.bot.saving": "Enregistrement…",
   "settings.bot.subtitle": "Choisissez un bot pour modifier son apparence, son modèle, ses instructions et sa mémoire.",

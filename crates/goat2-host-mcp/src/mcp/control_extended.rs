@@ -161,12 +161,7 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
                     "botId must be a non-empty string (at most 256 UTF-16 units)".into(),
                 ));
             }
-            if decoded.name.is_none()
-                && decoded.purpose.is_none()
-                && decoded.face.is_none()
-                && decoded.default_model_selection.is_none()
-                && decoded.instructions.is_none()
-            {
+            if decoded.is_empty_patch() {
                 return Some(SurfaceResult::err(
                     ErrorCode::InvalidRequest,
                     "empty_patch",

@@ -97,6 +97,7 @@ import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
+import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
 import type { ScheduledTaskSchedule } from "./ScheduledTaskSchedule.ts";
@@ -504,6 +505,11 @@ tools?: BotTools,
  * `invalid_request` names the entry that fails.
  */
 approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it
+ * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
+ */
+runtimeMode?: RuntimeMode,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
@@ -1059,6 +1065,11 @@ machine?: MachineRef, inputId: InputId, } | { "type": "create_bot", reqId: strin
  * `BotProfile.approvedFallbacks`, checked as on `update_bot`.
  */
 approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it
+ * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
+ */
+runtimeMode?: RuntimeMode,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

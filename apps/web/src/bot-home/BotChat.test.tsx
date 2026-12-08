@@ -220,6 +220,21 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(botArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).not.toBeNull();
     expect(splitArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).toBeNull();
   });
+  it("sends the selected runtime mode to the bot session thread", async () => {
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const card = makeCard("t-bot-1");
+    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "working", line: "", updatedAt: card.updatedAt };
+    const host = mount(client, <BotChat bot={bot} onOpenTask={vi.fn()} />);
+    const trigger = host.querySelector<HTMLElement>('[aria-label="Runtime mode"]')!;
+    // Cmd+Shift+A (composer.mode) reaches the bot chat's picker as it does a thread's.
+    expect(trigger.closest('[data-composer-shortcut~="composer.mode"]')).not.toBeNull();
+    await act(async () => { trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })); trigger.click(); await Promise.resolve(); });
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) => node.textContent?.includes("Supervised"));
+    expect(option).toBeDefined();
+    await act(async () => { option!.click(); await Promise.resolve(); });
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId: card.id, runtimeMode: "approval-required" }));
+  });
   it("keeps a side chat's parent-aware composer controls inside Split", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -358,8 +373,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(footer?.parentElement).toBe(surface);
     // No visible stash/bookmark footer button at rest (42a33f90694)
     expect(composer?.querySelector('[data-composer-stash-button="true"]')).toBeNull();
-    // Coding-only RuntimeMode selector is hidden in variant="bot"
-    expect(composer?.querySelector('[aria-label="Runtime mode"]')).toBeNull();
+    expect(composer?.querySelector('[aria-label="Runtime mode"]')).not.toBeNull();
     // No provider quota ring — context usage ring only
     expect(composer?.querySelector("[data-provider-quota-ring]")).toBeNull();
     const textbox = composer?.querySelector<HTMLElement>('[role="textbox"][aria-label="Message GOAT"]');
