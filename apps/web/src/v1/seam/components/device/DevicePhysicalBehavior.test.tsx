@@ -3,12 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Cause } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeviceControlsRail } from "./DeviceControlsRail";
-import { DeviceWorkspace } from "./DeviceWorkspace";
-import { DeviceToolsPanel } from "./DeviceToolsPanel";
-import { DeviceOwnership } from "./DeviceOwnership";
-import { ToastProvider } from "../ui/toast";
-import { loadWebLocale, setWebLocaleForTest } from "../../../i18n";
+import { DeviceControlsRail } from "../../../components/device/DeviceControlsRail";
+import { DeviceWorkspace } from "../../../components/device/DeviceWorkspace";
+import { DeviceToolsPanel } from "../../../components/device/DeviceToolsPanel";
+import { DeviceOwnership } from "../../../components/device/DeviceOwnership";
+import { ToastProvider } from "../../../components/ui/toast";
+import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n";
 import type { ComponentProps } from "react";
 
 const state = vi.hoisted(() => ({ calls: [] as Array<{ action: string; input: unknown }>, failWith: null as string | null }));
@@ -21,10 +21,10 @@ vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: (action: string) =>
 vi.mock("~/state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("~/state/entities", () => ({ useQuietThreadShell: () => ({ title: null, archivedAt: null }) }));
 vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a> }));
-vi.mock("./useDeviceControls", () => ({ useDeviceControls: () => controls }));
-vi.mock("./useDocumentVisible", () => ({ useDocumentVisible: () => true }));
-vi.mock("./DeviceStreamView", () => ({ DeviceStreamView: () => <div /> }));
-vi.mock("./deviceHubAtoms", () => ({ deviceEventLogAtom: () => null }));
+vi.mock("../../../components/device/useDeviceControls", () => ({ useDeviceControls: () => controls }));
+vi.mock("../../../components/device/useDocumentVisible", () => ({ useDocumentVisible: () => true }));
+vi.mock("../../../components/device/DeviceStreamView", () => ({ DeviceStreamView: () => <div /> }));
+vi.mock("../../../components/device/deviceHubAtoms", () => ({ deviceEventLogAtom: () => null }));
 
 const controls = { detail: null, pending: false, error: null, foregroundApp: null, disabled: false, act: vi.fn() } as unknown as ComponentProps<typeof DeviceControlsRail>["controls"];
 const view = { phone: false, streaming: true, phoneUnavailableReason: null, showPhone: vi.fn(), showFlat: vi.fn(), resetView: vi.fn(), keyboard: null } as unknown as ComponentProps<typeof DeviceControlsRail>["view"];

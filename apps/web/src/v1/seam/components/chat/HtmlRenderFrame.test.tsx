@@ -3,18 +3,18 @@ import type { EnvironmentId } from "@goat/contracts";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostClient } from "../../../host/client.ts";
-import { HostProvider } from "../../../host/HostProvider.tsx";
-import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru.ts";
-import { TimelineThreadContext } from "../../seam/goat2/timeline/threadContext.ts";
-import { HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
+import type { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { getSharedWidgetViewportLru } from "../../goat2/timeline/widgetViewportLru.ts";
+import { TimelineThreadContext } from "../../goat2/timeline/threadContext.ts";
+import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const docMounts = vi.hoisted(() => [] as string[]);
 
 // The real document keeps the src it mounted with (BrowserDocumentFrame.tsx HtmlRenderDocument), and so does this one.
-vi.mock("../files/BrowserDocumentFrame", async () => {
+vi.mock("../../../components/files/BrowserDocumentFrame", async () => {
   const { createElement: h, useEffect, useState } = await import("react");
   return {
     HtmlRenderDocument: (props: { readonly src: string; readonly title: string }) => {
@@ -64,7 +64,7 @@ function fakeHost(lifeMs: number) {
   return { client, command, setConnection };
 }
 
-const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); }); // discipline-allow: test-fixed-sleep moved unchanged (W7); flushes React effects and the widget hydration debounce in jsdom, no fake child or deadline
 
 function docSrc(container: HTMLElement): string | null {
   return container.querySelector("[data-testid=html-render-doc]")?.getAttribute("src") ?? null;

@@ -42,7 +42,7 @@ import { PullRequestStaleInlineDraft } from "./PullRequestStaleInlineDraft";
 import type { PendingReviewComment } from "./pullRequestReviewStore";
 import type { ReviewMoveSource, WorkingReviewDraft } from "./pullRequestReviewStore";
 import { sameReviewRevision } from "./pullRequestReviewStore";
-import { useWebT } from "../../../i18n/index";
+import { useWebT } from "~/seam/goat2/forge/webI18n";
 import { useLocalViewedFiles } from "../../seam/goat2/forge/localViewedFiles";
 
 type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread>; pending: ReadonlyArray<PendingReviewComment>; draft: boolean };

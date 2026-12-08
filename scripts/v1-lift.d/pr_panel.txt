@@ -2,7 +2,7 @@
 pkg:@goat/client-runtime/pull-request-markdown
 pkg:@goat/shared/diffCutLines
 apps/web/src/components/RelativeTime.tsx
-adapted:apps/web/src/components/pullRequest/PullRequestMarkdown.tsx e24955c2568495112251bf077fe9030bde91eb3f78008e570f19977d5eaf240a
+adapted:apps/web/src/components/pullRequest/PullRequestMarkdown.tsx 94b8316afcfac003d86e5959fecb88e2b9d35d285ac96cbe6d1ee5ebc7421c73
 apps/web/src/components/pullRequest/pullRequestMarkdown.logic.ts
 apps/web/src/components/pullRequest/PullRequestDiffCommitMenu.tsx
 apps/web/src/components/pullRequest/pullRequestDiffModel.ts
@@ -15,7 +15,7 @@ packages/client-runtime/src/githubEmojiAliases3.ts
 adapted:apps/web/src/components/pullRequest/PullRequestMoreReplies.tsx 2e0a8ea0e03a69bc89f0fea3834752be7cee1106b8ea7cedd4bf39ad5e2556a9
 adapted:apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx 945d3011c601dda2383b5d7fd6faf4802b6f6314f93a8b77de8330b5f5483464 # GOAT 2: timeline comment deletion and review dismissal controls
 adapted:apps/web/src/components/pullRequest/pullRequestDetail.logic.ts 2603f67dcfcdb71aab2237a2cc88d24d1d953eee5248f6352ff4fe14804f4bea
-adapted:apps/web/src/components/pullRequest/PullRequestCodeTab.tsx b6678ceba8d7ef94ffdd0e7fd461c264b6ece4c7cfc0ba5740a9a8e9073c4948
+adapted:apps/web/src/components/pullRequest/PullRequestCodeTab.tsx 03085d0809e5a6c517b467388289297a1ca6550af25653cb88d4cafa687812ef
 pkg:@goat/shared/pullRequestAnchor
 adapted:packages/shared/src/pullRequestAnchor.ts d70cfcfe6e850cc2e1db846bfc7d157463d21cf300abf48a6598f2e11ba046bb
 adapted:apps/web/src/components/pullRequest/PullRequestTitleEditor.tsx 045366b5f0cbdafc09fc79be9a2a8e6596cdb9fdc2aec968339c31718462ad36

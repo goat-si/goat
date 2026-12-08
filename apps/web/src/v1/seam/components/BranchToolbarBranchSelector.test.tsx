@@ -3,23 +3,23 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ThreadId } from "@goat/contracts";
-import { HostClient } from "../../host/client";
-import { HostProvider } from "../../host/HostProvider";
-import { memoryStorage } from "../../host/outbox";
-import { OfflineTransport } from "../../host/transport";
-import { V1Boundary } from "../seam/V1Boundary";
-import { GOAT2_ENVIRONMENT_ID } from "../seam/goat2/environment";
-import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects, setNewThreadWorkspace, readNewThreadDraft, newThreadWorkspaceStrategy } from "../seam/goat2/newThreadDraft";
-import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
-import { useComposerDraftStore } from "../seam/composerDraftStore";
+import { HostClient } from "../../../host/client";
+import { HostProvider } from "../../../host/HostProvider";
+import { memoryStorage } from "../../../host/outbox";
+import { OfflineTransport } from "../../../host/transport";
+import { V1Boundary } from "../V1Boundary";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects, setNewThreadWorkspace, readNewThreadDraft, newThreadWorkspaceStrategy } from "../goat2/newThreadDraft";
+import { BranchToolbarBranchSelector } from "../../components/BranchToolbarBranchSelector";
+import { useComposerDraftStore } from "../composerDraftStore";
 
 const commands = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success", value: { refName: "feature" } })));
-vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => commands }));
-vi.mock("../state/queries", () => ({ usePaginatedBranches: () => ({
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => commands }));
+vi.mock("../../state/queries", () => ({ usePaginatedBranches: () => ({
   refs: [{ name: "feature", current: true, isDefault: false, isRemote: false, worktreePath: null }, { name: "main", current: false, isDefault: true, isRemote: false, worktreePath: null }],
   data: { nextCursor: null, totalCount: 2 }, isPending: false, isFetchingNextPage: false, refresh: vi.fn(), loadNext: vi.fn(),
 }) }));
-vi.mock("./BranchPicker", () => ({
+vi.mock("../../components/BranchPicker", () => ({
   BranchPicker: ({ onSelectItem, notice, items, renderItem, onQueryChange, value }: { onSelectItem: (item: string) => void; notice: string | null; items: string[]; renderItem: (item: string, index: number) => ReactNode; onQueryChange: (query: string) => void; value: string | null }) => <div><span data-selected-base={value}>{notice}</span><button onClick={() => onSelectItem("feature")}>Choose feature</button><button onClick={() => onQueryChange("new-branch")}>Search</button>{items.map(renderItem)}</div>,
   BranchPickerRefItem: () => <span>Read-only branch</span>,
 }));

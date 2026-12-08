@@ -9,7 +9,7 @@ import { useMachinePrTemplates } from "./useMachinePrTemplates";
 import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
-import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
+import { PublishRepositoryDialog } from "./PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,

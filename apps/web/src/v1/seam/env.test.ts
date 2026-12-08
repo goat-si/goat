@@ -3,7 +3,7 @@ import { EnvironmentId, type ResolvedKeybindingRule } from "@goat/contracts";
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Goat2DesktopBridge } from "../env.d.ts";
+import type { Goat2DesktopBridge } from "../../env.d.ts";
 
 const ENV_ID = EnvironmentId.make("local");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -64,14 +64,14 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
 
   it("detects GOAT 2 Desktop preload (window.goat2Desktop), legacy desktopBridge, and web-only mode", async () => {
     // 1. Plain browser web mode (neither preload present)
-    let envMod = await import("./env");
+    let envMod = await import("../env");
     expect(envMod.isElectron).toBe(false);
     expect(envMod.isElectronRenderer()).toBe(false);
 
     // 2. GOAT 2 Desktop preload (window.goat2Desktop present)
     window.goat2Desktop = stubGoat2Desktop();
     vi.resetModules();
-    envMod = await import("./env");
+    envMod = await import("../env");
     expect(envMod.isElectron).toBe(true);
     expect(envMod.isElectronRenderer()).toBe(true);
 
@@ -79,7 +79,7 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     clearDesktopGlobals();
     (window as { desktopBridge?: unknown }).desktopBridge = {};
     vi.resetModules();
-    envMod = await import("./env");
+    envMod = await import("../env");
     expect(envMod.isElectron).toBe(true);
     expect(envMod.isElectronRenderer()).toBe(true);
   });
@@ -87,7 +87,7 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
   it("wires openEnvironmentUrl isDesktopRenderer dynamically and opens external links safely", async () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const { readEnvironmentMediaConnection, openEnvironmentUrlExternally } = await import(
-      "./seam/browser/openEnvironmentUrl"
+      "./browser/openEnvironmentUrl"
     );
 
     expect(readEnvironmentMediaConnection(ENV_ID).isDesktopRenderer).toBe(false);
@@ -108,10 +108,10 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
 
     // Web-only mode
     {
-      const { resolveShortcutCommand } = await import("./keybindings");
-      const { useNativeTitlebarHeight } = await import("./lib/windowControlsOverlay");
+      const { resolveShortcutCommand } = await import("../keybindings");
+      const { useNativeTitlebarHeight } = await import("../lib/windowControlsOverlay");
       const { markdownLinkNeedsExternalBridge } = await import(
-        "./components/chat/markdownSystemBrowserLink"
+        "../components/chat/markdownSystemBrowserLink"
       );
 
       expect(resolveShortcutCommand(keyEvent, [DESKTOP_ONLY_RULE])).toBeNull();
@@ -137,10 +137,10 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     window.goat2Desktop = stubGoat2Desktop();
     vi.resetModules();
     {
-      const { resolveShortcutCommand } = await import("./keybindings");
-      const { useNativeTitlebarHeight } = await import("./lib/windowControlsOverlay");
+      const { resolveShortcutCommand } = await import("../keybindings");
+      const { useNativeTitlebarHeight } = await import("../lib/windowControlsOverlay");
       const { markdownLinkNeedsExternalBridge } = await import(
-        "./components/chat/markdownSystemBrowserLink"
+        "../components/chat/markdownSystemBrowserLink"
       );
 
       expect(resolveShortcutCommand(keyEvent, [DESKTOP_ONLY_RULE])).toBe("rightPanel.new");
@@ -175,7 +175,7 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     // Partial legacy desktopBridge stub without onMenuAction must not throw
     (window as { desktopBridge?: unknown }).desktopBridge = {};
 
-    const { useRightPanelNewShortcut } = await import("./components/useRightPanelNewShortcut");
+    const { useRightPanelNewShortcut } = await import("../components/useRightPanelNewShortcut");
 
     let latestOpen = false;
     function Harness() {
@@ -215,7 +215,7 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     clearDesktopGlobals();
     vi.resetModules();
     Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
-    const webHook = await import("./components/useRightPanelNewShortcut");
+    const webHook = await import("../components/useRightPanelNewShortcut");
     let webMenuOpen = false;
     function WebHarness() {
       const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -257,18 +257,18 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     });
     vi.resetModules();
 
-    const { setNotificationBadge: updateBadge } = await import("./threadNotifications");
+    const { setNotificationBadge: updateBadge } = await import("../threadNotifications");
     updateBadge(3);
     expect(setNotificationBadge).toHaveBeenCalledWith({ count: 3, image: null });
     expect(document.head.querySelector('link[rel="icon"]')).toBeNull();
 
-    const { timestampLocale } = await import("./timestampFormat");
+    const { timestampLocale } = await import("../timestampFormat");
     expect(timestampLocale).toBe("ko-KR");
   });
 
   it("exposes built-in and configured browserProfiles on Desktop while keeping web-only mode empty (R3-A-P1-3)", async () => {
-    const { getBrowserDefaults } = await import("./seam/browser/browserDefaults");
-    const { updateClientSettings, __resetClientSettingsForTests } = await import("./seam/hooks/useSettings");
+    const { getBrowserDefaults } = await import("./browser/browserDefaults");
+    const { updateClientSettings, __resetClientSettingsForTests } = await import("./hooks/useSettings");
     __resetClientSettingsForTests();
 
     // Web-only mode: no desktop partitions advertised.

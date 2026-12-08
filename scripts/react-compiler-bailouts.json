@@ -52,7 +52,7 @@
     "apps/web/src/threads/useSidebarCards.ts#useSidebarCards": "P2 (ref read/write in render); no unstable value reaches an effect or memo dependency",
     "apps/web/src/ui-state/uiState.ts#useUi": "P2 (Expected the first argument to be an inline function express); no unstable value reaches an effect or memo dependency",
     "apps/web/src/v1/browser/HostedBrowserWebview.tsx#HostedBrowserWebview": "pinned v1 lift, GOAT 1 bytes (use before init, ref read/write in render); no unstable value reaches a dependency array",
-    "apps/web/src/v1/components/PublishRepositoryDialog.tsx#PublishRepositoryDialog": "pinned v1 lift, GOAT 1 bytes (try/finally); no unstable value reaches a dependency array",
+    "apps/web/src/v1/seam/goat2/forge/PublishRepositoryDialog.tsx#PublishRepositoryDialog": "adapted GOAT 1 dialog in the forge seam (try/finally); no unstable value reaches a dependency array",
     "apps/web/src/v1/components/device/DevicePanel.tsx#DevicePanel": "pinned v1 lift, GOAT 1 bytes (try/finally); no unstable value reaches a dependency array",
     "apps/web/src/v1/components/device/DeviceStreamView.tsx#DeviceStreamView": "pinned v1 lift, GOAT 1 bytes (mutates a frozen value); no unstable value reaches a dependency array",
     "apps/web/src/v1/components/device/DeviceWorkspace.tsx#DeviceWorkspace": "pinned v1 lift, GOAT 1 bytes (try/finally); no unstable value reaches a dependency array",
