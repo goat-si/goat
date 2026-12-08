@@ -4302,3 +4302,1021 @@ async fn accepting_subsequent_permission_clears_earlier_decline_state() {
         "accepting a subsequent permission in the same turn should clear earlier decline state"
     );
 }
+
+/// NEW-P1-STEER: an ACP steer that the agent already received and acted upon (emitting substantive
+/// output mid-turn) must settle immediately as `SteerStatus::Completed` and NEVER be retroactively
+/// marked `SteerStatus::Cancelled` when the turn is later interrupted via Stop. A subsequent
+/// genuinely unread steer sent right before Stop must still settle as `SteerStatus::Cancelled`.
+#[tokio::test]
+async fn already_read_acp_steer_is_completed_and_never_cancelled_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("steer-stop.jsonl");
+    let marker1 = dir.path().join("m1");
+    let p1_done = dir.path().join("p1-done");
+    let marker2 = dir.path().join("m2");
+    let marker3 = dir.path().join("m3");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "initial"}}}),
+            serde_json::json!({"waitFor": marker1.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            serde_json::json!({"appendFile": p1_done.to_str().unwrap(), "lines": ["done"]}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("start"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+
+    // Prepare script for Steer 1: waits until Prompt 1 has answered on stdout (mirroring real
+    // ACP steering wire order), then emits assistant text acknowledging Steer 1 and waits so the
+    // turn stays open for a later Steer 2 + Stop.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"waitFor": p1_done.to_str().unwrap()}),
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "acting on steer 1"}}}),
+            serde_json::json!({"waitFor": marker2.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer1_in = input("steer-one");
+    steer1_in[0].input_id = goat2_contracts::InputId::from("in-steer-1");
+    let steer1_id = steer1_in[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer1_in))
+            .await,
+        SteerResult::Accepted
+    );
+    std::fs::write(&marker1, "").unwrap();
+
+    // Wait until Steer 1's output arrives; Steer 1 must already settle as Completed mid-turn.
+    let mut mid_events = Vec::new();
+    loop {
+        let ev = next(&mut handle).await;
+        let saw_steer1_text = matches!(&ev, EngineEvent::TextDelta { text, .. } if text.contains("acting on steer 1"));
+        mid_events.push(ev);
+        if saw_steer1_text {
+            break;
+        }
+    }
+
+    // Prepare script for Steer 2: waits without emitting any output before Stop interrupts it.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"waitFor": marker3.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer2_in = input("steer-two-unread");
+    steer2_in[0].input_id = goat2_contracts::InputId::from("in-steer-2");
+    let steer2_id = steer2_in[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer2_in))
+            .await,
+        SteerResult::Accepted
+    );
+    // Interrupt the turn immediately while Steer 2 has not produced any output yet.
+    handle.session.interrupt(&turn_id).await.unwrap();
+    std::fs::write(&marker2, "").unwrap();
+    std::fs::write(&marker3, "").unwrap();
+
+    let (rest_events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+
+    let all_events: Vec<EngineEvent> = mid_events.into_iter().chain(rest_events).collect();
+    let completed_ids: Vec<_> = all_events
+        .iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } => Some(input_ids.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let cancelled_ids: Vec<_> = all_events
+        .iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } => Some(input_ids.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        completed_ids.contains(&&steer1_id),
+        "already-read steer 1 must settle as Completed: {all_events:?}"
+    );
+    assert!(
+        !cancelled_ids.contains(&&steer1_id),
+        "already-read steer 1 must NEVER be retroactively Cancelled on Stop: {all_events:?}"
+    );
+    assert!(
+        cancelled_ids.contains(&&steer2_id),
+        "genuinely unread steer 2 must still settle as Cancelled on Stop: {all_events:?}"
+    );
+}
+
+/// Regression for R1 review finding on NEW-P1-STEER: an in-flight `agent_message_chunk` emitted
+/// by Prompt 1 AFTER Steer 1 is sent (before Prompt 1 finishes) must NEVER falsely mark unread
+/// Steer 1 as `Completed`.
+#[tokio::test]
+async fn in_flight_prior_prompt_chunk_never_completes_unread_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("prior-chunk.jsonl");
+    let marker_before_late_chunk = dir.path().join("m-late-chunk");
+    let marker_end_p1 = dir.path().join("m-end-p1");
+    let marker_end_s1 = dir.path().join("m-end-s1");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1-start"}}}),
+            serde_json::json!({"waitFor": marker_before_late_chunk.to_str().unwrap()}),
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1-late-chunk"}}}),
+            serde_json::json!({"waitFor": marker_end_p1.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("start"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    // Swap script for Steer 1 BEFORE sending it so Steer 1 waits silently while Prompt 1
+    // finishes emitting its late in-flight chunk.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"waitFor": marker_end_s1.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    // Queue Steer 1 while Prompt 1 is still running and about to emit another chunk.
+    let mut steer_in = input("unread-steer");
+    steer_in[0].input_id = goat2_contracts::InputId::from("in-unread-1");
+    let steer_id = steer_in[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer_in))
+            .await,
+        SteerResult::Accepted
+    );
+    // Let Prompt 1 emit its late chunk while Prompt 1 has NOT finished yet.
+    std::fs::write(&marker_before_late_chunk, "").unwrap();
+    let mut seen_events = Vec::new();
+    loop {
+        let ev = next(&mut handle).await;
+        let got_late =
+            matches!(&ev, EngineEvent::TextDelta { text, .. } if text.contains("p1-late-chunk"));
+        seen_events.push(ev);
+        if got_late {
+            break;
+        }
+    }
+    std::fs::write(&marker_end_p1, "").unwrap();
+    std::fs::write(&marker_end_s1, "").unwrap();
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let (rest, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+    let all: Vec<EngineEvent> = seen_events.into_iter().chain(rest).collect();
+    assert!(
+        !all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer_id)
+        )),
+        "in-flight chunk from Prompt 1 must never mark unread Steer 1 Completed: {all:?}"
+    );
+    assert!(
+        all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } if input_ids.contains(&steer_id)
+        )),
+        "unread Steer 1 must settle as Cancelled on Stop: {all:?}"
+    );
+}
+
+/// Regression for R1 review finding on NEW-P1-STEER / STEER-01: a `tool_call` (and echoed
+/// `user_message`) emitted after Prompt 1 finishes but before a declined
+/// `session/request_permission` + silent `end_turn` must NEVER prematurely mark the steer
+/// `Completed`.
+#[tokio::test]
+async fn pre_refusal_tool_call_never_completes_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("tool-before-refusal.jsonl");
+    let marker = dir.path().join("m-tool-refusal");
+    let prompt1_done = dir.path().join("m-tool-refusal-p1-done");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "initial"}}}),
+            serde_json::json!({"waitFor": marker.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            serde_json::json!({"appendFile": prompt1_done.to_str().unwrap(), "lines": ["done"]}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"waitFor": prompt1_done.to_str().unwrap()}),
+            serde_json::json!({"update": {"sessionUpdate": "user_message", "content": {"type": "text", "text": "continue"}}}),
+            serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Run shell command", "kind": "execute", "rawInput": {"command": "echo hi"}, "status": "in_progress"}}),
+            serde_json::json!({
+                "request": "session/request_permission",
+                "silent": true,
+                "params": {
+                    "sessionId": "$SESSION",
+                    "toolCall": {"toolCallId": "tc-1", "title": "Run shell command", "kind": "execute", "rawInput": {"command": "echo hi"}},
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }
+            }),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer_in = input("continue");
+    steer_in[0].input_id = goat2_contracts::InputId::from("in-tool-refusal");
+    let steer_id = steer_in[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer_in))
+            .await,
+        SteerResult::Accepted
+    );
+    std::fs::write(&marker, "").unwrap();
+    let mut events = Vec::new();
+    let request_key = loop {
+        let ev = next(&mut handle).await;
+        let key = match &ev {
+            EngineEvent::RequestOpened { key, .. } => Some(key.clone()),
+            _ => None,
+        };
+        events.push(ev);
+        if let Some(key) = key {
+            break key;
+        }
+    };
+    handle
+        .session
+        .answer_request(
+            &request_key,
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("decline approval");
+    let (tail, outcome) = until_finished(&mut handle).await;
+    events.extend(tail);
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+    assert!(
+        !events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer_id)
+        )),
+        "tool_call / user_message echo before declined permission must never mark steer Completed: {events:?}"
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } if input_ids.contains(&steer_id)
+        )),
+        "steer aborted by declined permission must settle Cancelled: {events:?}"
+    );
+}
+
+/// Regression for R1 review finding on NEW-P1-STEER: when the agent exits abruptly with a
+/// pending steer still unsettled, `on_exit` must emit `SteerUpdated(Cancelled)` before
+/// `TurnFinished(Failed)` instead of silently dropping it.
+#[tokio::test]
+async fn abrupt_exit_cancels_pending_steers() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("abrupt-exit-steer.jsonl");
+    let marker = dir.path().join("m-abrupt-exit");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}}),
+            serde_json::json!({"waitFor": marker.to_str().unwrap()}),
+            serde_json::json!({"exit": 7}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    let steer_marker = dir.path().join("m-abrupt-steer");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"waitFor": steer_marker.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer_in = input("steer before crash");
+    steer_in[0].input_id = goat2_contracts::InputId::from("in-abrupt-exit");
+    let steer_id = steer_in[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer_in))
+            .await,
+        SteerResult::Accepted
+    );
+    std::fs::write(&marker, "").unwrap();
+    let (events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert!(
+        matches!(outcome, TurnOutcome::Failed { .. }),
+        "abrupt exit must fail turn: {outcome:?}"
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } if input_ids.contains(&steer_id)
+        )),
+        "abrupt exit must emit SteerUpdated(Cancelled) for pending steers: {events:?}"
+    );
+}
+
+/// Regression for Terra R2 P1 on NEW-P1-STEER: when Prompt 1 is still in-flight, Steer 2 finishes
+/// out of order, Steer 3 is sent, and a stale chunk arrives from Prompt 1 before Stop, Steer 3
+/// must NEVER be falsely marked `Completed` (must track exact in-flight prompt set, not max).
+#[tokio::test]
+async fn out_of_order_prompt_response_does_not_complete_newer_steer_on_stale_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ooo-steer.jsonl");
+    let p1_stale_gate = dir.path().join("ooo-p1-stale");
+    let p1_done_gate = dir.path().join("ooo-p1-done");
+    let s2_done_marker = dir.path().join("ooo-s2-done");
+    let s3_hold_gate = dir.path().join("ooo-s3-hold");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1 start"}}}),
+            serde_json::json!({"waitFor": p1_stale_gate.to_str().unwrap()}),
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1 late stale chunk"}}}),
+            serde_json::json!({"waitFor": p1_done_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("p1"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(
+            next(&mut handle).await,
+            EngineEvent::TextDelta { ref text, .. } if text.contains("p1 start")
+        ) {
+            break;
+        }
+    }
+    // Steer 2 starts and waits until Steer 3 is also in flight, then responds out-of-order while
+    // Prompt 1 is still open (`turn.prompt_seq == 3`, Prompt 2 finishes before Prompt 1).
+    let s2_started = dir.path().join("ooo-s2-started");
+    let s2_finish_gate = dir.path().join("ooo-s2-finish");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"appendFile": s2_started.to_str().unwrap(), "lines": ["started"]}),
+            serde_json::json!({"waitFor": s2_finish_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            serde_json::json!({"appendFile": s2_done_marker.to_str().unwrap(), "lines": ["done"]}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer2 = input("steer 2");
+    steer2[0].input_id = goat2_contracts::InputId::from("in-ooo-s2");
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer2))
+            .await,
+        SteerResult::Accepted
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !s2_started.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(s2_started.exists(), "steer 2 script should start");
+    // Steer 3 waits without producing any output (unread) while Prompt 1 and Steer 2 are open.
+    let s3_started = dir.path().join("ooo-s3-started");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"appendFile": s3_started.to_str().unwrap(), "lines": ["started"]}),
+            serde_json::json!({"waitFor": s3_hold_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer3 = input("steer 3 unread");
+    steer3[0].input_id = goat2_contracts::InputId::from("in-ooo-s3");
+    let steer3_id = steer3[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer3))
+            .await,
+        SteerResult::Accepted
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !s3_started.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(s3_started.exists(), "steer 3 script should start");
+    // Now let Steer 2 finish out-of-order while Prompt 1 is still in flight.
+    std::fs::write(&s2_finish_gate, "").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !s2_done_marker.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        s2_done_marker.exists(),
+        "steer 2 should finish out of order"
+    );
+    // Release Prompt 1's stale chunk while Prompt 1 is STILL in-flight!
+    std::fs::write(&p1_stale_gate, "").unwrap();
+    let mut all = Vec::new();
+    loop {
+        let ev = next(&mut handle).await;
+        let saw_stale = matches!(&ev, EngineEvent::TextDelta { text, .. } if text.contains("p1 late stale chunk"));
+        all.push(ev);
+        if saw_stale {
+            break;
+        }
+    }
+    // Stop before Steer 3 is ever read.
+    handle.session.interrupt(&turn_id).await.unwrap();
+    std::fs::write(&p1_done_gate, "").unwrap();
+    std::fs::write(&s3_hold_gate, "").unwrap();
+    let (tail, outcome) = until_finished(&mut handle).await;
+    all.extend(tail);
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+    assert!(
+        !all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer3_id)
+        )),
+        "stale chunk from in-flight Prompt 1 after out-of-order Steer 2 must never complete unread Steer 3: {all:?}"
+    );
+    assert!(
+        all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } if input_ids.contains(&steer3_id)
+        )),
+        "unread Steer 3 must settle as Cancelled on Stop: {all:?}"
+    );
+}
+
+/// Regression for out-of-order prompt settlement and finalization: when Prompt 1 and Steer 2
+/// remain in flight (unread), an out-of-order `end_turn` from Steer 3 while Steer 4 is current
+/// settles ONLY Steer 3, and finalizing Steer 4 as `TurnOutcome::Done` settles ONLY Steer 4 as
+/// `Completed` while still-in-flight Steer 2 settles `Cancelled` (never `Completed`).
+#[tokio::test]
+async fn out_of_order_settle_and_finalize_never_complete_in_flight_earlier_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ooo-settle-finalize.jsonl");
+    let p1_gate = dir.path().join("ooo2-p1-gate");
+    let s2_started = dir.path().join("ooo2-s2-started");
+    let s2_gate = dir.path().join("ooo2-s2-gate");
+    let s3_started = dir.path().join("ooo2-s3-started");
+    let s3_gate = dir.path().join("ooo2-s3-gate");
+    let s3_done = dir.path().join("ooo2-s3-done");
+    let s4_started = dir.path().join("ooo2-s4-started");
+    let s4_gate = dir.path().join("ooo2-s4-gate");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1 open"}}}),
+            serde_json::json!({"waitFor": p1_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    flavor.steers = true;
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("p1"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected Accepted");
+    };
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    let wait_file = |path: &std::path::Path| {
+        let p = path.to_path_buf();
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !p.exists() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(p.exists(), "expected marker {}", p.display());
+        }
+    };
+    // Steer 2 stays open/unread until after the turn finishes.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"appendFile": s2_started.to_str().unwrap(), "lines": ["1"]}),
+            serde_json::json!({"waitFor": s2_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer2 = input("steer 2 unread");
+    steer2[0].input_id = goat2_contracts::InputId::from("in-ooo2-s2");
+    let steer2_id = steer2[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer2))
+            .await,
+        SteerResult::Accepted
+    );
+    wait_file(&s2_started).await;
+
+    // Steer 3 finishes out-of-order while Steer 4 is current and Prompt 1 + Steer 2 stay open.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"appendFile": s3_started.to_str().unwrap(), "lines": ["1"]}),
+            serde_json::json!({"waitFor": s3_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            serde_json::json!({"appendFile": s3_done.to_str().unwrap(), "lines": ["1"]}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer3 = input("steer 3 ooo");
+    steer3[0].input_id = goat2_contracts::InputId::from("in-ooo2-s3");
+    let steer3_id = steer3[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer3))
+            .await,
+        SteerResult::Accepted
+    );
+    wait_file(&s3_started).await;
+
+    // Steer 4 becomes current and later finalizes the turn as TurnOutcome::Done.
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({"appendFile": s4_started.to_str().unwrap(), "lines": ["1"]}),
+            serde_json::json!({"waitFor": s4_gate.to_str().unwrap()}),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut steer4 = input("steer 4 current");
+    steer4[0].input_id = goat2_contracts::InputId::from("in-ooo2-s4");
+    let steer4_id = steer4[0].input_id.clone();
+    assert_eq!(
+        handle
+            .session
+            .steer(&turn_id, std::mem::take(&mut steer4))
+            .await,
+        SteerResult::Accepted
+    );
+    wait_file(&s4_started).await;
+
+    // Release Steer 3 out-of-order -> must complete Steer 3 ONLY, never Steer 2.
+    std::fs::write(&s3_gate, "").unwrap();
+    wait_file(&s3_done).await;
+    let mut all = Vec::new();
+    loop {
+        let ev = next(&mut handle).await;
+        let saw_s3 = matches!(
+            &ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer3_id)
+        );
+        all.push(ev);
+        if saw_s3 {
+            break;
+        }
+    }
+    assert!(
+        !all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer2_id)
+        )),
+        "out-of-order Steer 3 response must never complete still-in-flight Steer 2: {all:?}"
+    );
+
+    // Release Steer 4 -> finalizes TurnOutcome::Done while Steer 2 is STILL in flight.
+    std::fs::write(&s4_gate, "").unwrap();
+    let (tail, outcome) = until_finished(&mut handle).await;
+    all.extend(tail);
+    std::fs::write(&p1_gate, "").unwrap();
+    std::fs::write(&s2_gate, "").unwrap();
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer4_id)
+        )),
+        "finished Steer 4 must settle Completed: {all:?}"
+    );
+    assert!(
+        !all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Completed,
+                input_ids,
+                ..
+            } if input_ids.contains(&steer2_id)
+        )),
+        "still-in-flight Steer 2 must never be marked Completed when Steer 4 finalizes Done: {all:?}"
+    );
+    assert!(
+        all.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                input_ids,
+                ..
+            } if input_ids.contains(&steer2_id)
+        )),
+        "still-in-flight Steer 2 must settle Cancelled when turn ends before it finishes: {all:?}"
+    );
+}
+
+/// Regression: when a superseded steer returns `stopReason: "cancelled"` or a JSON-RPC error
+/// while a newer steer is current, and the newer steer then streams assistant text and finishes
+/// `TurnOutcome::Done`, the failed/cancelled steer must settle `Cancelled` (NEVER `Completed`).
+#[tokio::test]
+async fn superseded_cancelled_or_error_steer_is_cancelled_not_completed_when_newer_steer_finishes_done()
+ {
+    for (case_name, fail_step) in [
+        (
+            "cancelled",
+            serde_json::json!({"respond": {"stopReason": "cancelled"}}),
+        ),
+        (
+            "error",
+            serde_json::json!({
+                "error": {
+                    "code": -32603,
+                    "message": "steer rejected",
+                    "data": {"method": "session/prompt"}
+                }
+            }),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join(format!("ooo-fail-{case_name}.jsonl"));
+        let p1_gate = dir.path().join(format!("ooo-fail-{case_name}-p1"));
+        let p1_done = dir.path().join(format!("ooo-fail-{case_name}-p1-done"));
+        let s2_started = dir.path().join(format!("ooo-fail-{case_name}-s2-started"));
+        let s2_gate = dir.path().join(format!("ooo-fail-{case_name}-s2-gate"));
+        let s3_started = dir.path().join(format!("ooo-fail-{case_name}-s3-started"));
+        let s3_gate = dir.path().join(format!("ooo-fail-{case_name}-s3-gate"));
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "p1"}}}),
+                serde_json::json!({"waitFor": p1_gate.to_str().unwrap()}),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+                serde_json::json!({"appendFile": p1_done.to_str().unwrap(), "lines": ["1"]}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+        flavor.steers = true;
+        let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+        let TurnStartResult::Accepted { turn_id } = handle
+            .session
+            .start_turn(input("p1"), &settings(RuntimeMode::FullAccess))
+            .await
+        else {
+            panic!("expected Accepted");
+        };
+        loop {
+            if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+                break;
+            }
+        }
+        let wait_file = |path: &std::path::Path| {
+            let p = path.to_path_buf();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while !p.exists() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert!(p.exists(), "expected marker {}", p.display());
+            }
+        };
+        // Steer 2 starts and waits, then fails with `cancelled` or JSON-RPC `error`.
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({"appendFile": s2_started.to_str().unwrap(), "lines": ["1"]}),
+                serde_json::json!({"waitFor": s2_gate.to_str().unwrap()}),
+                fail_step,
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut steer2 = input("steer 2 fails");
+        steer2[0].input_id = goat2_contracts::InputId::from(format!("in-fail-{case_name}-s2"));
+        let steer2_id = steer2[0].input_id.clone();
+        assert_eq!(
+            handle
+                .session
+                .steer(&turn_id, std::mem::take(&mut steer2))
+                .await,
+            SteerResult::Accepted
+        );
+        wait_file(&s2_started).await;
+
+        // Steer 3 becomes current, later streams assistant text and finishes Done.
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({"appendFile": s3_started.to_str().unwrap(), "lines": ["1"]}),
+                serde_json::json!({"waitFor": s3_gate.to_str().unwrap()}),
+                serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "s3 reply"}}}),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut steer3 = input("steer 3 succeeds");
+        steer3[0].input_id = goat2_contracts::InputId::from(format!("in-fail-{case_name}-s3"));
+        let steer3_id = steer3[0].input_id.clone();
+        assert_eq!(
+            handle
+                .session
+                .steer(&turn_id, std::mem::take(&mut steer3))
+                .await,
+            SteerResult::Accepted
+        );
+        wait_file(&s3_started).await;
+
+        // Finish Prompt 1 and fail/cancel Steer 2 first, wait for Steer 2's Cancelled event so
+        // response order is deterministic, then let Steer 3 reply and finish Done.
+        std::fs::write(&p1_gate, "").unwrap();
+        wait_file(&p1_done).await;
+        std::fs::write(&s2_gate, "").unwrap();
+        let mut events = Vec::new();
+        loop {
+            let ev = next(&mut handle).await;
+            let saw_s2_cancelled = matches!(
+                &ev,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                    input_ids,
+                    ..
+                } if input_ids.contains(&steer2_id)
+            );
+            events.push(ev);
+            if saw_s2_cancelled {
+                break;
+            }
+        }
+        std::fs::write(&s3_gate, "").unwrap();
+        let (tail, outcome) = until_finished(&mut handle).await;
+        events.extend(tail);
+        handle.session.shutdown().await;
+        assert_eq!(outcome, TurnOutcome::Done, "case {case_name}");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Completed,
+                    input_ids,
+                    ..
+                } if input_ids.contains(&steer3_id)
+            )),
+            "case {case_name}: Steer 3 must settle Completed: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Completed,
+                    input_ids,
+                    ..
+                } if input_ids.contains(&steer2_id)
+            )),
+            "case {case_name}: failed/cancelled Steer 2 must NEVER settle Completed: {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                    input_ids,
+                    ..
+                } if input_ids.contains(&steer2_id)
+            )),
+            "case {case_name}: failed/cancelled Steer 2 must settle Cancelled: {events:?}"
+        );
+    }
+}

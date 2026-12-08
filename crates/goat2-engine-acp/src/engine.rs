@@ -22,7 +22,7 @@
 //! `UntypedMessage` so v1's normalization (`normalize.rs`) and each flavor's fixes run on the JSON
 //! before anything reads it, as v1 `effect-acp` does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -467,6 +467,18 @@ struct PermissionDeclineState {
     refusal_reason: Option<String>,
 }
 
+/// One accepted `steer()` batch tracked by its `session/prompt` sequence so steers already
+/// consumed by the agent settle as `SteerStatus::Completed` mid-turn instead of being
+/// retroactively cancelled on a later Stop (`TurnOutcome::Interrupted`).
+struct PendingSteer {
+    prompt_seq: u64,
+    input_ids: Vec<InputId>,
+    sent: bool,
+    /// Set when a permission decline/refusal occurs on this steer's prompt without a subsequent
+    /// assistant reply (`STEER-01`), so a superseded steer never settles as `Completed`.
+    had_unresolved_decline: bool,
+}
+
 struct ActiveTurn {
     turn_id: String,
     continuation: bool,
@@ -533,17 +545,35 @@ struct ActiveTurn {
     token_usage_emitted: bool,
     /// Token usage pre-fetched from the session transcript off the async runtime before `finalize`.
     pending_token_usage: Option<ThreadTokenUsageSnapshot>,
-    /// Local task waiting on `session/prompt`; aborted immediately on hard cancel/finalize.
-    prompt_abort: Option<tokio::task::AbortHandle>,
-    /// Input ids accepted via `steer()` on this turn; settled with `SteerUpdated` once the
-    /// steered `session/prompt` completes or before `TurnFinished` on interrupt/failure.
-    steered_inputs: Vec<InputId>,
+    /// Local tasks waiting on `session/prompt` keyed by `prompt_seq`; completed entries are pruned
+    /// on response and remaining entries are aborted immediately on hard cancel/finalize.
+    prompt_aborts: Vec<(u64, tokio::task::AbortHandle)>,
+    /// Prompt sequences (`prompt_seq`) whose `session/prompt` JSON-RPC response has not yet been
+    /// observed on stdout (in wire order) or settled. An assistant reply can complete a sent steer
+    /// only when no earlier prompt (`< steer.prompt_seq`) remains in flight, preventing stale
+    /// chunks from an older prompt (even across out-of-order responses) from completing an unread
+    /// newer steer.
+    in_flight_prompts: BTreeSet<u64>,
+    /// Prompt sequences (`prompt_seq`) proven to have completed cleanly (non-error, non-cancelled
+    /// `session/prompt` response or settled `TurnOutcome::Done`). Required positive evidence for
+    /// settling a steer as `SteerStatus::Completed` on `TurnOutcome::Done`, so an out-of-order
+    /// error/cancelled prompt is never falsely marked `Completed`.
+    succeeded_prompts: HashSet<u64>,
+    /// In-flight `session/prompt` JSON-RPC request ids (`serde_json::to_string(raw_id)`) mapped to
+    /// their `prompt_seq`, so the stdout reader updates `in_flight_prompts` / `succeeded_prompts`
+    /// in strict wire order before dispatching subsequent `session/update` notifications.
+    prompt_rpc_ids: HashMap<String, u64>,
+    /// Unsettled steer batches accepted via `steer()` on this turn; settled mid-turn as
+    /// `SteerStatus::Completed` once consumed by the agent, or on turn settlement for any
+    /// remaining unread steers.
+    steered_inputs: Vec<PendingSteer>,
     /// Most recent refused/denied/declined tool permission on the current prompt.
     permission_decline: Option<PermissionDeclineState>,
 }
 
 impl Drop for ActiveTurn {
     fn drop(&mut self) {
+        self.abort_prompts();
         if let Some(timer) = self.idle_timer.take() {
             timer.abort();
         }
@@ -554,6 +584,128 @@ impl Drop for ActiveTurn {
 }
 
 impl ActiveTurn {
+    fn abort_prompts(&mut self) {
+        for (_, abort) in self.prompt_aborts.drain(..) {
+            abort.abort();
+        }
+    }
+
+    fn register_prompt_rpc_id(&mut self, rpc_id: String, prompt_seq: u64) {
+        if !rpc_id.is_empty() {
+            self.prompt_rpc_ids.insert(rpc_id, prompt_seq);
+        }
+    }
+
+    fn note_prompt_response_by_rpc_id(&mut self, rpc_id: &str, succeeded: bool) {
+        if let Some(prompt_seq) = self.prompt_rpc_ids.remove(rpc_id) {
+            self.in_flight_prompts.remove(&prompt_seq);
+            if succeeded {
+                self.succeeded_prompts.insert(prompt_seq);
+            }
+        }
+    }
+
+    fn note_prompt_finished(&mut self, prompt_seq: u64, succeeded: bool) {
+        self.in_flight_prompts.remove(&prompt_seq);
+        if succeeded {
+            self.succeeded_prompts.insert(prompt_seq);
+        } else {
+            self.succeeded_prompts.remove(&prompt_seq);
+        }
+        self.prompt_rpc_ids.retain(|_, seq| *seq != prompt_seq);
+        self.prompt_aborts.retain(|(seq, _)| *seq != prompt_seq);
+    }
+
+    fn add_pending_steer(&mut self, prompt_seq: u64, input_ids: Vec<InputId>) {
+        self.in_flight_prompts.insert(prompt_seq);
+        if !input_ids.is_empty() {
+            self.steered_inputs.push(PendingSteer {
+                prompt_seq,
+                input_ids,
+                sent: false,
+                had_unresolved_decline: false,
+            });
+        }
+    }
+
+    fn mark_steer_sent(&mut self, prompt_seq: u64) {
+        for steer in &mut self.steered_inputs {
+            if steer.prompt_seq == prompt_seq {
+                steer.sent = true;
+            }
+        }
+    }
+
+    fn remove_pending_steer(&mut self, prompt_seq: u64) {
+        self.in_flight_prompts.remove(&prompt_seq);
+        self.prompt_rpc_ids.retain(|_, seq| *seq != prompt_seq);
+        self.steered_inputs
+            .retain(|steer| steer.prompt_seq != prompt_seq);
+    }
+
+    /// Drains unsettled steers proven to have been answered by an assistant reply: no earlier
+    /// prompt (`< steer.prompt_seq`) remains in flight, the steer was sent, its own prompt has
+    /// not already failed/cancelled, and any steer tainted by an unresolved permission decline is
+    /// cleared only if that steer's own prompt is still open (never cleared retroactively by a
+    /// later steer's reply).
+    fn take_steers_consumed_by_reply(&mut self) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        let earliest_in_flight = self.in_flight_prompts.first().copied();
+        let current_seq = self.prompt_seq;
+        self.steered_inputs.retain_mut(|steer| {
+            let no_earlier_in_flight = earliest_in_flight.is_none_or(|seq| seq >= steer.prompt_seq);
+            let prompt_open = self.in_flight_prompts.contains(&steer.prompt_seq);
+            let prompt_not_failed =
+                prompt_open || self.succeeded_prompts.contains(&steer.prompt_seq);
+            let still_open_if_tainted = !steer.had_unresolved_decline || prompt_open;
+            let ready = steer.sent
+                && steer.prompt_seq <= current_seq
+                && no_earlier_in_flight
+                && prompt_not_failed
+                && still_open_if_tainted;
+            if ready {
+                steer.had_unresolved_decline = false;
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    /// Drains unsettled steers belonging to a specific `prompt_seq` that finished cleanly,
+    /// skipping any steer that suffered an unresolved permission decline (`STEER-01`). Never
+    /// completes an earlier steer whose own prompt RPC is still in flight.
+    fn take_clean_steers_for_finished_prompt(&mut self, prompt_seq: u64) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        self.steered_inputs.retain_mut(|steer| {
+            let ready =
+                steer.sent && steer.prompt_seq == prompt_seq && !steer.had_unresolved_decline;
+            if ready {
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    /// Drains unsettled steers belonging to a specific `prompt_seq` whose RPC errored, was
+    /// cancelled, or stopped unfinished so they settle immediately as `SteerStatus::Cancelled`.
+    fn take_steers_for_failed_prompt(&mut self, prompt_seq: u64) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        self.steered_inputs.retain_mut(|steer| {
+            if steer.prompt_seq == prompt_seq {
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
     /// Reset prompt-echo tracking for a newly sent prompt (initial turn or steer).
     fn set_outgoing_prompt(&mut self, outgoing_prompt: Option<Vec<Value>>) {
         self.outgoing_prompt = outgoing_prompt;
@@ -566,6 +718,12 @@ impl ActiveTurn {
             assistant_seq_at_decline: self.projector.assistant_text_seq(),
             refusal_reason,
         });
+        let current_seq = self.prompt_seq;
+        for steer in &mut self.steered_inputs {
+            if steer.prompt_seq == current_seq {
+                steer.had_unresolved_decline = true;
+            }
+        }
     }
 
     fn permission_decline_without_reply(&self) -> Option<&PermissionDeclineState> {
@@ -1460,7 +1618,10 @@ impl AcpSession {
                 transcript_timer: None,
                 token_usage_emitted: false,
                 pending_token_usage: None,
-                prompt_abort: None,
+                prompt_aborts: Vec::new(),
+                in_flight_prompts: BTreeSet::from([state.prompt_counter]),
+                succeeded_prompts: HashSet::new(),
+                prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
             });
@@ -1625,7 +1786,10 @@ impl EngineSession for AcpSession {
                 transcript_timer: None,
                 token_usage_emitted: false,
                 pending_token_usage: None,
-                prompt_abort: None,
+                prompt_aborts: Vec::new(),
+                in_flight_prompts: BTreeSet::new(),
+                succeeded_prompts: HashSet::new(),
+                prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
             });
@@ -1688,7 +1852,7 @@ impl EngineSession for AcpSession {
                 }
                 Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
                     turn.prompt_seq = next;
-                    turn.steered_inputs.extend(steer_ids.iter().cloned());
+                    turn.add_pending_steer(next, steer_ids.clone());
                     turn.permission_decline = None;
                     turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
                     turn.schedule_settle_ready = false;
@@ -1732,7 +1896,7 @@ impl EngineSession for AcpSession {
                 if let Some(turn) = state.turn.as_mut()
                     && turn.turn_id == turn_id
                 {
-                    turn.steered_inputs.retain(|id| !steer_ids.contains(id));
+                    turn.remove_pending_steer(prompt_seq);
                 }
                 SteerResult::Unknown {
                     reason: not_sent.to_string(),
@@ -1902,9 +2066,7 @@ impl EngineSession for AcpSession {
             let prompt_seq = {
                 let mut state = shared.state.lock().expect("state");
                 if let Some(turn) = state.turn.as_mut().filter(|t| t.turn_id == turn_id) {
-                    if let Some(abort) = turn.prompt_abort.take() {
-                        abort.abort();
-                    }
+                    turn.abort_prompts();
                     Some(turn.prompt_seq)
                 } else {
                     None
@@ -3814,10 +3976,63 @@ mod protocol_v2_tests {
             transcript_timer: None,
             token_usage_emitted: false,
             pending_token_usage: None,
-            prompt_abort: None,
+            prompt_aborts: Vec::new(),
+            in_flight_prompts: BTreeSet::new(),
+            succeeded_prompts: HashSet::new(),
+            prompt_rpc_ids: HashMap::new(),
             steered_inputs: Vec::new(),
             permission_decline: None,
         }
+    }
+
+    #[test]
+    fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_completion() {
+        // Notification with top-level "method" is ignored.
+        assert_eq!(
+            factory_start::probe_prompt_rpc_response(
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"result":{"stopReason":"end_turn"}}}"#
+            ),
+            None
+        );
+        // Error response whose nested `data` carries `"method"` must still be parsed as failed.
+        let err_line = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed","data":{"method":"session/prompt"}}}"#;
+        assert_eq!(
+            factory_start::probe_prompt_rpc_response(err_line),
+            Some(("2".to_owned(), false))
+        );
+        assert_eq!(
+            factory_start::probe_prompt_rpc_response(
+                r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#
+            ),
+            Some(("3".to_owned(), false))
+        );
+        assert_eq!(
+            factory_start::probe_prompt_rpc_response(
+                r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#
+            ),
+            Some(("4".to_owned(), true))
+        );
+
+        // Deterministic wire-order test: error response for Steer 2 arrives before async settle(),
+        // followed immediately by an assistant update from Steer 3 -> Steer 2 must NOT complete,
+        // while Steer 3 completes cleanly.
+        let mut turn = active_turn(1, "go");
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::from("in-s2")]);
+        turn.mark_steer_sent(2);
+        turn.register_prompt_rpc_id("2".into(), 2);
+        turn.add_pending_steer(3, vec![InputId::from("in-s3")]);
+        turn.mark_steer_sent(3);
+        turn.register_prompt_rpc_id("3".into(), 3);
+
+        let (rpc_id, succeeded) =
+            factory_start::probe_prompt_rpc_response(err_line).expect("parsed error");
+        turn.note_prompt_response_by_rpc_id(&rpc_id, succeeded);
+
+        let completed = turn.take_steers_consumed_by_reply();
+        assert_eq!(completed, vec![InputId::from("in-s3")]);
+        assert_eq!(turn.steered_inputs.len(), 1);
+        assert_eq!(turn.steered_inputs[0].prompt_seq, 2);
     }
 
     #[test]

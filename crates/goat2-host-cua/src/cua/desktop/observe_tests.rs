@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -15,12 +16,26 @@ use super::observe::{
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
 
-#[derive(Default)]
 struct Fake {
     replies: Mutex<VecDeque<Value>>,
     windows: Mutex<Option<Value>>,
+    windows_seq: Mutex<VecDeque<Value>>,
     sent: Mutex<Vec<Value>>,
     image: Option<SizedImage>,
+    now: AtomicI64,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            replies: Mutex::default(),
+            windows: Mutex::default(),
+            windows_seq: Mutex::default(),
+            sent: Mutex::default(),
+            image: None,
+            now: AtomicI64::new(1_000),
+        }
+    }
 }
 
 impl Fake {
@@ -32,6 +47,10 @@ impl Fake {
     }
     fn with_windows(self, windows: Value) -> Self {
         *self.windows.lock().unwrap() = Some(windows);
+        self
+    }
+    fn with_windows_seq(self, seq: Vec<Value>) -> Self {
+        *self.windows_seq.lock().unwrap() = seq.into();
         self
     }
     fn sent(&self) -> Vec<Value> {
@@ -68,21 +87,26 @@ impl ObserveDriver for Fake {
         _pid: u64,
         _deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
-        let windows = self
-            .windows
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| json!({"windows": []}));
+        let windows = if let Some(next) = self.windows_seq.lock().unwrap().pop_front() {
+            next
+        } else {
+            self.windows
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({"windows": []}))
+        };
         Ok(EnvelopeReply {
             envelope: settled(windows),
             images: Vec::new(),
         })
     }
     fn now_ms(&self) -> i64 {
-        1_000
+        self.now.load(Ordering::SeqCst)
     }
-    async fn sleep_ms(&self, _ms: i64) {}
+    async fn sleep_ms(&self, ms: i64) {
+        self.now.fetch_add(ms.max(0), Ordering::SeqCst);
+    }
 }
 
 const TREE: &str = "- [0] AXWindow \"Untitled\"\n  - [1] AXScrollArea\n    - [2] AXTextArea = \"hello\"\n  - [3] AXButton \"Bold\"";
@@ -975,4 +999,97 @@ async fn cua_n1_explicit_window_id_and_ambiguous_replacements_fail_closed_with_c
     .expect_err("ambiguous replacement must fail closed");
     assert_eq!(err2.error.detail.as_deref(), Some("window_gone"));
     assert_eq!(err2.error.candidate_windows.len(), 2);
+}
+
+#[tokio::test]
+async fn cua_n1_appkit_order_out_fade_polls_until_authoritative_closure() {
+    let fading = json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Open", "is_on_screen": true, "layer": 0, "panel_candidate": true, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+            {"window_id": 99, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}}
+        ]
+    });
+    let closed = json!({
+        "windows": [
+            {"window_id": 99, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}}
+        ]
+    });
+    // 1. Implicit handle: first poll still sees window 7 on-screen (fading), second poll confirms
+    // window 7 closed -> cleanly rebinds to window 99.
+    let fake_implicit = Fake::new(vec![cua_n1_ghost_state(), state(99, json!({}))])
+        .with_windows_seq(vec![fading.clone(), closed.clone()]);
+    let (mut obs, mut bound_implicit) = (ScreenObservations::default(), cua_n1_bound(false));
+    let out = observe(
+        &fake_implicit,
+        &mut obs,
+        &mut bound_implicit,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect("fading panel closing to single sibling must rebind after authoritative closure");
+    assert_eq!(bound_implicit.window_id, 99);
+    assert_eq!(out.value["windowReplaced"]["fromWindowId"], 7);
+    assert_eq!(out.value["windowReplaced"]["toWindowId"], 99);
+
+    // 2. Explicit handle: same fade sequence fails closed with window_gone once closure confirmed.
+    let fake_explicit =
+        Fake::new(vec![cua_n1_ghost_state()]).with_windows_seq(vec![fading, closed]);
+    let mut bound_explicit = cua_n1_bound(true);
+    let err = observe(
+        &fake_explicit,
+        &mut obs,
+        &mut bound_explicit,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect_err("explicit windowId must fail closed once closure confirmed");
+    assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.evict_target);
+}
+
+#[tokio::test]
+async fn cua_n1_transient_ax_unresolved_on_still_live_window_never_rebinds_or_evicts() {
+    let still_live = json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Doc A", "is_on_screen": true, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+            {"window_id": 99, "pid": 42, "title": "Doc B", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}}
+        ]
+    });
+    // Previously observed implicit window 7 hits transient ax_window_unresolved while remaining
+    // is_on_screen: true throughout the fade poll window -> must stay on window 7, NEVER rebind to 99.
+    let fake_implicit = Fake::new(vec![cua_n1_ghost_state()]).with_windows(still_live.clone());
+    let (mut obs, mut bound_implicit) = (ScreenObservations::default(), cua_n1_bound(false));
+    bound_implicit.full_observation_id = Some("obs_prev".into());
+    let out = observe(
+        &fake_implicit,
+        &mut obs,
+        &mut bound_implicit,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect("still-live window must not be evicted or rebound");
+    assert_eq!(bound_implicit.window_id, 7);
+    assert!(out.value.get("windowReplaced").is_none());
+
+    // Same for explicit windowId: stays bound and is NOT evicted as window_gone.
+    let fake_explicit = Fake::new(vec![cua_n1_ghost_state()]).with_windows(still_live);
+    let mut bound_explicit = cua_n1_bound(true);
+    bound_explicit.full_observation_id = Some("obs_prev".into());
+    observe(
+        &fake_explicit,
+        &mut obs,
+        &mut bound_explicit,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect("still-live explicit window must not be falsely evicted");
+    assert_eq!(bound_explicit.window_id, 7);
 }
