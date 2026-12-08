@@ -1,0 +1,85 @@
+// ART-UX (owner 2026-12-08): the hosted web's artifact frame in a real Chromium. The hosted page cannot frame the host's
+// render route, so a frame page of its own (public/artifact-shell.html, the route's CSP and sandbox) takes one document
+// read through the Pen session and writes it into itself; the storage bridge then works as on the desktop.
+import { afterEach, describe, expect, it } from "vitest";
+import type { ArtifactRender } from "@goat2/contracts-rs";
+import { ARTIFACT_SHELL_PATH, HOSTED_DOCUMENT_LOADS, attachArtifactBridge, attachHostedDocument } from "./ArtifactFrame.tsx";
+
+const RENDER: ArtifactRender = {
+  renderUrl: "/api/artifacts/render/t/index.html", expiresAt: 0, artifactId: "a", version: 1, versionId: "v", contentSha256: "x",
+  frameGeneration: 3, capabilities: { storage: true }, bridgeHandle: "handle-secret",
+};
+
+/** A document that says hello with its own port (as the host's storage bootstrap does), stores one key and reports. */
+const DOCUMENT = "<!doctype html><html><body><p id=t>hosted</p><script>var ch=new MessageChannel();" +
+  "ch.port1.onmessage=function(m){parent.postMessage({marker:'reply',data:m.data},'*');};" +
+  "parent.postMessage({type:'goat.bridge.hello',bridges:['storage']},'*',[ch.port2]);" +
+  "ch.port1.postMessage({type:'goat.storage',id:1,op:'set',args:{key:'k',value:'v'}});</script></body></html>";
+
+const frames: HTMLIFrameElement[] = [];
+afterEach(() => { for (const f of frames.splice(0)) f.remove(); });
+
+function shellFrame(): HTMLIFrameElement {
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-scripts allow-forms");
+  iframe.src = ARTIFACT_SHELL_PATH;
+  frames.push(iframe);
+  return iframe;
+}
+
+function marker(name: string, ms = 4000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { window.removeEventListener("message", on); reject(new Error("no " + name)); }, ms);
+    const on = (e: MessageEvent) => {
+      if (e.data && e.data.marker === name) { clearTimeout(timer); window.removeEventListener("message", on); resolve(e.data.data); }
+    };
+    window.addEventListener("message", on);
+  });
+}
+
+describe("hosted artifact frame (ART-UX)", () => {
+  it("writes the document read through the tunnel and bridges its storage over the same session", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const tunnel = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ value: null }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const ours = shellFrame();
+    let loads = 0;
+    ours.addEventListener("load", () => { loads += 1; });
+    const detachBridge = attachArtifactBridge(ours, RENDER, "http://goat2.pen", tunnel, HOSTED_DOCUMENT_LOADS);
+    const errors: string[] = [];
+    const detachDocument = attachHostedDocument(ours, Promise.resolve(DOCUMENT), (m) => errors.push(m));
+    const reply = marker("reply");
+    document.body.append(ours);
+    expect(await reply).toEqual({ id: 1, ok: true, value: null });
+    expect(errors).toEqual([]);
+    expect(calls.map((c) => c.url)).toEqual(["http://goat2.pen/api/artifacts/storage/set"]);
+    expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer handle-secret");
+    // The frame page and the document it wrote: no more, so a later navigation still closes the bridge.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(loads).toBe(HOSTED_DOCUMENT_LOADS);
+    detachDocument();
+    detachBridge();
+  });
+
+  it("gives the document only to its own frame page, and the page takes one only from its parent", async () => {
+    const ours = shellFrame();
+    const stranger = shellFrame();
+    const detach = attachHostedDocument(ours, Promise.resolve("<script>parent.postMessage({marker:'ours'},'*')</script>"), () => {});
+    // A sibling frame posts a document of its own to every frame page here: each refuses it (not its parent), the stranger's
+    // too, which has none yet.
+    const evil = document.createElement("iframe");
+    // Same origin as this page (no sandbox), so only the source check can stop it.
+    evil.srcdoc = "<script>setTimeout(function(){try{for(var i=0;i<parent.frames.length;i++)parent.frames[i].postMessage({type:'goat.artifact.document',html:\"<script>parent.postMessage({marker:'evil'},'*')<\\/script>\"},'*');}catch(_){} },50);</script>";
+    frames.push(evil);
+    const ourReply = marker("ours");
+    const evilReply = marker("evil", 1500).then(() => "written", () => "refused");
+    document.body.append(ours, stranger, evil);
+    await ourReply;
+    expect(await evilReply).toBe("refused");
+    // The stranger's frame page said ready too, but no document went to it: only ours wrote one.
+    expect(await marker("ours", 800).then(() => "twice", () => "once")).toBe("once");
+    detach();
+  });
+});

@@ -93,6 +93,7 @@
                 uploads: Some(uploads.clone()),
                 speech: Some(speech),
                 push_target: None,
+                artifacts: None,
             },
         );
         let (tx, rx) = mpsc::channel(32);

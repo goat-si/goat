@@ -658,6 +658,14 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
 
+    /// The artifact render service (GOAT Artifacts P1-C), for the routes a phone or the owner's
+    /// hosted web reads a render through (ART-UX); none while the store is off or in test doubles.
+    fn artifact_render(
+        &self,
+    ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
+        None
+    }
+
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.
     fn files(&self) -> Arc<crate::files::FilesService> {

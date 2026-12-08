@@ -423,6 +423,9 @@ async fn session(
         push_target: Some(Arc::new(move || {
             push_data_dir.as_deref().and_then(push_target)
         })),
+        artifacts: host
+            .artifact_render()
+            .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
     };
     let phone_server = tokio::spawn(serve_phones(
         phone_rx,

@@ -2833,6 +2833,12 @@ impl WsHost for Host {
         Some(self.inner.uploads.clone())
     }
 
+    fn artifact_render(
+        &self,
+    ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
+        self.inner.artifact_render.clone()
+    }
+
     fn cards_caught_up(&self) {
         // The search backfill of an incomplete index waits for the first cards frame (owner
         // 2026-11-29); started once.
