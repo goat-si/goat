@@ -19,7 +19,8 @@ const appDir = appIndex >= 0 && args[appIndex + 1] === "mobile" ? "apps/mobile/s
 const named = args.filter((arg, index) => !arg.startsWith("--") && !(appIndex >= 0 && index === appIndex + 1));
 const files = named.length > 0 ? named.map((file) => NodePath.relative(repoRoot, NodePath.resolve(file))) : listAppFiles(repoRoot, appDir);
 const started = Date.now();
-const bailouts = measureAppBailouts(repoRoot, files, named.length > 0 && named[0]!.startsWith("apps/mobile/") ? "apps/mobile/src" : appDir);
+const namedApp = named[0]?.startsWith("apps/mobile/") === true ? "apps/mobile/src" : appDir;
+const bailouts = measureAppBailouts(repoRoot, files, named.length > 0 ? namedApp : appDir);
 if (json) {
   console.log(JSON.stringify(bailouts, null, 2));
 } else {

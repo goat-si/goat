@@ -100,6 +100,14 @@
     "prompt-budget": {
       "max": 18846,
       "description": "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)"
+    },
+    "react-compiler-bailouts": {
+      "max": 132,
+      "description": "apps/web/src components and hooks React Compiler leaves uncompiled (fresh identities every render; scripts/react-compiler-bailouts.ts)"
+    },
+    "react-compiler-unlisted-bailouts": {
+      "max": 0,
+      "description": "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now"
     }
   }
 }
