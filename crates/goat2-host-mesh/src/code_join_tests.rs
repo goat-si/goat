@@ -238,6 +238,7 @@ async fn the_member_follows_waiting_machines_and_answers() {
             tokio::time::Instant::now() < deadline,
             "the waiting machine never showed"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s deadline) for the join state, never a fixed wait (moved unchanged from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(list[0].name, "office-mac");
@@ -287,6 +288,7 @@ async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
             tokio::time::Instant::now() < deadline,
             "the confirm never started waiting"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s deadline) for the join state, never a fixed wait (moved unchanged from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let again = joins.finish(&started.join_id, true).await.unwrap_err();

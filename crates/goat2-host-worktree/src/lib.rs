@@ -6,6 +6,8 @@
 //!
 //! The module keeps its folder (`src/worktree/`) so every moved file is a git rename.
 
+pub mod git_text_history;
+pub mod text_generation_route;
 mod worktree;
 
 pub use worktree::*;

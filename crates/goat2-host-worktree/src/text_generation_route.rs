@@ -6,7 +6,7 @@
 //! its light text model.
 //!
 //! Adapted: v1's per-project overrides, quota windows, legacy textGenerators and memory purposes have no GOAT 2 fields
-//! yet, so readiness is [crate::git_text::selection_ready] (v1 isTextGenerationEligible's provider checks) plus the
+//! yet, so readiness is [selection_ready] (v1 isTextGenerationEligible's provider checks) plus the
 //! provider being startable on this host. v1 matches a saved Codex model by family and aliases; GOAT 2 matches the slug.
 
 use goat2_contracts::{ModelSelection, ServerProviderEntry};
@@ -97,12 +97,12 @@ fn candidates(providers: &[ServerProviderEntry]) -> Vec<&ServerProviderEntry> {
 /// v1 resolveTextGenerationRoute: the saved selection when it can run, else the first ready fallback with its text
 /// model (no options: v1's fallback carries none), else None. `startable` says whether this host can start an
 /// instance (on, set up, with a driver: Providers::factory_for_start).
-pub(crate) fn resolve_text_generation_route(
+pub fn resolve_text_generation_route(
     saved: &ModelSelection,
     providers: &[ServerProviderEntry],
     startable: impl Fn(&str) -> bool,
 ) -> Option<ModelSelection> {
-    if startable(saved.instance_id.as_str()) && crate::git_text::selection_ready(saved, providers) {
+    if startable(saved.instance_id.as_str()) && selection_ready(saved, providers) {
         return Some(saved.clone());
     }
     candidates(providers)
@@ -115,21 +115,40 @@ pub(crate) fn resolve_text_generation_route(
             model: text_generation_default_model(entry),
             options: None,
         })
-        .find(|selection| crate::git_text::selection_ready(selection, providers))
+        .find(|selection| selection_ready(selection, providers))
 }
 
-/// The background model this host runs now. Before the first provider list exists the saved choice runs when its
-/// provider can start (as before this route existed); after it, [resolve_text_generation_route].
-pub(crate) fn text_generation_route(
-    providers: &crate::providers::Providers,
-    settings: &crate::settings::SettingsStore,
-) -> Option<ModelSelection> {
-    let saved = settings.get().text_generation_model_selection;
-    let startable = |id: &str| providers.factory_for_start(id).is_ok();
-    match providers.current() {
-        Some(list) => resolve_text_generation_route(&saved, &list, startable),
-        None => startable(saved.instance_id.as_str()).then_some(saved),
-    }
+/// Whether the saved text generation selection can run on these provider snapshots, following
+/// GOAT 1's eligibility (packages/shared/src/serverSettingsTextGeneration.ts:270-300 @ 064e2b2814d):
+/// the instance is enabled, installed, ready or warning, not unauthenticated (unknown auth is
+/// allowed, as in v1), and the model is not marked unable to generate text (unknown capability is
+/// allowed, as in v1: no GOAT 2 probe reports it yet). A model the catalog does not list counts only
+/// while the catalog is still empty (v1 :169-172, "a runtime may dispatch a saved model before
+/// discovery fills its catalog"); with a filled catalog v1 falls back to the catalog default
+/// (:173-179), which GOAT 2's generator does not do, so readiness is false there instead of
+/// advertising a model the provider no longer offers. (v1's awaitingFirstCheck, provider-level
+/// capability and quota checks have no GOAT 2 probe fields yet.)
+fn selection_ready(
+    selection: &goat2_contracts::ModelSelection,
+    providers: &[goat2_contracts::ServerProviderEntry],
+) -> bool {
+    use goat2_contracts::{ServerProviderAuthStatus, ServerProviderState};
+    providers.iter().any(|provider| {
+        let models = &provider.probe.models;
+        let listed = models.iter().find(|model| model.slug == selection.model);
+        provider.instance_id == selection.instance_id
+            && provider.enabled
+            && provider.probe.installed
+            && matches!(
+                provider.probe.status,
+                ServerProviderState::Ready | ServerProviderState::Warning
+            )
+            && provider.probe.auth.status != ServerProviderAuthStatus::Unauthenticated
+            && match listed {
+                Some(model) => model.supports_text_generation != Some(false),
+                None => models.is_empty(),
+            }
+    })
 }
 
 #[cfg(test)]
@@ -266,5 +285,74 @@ mod tests {
             serde_json::json!([{"slug": "claude-haiku-5-5", "name": "h", "isCustom": false, "supportsTextGeneration": false}, model("claude-opus-5-5")]),
         );
         assert_eq!(text_generation_default_model(&unable), "claude-opus-5-5");
+    }
+
+    /// Review R1 P2 (wiring): readiness follows GOAT 1 eligibility and fails closed on a saved model
+    /// the filled catalog does not list (GOAT 2 has no catalog-default fallback).
+    #[test]
+    fn selection_readiness_follows_v1_and_rejects_unlisted_models() {
+        let entry =
+            |models: serde_json::Value, auth: &str| -> goat2_contracts::ServerProviderEntry {
+                let mut value: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../goat2-contracts/tests/fixtures/server_provider_entry/codex.json"
+                ))
+                .unwrap();
+                value["instanceId"] = "codex".into();
+                value["enabled"] = true.into();
+                value["probe"] = serde_json::json!({
+                    "installed": true, "version": null, "status": "ready",
+                    "auth": {"status": auth}, "models": models,
+                    "checkedAt": "2026-01-01T00:00:00Z"
+                });
+                serde_json::from_value(value).unwrap()
+            };
+        let model = |slug: &str, supports: Option<bool>| {
+            let mut m = serde_json::json!({"slug": slug, "name": slug, "isCustom": false});
+            if let Some(flag) = supports {
+                m["supportsTextGeneration"] = flag.into();
+            }
+            m
+        };
+        let selection = goat2_contracts::ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6-luna".into(),
+            options: None,
+        };
+        // Listed with unknown capability and unknown auth: ready, as in v1.
+        assert!(selection_ready(
+            &selection,
+            &[entry(
+                serde_json::json!([model("gpt-6-luna", None)]),
+                "unknown"
+            )]
+        ));
+        // Empty catalog (discovery not finished): ready, as in v1.
+        assert!(selection_ready(
+            &selection,
+            &[entry(serde_json::json!([]), "authenticated")]
+        ));
+        // Filled catalog that does not list the saved model: not ready.
+        assert!(!selection_ready(
+            &selection,
+            &[entry(
+                serde_json::json!([model("gpt-6.1-terra", None)]),
+                "authenticated"
+            )]
+        ));
+        // Explicitly unable, or unauthenticated: not ready.
+        assert!(!selection_ready(
+            &selection,
+            &[entry(
+                serde_json::json!([model("gpt-6-luna", Some(false))]),
+                "authenticated"
+            )]
+        ));
+        assert!(!selection_ready(
+            &selection,
+            &[entry(
+                serde_json::json!([model("gpt-6-luna", None)]),
+                "unauthenticated"
+            )]
+        ));
     }
 }

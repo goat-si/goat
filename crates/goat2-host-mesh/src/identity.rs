@@ -95,7 +95,7 @@ pub(crate) async fn pen_request(data_dir: &Path, request: Value) -> Result<Value
 }
 
 /// One control op on this machine's Pen node with its own deadline (decommission leave and revoke, #4437).
-pub(crate) async fn pen_request_within(
+pub async fn pen_request_within(
     data_dir: &Path,
     request: Value,
     deadline: Duration,
@@ -104,7 +104,7 @@ pub(crate) async fn pen_request_within(
 }
 
 /// Pen's `ls` on this machine (tailnet_peers_list reads the members' addresses from it).
-pub(crate) async fn pen_ls(data_dir: &Path) -> Result<Value, IdentityError> {
+pub async fn pen_ls(data_dir: &Path) -> Result<Value, IdentityError> {
     pen_call(data_dir, json!({"op": "ls"}), PEN_READ_TIMEOUT).await
 }
 

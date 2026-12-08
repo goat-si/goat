@@ -31,13 +31,16 @@ pub(crate) mod pen_service {
 }
 
 pub mod caller_authority;
+pub mod code_join;
 pub mod control_plane;
+pub mod identity;
 pub mod pen_dial;
 pub mod pen_links;
 pub mod pen_node;
 pub mod phones;
 pub mod remote_links;
 pub mod send_trace;
+pub mod tailnet;
 pub mod vcs_refs;
 
 /// The dream leader oracle (`HostDreamLeaderOracle`), next to the dreaming engine it re-exports from
