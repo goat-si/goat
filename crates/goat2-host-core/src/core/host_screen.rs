@@ -49,7 +49,10 @@ struct EmergencyStopClock {
 }
 
 impl ScreenState {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes the eleven locals Host::open builds for the screen fields, as Inner did"
+    )]
     pub(super) fn new(
         screen: Arc<crate::screen::supervisor::Supervisor>,
         cell_journals: Arc<crate::screen::journal::CellJournalStore>,
