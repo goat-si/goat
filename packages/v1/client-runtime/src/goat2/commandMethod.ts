@@ -1135,6 +1135,58 @@ export function dispatchGoat2Command(
       );
     }
   }
+  if (input.type === "thread.create" && typeof input.sideChatOf === "string") {
+    const remoteSideChat = decodeRemoteMachineThreadId(input.sideChatOf);
+    if (remoteSideChat !== null) {
+      const target = wireThread(input.sideChatOf, wire);
+      if (!target.machine) {
+        return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+      }
+      const machineName = target.machine.name || remoteSideChat.nodeId;
+      if (wire.remoteSideChatFork() !== true) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            `Starting a side chat on ${machineName} isn't available from here yet.`,
+            "unsupported",
+          ),
+        );
+      }
+      if (input.initialMessage !== undefined) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            "Initial message is not supported when starting a remote side chat.",
+            "unsupported",
+          ),
+        );
+      }
+      if (input.interactionMode !== "default") {
+        return Effect.fail(dispatchError(input, PLAN_UNAVAILABLE, "unsupported"));
+      }
+      // ui_thread_control.side_chat_fork/1 (crates/goat2-host-peer/src/rpc.rs) accepts only kind,
+      // title, and sideChatOf after the paired host strips machine; the owner inherits model/mode/cwd.
+      const body: CommandBody = {
+        type: "start_thread",
+        kind: "user",
+        ...(input.title ? { title: input.title } : {}),
+        sideChatOf: target.threadId,
+        machine: target.machine,
+      };
+      return wire.command(body, { clientRequestId: input.commandId }).pipe(
+        Effect.mapError((error) => mapDispatchError(input, error)),
+        Effect.flatMap((value) => {
+          if (!value?.threadId) {
+            return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
+          }
+          return Effect.succeed<OrchestrationV2DispatchCommandResult>({
+            sequence: nextSequence(),
+            threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteSideChat.nodeId, value.threadId)),
+          });
+        }),
+      );
+    }
+  }
   // Fork and side chats name their threads in other fields; a remote thread there would
   // reach the paired host as a foreign id, so refuse before anything is sent.
   const linkedThreadIds = [

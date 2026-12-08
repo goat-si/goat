@@ -1,6 +1,10 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import {
+  clearRemoteSideChatForkCapability,
+  setRemoteSideChatForkCapability,
+} from "@goat/client-runtime/goat2/machine-identity";
 
 const nav = vi.hoisted(() => ({
   routes: [] as Array<{ name: string; params?: Record<string, unknown> }>,
@@ -183,5 +187,80 @@ it("keeps only the way back without permission and offers nothing on subagents o
   await show({
     thread: thread({ id: "remote", source: { remoteMachine: { name: "Studio", nodeId: "studio" } } }),
   });
+  expect(buttons()).toEqual([]);
+});
+
+it("offers Open side chat on a remote main thread reactively only when remoteSideChatFork is supported and threadId is machine-scoped", async () => {
+  const owner = {};
+  const remoteMain = thread({
+    environmentId: "env-remote-hdr",
+    id: "goat2-remote:studio:parent",
+    title: "Remote main",
+    source: { remoteMachine: { name: "Studio", nodeId: "studio" } },
+  });
+  try {
+    await show({ thread: remoteMain });
+    expect(buttons()).toEqual([]);
+
+    await act(async () => {
+      setRemoteSideChatForkCapability("env-remote-hdr", owner, true);
+    });
+    expect(buttons()).toEqual(["Open side chat"]);
+    await press("Open side chat");
+    expect(sideChatCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ thread: remoteMain, text: "/side" }),
+    );
+
+    // Unscoped remote thread id stays refused even with capability enabled.
+    await show({
+      thread: thread({
+        environmentId: "env-remote-hdr",
+        id: "unscoped-remote",
+        source: { remoteMachine: { name: "Studio", nodeId: "studio" } },
+      }),
+    });
+    expect(buttons()).toEqual([]);
+  } finally {
+    clearRemoteSideChatForkCapability("env-remote-hdr", owner);
+  }
+});
+
+it("navigates back from a remote side chat using scoped thread ids, keeps Archive hidden, and never binds an unscoped sideChatOf to a local thread", async () => {
+  const remoteParentId = "goat2-remote:studio:parent";
+  const remoteSideId = "goat2-remote:studio:side";
+  const remoteParent = thread({
+    id: remoteParentId,
+    title: "Remote main",
+    runtime: { status: "running" },
+    source: { remoteMachine: { name: "Studio", nodeId: "studio" } },
+  });
+  const remoteSide = thread({
+    id: remoteSideId,
+    title: "Side chat: Remote main",
+    sideChatOf: remoteParentId,
+    source: { remoteMachine: { name: "Studio", nodeId: "studio" } },
+  });
+  shells.set(remoteParentId, remoteParent);
+  nav.routes = [
+    { name: "Thread", params: { environmentId: "env", threadId: remoteParentId } },
+    { name: "Thread", params: { environmentId: "env", threadId: remoteSideId } },
+  ];
+  await show({ thread: remoteSide });
+  expect(container.querySelector("h1")?.textContent).toBe("Side chat");
+  expect(container.querySelector("p")?.textContent).toBe("Remote main · Working");
+  expect(buttons()).toEqual(["Back to main thread"]);
+  await press("Back to main thread");
+  expect(nav.dispatch).toHaveBeenLastCalledWith({ type: "POP" });
+
+  // Stale unscoped sideChatOf on a remote thread must NOT resolve local `parent` ("parent").
+  const staleRemoteSide = thread({
+    id: remoteSideId,
+    title: "Side chat: Stale",
+    sideChatOf: "parent",
+    source: { remoteMachine: { name: "Studio", nodeId: "studio" } },
+  });
+  await show({ thread: staleRemoteSide });
+  expect(container.querySelector("h1")?.textContent).toBe("Side chat");
+  expect(container.querySelector("p")).toBeNull();
   expect(buttons()).toEqual([]);
 });

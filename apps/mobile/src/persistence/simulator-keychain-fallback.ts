@@ -5,7 +5,7 @@ export interface AsyncKeyValueStore {
 }
 
 const MISSING_KEYCHAIN_ENTITLEMENT_PATTERN =
-  /(?:^|[^\d])-34018(?:$|[^\d])|errSecMissingEntitlement|required entitlement is not present/i;
+  /(?:^|[^\d])-34018(?:$|[^\d])|errSecMissingEntitlement|required entitlement (?:is not|isn['’]t) present/i;
 
 const NOTIFICATIONS_KEYCHAIN_ERROR_PREFIX =
   "[expo-notifications] Error reading persisted server registration info:";

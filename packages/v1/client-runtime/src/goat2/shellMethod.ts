@@ -266,6 +266,17 @@ const projectCard = (
     ...(!card.fenced && !isFailedStartHold(card) && (count > 0 || legacyWait) ? { remoteNeedsYou: true } : {}),
     id: scopedThreadId,
     projectId: scopedProjectId,
+    sideChatOf:
+      card.sideChatOf !== undefined && card.sideChatOf !== null
+        ? ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, card.sideChatOf))
+        : null,
+    forkedFrom:
+      projected.forkedFrom?.type === "run" && card.forkedFrom != null
+        ? {
+            ...projected.forkedFrom,
+            threadId: ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, card.forkedFrom.threadId)),
+          }
+        : projected.forkedFrom,
     lineage: {
       ...projected.lineage,
       parentThreadId:

@@ -94,6 +94,8 @@ import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { resolveComposerSendIntercept, useComposerCommandMenu } from "./use-composer-command-menu";
 import { useComposerFork } from "./useForkThread";
+import { remoteSideChatAllowed } from "./sideChatCommand";
+import { useRemoteSideChatSupported } from "./useRemoteSideChatSupported";
 import {
   ComposerDictationCancelAction,
   ComposerDictationDraftContent,
@@ -297,6 +299,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const onUpdateInteractionMode = isRemoteMachineThread(props.selectedThread)
     ? undefined
     : props.onUpdateInteractionMode;
+  const remoteSideChatSupported = useRemoteSideChatSupported(props.environmentId);
+  const sideChatAllowed = remoteSideChatAllowed({
+    remote: isRemoteMachineThread(props.selectedThread),
+    threadId: props.selectedThread.id,
+    remoteSideChatSupported,
+  });
   const composerThreadShells = useQuietThreadShells(draftMessage.includes("@"));
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
@@ -312,8 +320,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     selectedProviderStatus,
     serverConfig: props.serverConfig,
     hasThread: !props.isDraft,
-    offersSideChat:
-      !isRemoteMachineThread(props.selectedThread) && props.canOperateThread && queuedEdit === null,
+    offersSideChat: sideChatAllowed && props.canOperateThread && queuedEdit === null,
     offersFork: composerFork.offersFork,
     reservesFork: composerFork.interceptsFork,
     onFork: composerFork.startFork,

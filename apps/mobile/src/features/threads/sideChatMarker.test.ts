@@ -57,4 +57,26 @@ describe("sideChatMarker", () => {
       parent: null,
     });
   });
+
+  it("links a remote side chat only to its machine-scoped parent on the same machine", () => {
+    const remoteParentId = "goat2-remote:studio:parent";
+    const remoteSideId = "goat2-remote:studio:side";
+    const remoteParent = { ...parent, id: remoteParentId };
+    expect(
+      sideChatMarker({ ...sideChat, id: remoteSideId, sideChatOf: remoteParentId }, remoteParent),
+    ).toEqual({
+      parent: { environmentId: "env-a", threadId: remoteParentId, title: "Fix the login flow" },
+    });
+    // Stale unscoped sideChatOf on a remote thread must never bind to a local thread with the same raw id.
+    expect(sideChatMarker({ ...sideChat, id: remoteSideId, sideChatOf: "parent" }, parent)).toEqual(
+      { parent: null },
+    );
+    // Different remote machine must never match.
+    expect(
+      sideChatMarker(
+        { ...sideChat, id: remoteSideId, sideChatOf: "goat2-remote:other:parent" },
+        { ...parent, id: "goat2-remote:other:parent" },
+      ),
+    ).toEqual({ parent: null });
+  });
 });

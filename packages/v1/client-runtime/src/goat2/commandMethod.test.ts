@@ -1698,4 +1698,74 @@ describe("remote ops behind remoteSideChatFork, remoteMoreThreadCommands and rem
     expect(result.sent).toEqual([expect.objectContaining({ threadId: "thread-1", machine: expect.objectContaining({ nodeId: "peer-1" }) })]);
     expect(result.forked.targetThreadId).toBe("goat2-remote:peer-1:fork-9");
   });
+
+  it("creates a remote side chat only with remoteSideChatFork, sending only allowlisted fields and returning a machine-scoped threadId", async () => {
+    const sideHost = makeHostDouble({
+      command: (frame) =>
+        frame.type === "start_thread"
+          ? { type: "command_result", ok: true, value: { threadId: "side-7" } }
+          : { type: "command_result", ok: true },
+    });
+    const baseCreate = {
+      type: "thread.create" as const,
+      commandId: cid("create-remote-side"),
+      createdBy: "user" as const,
+      creationSource: "mobile" as const,
+      threadId: tid("client-placeholder"),
+      projectId: ProjectId.make("goat2-folder:remote:peer-1:/repo"),
+      title: "Side chat: Remote task",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access" as const,
+      interactionMode: "default" as const,
+      branch: "main",
+      worktreePath: "/repo",
+      sideChatOf: tid(remoteId),
+    };
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const refused = yield* Effect.flip(dispatchGoat2Command(wire, baseCreate));
+      host.push({ type: "host_status", remoteSideChatFork: true });
+      const withInitial = yield* Effect.flip(dispatchGoat2Command(wire, {
+        ...baseCreate,
+        commandId: cid("create-remote-side-initial"),
+        initialMessage: { messageId: MessageId.make("m-1"), text: "hello", attachments: [] },
+      }));
+      const withPlan = yield* Effect.flip(dispatchGoat2Command(wire, {
+        ...baseCreate,
+        commandId: cid("create-remote-side-plan"),
+        interactionMode: "plan",
+      }));
+      const created = yield* dispatchGoat2Command(wire, baseCreate);
+      return {
+        refused,
+        withInitial,
+        withPlan,
+        created,
+        sent: host.sent.filter((f) => f.type === "start_thread"),
+      };
+    }), sideHost));
+    expect(result.refused).toMatchObject({ detail: "unsupported" });
+    expect(result.withInitial).toMatchObject({ detail: "unsupported" });
+    expect(result.withPlan).toMatchObject({ detail: "unsupported" });
+    expect(result.created.threadId).toBe("goat2-remote:peer-1:side-7");
+    expect(result.sent).toHaveLength(1);
+    const frame = result.sent[0] as Record<string, unknown>;
+    expect(frame).toMatchObject({
+      type: "start_thread",
+      kind: "user",
+      title: "Side chat: Remote task",
+      sideChatOf: "thread-1",
+      machine: { nodeId: "peer-1" },
+    });
+    expect(Object.keys(frame).sort()).toEqual([
+      "clientRequestId",
+      "kind",
+      "machine",
+      "reqId",
+      "sideChatOf",
+      "title",
+      "type",
+    ]);
+  });
 });
