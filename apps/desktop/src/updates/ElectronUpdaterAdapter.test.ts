@@ -358,6 +358,54 @@ describe("ElectronUpdaterAdapter", () => {
     assert.deepEqual(events, ["not-available", "not-available", "available"]);
   });
 
+  it("reports up-to-date without an error when a cached nightly feed still names the previous build", async () => {
+    const dir = await makeTempDir();
+    const currentVersion = "0.1.0-nightly.20261208.1";
+    const requests: { url: string; cache: RequestCache | undefined }[] = [];
+    const adapter = createElectronUpdaterAdapter({
+      currentVersion,
+      cacheDir: join(dir, "cache"),
+      feedBaseUrl: "https://updates.example.com/feeds",
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), cache: init?.cache });
+        return new Response(
+          JSON.stringify({
+            version: "0.1.0-nightly.20261207.5",
+            url: "https://updates.example.com/files/goat2-0.1.0-nightly.20261207.5.zip",
+            sha256: "a".repeat(64),
+            size: 64,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const errors: unknown[] = [];
+    adapter.on("error", (error) => errors.push(error));
+
+    const updates = new DesktopUpdates({
+      currentVersion,
+      channel: "nightly",
+      updater: adapter,
+      storage: createFileUpdateStorage(join(dir, "state"), currentVersion),
+      runningWork: { count: () => 0, subscribe: () => () => undefined },
+      askInstall: async () => "now",
+      autoDownload: true,
+    });
+    updates.configure();
+    try {
+      const res = await updates.check();
+      assert.equal(res.checked, true);
+      assert.equal(res.state.status, "up-to-date");
+      assert.equal(res.state.message, null);
+      assert.equal(res.state.availableVersion, null);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(requests, [{ url: "https://updates.example.com/feeds/nightly.json", cache: "no-store" }]);
+      await assert.rejects(() => adapter.downloadUpdate(), /No update offer/i);
+    } finally {
+      updates.dispose();
+    }
+  });
+
   it("rejects concurrent checkForUpdates and downloadUpdate calls cleanly", async () => {
     const dir = await makeTempDir();
     const cacheDir = join(dir, "cache");
