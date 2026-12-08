@@ -426,6 +426,10 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
             attrs: createThreadChipAttrs(item.threadId, item.title, item.machine ?? item.host),
           });
           break;
+        case "issue":
+          if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
+          editor?.replaceTriggerWithChip(current, { type: "composer-tab", attrs: createTabChipAttrs(`issue-${item.number}`, `#${item.number} ${item.title}`, item.url) });
+          break;
         case "pull-request":
           if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
           editor?.replaceTriggerWithChip(current, {

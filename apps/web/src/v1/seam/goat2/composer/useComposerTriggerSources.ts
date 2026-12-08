@@ -1,3 +1,5 @@
+import { useComposerIssueSource } from "./useComposerIssueSource.ts";
+import type { buildIssueItems } from "./composerIssueItems.ts";
 import { findThreadCard } from "../../../../host/threadIdentity";
 import { remoteSurfaceMessage, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { useNewThreadDraft } from "../newThreadDraft";
@@ -126,7 +128,8 @@ export type ComposerTriggerItem =
   | ComposerSkillHarnessGroupItem
   | ComposerSlashCommandTriggerItem
   | ComposerProviderSlashCommandTriggerItem
-  | ComposerPullRequestTriggerItem;
+  | ComposerPullRequestTriggerItem
+  | ReturnType<typeof buildIssueItems>[number];
 
 export { WORKSPACE_CACHE_TTL_MS };
 export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
@@ -303,6 +306,7 @@ export function useComposerTriggerSources(
     pullRequestPort,
     locale,
   });
+  const issues = useComposerIssueSource(activePrPort, resolvedPullRequestScope, prQuery, threadId);
   const localCwd = machine ? null : cwd;
   const fileSearchScopeKey = resolvedThreadMachine?.nodeId;
   const computerUseFeed = useComputerUseTargetsFeed(client, threadId);
@@ -509,10 +513,10 @@ export function useComposerTriggerSources(
           deliveredBuiltInSkills,
         });
       case "pull-request":
-        return buildPullRequestItems(
+        return [...issues.items, ...buildPullRequestItems(
           effectivePullRequests,
           pullRequests === undefined && currentPr.inFlight ? currentPr.itemsQuery : trigger.query,
-        );
+        )];
     }
   }, [
     locale,
@@ -543,6 +547,7 @@ export function useComposerTriggerSources(
     expandedOtherHarnesses,
     pullRequests,
     effectivePullRequests,
+    issues.items,
     currentPr.inFlight,
     currentPr.itemsQuery,
     mentionUsageSnapshot,
@@ -571,7 +576,8 @@ export function useComposerTriggerSources(
           scope: resolvedPullRequestScope,
           query: trigger.query,
           hasSource: effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
-          quietPending: pullRequests === undefined && currentPr.quietPending,
+          hasIssues: Boolean(activePrPort?.searchIssues) && !issues.unsupported,
+          quietPending: (pullRequests === undefined && currentPr.quietPending) || issues.loading,
           remoteUnavailable: pullRequests === undefined && currentPr.remoteUnavailable,
           locale,
         })
@@ -602,7 +608,7 @@ export function useComposerTriggerSources(
     prQuery !== null
       ? prSearchFailed
         ? currentPr.error
-        : undefined
+        : issues.error ? webT("pullRequestPanel.issuesUnavailable", undefined, locale) : undefined
       : fileSearchFailed
         ? resolvedThreadMachine && pathError && pathError !== "__generic__"
           ? pathError

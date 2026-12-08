@@ -2,8 +2,8 @@
 
 Base `88aba0ba8f3c3401ebec193e233877fe37aa375e`; Orca `1ff2ea4ccf43`; T3 Code `1516df5c74da`. Orca debounces the query, searches repository-backed targets, discards stale results, and handles exact numeric references separately. T3's issue tracker provides issue reads and links; it does not supply this composer picker.
 
-GH-35c currently implements `issue_search` with repository-scoped GitHub search, validated qualifiers, a capability and a peer gate. It is not yet on `origin/goat2`. Reusing it avoids a competing wire method. The composer will need separate open/closed searches and an exact `issue_get` for numeric queries; results must be bounded and stale responses discarded.
+Stacked provisionally on local GH-35c `2aab824ced` because the requested remote branch was not yet present. Reuses its repository-scoped `issue_search` and `issue_get` with the existing peer gates; no changes to those methods. The picker searches open and closed issues, resolves exact numbers separately, deduplicates and bounds results, and discards stale replies. An older peer remains PR-only. The existing issue labels and new picker strings cover all nine locales.
 
-The new screen regression `ComposerIssues.browser.test.tsx` fails before implementation: `#72` does not display the issue. Disk preflight passed.
+The screen regression `ComposerIssues.browser.test.tsx` failed before implementation because `#72` did not display the issue. It passed after implementation, including exact-number insertion. Focused unit tests cover debounce, remote routing, stale replies, reopening, old peer behavior, ranking and issue/PR identity. Disk preflight passed. A Vite demo screenshot shows issue #7688 beside the matching PR. The helper suite passed 193 + 275 after an unrelated GitLab token-rotation case failed once and passed on rerun; workspace and web typecheck, ratchets, v1-lift, focused browser and unit suites passed before the final test assertion.
 
-NOT RUN: implementation, helper and host tests, typecheck, ratchets, v1-lift, contract and Rust gates, green browser test, screenshot.
+NOT RUN: final contract and Rust gates, final browser rerun, GH-35c remote-head verification and rebase after GH-35c lands.
