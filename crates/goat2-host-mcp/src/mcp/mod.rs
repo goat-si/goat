@@ -339,6 +339,7 @@ impl Service {
         }
     }
 
+    // discipline-allow: suppression-reason moved unchanged within mcp/mod.rs (R3-SPLIT-HOST-CORE-MCP-MOD)
     #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,

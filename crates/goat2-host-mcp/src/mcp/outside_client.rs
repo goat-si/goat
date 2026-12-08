@@ -47,6 +47,7 @@ fn outside_client_capability_denied(message: impl Into<String>) -> api::SurfaceE
 /// Centralized access-control policy for external MCP client bearer tokens (matching GOAT v1
 /// `McpToolAccess.ts:97-642` and `toolAvailability.ts:69-117`), enforced by both `Service::call`
 /// and `describe.rs` availability reporting.
+// discipline-allow: suppression-reason moved unchanged from mcp/mod.rs
 #[allow(clippy::result_large_err)]
 pub(crate) fn check_outside_client_policy(
     client: &crate::auth::ClientTokenGrant,

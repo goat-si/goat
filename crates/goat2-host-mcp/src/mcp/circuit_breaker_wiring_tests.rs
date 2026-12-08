@@ -222,6 +222,7 @@ async fn remote_transport_outages_trip_breaker_and_half_open_caller_error_releas
     }
 
     // Wait past short test cooldown (20 ms) so circuit admits a half-open probe.
+    // discipline-allow: test-fixed-sleep moved unchanged from mcp/mod.rs
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     // First half-open probe hits a caller error (`permission_denied`): settles neutrally
