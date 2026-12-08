@@ -11,7 +11,12 @@
 //! 4972-4974` @ e4cf750abd) and batches their aliases per credential
 //! (`packages/source-control-github/src/server/gitHubGraphQlClient.ts:239-245`,
 //! `GitHubPullRequestApi.ts:1941-1946`).
-use super::super::super::credentials::{CredentialSnapshot, CredentialSource};
+//!
+//! A rate limit stops only its own credential: that credential's remaining batches are not sent
+//! and its targets answer [ScopedFingerprint::rate_limited]; other forge hosts and credentials
+//! are still asked. T3 Code reads each host group on its own and pauses only that host
+//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850` @ e4cf750abd).
+use super::super::super::credentials::{CredentialIdentity, CredentialSnapshot, CredentialSource};
 use super::super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
 use super::super::{ForgeHost, ForgeHostError};
 use super::{ForgeError, PullRequestRef, request_matches_origin, valid_repository};
@@ -92,21 +97,46 @@ struct Prepared {
     targets: Vec<usize>,
 }
 
+/// The credential a target's fingerprint was resolved under. A read that pairs with the
+/// fingerprint runs under this identity or not at all (`linked_refresh.rs`).
+#[derive(Clone)]
+pub(crate) struct ResolvedCredential {
+    /// [CredentialIdentity::watch_scope_key] of [Self::identity].
+    pub(crate) scope: String,
+    pub(crate) source: Arc<dyn CredentialSource>,
+    pub(crate) identity: CredentialIdentity,
+}
+
+/// One target's answer from [ForgeHost::scoped_watch_fingerprints].
+#[derive(Clone)]
+pub(crate) struct ScopedFingerprint {
+    pub(crate) read: WatchFingerprintRead,
+    /// None when no usable GitHub credential applies (other forges, no login).
+    pub(crate) credential: Option<ResolvedCredential>,
+    /// The target's credential hit a rate limit (retry time, if GitHub gave one): nothing was
+    /// read or recorded for it.
+    pub(crate) rate_limited: Option<Option<u64>>,
+}
+
+/// The plain answers, or the first rate limit when any credential hit one (the watch sweep pauses
+/// on it; other credentials' answers were still recorded for the linked refresh).
+fn plain(answers: Vec<ScopedFingerprint>) -> Result<Vec<WatchFingerprintRead>, ForgeHostError> {
+    if let Some(retry_at) = answers.iter().find_map(|answer| answer.rate_limited) {
+        return Err(ForgeHostError::RateLimited { retry_at });
+    }
+    Ok(answers.into_iter().map(|answer| answer.read).collect())
+}
+
 impl ForgeHost {
     /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
     /// Other forges answer `NotOffered`; missing aliases, stale credentials and batch errors answer
-    /// `Missing` per PR. A rate limit or quota refusal fails the whole call, so the caller stops
-    /// its sweep. Every target is asked (nothing is reused).
+    /// `Missing` per PR. A rate limit fails the call once every other credential was asked, so the
+    /// caller pauses its sweep. Every target is asked (nothing is reused).
     pub async fn pull_request_watch_fingerprints(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
     ) -> Result<Vec<WatchFingerprintRead>, ForgeHostError> {
-        Ok(self
-            .scoped_watch_fingerprints(targets, None)
-            .await?
-            .into_iter()
-            .map(|(read, _)| read)
-            .collect())
+        plain(self.scoped_watch_fingerprints(targets, None).await)
     }
 
     /// [Self::pull_request_watch_fingerprints] for the watch sweep: a fingerprint a linked
@@ -115,24 +145,29 @@ impl ForgeHost {
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
     ) -> Result<Vec<WatchFingerprintRead>, ForgeHostError> {
-        Ok(self
-            .scoped_watch_fingerprints(targets, Some(FingerprintUse::Watch))
-            .await?
-            .into_iter()
-            .map(|(read, _)| read)
-            .collect())
+        plain(
+            self.scoped_watch_fingerprints(targets, Some(FingerprintUse::Watch))
+                .await,
+        )
     }
 
-    /// Each target's fingerprint read and the credential scope it was resolved under (none when
-    /// no usable GitHub credential applies). `asker` reuses the other path's recent answers and
-    /// records its own; `None` neither reuses nor records.
+    /// Each target's fingerprint read, the credential it was resolved under and whether that
+    /// credential hit a rate limit. `asker` reuses the other path's recent answers and records its
+    /// own; `None` neither reuses nor records.
     pub(crate) async fn scoped_watch_fingerprints(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
         asker: Option<FingerprintUse>,
-    ) -> Result<Vec<(WatchFingerprintRead, Option<String>)>, ForgeHostError> {
+    ) -> Vec<ScopedFingerprint> {
         use sha2::{Digest, Sha256};
-        let mut output = vec![(WatchFingerprintRead::NotOffered, None); targets.len()];
+        let mut output = vec![
+            ScopedFingerprint {
+                read: WatchFingerprintRead::NotOffered,
+                credential: None,
+                rate_limited: None,
+            };
+            targets.len()
+        ];
         let mut prepared: Vec<Prepared> = Vec::new();
         let mut unique: HashMap<ScopedPr, usize> = HashMap::new();
         for (index, (cwd, pr)) in targets.iter().enumerate() {
@@ -149,7 +184,15 @@ impl ForgeHost {
                 continue;
             }
             let key = scoped_pr(&snapshot.identity().watch_scope_key(), &request);
-            output[index] = (WatchFingerprintRead::Missing, Some(key.0.clone()));
+            output[index] = ScopedFingerprint {
+                read: WatchFingerprintRead::Missing,
+                credential: Some(ResolvedCredential {
+                    scope: key.0.clone(),
+                    source: source.clone(),
+                    identity: snapshot.identity().clone(),
+                }),
+                rate_limited: None,
+            };
             match unique.get(&key) {
                 Some(slot) => prepared[*slot].targets.push(index),
                 None => {
@@ -171,7 +214,7 @@ impl ForgeHost {
             prepared.retain(|entry| match cache.reusable(&entry.key, asker, now) {
                 Some(fingerprint) => {
                     for index in &entry.targets {
-                        output[*index].0 = WatchFingerprintRead::Found(fingerprint.clone());
+                        output[*index].read = WatchFingerprintRead::Found(fingerprint.clone());
                     }
                     false
                 }
@@ -187,11 +230,24 @@ impl ForgeHost {
                 )
             })
             .collect();
+        // Credentials that hit a rate limit in this call: their other batches are not sent.
+        let mut limited: HashMap<CredentialIdentity, Option<u64>> = HashMap::new();
         for group in super::watch_scope_batches(&scopes) {
             let chunk: Vec<_> = group.iter().map(|index| &prepared[*index]).collect();
             let identity = chunk[0].snapshot.identity().clone();
+            let limit = |output: &mut Vec<ScopedFingerprint>, retry_at: Option<u64>| {
+                for entry in &chunk {
+                    for index in &entry.targets {
+                        output[*index].rate_limited = Some(retry_at);
+                    }
+                }
+            };
+            if let Some(retry_at) = limited.get(&identity) {
+                limit(&mut output, *retry_at);
+                continue;
+            }
             let mut current = Vec::new();
-            for entry in chunk {
+            for entry in &chunk {
                 if entry
                     .source
                     .snapshot()
@@ -219,7 +275,9 @@ impl ForgeHost {
             {
                 Ok(value) => value,
                 Err(ForgeError::RateLimited { retry_at }) => {
-                    return Err(ForgeHostError::RateLimited { retry_at });
+                    limited.insert(identity.clone(), retry_at);
+                    limit(&mut output, retry_at);
+                    continue;
                 }
                 Err(_) => continue,
             };
@@ -277,10 +335,10 @@ impl ForgeHost {
                         .insert(entry.key.clone(), asker, fingerprint.clone());
                 }
                 for index in &entry.targets {
-                    output[*index].0 = WatchFingerprintRead::Found(fingerprint.clone());
+                    output[*index].read = WatchFingerprintRead::Found(fingerprint.clone());
                 }
             }
         }
-        Ok(output)
+        output
     }
 }

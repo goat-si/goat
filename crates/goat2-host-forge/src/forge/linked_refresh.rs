@@ -11,15 +11,28 @@
 //! read, whose answer goes to every thread linking it. T3 Code groups linked pull requests the
 //! same way, per project and pull request across threads
 //! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd).
-use super::pr_writes::{FingerprintUse, ScopedPr};
-use super::{ForgeHost, ForgeHostError, THREAD_PR_FETCH_CONCURRENCY};
-use crate::forge::credentials::CredentialIdentity;
+//!
+//! The shared read runs under the credential its fingerprint was resolved under, or not at all
+//! (a credential selected meanwhile is read on the next pass). It starts from the first thread`s
+//! checkout and moves to the next distinct checkout only while a read fails on its checkout, so a
+//! removed or broken checkout does not fail the threads with a working one. GOAT 1 reads each
+//! watch from its own checkout (`apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:145-147`
+//! @ origin/dev).
+use super::pr_writes::{FingerprintUse, ResolvedCredential, ScopedPr};
+use super::{
+    ExecutionContext, ForgeHost, ForgeHostError, ForgeOperation, ForgeRead,
+    LOCAL_EXECUTION_CONTEXT, THREAD_PR_FETCH_CONCURRENCY,
+};
+use crate::forge::credentials::{
+    CredentialError, CredentialIdentity, CredentialSnapshot, CredentialSource,
+};
 use crate::forge::helper::{QuotaBucket, QuotaReport, Refusal};
 use crate::forge::protocol::WatchFingerprintRead;
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{PullRequestRef, PullRequestState, PullRequestSummary, ThreadId};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Fingerprints (status, updated) of linked pull requests as of their last summary read, by
 /// credential scope and pull request. Each entry keeps the summary that read returned: a thread
@@ -77,16 +90,91 @@ enum Plan {
     Read(usize),
     /// Unchanged since a read this thread's copy does not have yet.
     Known(Box<PullRequestSummary>),
+    /// Its credential hit a rate limit: nothing is read and its cached summary stays.
+    Limited(Option<u64>),
 }
 
 /// One summary read of a batch.
+#[derive(Clone)]
 struct Read {
-    cwd: PathBuf,
+    /// The distinct checkouts of the threads sharing this read, in request order.
+    cwds: Vec<PathBuf>,
     pr: PullRequestRef,
     /// Past the summary cache: explicit, or a first or changed fingerprint.
     fresh: bool,
     /// The fingerprint to record once the read succeeded.
     found: Option<(ScopedPr, (String, String))>,
+    /// The credential the fingerprint was resolved under: the read runs under it or fails.
+    credential: Option<ResolvedCredential>,
+}
+
+/// What one shared read gave.
+#[derive(Default)]
+struct Outcome {
+    summary: Option<PullRequestSummary>,
+    /// Checkouts the read failed on, with their errors.
+    failed: Vec<(PathBuf, ForgeHostError)>,
+    /// The failure (not the checkout's) that ended the read before a summary.
+    stopped: Option<ForgeHostError>,
+}
+
+impl Outcome {
+    /// A thread whose own checkout failed gets that failure; the others get the summary, or the
+    /// failure that ended the read.
+    fn for_checkout(&self, cwd: &Path) -> Result<PullRequestSummary, ForgeHostError> {
+        if let Some((_, error)) = self.failed.iter().find(|(failed, _)| failed == cwd) {
+            return Err(error.clone());
+        }
+        if let Some(summary) = &self.summary {
+            return Ok(summary.clone());
+        }
+        Err(self
+            .stopped
+            .clone()
+            .or_else(|| self.failed.last().map(|(_, error)| error.clone()))
+            .unwrap_or_else(|| ForgeHostError::Failed("pull request read failed".to_owned())))
+    }
+}
+
+/// A failure that can be the checkout's own (a removed folder, no repository there, the helper
+/// could not run in it): another checkout of the same credential may still read the pull
+/// request. A rate limit, a missing pull request, a refusal or a changed credential would answer
+/// the same from every checkout.
+fn checkout_failure(error: &ForgeHostError) -> bool {
+    matches!(
+        error,
+        ForgeHostError::InvalidRequest(_)
+            | ForgeHostError::Unavailable(_)
+            | ForgeHostError::Failed(_)
+    )
+}
+
+/// Whether the credential source still selects the fingerprint's credential.
+async fn still_current(credential: &ResolvedCredential) -> bool {
+    credential
+        .source
+        .snapshot()
+        .await
+        .is_ok_and(|snapshot| *snapshot.identity() == credential.identity)
+}
+
+/// A credential source held to one identity: a snapshot under any other identity fails, so a read
+/// paired with a fingerprint never runs under a credential selected after it.
+struct Pinned {
+    inner: Arc<dyn CredentialSource>,
+    identity: CredentialIdentity,
+}
+
+#[async_trait::async_trait]
+impl CredentialSource for Pinned {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        let snapshot = self.inner.snapshot().await?;
+        if *snapshot.identity() == self.identity {
+            Ok(snapshot)
+        } else {
+            Err(CredentialError::Changed)
+        }
+    }
 }
 
 /// One credential's forge quota and pauses as the host last saw them (host diagnostics).
@@ -132,8 +220,9 @@ impl ForgeHost {
     /// order. Fingerprints are asked in batches per forge host and credential (at most ten pull
     /// requests per request), each pull request once per credential; a changed or first-seen one
     /// is read once past the summary cache and the read goes to every thread that links it. A rate
-    /// limit reads nothing. Nothing is recorded as seen until its summary read succeeded, so a
-    /// refusal or a cancelled call leaves the last state in place.
+    /// limit reads nothing for its own credential; other credentials refresh as usual. Nothing is
+    /// recorded as seen until its summary read succeeded, so a refusal or a cancelled call leaves
+    /// the last state in place.
     pub async fn refresh_linked_batch(
         &self,
         requests: Vec<LinkedRefreshRequest>,
@@ -161,34 +250,8 @@ impl ForgeHost {
         let fingerprints = if targets.is_empty() {
             Vec::new()
         } else {
-            match self
-                .scoped_watch_fingerprints(&targets, Some(FingerprintUse::Linked))
+            self.scoped_watch_fingerprints(&targets, Some(FingerprintUse::Linked))
                 .await
-            {
-                Ok(fingerprints) => fingerprints,
-                // A rate limit reads nothing: every open pull request keeps its cached summary.
-                Err(ForgeHostError::RateLimited { retry_at }) => {
-                    return requests
-                        .into_iter()
-                        .map(|request| {
-                            request
-                                .entries
-                                .into_iter()
-                                .map(|(_, summary)| {
-                                    if asked(&summary.state, request.explicit) {
-                                        LinkedRefresh::Read(Err(ForgeHostError::RateLimited {
-                                            retry_at,
-                                        }))
-                                    } else {
-                                        LinkedRefresh::Kept(summary)
-                                    }
-                                })
-                                .collect()
-                        })
-                        .collect();
-                }
-                Err(_) => vec![(WatchFingerprintRead::Missing, None); targets.len()],
-            }
         };
         let mut reads: Vec<Read> = Vec::new();
         let mut plans: HashMap<(usize, usize), Plan> = HashMap::new();
@@ -197,10 +260,18 @@ impl ForgeHost {
             let mut unique: HashMap<ScopedPr, usize> = HashMap::new();
             let seen = self.linked_seen.lock().expect("linked seen");
             for (slot, (r, e)) in slots.iter().enumerate() {
-                let (explicit, cached) = (requests[*r].explicit, &requests[*r].entries[*e].1);
-                let (fingerprint, scope) = &fingerprints[slot];
-                let key = scope.as_deref().map(|scope| key(scope, cached));
-                let found = match (fingerprint, &key) {
+                let explicit = requests[*r].explicit;
+                let (cwd, cached) = &requests[*r].entries[*e];
+                let answer = &fingerprints[slot];
+                if let Some(retry_at) = answer.rate_limited {
+                    plans.insert((*r, *e), Plan::Limited(retry_at));
+                    continue;
+                }
+                let key = answer
+                    .credential
+                    .as_ref()
+                    .map(|credential| key(&credential.scope, cached));
+                let found = match (&answer.read, &key) {
                     (WatchFingerprintRead::Found(fingerprint), Some(key)) => Some((
                         key.clone(),
                         (fingerprint.status.clone(), fingerprint.updated.clone()),
@@ -224,40 +295,41 @@ impl ForgeHost {
                             unique.insert(key, reads.len());
                         }
                         reads.push(Read {
-                            cwd: requests[*r].entries[*e].0.clone(),
+                            cwds: Vec::new(),
                             pr: pr_ref(cached),
                             fresh: false,
                             found: None,
+                            credential: answer.credential.clone(),
                         });
                         reads.len() - 1
                     }
                 };
+                let read = &mut reads[index];
+                if !read.cwds.contains(cwd) {
+                    read.cwds.push(cwd.clone());
+                }
                 // A first or changed fingerprint is paired with a read past the summary cache,
                 // which may predate what GitHub just reported.
-                reads[index].fresh |= explicit || found.is_some();
-                if reads[index].found.is_none() {
-                    reads[index].found = found;
+                read.fresh |= explicit || found.is_some();
+                if read.found.is_none() {
+                    read.found = found;
                 }
                 plans.insert((*r, *e), Plan::Read(index));
             }
         }
-        let jobs: Vec<_> = reads
-            .iter()
-            .map(|read| (read.cwd.clone(), read.pr.clone(), read.fresh))
-            .collect();
-        let fetched: Vec<Result<PullRequestSummary, ForgeHostError>> =
-            stream::iter(jobs.into_iter().map(|(cwd, pr, fresh)| async move {
-                self.pull_request_get(cwd, pr, false, fresh)
-                    .await
-                    .map(|(summary, _)| summary)
-            }))
-            .buffered(THREAD_PR_FETCH_CONCURRENCY)
-            .collect()
-            .await;
+        let outcomes: Vec<Outcome> = stream::iter(
+            reads
+                .clone()
+                .into_iter()
+                .map(|read| async move { self.read_shared(&read).await }),
+        )
+        .buffered(THREAD_PR_FETCH_CONCURRENCY)
+        .collect()
+        .await;
         {
             let mut seen = self.linked_seen.lock().expect("linked seen");
-            for (read, result) in reads.iter().zip(&fetched) {
-                if let (Ok(summary), Some((key, fingerprint))) = (result, &read.found) {
+            for (read, outcome) in reads.iter().zip(&outcomes) {
+                if let (Some(summary), Some((key, fingerprint))) = (&outcome.summary, &read.found) {
                     if seen.len() >= LINKED_SEEN_MAX {
                         seen.clear();
                     }
@@ -273,14 +345,114 @@ impl ForgeHost {
                     .entries
                     .into_iter()
                     .enumerate()
-                    .map(|(e, (_, summary))| match plans.remove(&(r, e)) {
-                        Some(Plan::Read(index)) => LinkedRefresh::Read(fetched[index].clone()),
+                    .map(|(e, (cwd, summary))| match plans.remove(&(r, e)) {
+                        Some(Plan::Read(index)) => {
+                            LinkedRefresh::Read(outcomes[index].for_checkout(&cwd))
+                        }
                         Some(Plan::Known(read)) => LinkedRefresh::Read(Ok(*read)),
+                        Some(Plan::Limited(retry_at)) => {
+                            LinkedRefresh::Read(Err(ForgeHostError::RateLimited { retry_at }))
+                        }
                         None => LinkedRefresh::Kept(summary),
                     })
                     .collect()
             })
             .collect()
+    }
+
+    /// One shared summary read: each distinct checkout at most once, the next one only after a
+    /// failure that can be the checkout's own.
+    async fn read_shared(&self, read: &Read) -> Outcome {
+        let mut outcome = Outcome::default();
+        for cwd in &read.cwds {
+            match self
+                .linked_summary(
+                    cwd.clone(),
+                    read.pr.clone(),
+                    read.fresh,
+                    read.credential.as_ref(),
+                )
+                .await
+            {
+                Ok(summary) => {
+                    outcome.summary = Some(summary);
+                    break;
+                }
+                Err(error) if checkout_failure(&error) => outcome.failed.push((cwd.clone(), error)),
+                Err(error) => {
+                    outcome.stopped = Some(error);
+                    break;
+                }
+            }
+        }
+        outcome
+    }
+
+    /// Reads one summary under `credential` (the fingerprint's), or under the credential resolved
+    /// now when there was none. A credential that changed since the fingerprint fails the read
+    /// with a precondition and reads nothing.
+    async fn linked_summary(
+        &self,
+        cwd: PathBuf,
+        pr: PullRequestRef,
+        fresh: bool,
+        credential: Option<&ResolvedCredential>,
+    ) -> Result<PullRequestSummary, ForgeHostError> {
+        let (Some(credential), Some(service)) = (
+            credential,
+            self.service.as_ref().filter(|service| service.is_scoped()),
+        ) else {
+            return self
+                .pull_request_get(cwd, pr, false, fresh)
+                .await
+                .map(|(summary, _)| summary);
+        };
+        if !cwd.is_absolute() {
+            return Err(ForgeHostError::InvalidRequest(
+                "cwd must be an absolute path.".to_owned(),
+            ));
+        }
+        let changed = || ForgeHostError::Precondition("Forge credential changed.".to_owned());
+        if !still_current(credential).await {
+            return Err(changed());
+        }
+        let source: Arc<dyn CredentialSource> = Arc::new(Pinned {
+            inner: credential.source.clone(),
+            identity: credential.identity.clone(),
+        });
+        let request = super::PullRequestRef {
+            cwd,
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+        };
+        let context = ExecutionContext {
+            execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+            operation: ForgeOperation::PullRequestSummary,
+        };
+        let read = if fresh {
+            service.invalidate(&request);
+            match service.read_fresh_scoped(request, context, source).await {
+                Ok(ForgeRead::Summary(summary)) => Ok(summary),
+                Ok(_) => {
+                    return Err(ForgeHostError::Failed(
+                        "unexpected forge response".to_owned(),
+                    ));
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            let id = service.open_scoped_surface(request, context, source)?;
+            let read = service.read(id).await;
+            service.close_surface(id);
+            read
+        };
+        match read {
+            Ok(summary) => Ok(summary),
+            // The pinned source refused a credential selected during the read.
+            Err(_) if !still_current(credential).await => Err(changed()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Each credential's forge quota and pauses for host diagnostics: which credential the host

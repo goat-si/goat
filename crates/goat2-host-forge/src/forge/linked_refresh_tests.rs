@@ -39,6 +39,17 @@ struct Reads {
     fail_fingerprints: Option<&'static str>,
     /// Summary reads never answer (the caller gives up: a cancellation).
     hang_summaries: bool,
+    /// Summary titles end with " @<account>" of the credential the read ran under.
+    tag_account: bool,
+    /// The account of every summary or detail read, in order.
+    read_accounts: Vec<Option<String>>,
+    /// The checkout folder of every summary or detail read, in order. A read from a folder that
+    /// no longer exists fails, as the helper cannot run there.
+    read_cwds: Vec<std::path::PathBuf>,
+    /// Fingerprint requests under these accounts hit a rate limit.
+    limited_accounts: Vec<String>,
+    /// Runs inside every fingerprint request, while it is in flight.
+    on_fingerprints: Option<Box<dyn FnMut() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -105,23 +116,41 @@ impl ScopedForgeBackend for CountingForge {
         &self,
         request: &PullRequestRef,
         context: &ExecutionContext,
-        _: &CredentialIdentity,
+        identity: &CredentialIdentity,
         _: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
-        fence.run(|| ()).unwrap();
         let number = request.number.get();
-        let summary = self.summaries.lock().unwrap()[&number].clone();
+        let mut summary = self.summaries.lock().unwrap()[&number].clone();
         let operation = match context.operation {
             ForgeOperation::PullRequestSummary => "summary",
             ForgeOperation::PullRequestDetail => "detail",
             _ => return Err(Box::new(ForgeError::Unavailable)),
         };
-        let hang = {
+        let (hang, missing) = {
             let mut reads = self.reads.lock().unwrap();
             *reads.reads.entry((number, operation)).or_default() += 1;
-            reads.hang_summaries && operation == "summary"
+            reads
+                .read_accounts
+                .push(identity.account().map(str::to_owned));
+            reads.read_cwds.push(request.cwd.clone());
+            if reads.tag_account {
+                summary.title = format!(
+                    "{} @{}",
+                    summary.title,
+                    identity.account().unwrap_or_default()
+                );
+            }
+            (
+                reads.hang_summaries && operation == "summary",
+                !request.cwd.exists(),
+            )
         };
+        if missing {
+            return Ok(
+                async { Err(Box::new(ForgeError::BackendFailed) as ForgeBackendError) }.boxed(),
+            );
+        }
         if hang {
             return Ok(futures_util::future::pending().boxed());
         }
@@ -144,21 +173,28 @@ impl ScopedForgeBackend for CountingForge {
                 merge_capabilities: None,
             })
         };
-        Ok(async move { Ok(read) }.boxed())
+        Ok(async move {
+            // The service dispatches under the credential store lock: the fence runs later, as
+            // the helper runs it when its request starts.
+            fence
+                .run(|| ())
+                .map_err(|e| Box::new(e) as ForgeBackendError)?;
+            Ok(read)
+        }
+        .boxed())
     }
     fn dispatch_pr_write(
         &self,
         _: &PullRequestRef,
         method: &str,
         input: &Value,
-        _: &CredentialIdentity,
+        identity: &CredentialIdentity,
         _: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method != "pr.watch_fingerprints" {
             return Err(Box::new(ForgeError::Unavailable));
         }
-        fence.run(|| ()).unwrap();
         let numbers: Vec<u32> = input["items"]
             .as_array()
             .unwrap()
@@ -167,7 +203,13 @@ impl ScopedForgeBackend for CountingForge {
             .collect();
         let mut reads = self.reads.lock().unwrap();
         reads.fingerprints.push(numbers.clone());
-        match reads.fail_fingerprints {
+        if let Some(hook) = reads.on_fingerprints.as_mut() {
+            hook();
+        }
+        let limited = identity
+            .account()
+            .is_some_and(|account| reads.limited_accounts.iter().any(|a| a == account));
+        match reads.fail_fingerprints.or(limited.then_some("rate")) {
             Some("rate") => {
                 return Ok(async {
                     Err(Box::new(ForgeError::RateLimited {
@@ -190,16 +232,26 @@ impl ScopedForgeBackend for CountingForge {
                 json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": updated.to_string().repeat(64)})
             })
             .collect();
-        Ok(async move { Ok(json!({"fingerprints": fingerprints})) }.boxed())
+        Ok(async move {
+            fence
+                .run(|| ())
+                .map_err(|e| Box::new(e) as ForgeBackendError)?;
+            Ok(json!({"fingerprints": fingerprints}))
+        }
+        .boxed())
     }
 }
 
 fn credential(secret: &str) -> CredentialSnapshot {
+    credential_as("fixture", secret)
+}
+
+fn credential_as(account: &str, secret: &str) -> CredentialSnapshot {
     CredentialSnapshot::external(
         CredentialMetadata {
             provider: "github".into(),
             origin: "https://github.com".into(),
-            account: Some("fixture".into()),
+            account: Some(account.into()),
             secret_kind: None,
         },
         SecretValue::new(secret),
@@ -461,5 +513,8 @@ async fn a_closed_pr_is_asked_about_only_on_an_explicit_refresh_and_a_merged_one
     assert_eq!(backend.total(7), 0, "a merged PR never changes again");
 }
 
+#[cfg(test)]
+#[path = "linked_batch_review_tests.rs"]
+mod linked_batch_review_tests;
 #[path = "linked_batch_tests.rs"]
 mod linked_batch_tests;

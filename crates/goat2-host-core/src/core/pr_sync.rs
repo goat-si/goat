@@ -660,6 +660,10 @@ async fn run_loop(weak: Weak<Inner>) {
                             targets.push(card.id);
                         }
                     }
+                    // Awaited here because it updates the loop's own backoff. Bounded: only the
+                    // threads whose checkout is this folder, one discovery per branch group (four
+                    // at a time), one linked batch, and every forge helper request has its own
+                    // timeout, as for the card events below, which are awaited the same way.
                     let _ = run_batch(&host, targets, false, Some(&mut backoff), true, false).await;
                 }
             }

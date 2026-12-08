@@ -1,6 +1,6 @@
 # Linked PR fingerprint batching (RL-C4) — 2026-12-08
 
-Base: `origin/goat2` at `025fedd378bb5a1d07f8ce21e608b21ce6a609fb` (re-fetched before the build; unchanged, so no rebase); lane `goat2_forge_rlc4_linked_batch`. T3 reference: `e4cf750abd` (read-only scratch checkout). Spend audit: RL-C3, slice 1.
+Base: `origin/goat2` at `025fedd378bb5a1d07f8ce21e608b21ce6a609fb` for the first build, rebased for the round 1 fixes onto `2e2edab9d3` (see below); lane `goat2_forge_rlc4_linked_batch`. T3 reference: `e4cf750abd` (read-only scratch checkout). Spend audit: RL-C3, slice 1.
 
 ## Plan
 
@@ -67,6 +67,46 @@ Owner fleet estimate (RL-C3 model: 11 hosts x 10 linked threads, idle 15-minute 
 
 NOT RUN: live GitHub request or `rateLimit.cost` measurement (owner budget exhausted; no GraphQL via CLI); load/flake proof (no new fake-child deadline test; the cancellation test uses a never-answering in-process future and a 200 ms timeout, deterministic); helper TS suites and `scripts/v1-lift.py --check` (no helper change); contracts bless (no contract change); post-merge Windows/Linux run; independent review.
 
+## Round 1 review fixes (2026-12-08)
+
+Rebased onto `origin/goat2` `0bc43f74b5` first. One conflict: #4571 (`d51fd85fc3`) changed the per-thread linked refresh in `pr_sync.rs` so a link stored with a folder not on this host reads through `credential_context_cwd`; the batched path in `core/pr_sync/linked.rs` now does the same.
+
+- **P1-a (credential binding).** `scoped_watch_fingerprints` now returns each target's resolved credential (scope key, source, identity) together with its fingerprint (`ScopedFingerprint`, `ResolvedCredential`). The shared summary read in `linked_refresh.rs` (`linked_summary`) runs under that credential only: it checks the source still selects the fingerprint's identity, then reads through a `Pinned` source whose snapshot fails under any other identity. A switch before or during the read fails it with `Precondition("Forge credential changed.")`; nothing is recorded or handed to the threads, and the next pass reads under the credential now selected. Reads without a resolved credential (other forges, no login) go through `pull_request_get` as before.
+- **P1-b (per-group rate limit).** A rate limit marks only that credential's targets (`rate_limited`) and skips its remaining batches in the same call; other forge hosts and credentials are still asked. The linked batch answers `RateLimited` for the limited group's pull requests and reads nothing for them; the others refresh normally. The two public watch wrappers still return `Err(RateLimited)` when any credential was limited, because the watch sweep pauses host-wide on it (`core/pr_watch/reads.rs`, unchanged). The other credentials' answers are cached for the linked refresh, so the extra requests are not lost. T3 reference: `PullRequestSyncReactor.ts:821-850` @ e4cf750abd groups by host pause key and pauses only that host.
+- **P2 (checkout fallback).** A shared read keeps the distinct checkouts of every thread sharing it, in request order. It moves to the next checkout only after a failure that can come from the checkout (`InvalidRequest`, `Unavailable`, `Failed`), and tries each checkout at most once. A thread whose own checkout failed gets that error. The others get the summary, or the error that ended the read. A rate limit, `NotFound`, refusal or changed credential stops the read without trying other checkouts. GOAT 1 reads each watch from its own checkout (`PullRequestWatchReactor.ts:145-147` @ origin/dev).
+- **Reactor note.** The discovery-invalidation branch of `pr_sync::run_loop` awaited `run_batch` inline before this lane (same line on base). It must stay inline because it updates the loop's own backoff. It is bounded: only the threads of one checkout folder, one discovery per branch group (four at a time), one linked batch, and a timeout on every helper request. A comment next to the branch says so; the code is unchanged.
+- **Test fake.** `CountingForge` ran `DispatchFence::run` synchronously inside `dispatch_*`. The service dispatches under the credential store lock, so with a store-backed credential the fake deadlocked (found when the new two-credential test hung). The fence now runs inside the returned future, where the helper runs it. The fake also tags reads by account, records each read's checkout, fails reads from a missing folder, rate-limits per account, and has a hook that runs while a fingerprint request is in flight.
+
+Red first (new `linked_batch_review_tests.rs`, before the fix):
+
+```
+RUST_TEST_THREADS=4 cargo test -p goat2-host-forge --lib linked_batch_review_tests -> 0 passed; 4 failed
+  a_credential_switch_while_the_fingerprint_call_is_in_flight_never_crosses_scopes:
+    acct-b's read never answers threads asked under acct-a: [[Read(Ok(.. title: "PR 6 @acct-b" ..))], [Read(Ok(.. "PR 6 @acct-b" ..))]]
+  a_credential_switch_after_the_fingerprint_answered_never_crosses_scopes:
+    acct-b's read never answers threads asked under acct-a: [[Read(Ok(.. "PR 6 @acct-b" ..))], [Read(Ok(.. "PR 6 @acct-b" ..))]]
+  a_rate_limit_fails_only_its_own_credential_group:
+    left:  [["limited", "limited"], ["limited", "limited"], ["limited", "limited"]]
+    right: [["read", "read"], ["limited", "limited"], ["read", "limited"]]
+  a_failed_checkout_retries_the_shared_read_on_a_sibling_checkout:
+    the thread with a usable checkout gets the summary: [[Read(Err(Failed("pull request read failed")))], [Read(Err(Failed("pull request read failed")))]]
+```
+
+Green: all 4 pass, along with the 14 existing linked tests (`--lib linked_`: 18 passed).
+
+Gates on the final head (base `origin/goat2` `2e2edab9d3`, Mac Studio, 1-min load 4-10, disk-preflight 536 GB free; the same set passed on the earlier bases `0bc43f74b5` and `aabf642010` before each rebase):
+
+- `cargo fmt --all --check`: clean
+- `cargo clippy -p goat2-host-core -p goat2-host-forge -p goat2-host --all-targets -- -D warnings`: clean
+- `cargo check -p goat2-host-core -p goat2-host --tests`: ok
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_sync`: 10 passed; `--lib pr_watch`: 42 passed
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge`: 465 passed (461 + the 4 new). One earlier full run under load had 2 `vcs_broadcaster` file-watcher timeouts; those 9 tests passed alone, and every later full run passed.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring`: 81 passed; `--test pr_card_state`: 7 passed
+- `pnpm -r typecheck`: ok; `pnpm check:ratchets`: ok
+- `target/debug/deps/*.dSYM`: 0
+
+NOT RUN: live GitHub requests (owner budget; no GraphQL via CLI); a test of the watch sweep with mixed credentials where one is rate-limited (its wrappers still return `RateLimited` and the sweep still pauses host-wide, unchanged); load/flake proof (no fake-child deadline test added; the new tests use in-process fakes and a 10 s bound); post-merge Windows/Linux run; round-2 review.
+
 ## Done
 
-Pushed for review. Needs independent review: credential-scoped sharing (`watch_fingerprints.rs` cache key, reuse rule, re-verification) and cancellation/refusal handling in `refresh_linked_batch` (nothing recorded before a successful read).
+Round 1 fixed and pushed, rebased on `origin/goat2` `2e2edab9d3`. For a round 2: the pinned read and its error mapping (`linked_summary`, `Pinned`), per-credential rate-limit marking in `scoped_watch_fingerprints`, and which failures count as the checkout's own (`checkout_failure`).
