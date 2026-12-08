@@ -249,6 +249,8 @@ const list = vi.hoisted(() => ({
   unmounted: new Set<string>(),
 }));
 vi.mock("./GoatBotFace", () => ({
+  // Android's chip face beside Home.
+  GoatBotChipFace: () => null,
   GoatBotHeaderFace: (props: { title: string; onPress?: () => void }) =>
     props.onPress ? (
       <button aria-label={`Chip ${props.title}`} onClick={props.onPress}>

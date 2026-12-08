@@ -267,6 +267,9 @@ impl ClientFrame {
             | Self::RestoreBot {
                 client_request_id, ..
             }
+            | Self::BotChatTab {
+                client_request_id, ..
+            }
             | Self::DeleteBot {
                 client_request_id, ..
             }

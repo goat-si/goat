@@ -284,6 +284,11 @@ export abstract class HostClientThreads extends HostClientCommands {
     return this.softDeleteReceiptsValue;
   }
 
+  /** host_status.botChatTabs (#4246): whether this host runs bot chat tabs; false before a status. */
+  botChatTabs(): boolean {
+    return this.botChatTabsValue;
+  }
+
   /**
    * delete_thread / archive_thread on a thread of another machine leave with that machine named, so the host forwards
    * them (GOAT 1 addresses both to the thread's own environment, useThreadActionMenu.ts:346 @ 916b5ccc1b2); a host that

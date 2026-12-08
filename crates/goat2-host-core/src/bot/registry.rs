@@ -97,12 +97,6 @@ fn read_bot_record(path: &std::path::Path) -> Result<BotRecord, String> {
         .and_then(|bytes| serde_json::from_slice::<BotRecord>(&bytes).map_err(|e| e.to_string()))
 }
 
-fn read_pending_deferred_switch_at(path: &std::path::Path) -> Option<ModelSelection> {
-    read_bot_record(path)
-        .ok()
-        .and_then(|record| record.pending_deferred_switch)
-}
-
 /// Authoritative model selection derived from a thread card's engine state.
 pub(crate) fn thread_selection(card: &ThreadCard) -> ModelSelection {
     let mut selection = card.engine.model_selection.clone();
@@ -186,7 +180,11 @@ pub(crate) fn persisted_pending_deferred_switch(
         .clone()
         .or_else(|| bot_of_thread(host, &card.id).map(|b| b.bot_id))?;
     let _write = WRITES.lock().expect("bot writes");
-    read_pending_deferred_switch_at(&bot_path(host, &bot_id))
+    // The pending switch is the session thread's: a chat tab (#4246) switches on its own.
+    read_bot_record(&bot_path(host, &bot_id))
+        .ok()
+        .filter(|record| record.profile.session_thread_id == card.id)
+        .and_then(|record| record.pending_deferred_switch)
 }
 
 /// Persist or clear the pending deferred provider switch in `bots/<botId>.json`.
@@ -214,7 +212,8 @@ pub(crate) fn set_pending_deferred_switch(
             return Ok(());
         }
     };
-    if record.pending_deferred_switch == pending {
+    // A chat tab's (#4246) switch never touches the bot's record.
+    if &record.profile.session_thread_id != thread || record.pending_deferred_switch == pending {
         return Ok(());
     }
     record.pending_deferred_switch = pending;
@@ -248,6 +247,10 @@ pub(crate) fn sync_bot_after_deferred_switch(
             return Ok(());
         }
     };
+    // A chat tab (#4246) has its own model: its switch is not the bot's default.
+    if &record.profile.session_thread_id != thread {
+        return Ok(());
+    }
     let had_pending = record.pending_deferred_switch.is_some();
     let profile_changed = record.profile.default_model_selection != active_selection;
     if !had_pending && !profile_changed {
@@ -474,6 +477,7 @@ fn create_bot_with_id_chosen_by(
         capabilities: None,
         trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
+        chat_tabs: Vec::new(),
     };
     save_bot_record(
         host,
@@ -686,8 +690,30 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
     Ok(Some(profile))
 }
 
-/// The bot whose session thread this is.
+/// The bot whose chat this is: its session thread or one of its chat tabs (#4246). For a chat
+/// tab the profile is the bot as seen from that chat: `session_thread_id` names the tab, so the
+/// brief, memory ceiling, notes and recent conversation follow the chat the person is in. Use
+/// [primary_bot_of_thread] where only the bot's own session thread counts, and never save or
+/// broadcast the returned profile (read the stored one with `host.bot`).
 pub(crate) fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
+    host.inner
+        .bots
+        .lock()
+        .expect("bots")
+        .iter()
+        .find(|b| b.owns_chat(thread))
+        .map(|b| {
+            let mut view = b.clone();
+            view.session_thread_id = thread.clone();
+            view
+        })
+}
+
+/// The bot whose own session thread (its first tab) this is; None for a chat tab.
+pub(crate) fn primary_bot_of_thread(
+    host: &Host,
+    thread: &goat2_contracts::ThreadId,
+) -> Option<BotProfile> {
     host.inner
         .bots
         .lock()
@@ -697,15 +723,15 @@ pub(crate) fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> 
         .cloned()
 }
 
-/// Whether `thread` is a bot's own session thread (memory only, nothing cloned: called for
-/// every append in Host::publish).
+/// Whether `thread` is one of a bot's chats, its session thread or a chat tab (memory only,
+/// nothing cloned: called for every append in Host::publish).
 pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
     host.inner
         .bots
         .lock()
         .expect("bots")
         .iter()
-        .any(|b| &b.session_thread_id == thread)
+        .any(|b| b.owns_chat(thread))
 }
 
 /// Initial model selection for the main bot GOAT on first start:
@@ -943,6 +969,7 @@ mod tests {
             capabilities: None,
             trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
+            chat_tabs: Vec::new(),
         };
 
         // Plain BotProfile JSON deserializes as BotRecord with no pending switch.

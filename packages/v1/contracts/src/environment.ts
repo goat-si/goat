@@ -312,6 +312,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    */
   hostProviderEnablement: Schema.optionalKey(Schema.Boolean),
   goatBotProposals: Schema.optionalKey(Schema.Boolean),
+  /** Server opens, closes and reopens a bot's chat tabs (`channel.botChatTab`, `BotProfile.chatTabs`, #4246). */
+  goatBotChatTabs: Schema.optionalKey(Schema.Boolean),
   /** Server creates, hides, deletes and restores member bots, each with its own conversation. */
   goatBotMembers: Schema.optionalKey(Schema.Boolean),
   /** Server answers `channel.listChildWork`. */

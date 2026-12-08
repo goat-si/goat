@@ -5432,6 +5432,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | packages/contracts/src/channelGateway.ts | ./channelDeliverables.ts | LIFT | packages/contracts/src/channelDeliverables.ts |
 | packages/contracts/src/channelGateway.ts | ./channelWorkerObservation.ts | LIFT | packages/contracts/src/channelWorkerObservation.ts |
 | packages/contracts/src/channelGateway.ts | ./providerPolicy.ts | LIFT | packages/contracts/src/providerPolicy.ts |
+| packages/contracts/src/channelGateway.ts | ./modelSelection.ts | LIFT | packages/contracts/src/modelSelection.ts |
 | packages/contracts/src/channelGateway.ts | ./settings.ts | LIFT | packages/contracts/src/settings.ts |
 | packages/contracts/src/channelGateway.ts | ./channelTaskReport.ts | LIFT | packages/contracts/src/channelTaskReport.ts |
 | packages/contracts/src/channelGateway.ts | ./channelBotCreate.ts | LIFT | packages/contracts/src/channelBotCreate.ts |

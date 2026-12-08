@@ -943,6 +943,7 @@ async fn a_cards_answer_carries_the_bots_work_rows() {
         session_thread_id: "t".into(),
         default_model_selection: test_selection(),
         approved_fallbacks: Vec::new(),
+        chat_tabs: Vec::new(),
         instructions: None,
         archived_at: None,
         exclude_shared_memory: false,
@@ -1036,6 +1037,7 @@ async fn cards_initial_live_and_epoch_reset() {
         capabilities: None,
         trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
+        chat_tabs: Vec::new(),
     };
     host.cards
         .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -5045,6 +5047,7 @@ fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         capabilities: None,
         trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
+        chat_tabs: Vec::new(),
     }
 }
 

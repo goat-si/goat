@@ -13,7 +13,7 @@ apps/web/src/components/ui/alert-dialog.tsx
 apps/web/src/components/ui/group.tsx
 apps/web/src/components/ui/label.tsx
 # Pure closure of the editor's keybindingFromKeyboardEvent (KeybindingsSettings.logic.ts imports them).
-adapted:apps/web/src/components/settings/keybindingCommandLabels.ts 210ed0cd373ed6a542eb5febee23d262b9a4e12f71d2003311fe2ba5e1704382  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/components/settings/keybindingCommandLabels.ts 8261b01bea60b2bc12716217343f8be9c7914d8f63d2e2a1ceafa1e65d20b4bb  # GOAT 2 shortcut commands and labels
 apps/web/src/components/usage/usageShortcuts.ts
 apps/web/src/components/usage/UsageProviderChart.tsx
 apps/web/src/components/usage/usageProviders.ts

@@ -1,0 +1,124 @@
+// Bot chat tab bar (#4246): the bot's chats above its conversation. The first tab is the bot's session thread and never
+// closes; New chat opens another chat of the same bot (same identity, memory and tools) on the bot's default model, and
+// each tab then keeps its own model through the composer's model chip. Double-click (or F2) renames a tab; closing keeps
+// its thread so Reopen brings the last closed chat back. Flat, borderless tabs; the active one takes the selected-row
+// fill (DESIGN.md FE-COLOR-RESTRAINT-01, FE-PILL-NEST-01); pure CSS hover.
+import { useState, type KeyboardEvent } from "react";
+import type { BotChatTabRow } from "./botChatTabs.ts";
+import "./botChatTabs.css";
+
+export interface BotChatTabBarProps {
+  readonly tabs: readonly BotChatTabRow[];
+  readonly activeThreadId: string;
+  readonly canReopen: boolean;
+  readonly busy: boolean;
+  readonly labels: { readonly newChat: string; readonly close: string; readonly reopen: string; readonly rename: string; readonly tabs: string };
+  readonly onSelect: (threadId: string) => void;
+  readonly onNew: () => void;
+  readonly onClose: (threadId: string) => void;
+  readonly onReopen: () => void;
+  readonly onRename: (threadId: string, title: string) => void;
+}
+
+function Icon({ d }: { d: string }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d={d} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+const PLUS = "M8 3.5v9M3.5 8h9";
+const CLOSE = "M4.5 4.5l7 7M11.5 4.5l-7 7";
+const REOPEN = "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3.5 3v2.6h2.6";
+
+export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const startRename = (tab: BotChatTabRow) => {
+    setDraft(tab.title);
+    setRenaming(tab.threadId);
+  };
+  const commit = () => {
+    const id = renaming;
+    setRenaming(null);
+    const title = draft.trim();
+    const before = tabs.find((t) => t.threadId === id)?.title;
+    if (id && title && title !== before) onRename(id, title);
+  };
+  const onTabKey = (event: KeyboardEvent<HTMLDivElement>, tab: BotChatTabRow) => {
+    if (event.key === "F2") {
+      event.preventDefault();
+      startRename(tab);
+    } else if ((event.key === "Delete" || event.key === "Backspace") && !tab.primary) {
+      event.preventDefault();
+      onClose(tab.threadId);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onSelect(tab.threadId);
+    }
+  };
+  return (
+    <div className="bct-bar" role="tablist" aria-label={labels.tabs} data-bot-chat-tabs="">
+      {tabs.map((tab) => {
+        const active = tab.threadId === activeThreadId;
+        return (
+          <div
+            key={tab.threadId}
+            role="tab"
+            aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            className="bct-tab"
+            data-active={active ? "" : undefined}
+            data-bot-chat-tab={tab.threadId}
+            onClick={() => onSelect(tab.threadId)}
+            onDoubleClick={() => startRename(tab)}
+            onKeyDown={(e) => onTabKey(e, tab)}
+          >
+            {renaming === tab.threadId ? (
+              <input
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                className="bct-rename"
+                aria-label={labels.rename}
+                value={draft}
+                maxLength={200}
+                onChange={(e) => setDraft(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onBlur={commit}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") commit();
+                  else if (e.key === "Escape") setRenaming(null);
+                }}
+              />
+            ) : (
+              <span className="bct-title">{tab.title}</span>
+            )}
+            {tab.running ? <span className="bct-dot" data-state="running" aria-hidden="true" /> : tab.unread && !active ? <span className="bct-dot" data-state="unread" aria-hidden="true" /> : null}
+            {tab.primary ? null : (
+              <button
+                type="button"
+                className="bct-icon bct-close"
+                aria-label={labels.close}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose(tab.threadId);
+                }}
+              >
+                <Icon d={CLOSE} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <button type="button" className="bct-icon" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
+        <Icon d={PLUS} />
+      </button>
+      {canReopen ? (
+        <button type="button" className="bct-icon" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
+          <Icon d={REOPEN} />
+        </button>
+      ) : null}
+    </div>
+  );
+}

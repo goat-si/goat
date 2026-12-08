@@ -9,6 +9,7 @@ pub mod async_promise;
 pub mod attention;
 pub mod brief;
 pub mod capabilities;
+pub mod chat_tabs;
 pub mod commands;
 pub mod decisions;
 pub mod escalation;

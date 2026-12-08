@@ -205,6 +205,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [CHANNEL_GATEWAY_WS_METHODS.setBotHidden]: AuthOrchestrationOperateScope,
   [CHANNEL_GATEWAY_WS_METHODS.deleteBot]: AuthOrchestrationOperateScope,
   [CHANNEL_GATEWAY_WS_METHODS.restoreBot]: AuthOrchestrationOperateScope,
+  [CHANNEL_GATEWAY_WS_METHODS.botChatTab]: AuthOrchestrationOperateScope,
   // The notes file is remembered context, like the memory reads above.
   [CHANNEL_GATEWAY_WS_METHODS.listBotNotes]: AuthMemoryReadScope,
   // Library files are files on the server, the same class projects.readFile serves.

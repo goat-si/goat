@@ -222,6 +222,11 @@ pub(super) async fn execute_6(
         Command::RestoreBot { bot_id, .. } => crate::bot::commands::restore_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::BotChatTab { bot_id, action, .. } => {
+            crate::bot::chat_tabs::bot_chat_tab(host, &bot_id, action)
+                .await
+                .map_err(Refused::from)
+        }
         Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
             .await
             .map_err(Refused::from),

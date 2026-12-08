@@ -56,6 +56,8 @@ export interface BotRowData {
   line: string;
   updatedAt: string | null;
   card: ThreadCard | null;
+  /** Set when the bot view shows one of the bot's chat tabs (#4246): `threadId` and `card` are that tab's. */
+  tabThreadId?: string;
 }
 
 interface CardIndex {

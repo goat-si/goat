@@ -18,6 +18,7 @@ import {
   openPathInFavoriteEditor,
   reopenClosedRightPanelView,
   resolveKeybindingCommand,
+  requestThreadRename,
   shortcutActionToast,
   toggleThreadDiffPanel,
   toggleThreadBrowser,
@@ -41,6 +42,7 @@ import {
 } from "./shortcuts.ts";
 import type { UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { botNavigationIds, stepBotId } from "./botNavigation.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -316,6 +318,34 @@ export function dispatchDailyShortcut(
         : requestToggleModelPicker({ inSideChat: ctx.inSideChat, doc });
       if (!handled) return false;
       event.preventDefault();
+      return true;
+    }
+
+    case "previous_bot":
+    case "next_bot":
+    case "jump_bot": {
+      const ids = botNavigationIds(cur.rows, cur.ui.pinned);
+      const current = cur.ui.mode === "bots" ? cur.ui.botId : null;
+      const target = action.type === "jump_bot" ? ids[action.index] : stepBotId(ids, current, action.type === "previous_bot" ? -1 : 1);
+      if (!target) return false;
+      event.preventDefault();
+      deps.setUi({ mode: "bots", botId: target, panelThreadId: null });
+      return true;
+    }
+
+    case "rename_thread": {
+      if (!activeCard || !activeThreadId || activeCard.archivedAt != null) return false;
+      if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
+        notifyError(remoteActionDetail("Rename thread", activeCard.machine));
+        return false;
+      }
+      const id = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
+      event.preventDefault();
+      void requestThreadRename(activeCard.title).then(async (title) => {
+        if (title === null || title === activeCard.title.trim()) return;
+        const result = await deps.client.command({ type: "rename_thread", threadId: id, title });
+        if (!result.ok) notifyError("Failed to rename thread", result.error?.message);
+      }).catch((error: unknown) => notifyError("Failed to rename thread", String(error)));
       return true;
     }
 

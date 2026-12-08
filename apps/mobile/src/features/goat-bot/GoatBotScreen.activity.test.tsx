@@ -1,4 +1,6 @@
 import "./goatBotScreenTestHarness";
+// The chat switcher (#4246) reads chat titles from the thread store.
+vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 import { RegistryContext } from "@effect/atom-react";
 import {
   buildGoatBotTimeline,

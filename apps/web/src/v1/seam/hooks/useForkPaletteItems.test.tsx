@@ -71,6 +71,30 @@ describe("goatBotPaletteItems parity with GOAT 1", () => {
     ]);
     expect(result.search.map((item) => item.title)).toEqual(["Open Reviewer", "Open Ops"]);
 
+    // #4246: with a host that steps between bots, Previous bot and Next bot follow Open GOAT.
+    const stepBot = vi.fn();
+    installPalettePort({
+      browse: async () => ({ error: { message: "unused" } }),
+      openProjectFolder: async () => ({ error: "unused" }),
+      cards: () => ({}),
+      openThread: () => {},
+      openNewThread: () => {},
+      openBot,
+      stepBot,
+      projectsUnavailable: () => null,
+      searcher: null,
+      connected: true,
+      bots: [],
+    });
+    const stepping = goatBotPaletteItems(bots, () => {});
+    expect(stepping.actions.map((item) => [item.value, item.shortcutCommand])).toEqual([
+      ["action:goat-bot", undefined],
+      ["action:goat-bot:bot.previous", "bot.previous"],
+      ["action:goat-bot:bot.next", "bot.next"],
+    ]);
+    await stepping.actions[2]?.run();
+    expect(stepBot).toHaveBeenCalledWith(1);
+
     await result.actions[0]!.run();
     await result.search[0]!.run();
     expect(openBot).toHaveBeenNthCalledWith(1, "main");

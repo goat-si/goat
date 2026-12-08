@@ -1,0 +1,69 @@
+/* Bot chat tab bar (#4246): flat borderless tabs on the well; the active tab takes the selected-row fill, hover a flat
+   tint (0ms enter, 90ms leave); monochrome ink only, the running dot uses the muted ink (FE-COLOR-RESTRAINT-01). */
+.bct-bar {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  min-height: 32px;
+  overflow-x: auto;
+  padding: 4px 12px 0;
+  scrollbar-width: none;
+}
+.bct-bar::-webkit-scrollbar { display: none; }
+.bct-tab {
+  align-items: center;
+  border-radius: 8px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  gap: 6px;
+  height: 26px;
+  max-width: 200px;
+  padding: 0 6px 0 10px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  user-select: none;
+}
+.bct-tab:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+.bct-tab[data-active] { background-color: var(--surface-row-selected); color: var(--fg-primary); }
+.bct-tab:not(:has(.bct-close)) { padding-right: 10px; }
+.bct-tab:focus-visible, .bct-icon:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+.bct-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bct-rename {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  min-width: 60px;
+  outline: none;
+  padding: 0;
+  width: 140px;
+}
+.bct-dot { background-color: var(--fg-muted); border-radius: 50%; flex-shrink: 0; height: 6px; width: 6px; }
+.bct-dot[data-state="unread"] { background-color: var(--fg-primary); }
+.bct-icon {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 22px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 90ms ease-out, color 90ms ease-out, opacity 90ms ease-out;
+  width: 22px;
+}
+.bct-icon:hover:not(:disabled) { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+.bct-icon:disabled { cursor: default; opacity: 0.5; }
+.bct-close { height: 18px; opacity: 0; width: 18px; }
+.bct-tab:hover .bct-close, .bct-tab[data-active] .bct-close, .bct-close:focus-visible { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .bct-tab, .bct-icon { transition: none; }
+}
+.bct-error { color: var(--fg-muted); font-size: 12px; padding: 2px 16px 0; }

@@ -35,6 +35,12 @@ afterEach(() => {
 });
 
 describe("keybindingsStore", () => {
+  it("matches macOS Option+R in an editable field", () => {
+    expect(resolveCommandForKeyboardEvent(
+      { key: "®", code: "KeyR", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
+      { platform: "MacIntel", terminalFocus: false, editableFocus: true },
+    )).toBe("thread.rename");
+  });
   it("returns DEFAULT_RESOLVED_KEYBINDINGS when no custom rules exist", () => {
     expect(getResolvedKeybindings()).toEqual(DEFAULT_RESOLVED_KEYBINDINGS);
     expect(getCustomKeybindingRules()).toEqual([]);

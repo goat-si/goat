@@ -56,7 +56,25 @@ const OPS: Goat2BotProfile = {
   role: "member",
   face: { shape: "star", color: "#10B981", goat: false },
   sessionThreadId: "t-bot-ops",
+  chatTabs: [{ threadId: "t-open" }, { threadId: "t-closed", closedAt: "2026-12-02T01:02:03.000Z" }],
 };
+
+it("routes open bot tabs and refuses closed tabs", async () => {
+  const host = sendHost();
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+    const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+    const open = yield* ingest(ingestInput("t-open", "tab-open"));
+    const closed = yield* Effect.flip(ingest(ingestInput("t-closed", "tab-closed")));
+    return { open, closed };
+  })));
+  expect(result.open.conversationId).toBe("t-open");
+  expect(result.closed).toMatchObject({ reason: "not_found" });
+  expect(host.sent.filter((frame) => frame.type === "send_input")).toEqual([
+    expect.objectContaining({ threadId: "t-open", clientRequestId: "tab-open" }),
+  ]);
+  inputIds.delete("tab-open");
+});
 
 const card = (id: string, extra: Partial<ThreadCard> = {}): ThreadCard => ({
   id,
@@ -414,4 +432,30 @@ it("channel.listBotThreads reads a member's Home rows from the live shell's card
   ]);
   // The live shell already holds the cards, so no extra cards read is made.
   expect(rows.extraReads).toBe(0);
+});
+
+it("channel.listBotThreads lists the work a bot's chat tab started (#4246)", async () => {
+  const host = cardsHost([
+    ...CARDS,
+    card("t-open", { kind: "bot", botId: "bot-ops" }),
+    card("t-tab-work", {
+      title: "Tab work",
+      parent: { threadId: "t-open", byItemId: "i-9" },
+      lastActivityAt: "2026-12-05T05:00:00.000Z",
+      botWorkKind: "general",
+    }),
+  ]);
+  const ops = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "node" });
+        yield* wire.hello;
+        return yield* listGoat2BotThreads(wire, { botId: "bot-ops" as never });
+      }),
+    ),
+  );
+  const titles = Schema.decodeUnknownSync(ChannelListBotThreadsResult)(ops).rows.flatMap((row) =>
+    row.kind === "task" ? [row.task.title] : [],
+  );
+  expect(titles).toEqual(["Tab work", "Weekly report"]);
 });

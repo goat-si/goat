@@ -211,11 +211,14 @@ const resolveRetryAfterMillis = (
 export const GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP = "computer_use_stop" as const;
 export const GOAT2_PHONE_CAPABILITY_HOST_MEMORY = "host_memory" as const;
 export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
+/** The host opens, closes and reopens bot chat tabs (#4246, `bot_chat_tab`). */
+export const GOAT2_PHONE_CAPABILITY_BOT_CHAT_TABS = "bot_chat_tabs" as const;
 
 export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
   | typeof GOAT2_PHONE_CAPABILITY_HOST_MEMORY
-  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER;
+  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
+  | typeof GOAT2_PHONE_CAPABILITY_BOT_CHAT_TABS;
 
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 /** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */
@@ -1154,6 +1157,7 @@ export const makeGoat2RpcSession = (
             ...(hostCapabilities.has(GOAT2_PHONE_CAPABILITY_HOST_MEMORY)
               ? { goatBotMemoryIsolation: true }
               : {}),
+            ...(hostCapabilities.has(GOAT2_PHONE_CAPABILITY_BOT_CHAT_TABS) ? { goatBotChatTabs: true } : {}),
             hostProviderEnablement: true,
           },
         },

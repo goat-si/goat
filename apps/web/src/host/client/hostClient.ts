@@ -88,6 +88,7 @@ export class HostClient extends HostClientFrames {
       this.remoteThreadCommandsSupported = caps?.remoteThreadCommands ?? null;
       this.remoteDeleteArchiveSupported = caps?.remoteDeleteArchive ?? null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
+      this.botChatTabsValue = event === "status" && typed?.botChatTabs === true;
       this.remoteSecretAnswersSupported = caps?.remoteSecretAnswers ?? null;
       this.remoteAssetsSupported = caps?.remoteAssets ?? null;
       this.remoteSkillsSupported = caps?.remoteSkills ?? null;

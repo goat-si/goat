@@ -401,7 +401,18 @@ pub(super) async fn execute_5(
             }
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
-            if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
+            // A bot's chat tab (#4246) keeps its own provider and model: it takes the thread path
+            // below and never changes the bot's default, but an archived bot refuses it too.
+            if crate::bot::registry::bot_of_thread(host, &thread_id)
+                .is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before changing its settings",
+                )
+                .into());
+            }
+            if let Some(bot) = crate::bot::registry::primary_bot_of_thread(host, &thread_id) {
                 if bot.archived_at.is_some() {
                     return Err(command_error(
                         Reason::NotAllowed,
@@ -569,7 +580,7 @@ pub(super) async fn execute_5(
             // P2-M): the profile's default model follows it.
             if let (Some(selection), Some(bot)) = (
                 sanitized_selection,
-                crate::bot::registry::bot_of_thread(host, &thread_id),
+                crate::bot::registry::primary_bot_of_thread(host, &thread_id),
             ) {
                 // The person's pick, even when it equals the host's own (no silent move).
                 crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {

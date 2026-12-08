@@ -44,6 +44,12 @@ const keyEvent = (key: string, patch: Partial<ShortcutKeyEventLike> = {}): Short
 });
 
 describe("daily keyboard shortcuts", () => {
+  it("resolves bot navigation and rename in an input", () => {
+    const ctx = macCtx({ inEditable: true, inNonComposerInput: true });
+    expect(resolveDailyShortcut(keyEvent("ArrowUp", { code: "ArrowUp", altKey: true }), ctx, liveDailyShortcutLookup)).toEqual({ type: "previous_bot" });
+    expect(resolveDailyShortcut(keyEvent("ArrowDown", { code: "ArrowDown", altKey: true }), ctx, liveDailyShortcutLookup)).toEqual({ type: "next_bot" });
+    expect(resolveDailyShortcut(keyEvent("®", { code: "KeyR", altKey: true }), ctx, liveDailyShortcutLookup)).toEqual({ type: "rename_thread" });
+  });
   it("resolves Cmd+B, Cmd+N, Cmd+1..9, Cmd+D, Cmd+\\, Cmd+Alt+B, and Cmd+W on macOS", () => {
     expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx())).toEqual({ type: "toggle_sidebar" });
     expect(resolveDailyShortcut(keyEvent("n", { metaKey: true }), macCtx())).toEqual({ type: "new_thread" });

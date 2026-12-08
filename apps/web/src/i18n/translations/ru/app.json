@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "Закрыть чат",
+  "app.botChatTabs.newChat": "Новый чат",
+  "app.botChatTabs.rename": "Переименовать чат",
+  "app.botChatTabs.reopen": "Снова открыть закрытый чат",
+  "app.botChatTabs.tabs": "Чаты бота",
   "app.buildStampTitle": "{branch} · собрано {builtAt}",
   "app.chunkLoadFailed": "Не удалось загрузить это представление. Перезагрузите страницу и повторите попытку.",
   "app.demo": "Демо",
