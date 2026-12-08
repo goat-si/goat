@@ -2024,15 +2024,7 @@ impl McpHost for Host {
     }
 
     async fn thread_unwatch(&self, caller: &Caller, args: ThreadUnwatchArgs) -> SurfaceResult {
-        // Honest refusal: completion watch bindings live in `remote_dispatch.rs` (owned by another
-        // lane), so claiming `unwatched: true` without cancelling the watcher would mislead callers.
-        let _ = (caller, args);
-        SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_supported",
-            "thread.unwatch is not supported yet because completion watch cancellation is not wired in remote_dispatch.",
-            false,
-        )
+        crate::mcp::remote_dispatch::thread_unwatch(self, caller, args).await
     }
 
     async fn dispatch_extra(

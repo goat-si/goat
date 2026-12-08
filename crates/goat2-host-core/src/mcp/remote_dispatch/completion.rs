@@ -413,9 +413,15 @@ pub(super) fn spawn_local_completion_watcher(
                 }
                 last_seq = line.seq;
                 let delivered = match &line.event {
-                    // The launcher turned completion wakes off: a completed run end is not sent.
+                    // The launcher turned completion wakes off, at the launch or later with
+                    // `thread.unwatch`: a completed run end is not sent.
                     LogEvent::RunFinished(finished)
-                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                        if finished.outcome == RunOutcome::Completed
+                            && (!wakes_on_completion
+                                || watched_host
+                                    .inner
+                                    .remote_dispatch
+                                    .local_launch_unwatched(&watched)) =>
                     {
                         true
                     }
@@ -480,15 +486,20 @@ pub(super) fn spawn_local_completion_watcher(
                 }
             }
             if let Some(held) = due_held_completion(&watched_host, &watched, last_seq)
-                && deliver_local_run_completion(
-                    &watched_host,
-                    &watched,
-                    &launcher_thread_id,
-                    &correlation_id,
-                    &held,
-                )
-                .await
+                && (watched_host
+                    .inner
+                    .remote_dispatch
+                    .local_launch_unwatched(&watched)
+                    || deliver_local_run_completion(
+                        &watched_host,
+                        &watched,
+                        &launcher_thread_id,
+                        &correlation_id,
+                        &held,
+                    )
+                    .await)
             {
+                // Sent, or the launcher unwatched the thread since it was held: drop it.
                 watched_host
                     .inner
                     .remote_dispatch

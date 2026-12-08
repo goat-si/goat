@@ -684,6 +684,10 @@ struct PersistedState {
     /// Correlation id -> the thread that waits on that launch's or dispatch's result.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     awaited_results: HashMap<String, AwaitedResult>,
+    /// Dispatches whose launcher unwatched them (`thread.unwatch` with host), by correlation id:
+    /// the other machine still sends their run ends, and a completed one is dropped here.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    unwatched_dispatches: HashSet<String>,
     /// Artifact pushes this host published, by `<peer>:<caller thread>:<clientRequestId>` (lane AT
     /// PR 4 review r2): a retry of the key answers the file it published.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -1210,6 +1214,17 @@ impl RemoteDispatchService {
             .local_launches
             .get(thread_id.as_str())
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
+    }
+
+    /// Whether the launcher of `thread_id` (launched on this machine) turned its completion wakes
+    /// off after the launch (`thread.unwatch`): its watcher then drops completed run ends.
+    pub(crate) fn local_launch_unwatched(&self, thread_id: &ThreadId) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .local_launches
+            .get(thread_id.as_str())
+            .is_some_and(|b| !b.notify_on_completion)
     }
 
     pub(crate) fn completion_wake_covered(
@@ -3329,6 +3344,26 @@ async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
+    // The launcher unwatched this thread (`thread.unwatch` with host): the other machine still
+    // sends its run ends, and a completed one no longer wakes the launcher.
+    if source == OriginReportSource::Runtime
+        && status == OriginReportStatus::Completed
+        && host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .unwatched_dispatches
+            .contains(&correlation_id)
+    {
+        return SurfaceResult::ok(json!({
+            "delivered": false,
+            "suppressed": true,
+            "originThreadId": dispatched.origin_thread_id,
+        }));
+    }
 
     let req_key = if let Some(k) = idempotency_key {
         format!("remote-report:{correlation_id}:key:{k}")
@@ -3459,6 +3494,9 @@ use completion_gate::{
 
 mod completion;
 use completion::*;
+
+mod unwatch;
+pub(crate) use unwatch::thread_unwatch;
 
 #[cfg(test)]
 mod unit_tests {
