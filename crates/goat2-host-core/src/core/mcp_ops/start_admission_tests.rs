@@ -405,3 +405,160 @@ async fn another_callers_stop_does_not_retire_my_stop_request() {
     drop(engine_hold);
     fx.host.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn retiring_a_session_whose_engine_ignores_shutdown_never_holds_the_next_start() {
+    let (fx, mut armed, mut cards, first, never) = stale_interrupt_fixture().await;
+    // The old engine never answers its shutdown either.
+    fx.fake.hang_shutdown(&fx.child);
+    let second_hold = fx.fake.hold_all_turn_starts();
+    let (reply, _unawaited) = tokio::sync::oneshot::channel();
+    assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
+
+    let second = loop {
+        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
+            .await
+            .expect("the next start must run on a fresh session within the bound")
+            .expect("hook sender alive");
+        if run != first {
+            break run;
+        }
+    };
+    second_hold.release();
+    run_accepted(&fx, &mut cards, &fx.child, &second).await;
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
+        .await
+        .expect("the old session's shutdown is given up within the engine shutdown budget");
+    assert_eq!(fx.fake.starts_cancelled_by_empty_interrupts(), 1);
+    drop(never);
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_cancel_and_delete_answer_while_an_unresponsive_session_is_retired() {
+    let (fx, _armed, _cards, _first, never) = stale_interrupt_fixture().await;
+    fx.fake.hang_shutdown(&fx.child);
+    let _second_hold = fx.fake.hold_all_turn_starts();
+    let (reply, _unawaited) = tokio::sync::oneshot::channel();
+    assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
+
+    let cancelled = tokio::time::timeout(
+        HANG_GUARD,
+        fx.host.cancel_task(&fx.child, Some(REASON.into()), None),
+    )
+    .await
+    .expect("task.cancel must answer while the unresponsive session is retired");
+    assert!(cancelled.is_ok(), "{cancelled:?}");
+    let stopped = tokio::time::timeout(HANG_GUARD, fx.host.stop_thread(&fx.child, true))
+        .await
+        .expect("StopThread must answer while the unresponsive session is retired");
+    assert!(stopped.is_ok(), "{stopped:?}");
+    let deleted = tokio::time::timeout(
+        HANG_GUARD,
+        crate::api::WsHost::command(
+            &fx.host,
+            goat2_contracts::ClientFrame::DeleteThread {
+                req_id: "req-delete-retired".into(),
+                client_request_id: "cid-delete-retired".into(),
+                thread_id: fx.child.clone(),
+                machine: None,
+            },
+        ),
+    )
+    .await
+    .expect("deleting the thread must answer while the unresponsive session is retired");
+    assert!(deleted.is_ok(), "{deleted:?}");
+    drop(never);
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_interrupt_never_retires_a_session_that_holds_an_open_runless_request() {
+    let (fx, mut armed, mut cards, first, never) = stale_interrupt_fixture().await;
+    // The engine raises a request outside any turn; only this session can take its answer.
+    assert!(fx.fake.emit(
+        &fx.child,
+        crate::engine::EngineEvent::SessionRequestOpened {
+            key: "background-ask".into(),
+            item_id: None,
+            kind: goat2_contracts::RequestKind::Question,
+            summary: "Which branch?".into(),
+            item: None,
+        }
+    ));
+    let request = tokio::time::timeout(HANG_GUARD, async {
+        loop {
+            let opened = fx
+                .host
+                .inner
+                .store
+                .read_after(&fx.child, 0)
+                .unwrap()
+                .into_iter()
+                .find_map(|line| match line.event {
+                    LogEvent::RequestOpened(opened) if opened.run_id.is_none() => {
+                        Some(opened.request_id)
+                    }
+                    _ => None,
+                });
+            if let Some(request) = opened {
+                return request;
+            }
+            let _ = cards.recv().await;
+        }
+    })
+    .await
+    .expect("the runless request is filed");
+
+    let second_hold = fx.fake.hold_all_turn_starts();
+    tokio::time::timeout(
+        HANG_GUARD,
+        crate::core::commands::ask(&fx.host, &fx.child, Msg::ResumeQueue),
+    )
+    .await
+    .expect("the queue resumes")
+    .expect("resumed");
+    // Barrier: answered only after the actor took the permit that resume asked for, so the next
+    // turn has met the unanswered interrupt before the clock moves.
+    tokio::time::timeout(
+        HANG_GUARD,
+        crate::core::commands::ask(&fx.host, &fx.child, |reply| {
+            Msg::CancelWatchWakes(Vec::new(), reply)
+        }),
+    )
+    .await
+    .expect("the actor answers")
+    .expect("nothing to cancel");
+    // The stop grace passes while the interrupt is still unanswered.
+    tokio::time::advance(fx.host.inner.opts.stop_unresponsive_after * 2).await;
+    // Then the engine answers it at last: the turn goes on, on the same session.
+    drop(never);
+    let second = loop {
+        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
+            .await
+            .expect("the next start runs once the interrupt is answered")
+            .expect("hook sender alive");
+        if run != first {
+            break run;
+        }
+    };
+    second_hold.release();
+    run_accepted(&fx, &mut cards, &fx.child, &second).await;
+    assert!(
+        !session_shut_down(&fx, &fx.child),
+        "the session that holds an open runless request was never retired"
+    );
+    let resolved = fx
+        .host
+        .inner
+        .store
+        .read_after(&fx.child, 0)
+        .unwrap()
+        .into_iter()
+        .any(|line| matches!(line.event, LogEvent::RequestResolved(r) if r.request_id == request));
+    assert!(
+        !resolved,
+        "the open runless request was not closed by a retirement"
+    );
+    fx.host.shutdown().await;
+}

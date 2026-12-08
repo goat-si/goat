@@ -217,6 +217,10 @@ struct Shared {
     running_program: HashMap<ThreadId, RunningProgram>,
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
+    /// Hanging shutdowns ([FakeEngine::hang_shutdown]) whose caller gave up on them, per thread,
+    /// and the notify that wakes [FakeEngine::shutdown_abandoned].
+    abandoned_shutdowns: HashMap<ThreadId, usize>,
+    abandoned_shutdown_notify: Arc<tokio::sync::Notify>,
     /// Optional OS children used to exercise process ownership in integration tests.
     shutdown_children: HashMap<ThreadId, tokio::process::Child>,
     /// Threads whose current session reports `is_exited() == true` (simulating a session that
@@ -577,6 +581,33 @@ impl FakeEngine {
             .expect("fake")
             .shutdown_children
             .insert(thread_id.clone(), child);
+    }
+
+    /// Waits until a hanging shutdown of this thread's session ([FakeEngine::hang_shutdown]) was
+    /// given up by its caller (its future dropped): a host that abandoned the engine.
+    pub async fn shutdown_abandoned(&self, thread_id: &ThreadId) {
+        loop {
+            let notify = self
+                .shared
+                .lock()
+                .expect("fake")
+                .abandoned_shutdown_notify
+                .clone();
+            let abandoned = notify.notified();
+            tokio::pin!(abandoned);
+            abandoned.as_mut().enable();
+            if self
+                .shared
+                .lock()
+                .expect("fake")
+                .abandoned_shutdowns
+                .get(thread_id)
+                .is_some_and(|n| *n > 0)
+            {
+                return;
+            }
+            abandoned.await;
+        }
     }
 
     /// Make this thread's session shutdown never finish.
@@ -2144,6 +2175,20 @@ impl EngineSession for FakeSession {
             let _ = child.wait().await;
         }
         if hangs {
+            // Counted as abandoned when the caller drops this shutdown while it hangs.
+            struct Abandoned(Arc<Mutex<Shared>>, ThreadId);
+            impl Drop for Abandoned {
+                fn drop(&mut self) {
+                    if let Ok(mut shared) = self.0.lock() {
+                        *shared
+                            .abandoned_shutdowns
+                            .entry(self.1.clone())
+                            .or_default() += 1;
+                        shared.abandoned_shutdown_notify.notify_waiters();
+                    }
+                }
+            }
+            let _abandoned = Abandoned(self.engine.shared.clone(), self.thread_id.clone());
             std::future::pending::<()>().await;
         }
     }
