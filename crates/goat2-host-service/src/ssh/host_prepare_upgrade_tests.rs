@@ -377,6 +377,7 @@ async fn pen_route_closing_during_activation_waits_for_the_new_version() {
             if m.running().as_deref() == Some("0.5.0") {
                 break;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (5 s) until the detached child proves it finished
             std::thread::sleep(Duration::from_millis(25));
         }
         Ok(SshExecOutput {
