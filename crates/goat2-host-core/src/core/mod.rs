@@ -1160,3 +1160,6 @@ mod keys_status_tests;
 
 #[cfg(test)]
 mod disk_integration_tests;
+
+#[cfg(test)]
+mod host_tokens_tests;

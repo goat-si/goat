@@ -40,6 +40,7 @@ async fn html_preview_registered_route_captures_png_when_browser_configured() {
         driver_kind: Some("codex".to_owned()),
         provider_instance_id: Some("codex".to_owned()),
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
     };
     let result = service.call(&breaker, grant, "html.preview", json!({"width":320,"html":"<!doctype html><style>html,body{height:400px;margin:0}h1{margin:0}</style><h1>HTML preview</h1><script>console.log('preview ok')</script>"})).await;
@@ -141,6 +142,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         driver_kind: Some("codex".to_owned()),
         provider_instance_id: Some("codex".to_owned()),
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
     };
 

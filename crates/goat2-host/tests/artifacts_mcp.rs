@@ -74,6 +74,7 @@ fn grant_for(thread: &ThreadId, caller: &Caller) -> McpGrant {
         driver_kind: Some("codex".into()),
         provider_instance_id: Some("codex".into()),
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
     }
 }

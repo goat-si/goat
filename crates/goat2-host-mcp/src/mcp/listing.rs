@@ -2,10 +2,23 @@
 
 use super::*;
 
-pub(super) fn listed_tools(entries: &[Value]) -> Vec<Tool> {
+/// The tools `tools/list` shows for `listing` (GOAT 1 apps/server/src/mcp/toolListing.ts:59-88 at
+/// 98ff572b9c2), before the gated `screen` and `code_mode` tiers the caller appends. `Core` lists
+/// the entries whose registry listing is `core`; `Full` adds every untiered entry `available`
+/// accepts, in registry order. GOAT 2's registry has no `goat_eval` entry, so `CoreEval` lists what
+/// `Core` does. Only core entries carry the always-load marker; every tool stays callable by name.
+pub(super) fn listed_tools(
+    entries: &[Value],
+    listing: goat2_contracts::AgentToolListing,
+    available: impl Fn(&Value) -> bool,
+) -> Vec<Tool> {
+    let full = listing == goat2_contracts::AgentToolListing::Full;
     entries
         .iter()
-        .filter(|e| e["listing"] == "core")
+        .filter(|e| match e.get("listing") {
+            Some(tier) => tier == "core",
+            None => full && available(e),
+        })
         .map(|e| {
             let mut tool = Tool::new(
                 e["name"].as_str().unwrap_or("").to_owned(),
@@ -20,12 +33,14 @@ pub(super) fn listed_tools(entries: &[Value]) -> Vec<Tool> {
                 },
                 e["inputSchema"].as_object().cloned().unwrap_or_default(),
             );
-            tool.meta = Some(rmcp::model::MetaObject(
-                json!({"anthropic/alwaysLoad": true})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ));
+            if e["listing"] == "core" {
+                tool.meta = Some(rmcp::model::MetaObject(
+                    json!({"anthropic/alwaysLoad": true})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ));
+            }
             tool
         })
         .collect()

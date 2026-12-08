@@ -468,7 +468,7 @@ fn loader_rejects_duplicate_sources_paths_names_and_non_arrays() {
 fn listing_uses_metadata_even_when_noncore_is_first() {
     let mut entries = registry().clone();
     entries.rotate_left(2);
-    let names: Vec<_> = listed_tools(&entries)
+    let names: Vec<_> = listed_tools(&entries, goat2_contracts::AgentToolListing::Core, |_| false)
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect();
@@ -672,10 +672,12 @@ fn generated_call_description_uses_registered_common_paths_within_budget() {
     ];
     assert_eq!(CORE_SIGNATURE_PATHS, common_paths);
     let expected = core_signatures(registry());
-    let tool = listed_tools(registry())
-        .into_iter()
-        .find(|t| t.name == "goat_call")
-        .unwrap();
+    let tool = listed_tools(registry(), goat2_contracts::AgentToolListing::Core, |_| {
+        false
+    })
+    .into_iter()
+    .find(|t| t.name == "goat_call")
+    .unwrap();
     let description = tool.description.as_deref().unwrap();
     let added = description.split_once("\nCommon paths: ").unwrap().1;
     assert_eq!(added, expected.join(" "));

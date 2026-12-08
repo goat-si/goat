@@ -297,7 +297,10 @@ impl RemoteMcpDispatcher {
                 }),
             ),
             "tools/list" => {
-                let tools = listed_tools(registry());
+                let tools =
+                    listed_tools(registry(), goat2_contracts::AgentToolListing::Core, |_| {
+                        false
+                    });
                 (
                     200,
                     json!({
