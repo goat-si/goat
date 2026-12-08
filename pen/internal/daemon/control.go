@@ -374,6 +374,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			if err := CheckConfig(cfg); err != nil {
 				return nil, err
 			}
+			d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 			d.cfgMu.Lock()
 			changed = !slices.Equal(cfg.RelayList(), d.cfg.RelayList())
 			if changed {
@@ -383,6 +384,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			if changed {
 				d.forgetLearnedRelays()
 			}
+			d.relaysMu.Unlock()
 		}
 		if changed || d.anyReplaced() {
 			d.startUplinks()

@@ -40,8 +40,11 @@ const (
 	recoveryChecks = 3
 )
 
+// learnedRelaysFile is relays-learned.json. Configured is the configured list the relays were learned under: a file
+// learned under another list (config.json edited while the daemon was down) is ignored, as a live relay change forgets.
 type learnedRelaysFile struct {
-	Relays []string `json:"relays"`
+	Relays     []string `json:"relays"`
+	Configured []string `json:"configured"`
 }
 
 // relayPlan is the relays a node uses: its configured ones, the learned ones and, when it is eligible for recovery,
@@ -112,8 +115,16 @@ func (d *Daemon) relayPlan() relayPlan {
 // beyond the list (relayPlan filters every entry).
 func loadLearnedRelays(d *Daemon) {
 	var f learnedRelaysFile
-	if _, err := d.st.ReadJSON(learnedRelaysName, &f); err != nil {
+	found, err := d.st.ReadJSON(learnedRelaysName, &f)
+	if err != nil {
 		d.opt.Logf("%s: %v (no learned relays)", learnedRelaysName, err)
+		return
+	}
+	if !found {
+		return
+	}
+	if !slices.Equal(f.Configured, d.cfg.RelayList()) {
+		d.opt.Logf("%s: learned under other configured relays; forgetting them", learnedRelaysName)
 		return
 	}
 	if len(f.Relays) > mesh.MaxTokenRelays {
@@ -135,13 +146,14 @@ func (d *Daemon) noteMemberRelay(u string) {
 		return
 	}
 	d.cfgMu.Lock()
+	configured := slices.Clone(d.cfg.RelayList())
 	d.learned = append(slices.DeleteFunc(slices.Clone(d.learned), func(s string) bool { return s == u }), u)
 	if len(d.learned) > mesh.MaxTokenRelays {
 		d.learned = d.learned[len(d.learned)-mesh.MaxTokenRelays:]
 	}
 	learned := slices.Clone(d.learned)
 	d.cfgMu.Unlock()
-	if err := d.st.WriteJSON(learnedRelaysName, learnedRelaysFile{Relays: learned}, 0o600); err != nil {
+	if err := d.st.WriteJSON(learnedRelaysName, learnedRelaysFile{Relays: learned, Configured: configured}, 0o600); err != nil {
 		d.opt.Logf("%s: %v (the relay is kept until the daemon stops)", learnedRelaysName, err)
 	}
 	d.opt.Logf("%s: a member answered on this relay; keeping an uplink on it (learned)", u)
@@ -160,7 +172,8 @@ func (d *Daemon) noteMemberRelay(u string) {
 }
 
 // forgetLearnedRelays drops what was learned after an explicit relay change: the person's (or the new mesh's) list
-// stands on its own. The uplinks restart afterwards (the caller's startUplinks).
+// stands on its own. Callers hold relaysMu across the change and this, so no learner decides on the old list and
+// writes after it; the uplinks restart afterwards (the caller's startUplinks).
 func (d *Daemon) forgetLearnedRelays() {
 	d.cfgMu.Lock()
 	had := len(d.learned) > 0

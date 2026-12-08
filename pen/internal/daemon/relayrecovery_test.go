@@ -199,7 +199,7 @@ func TestARelayOffTheBuildsListIsNeverLearnedNorDialed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A tampered or stale file names a rogue relay beside a listed one.
-	if err := st.WriteJSON(learnedRelaysName, learnedRelaysFile{Relays: []string{rogue.URL, r2.URL}}, 0o600); err != nil {
+	if err := st.WriteJSON(learnedRelaysName, learnedRelaysFile{Relays: []string{rogue.URL, r2.URL}, Configured: []string{r1.URL}}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := startWith(t, ctx, r1, st, recoveryOpts(time.Hour, r1.URL, r2.URL))
@@ -259,5 +259,27 @@ func TestAPrivateRelayNodeNeverFallsBackToTheBuildsRelays(t *testing.T) {
 	}
 	if n := listedHits.Load(); n != 0 {
 		t.Fatalf("a dialed the build's relay %d times though it runs on a private one", n)
+	}
+}
+
+func TestRelaysLearnedUnderAnotherConfiguredListAreForgottenAtStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r1, r2 := relaytest.New(), relaytest.New()
+	t.Cleanup(r1.Close)
+	t.Cleanup(r2.Close)
+	st := shortDir(t)
+	id := identity(t, st, r1.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	// Learned before goat2-pen relay add/rm changed config.json while the daemon was down.
+	if err := st.WriteJSON(learnedRelaysName, learnedRelaysFile{Relays: []string{r2.URL}, Configured: []string{r2.URL}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, r1, st, recoveryOpts(time.Hour, r1.URL, r2.URL))
+	// The uplinks start before the control socket answers, so the first status already shows every slot.
+	if got := statusRelays(t, a); len(got) != 1 || got[0].URL != r1.URL {
+		t.Fatalf("a's relays %+v, want only its configured one", got)
 	}
 }

@@ -169,15 +169,19 @@ func (d *Daemon) setRelays(list []string) (Status, error) {
 			return Status{}, err
 		}
 	}
+	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := !slices.Equal(d.cfg.RelayList(), list)
 	d.cfg.SetRelays(list)
 	d.cfgMu.Unlock()
 	if changed {
+		d.forgetLearnedRelays()
+	}
+	d.relaysMu.Unlock()
+	if changed {
 		if err := d.saveConfig(); err != nil {
 			return Status{}, err
 		}
-		d.forgetLearnedRelays()
 		d.startUplinks()
 	}
 	return d.status(), nil
