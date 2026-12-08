@@ -1903,7 +1903,7 @@
   "cde8054f4b731275": "Uso do computador",
   "49814d953f8eb488": "Permitir que os agentes vejam e usem aplicativos nos computadores dos ambientes selecionados. Por padrão, todo aplicativo e ação em primeiro plano é permitido sem perguntar, inclusive em trabalho autônomo. Um Mac também exige permissões de Acessibilidade e Gravação de Tela concedidas nele. Um computador sem tela utilizável informa por que não pode ser ativado.",
   "669797f8d812c005": "Proteções rigorosas de entrada",
-  "3be9e4a2bef938d2": "Desativado por padrão: todos os aplicativos e ações em primeiro plano são permitidos. Ativado restaura aprovações, regras de apps protegidos e negados, limites de origem autônoma e verificações de entrada.",
+  "21576b617533626b": "Ativado por padrão. Agentes não podem colar em apps, e o envio de mensagens de chat, cliques fora da janela e edições de células de tabela são verificados antes. Desativado remove essas verificações de entrada.",
   "0c5ece104513ffb7": "Não foi possível remover o aplicativo",
   "3745d3736b6093a2": "Habilidade Computer Use",
   "10efe4328dcc7a6b": "Integrada. Ensina os agentes a trabalhar uma janela por vez: observar, agir uma vez, conferir o resultado e passar logins e etapas privadas para você. Desativar mantém as ferramentas sem a habilidade.",

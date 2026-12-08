@@ -68,6 +68,7 @@ const defaults = {
   automaticServerUpdates: true,
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
+  enableAgentBrowserAccess: true,
   showAgentCursor: true,
   cursorNameLabel: "minimal",
   cursorWindowBorder: true,

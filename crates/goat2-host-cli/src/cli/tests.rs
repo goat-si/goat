@@ -2427,7 +2427,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     let keys = parsed["keys"].as_array().unwrap();
     // + githubAccountChoices (#4224, person only) + providerOrder (#4257, person only) + pullRequestWatchPolicy (person only).
     // + mcpLazyStartServers (#4455, agent writable).
-    assert_eq!(keys.len(), 42);
+    // + enableAgentBrowserAccess (Part 6A-4, person only).
+    assert_eq!(keys.len(), 43);
 
     let agent_count = keys
         .iter()
@@ -2441,8 +2442,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     assert_eq!(agent_count, 19);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
-    // providerOrder (#4257) adds one.
-    assert_eq!(person_only_count, 23);
+    // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one.
+    assert_eq!(person_only_count, 24);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),
@@ -2458,6 +2459,7 @@ async fn config_keys_lists_all_31_settings_offline() {
     for key in [
         "lanConnections",
         "cuaStrictInputGuards",
+        "enableAgentBrowserAccess",
         "memoryEpisodicRetention",
         "memoryDreamEnabled",
         "memoryDreamRequireL1Approval",

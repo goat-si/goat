@@ -1903,7 +1903,7 @@
   "cde8054f4b731275": "Computersteuerung",
   "49814d953f8eb488": "Agenten erlauben, Apps auf den Computern der ausgewählten Umgebungen zu sehen und zu bedienen. Standardmäßig sind jede App und jede Vordergrundaktion ohne Rückfrage erlaubt, auch bei unbeaufsichtigter Arbeit. Ein Mac erfordert zusätzlich die dort gewährten Berechtigungen für Bedienungshilfen und Bildschirmaufnahme. Ein Computer ohne nutzbaren Bildschirm zeigt an, warum dies nicht aktiviert werden kann.",
   "669797f8d812c005": "Strenge Eingabeschutzregeln",
-  "3be9e4a2bef938d2": "Standardmäßig aus: Alle Apps und Vordergrundaktionen sind erlaubt. Ein stellt Genehmigungen, Regeln für geschützte und blockierte Apps, Beschränkungen für unbeaufsichtigte Quellen sowie Eingabeprüfungen wieder her.",
+  "21576b617533626b": "Standardmäßig an. Agenten können nicht in Apps einfügen, und das Senden von Chatnachrichten, Klicks außerhalb des Fensters und Bearbeitungen von Tabellenzellen werden vorher geprüft. Aus entfernt diese Eingabeprüfungen.",
   "0c5ece104513ffb7": "Die App konnte nicht entfernt werden",
   "3745d3736b6093a2": "Computer-Use-Skill",
   "10efe4328dcc7a6b": "Integriert. Bringt Agenten bei, jeweils ein Fenster zu bearbeiten: ansehen, einmal handeln, Ergebnis prüfen und Anmeldungen sowie andere private Schritte an dich übergeben. Aus behält die Werkzeuge ohne den Skill.",

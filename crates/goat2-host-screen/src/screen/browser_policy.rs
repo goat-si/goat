@@ -1,0 +1,132 @@
+//! Agent browser policy, read live at every agent tab call (Part 6A-4).
+//!
+//! A person decides whether agents may use browser tabs on this host: the
+//! [HostSettings::enable_agent_browser_access] switch and the built-in "browser" skill toggle
+//! ([HostSettings::disabled_built_in_skills]). The tab dispatcher ([super::tabs]) asks a
+//! [BrowserPolicySource] before anything else, so a switch flipped mid-cell refuses the next call
+//! with "browser_disabled" and nothing reaches a browser. The supervisor's default source denies:
+//! a host that forgets to install one never lets agents drive tabs.
+//!
+//! The policy governs agent use only (GOAT 1 ProviderSessionManager.ts:264-289 toggles the agent
+//! browser capability the same way); a person's own tabs and live view are not affected.
+
+use goat2_contracts::HostSettings;
+use tokio::sync::watch;
+
+/// Name of the built-in skill whose toggle also turns agent browser use off.
+pub const BROWSER_SKILL: &str = "browser";
+
+/// What the person currently allows agents to do with browser tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserPolicy {
+    /// [HostSettings::enable_agent_browser_access].
+    pub agent_access: bool,
+    /// The built-in "browser" skill is turned off.
+    pub skill_disabled: bool,
+}
+
+impl BrowserPolicy {
+    /// Refuses every agent tab call.
+    pub const DENY: Self = Self {
+        agent_access: false,
+        skill_disabled: true,
+    };
+
+    /// Reads the policy from host settings.
+    pub fn from_settings(settings: &HostSettings) -> Self {
+        Self {
+            agent_access: settings.enable_agent_browser_access,
+            skill_disabled: settings
+                .disabled_built_in_skills
+                .iter()
+                .any(|skill| skill == BROWSER_SKILL),
+        }
+    }
+
+    /// True when agents may use browser tabs.
+    pub fn allows_agents(&self) -> bool {
+        self.agent_access && !self.skill_disabled
+    }
+}
+
+/// Where the tab dispatcher reads the live [BrowserPolicy].
+pub trait BrowserPolicySource: Send + Sync {
+    fn browser_policy(&self) -> BrowserPolicy;
+}
+
+/// The supervisor default: agents may not use tabs until the host installs a real source.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DenyAllBrowserPolicy;
+
+impl BrowserPolicySource for DenyAllBrowserPolicy {
+    fn browser_policy(&self) -> BrowserPolicy {
+        BrowserPolicy::DENY
+    }
+}
+
+/// Live policy over the host settings watch ([goat2_host_kit::settings::SettingsStore::watch]).
+/// A closed watch (the settings store is gone) denies.
+pub struct SettingsBrowserPolicy {
+    settings: watch::Receiver<HostSettings>,
+}
+
+impl SettingsBrowserPolicy {
+    pub fn new(settings: watch::Receiver<HostSettings>) -> Self {
+        Self { settings }
+    }
+}
+
+impl BrowserPolicySource for SettingsBrowserPolicy {
+    fn browser_policy(&self) -> BrowserPolicy {
+        if self.settings.has_changed().is_err() {
+            return BrowserPolicy::DENY;
+        }
+        BrowserPolicy::from_settings(&self.settings.borrow())
+    }
+}
+
+/// Allows agents; for tests that exercise tab calls.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AllowAllBrowserPolicy;
+
+#[cfg(any(test, feature = "test-support"))]
+impl BrowserPolicySource for AllowAllBrowserPolicy {
+    fn browser_policy(&self) -> BrowserPolicy {
+        BrowserPolicy {
+            agent_access: true,
+            skill_disabled: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_policy_follows_switch_and_skill_toggle_live() {
+        let (tx, rx) = watch::channel(HostSettings::default());
+        let policy = SettingsBrowserPolicy::new(rx);
+        assert!(policy.browser_policy().allows_agents());
+
+        tx.send_modify(|s| s.enable_agent_browser_access = false);
+        assert!(!policy.browser_policy().allows_agents());
+
+        tx.send_modify(|s| {
+            s.enable_agent_browser_access = true;
+            s.disabled_built_in_skills = vec![BROWSER_SKILL.to_owned()];
+        });
+        let now = policy.browser_policy();
+        assert!(now.agent_access && now.skill_disabled && !now.allows_agents());
+    }
+
+    #[test]
+    fn closed_settings_watch_and_default_source_deny() {
+        let (tx, rx) = watch::channel(HostSettings::default());
+        let policy = SettingsBrowserPolicy::new(rx);
+        drop(tx);
+        assert_eq!(policy.browser_policy(), BrowserPolicy::DENY);
+        assert!(!DenyAllBrowserPolicy.browser_policy().allows_agents());
+    }
+}

@@ -729,13 +729,20 @@ function rescanGoat2GlobalSkills(
 
 interface Goat2ServerSettingsInput {
   readonly enableCua: boolean;
+  readonly cuaStrictInputGuards: boolean;
+  readonly enableAgentBrowserAccess: boolean;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly disabledGlobalSkills: ReadonlyArray<string>;
 }
 
+// Every person switch the host reports is projected; a missing key would decode to the v1
+// default instead (cuaStrictInputGuards: false), so mobile showed the opposite of the host.
+// Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
 function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
   return {
     enableCua: hostSettings.computerUseEnabled ?? true,
+    cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
+    enableAgentBrowserAccess: hostSettings.enableAgentBrowserAccess ?? true,
     disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
     disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
   };
@@ -984,6 +991,8 @@ export const makeGoat2RpcSession = (
       providerHandoff: false,
       settingsInput: {
         enableCua: true,
+        cuaStrictInputGuards: true,
+        enableAgentBrowserAccess: true,
         disabledBuiltInSkills: [],
         disabledGlobalSkills: [],
       },
@@ -1117,6 +1126,8 @@ export const makeGoat2RpcSession = (
             builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
             devDisciplineSkill: true,
             inlineMessageContext: true,
+            // GOAT 2 hosts do not enforce blocked browser sites yet (Part 6A-4 defers it).
+            blockedBrowserHosts: false,
             serverResolvedCommandContext: true,
             threadStop: true,
             threadForkWorkspace: true,

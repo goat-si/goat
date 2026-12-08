@@ -104,6 +104,11 @@ pub trait TabPort: Send + Sync {
     fn enabled(&self) -> bool {
         true
     }
+    /// Why no browser can serve a call right now, when the port knows (asked only after a send
+    /// answered [TabSend::Unavailable]). None keeps the generic "no desktop browser" refusal.
+    fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
+        None
+    }
     /// The scoped thread key ("<environmentId>:<threadId>") this host uses for the thread.
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey>;
     /// Send one request for the thread's tabs and wait for its answer until deadline.
@@ -124,6 +129,16 @@ pub trait TabPort: Send + Sync {
     ) -> TabSend {
         self.send(thread, request, deadline).await
     }
+}
+
+/// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabUnavailableReason {
+    /// No desktop browser is attached and the headless helper found no installed browser
+    /// (browser-helper `browser_not_installed`, apps/browser-helper/PROTOCOL.md).
+    BrowserNotInstalled,
+    /// No desktop browser is attached and the headless helper is not ready.
+    HelperUnavailable,
 }
 
 /// Why an attach was refused. Each is answered as a command_result error with this reason.

@@ -503,6 +503,9 @@ impl Host {
                     ))
                     .with_cursor_phases(Some(cursor_phases.clone()))
                     .with_site_notes(Some(site_notes.clone()))
+                    .with_browser_policy(Arc::new(
+                        crate::screen::browser_policy::SettingsBrowserPolicy::new(settings.watch()),
+                    ))
                     .with_emergency_stop(Some(computer_use_state.subscribe())),
                 ),
                 cell_journals,

@@ -722,6 +722,11 @@ function ServerSettingsDetail(props: {
                           : null
                       }
                       disabled={disabledFor("blockedBrowserHosts")}
+                      unsupported={targets.some(
+                        (target) =>
+                          target.environment.serverConfig.environment.capabilities
+                            .blockedBrowserHosts === false,
+                      )}
                       onChange={(blockedBrowserHosts) => write({ blockedBrowserHosts })}
                     />
                   </SettingsSection>
@@ -740,7 +745,7 @@ function ServerSettingsDetail(props: {
                       icon="desktopcomputer"
                       label={gt("Strict input guards")}
                       subtitle={gt(
-                        "Off by default: all apps and foreground actions are allowed. On restores approvals, protected and denied app rules, unattended-origin limits, and input checks.",
+                        "On by default. Agents cannot paste into apps, and sending chat messages, clicks outside the window and table-cell edits are checked first. Off removes these input checks.",
                       )}
                       value={uniform("cuaStrictInputGuards")}
                       disabled={disabledFor("cuaStrictInputGuards")}

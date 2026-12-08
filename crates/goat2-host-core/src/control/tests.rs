@@ -1809,6 +1809,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "keepAwakeWhileAgentsWork",
         "enableAgentThemeWrites",
         "cuaStrictInputGuards",
+        "enableAgentBrowserAccess",
         "showAgentCursor",
         "cursorNameLabel",
         "cursorWindowBorder",
@@ -1863,8 +1864,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09).
-    assert_eq!(descriptors.len(), 42);
+    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4).
+    assert_eq!(descriptors.len(), 43);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1933,7 +1934,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 19);
-    assert_eq!(person_count, 23);
+    assert_eq!(person_count, 24);
 }
 
 #[test]
@@ -2001,6 +2002,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
+    patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
     patch.insert("memoryEpisodicRetention".to_owned(), json!("30d"));
@@ -2040,6 +2042,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_name_label,
             cursor_window_border,
             cua_strict_input_guards,
+            enable_agent_browser_access,
             memory_enabled,
             memory_sync_enabled,
             memory_episodic_retention,
@@ -2094,6 +2097,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
+            assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
             assert_eq!(

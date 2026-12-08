@@ -398,7 +398,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 42] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 43] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -655,6 +655,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 42] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses whether input guards restrict agents."),
+    },
+    SettingSchemaSpec {
+        key: "enableAgentBrowserAccess",
+        value_type: "boolean",
+        description: "Whether agents may use browser tabs on this machine (off refuses every agent tab call).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses whether agents may use the browser."),
     },
     // Forge account choice (#4224): which logged-in gh account GOAT uses per GitHub host.
     SettingSchemaSpec {

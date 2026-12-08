@@ -297,6 +297,11 @@ computerUseEnabled?: boolean,
  */
 cuaStrictInputGuards?: boolean,
 /**
+ * Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
+ * invalid. A person's setting: when false, agents cannot use browser tabs.
+ */
+enableAgentBrowserAccess?: boolean,
+/**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */
 showAgentCursor?: boolean,

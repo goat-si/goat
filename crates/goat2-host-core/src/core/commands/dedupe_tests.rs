@@ -3336,3 +3336,44 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
     assert!(host.inner.settings.get().cua_strict_input_guards);
     assert!(watch_rx.borrow().cua_strict_input_guards);
 }
+
+/// Part 6A-4: the person's agent browser access switch persists, broadcasts, and reaches the
+/// screen supervisor's live browser policy without a restart.
+#[tokio::test]
+async fn p6a4_update_settings_persists_agent_browser_access_and_policy_follows() {
+    use crate::screen::browser_policy::{BrowserPolicySource, SettingsBrowserPolicy};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        )),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let watch_rx = host.watch_settings().expect("settings watch");
+    let policy = SettingsBrowserPolicy::new(watch_rx.clone());
+    assert!(host.inner.settings.get().enable_agent_browser_access);
+    assert!(policy.browser_policy().allows_agents());
+
+    let off: Command = serde_json::from_value(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "r-p6a4-off",
+        "clientRequestId": "cid-p6a4-off",
+        "enableAgentBrowserAccess": false
+    }))
+    .expect("deserialize UpdateSettings with enableAgentBrowserAccess: false");
+    host.command(off)
+        .await
+        .expect("turn agent browser access off");
+    assert!(!host.inner.settings.get().enable_agent_browser_access);
+    assert!(!watch_rx.borrow().enable_agent_browser_access);
+    assert!(!policy.browser_policy().allows_agents());
+    let on_disk = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    assert!(
+        on_disk.contains("\"enableAgentBrowserAccess\": false"),
+        "{on_disk}"
+    );
+}

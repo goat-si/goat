@@ -229,7 +229,9 @@ mod tests {
     async fn mixed_app_and_tab_calls_keep_order() {
         use crate::screen::app_port::{AppMethod, fake::FakeApp};
         let app = Arc::new(FakeApp::new());
-        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let s = Supervisor::with_app_engine(path(), Some(app.clone())).with_browser_policy(
+            Arc::new(crate::screen::browser_policy::AllowAllBrowserPolicy),
+        );
         let result = cell(&s,"t","a", "await screen.list_apps(); let code; try { await screen.listTabs() } catch(e) { code=e.code } await screen.list_windows(); return code",false).await;
         assert_eq!(result.frame["value"], "browser_unavailable");
         assert_eq!(
@@ -1713,6 +1715,8 @@ pub struct Supervisor {
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     emergency_stop: Option<watch::Receiver<goat2_contracts::ComputerUseControlState>>,
     stop_generation: watch::Sender<u64>,
+    /// Whether agents may use browser tabs, read at every tab call. Defaults to deny-all.
+    browser_policy: Arc<dyn super::browser_policy::BrowserPolicySource>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     vault_policy: Mutex<Option<VaultPolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
@@ -1792,6 +1796,15 @@ impl Supervisor {
         self.site_notes = site_notes;
         self
     }
+    /// The live agent browser policy every tab call checks first (Part 6A-4). Without it the
+    /// supervisor keeps its deny-all default and agents cannot use tabs.
+    pub fn with_browser_policy(
+        mut self,
+        policy: Arc<dyn super::browser_policy::BrowserPolicySource>,
+    ) -> Self {
+        self.browser_policy = policy;
+        self
+    }
     /// Live host-wide computer-use emergency stop signal observed on cell admission and tab calls.
     pub fn with_emergency_stop(
         mut self,
@@ -1839,6 +1852,7 @@ impl Supervisor {
             site_notes: None,
             emergency_stop: None,
             stop_generation: watch::channel(0u64).0,
+            browser_policy: Arc::new(super::browser_policy::DenyAllBrowserPolicy),
             secret_requests: Mutex::new(None),
             vault_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
@@ -2128,6 +2142,9 @@ impl Supervisor {
         }
         let mut child = child.expect("child was spawned");
         child.child().set_site_notes(self.site_notes.clone());
+        child
+            .child()
+            .set_browser_policy(self.browser_policy.clone());
         child.child().set_phone_engine(self.phone_engine.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();

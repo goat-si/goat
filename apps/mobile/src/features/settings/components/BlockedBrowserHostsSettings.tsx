@@ -11,11 +11,23 @@ import { Button } from "../../../components/ui/Button";
 export function BlockedBrowserHostsSettings(props: {
   readonly hosts: readonly string[] | null;
   readonly disabled: boolean;
+  /** The selected computer does not enforce blocked hosts: show that instead of an editable list. */
+  readonly unsupported?: boolean;
   readonly onChange: (hosts: readonly string[]) => void;
 }) {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const disabled = props.disabled || props.hosts === null;
+  if (props.unsupported) {
+    return (
+      <View className="gap-2 px-4 py-3">
+        <Text className="text-base font-goat-medium text-foreground">Blocked browser hosts</Text>
+        <Text className="text-sm text-foreground-muted">
+          This computer does not block browser hosts for agents yet. Turn off Agent browser access to keep agents out of the browser.
+        </Text>
+      </View>
+    );
+  }
   const add = () => {
     if (disabled || props.hosts === null) return;
     const result = addBlockedBrowserHost(props.hosts, input);

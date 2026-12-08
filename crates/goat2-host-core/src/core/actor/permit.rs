@@ -424,8 +424,11 @@ impl Actor {
                     );
                     spec.instance = Some(target);
                     let settings = host.inner.settings.get();
-                    let browser_available =
-                        has_goat_tools && screen_capable && host.inner.tab_port.tabs_ready();
+                    let browser_available = browser_skill_available(
+                        has_goat_tools && screen_capable,
+                        host.inner.tab_port.tabs_ready(),
+                        &settings,
+                    );
                     let computer_use_available = has_goat_tools
                         && screen_capable
                         && host.inner.opts.app_engine.is_some()
@@ -913,5 +916,38 @@ impl Actor {
             });
         });
         self.host.start_task(start, task.abort_handle());
+    }
+}
+
+/// Whether a starting session gets the browser skill: a screen-capable engine, a ready tab
+/// backend (desktop relay or headless helper) and a person who allows agents to use the browser
+/// ([goat2_contracts::HostSettings::enable_agent_browser_access]; Part 6A-4). The tab gate refuses
+/// calls with the same policy, so the instructions never promise a browser the gate would refuse.
+pub(crate) fn browser_skill_available(
+    screen_capable: bool,
+    tabs_ready: bool,
+    settings: &goat2_contracts::HostSettings,
+) -> bool {
+    screen_capable
+        && tabs_ready
+        && crate::screen::browser_policy::BrowserPolicy::from_settings(settings).allows_agents()
+}
+
+#[cfg(test)]
+mod browser_skill_tests {
+    use super::browser_skill_available;
+
+    #[test]
+    fn agent_browser_access_off_drops_the_browser_skill_at_turn_start() {
+        let on = goat2_contracts::HostSettings::default();
+        assert!(browser_skill_available(true, true, &on));
+        assert!(!browser_skill_available(true, false, &on));
+        assert!(!browser_skill_available(false, true, &on));
+
+        let off = goat2_contracts::HostSettings {
+            enable_agent_browser_access: false,
+            ..Default::default()
+        };
+        assert!(!browser_skill_available(true, true, &off));
     }
 }

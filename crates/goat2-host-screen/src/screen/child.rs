@@ -122,6 +122,7 @@ pub struct ScreenChild {
     #[cfg(windows)]
     output: BufReader<tokio::fs::File>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    browser_policy: Arc<dyn super::browser_policy::BrowserPolicySource>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
 }
 
@@ -224,6 +225,7 @@ impl ScreenChild {
                 input,
                 output,
                 site_notes: None,
+                browser_policy: Arc::new(super::browser_policy::DenyAllBrowserPolicy),
                 phone_engine: None,
             }
         };
@@ -239,6 +241,7 @@ impl ScreenChild {
                 input: spawned.stdin,
                 output: BufReader::new(spawned.stdout),
                 site_notes: None,
+                browser_policy: Arc::new(super::browser_policy::DenyAllBrowserPolicy),
                 phone_engine: None,
             }
         };
@@ -336,6 +339,14 @@ impl ScreenChild {
         site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     ) {
         self.site_notes = site_notes;
+    }
+
+    /// The live agent browser policy the supervisor installs before each cell (deny-all until set).
+    pub(super) fn set_browser_policy(
+        &mut self,
+        browser_policy: Arc<dyn super::browser_policy::BrowserPolicySource>,
+    ) {
+        self.browser_policy = browser_policy;
     }
 
     pub(super) fn set_phone_engine(
@@ -568,6 +579,7 @@ impl ScreenChild {
         let input = &mut self.input;
         let output = &mut self.output;
         let site_notes = self.site_notes.as_deref();
+        let browser_policy = self.browser_policy.clone();
         let phone_engine = self.phone_engine.clone();
         let env = CellEnv {
             thread,
@@ -590,6 +602,7 @@ impl ScreenChild {
             binding_hints,
             upload_roots,
             site_notes,
+            browser_policy: &*browser_policy,
             phone_engine: &phone_engine,
             code_limits,
             app_limits,

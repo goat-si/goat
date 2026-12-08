@@ -24,6 +24,45 @@ pub(super) fn possibly_landed(code: &str, message: &str, next_step: &str) -> Val
 }
 
 pub(super) fn unavailable() -> Value {
+    unavailable_for(None)
+}
+
+/// A refusal for a call made while the person has agent browser use turned off. Nothing was sent;
+/// a person decides, so the agent should stop and ask (Tier 1), not retry.
+pub(super) fn browser_disabled(policy: crate::screen::browser_policy::BrowserPolicy) -> Value {
+    let (message, next_step) = if !policy.agent_access {
+        (
+            "Agent browser access is turned off on this host; nothing was sent.",
+            "A person turns Agent browser access back on in this computer's Settings; until then ask the person or use other tools.",
+        )
+    } else {
+        (
+            "The browser skill is turned off on this host; nothing was sent.",
+            "A person turns the browser skill back on in this computer's Settings (Skills); until then ask the person or use other tools.",
+        )
+    };
+    json!({"error":{"code":"browser_disabled","message":message,"nextStep":next_step,"effectStarted":false,"nothingSent":true}})
+}
+
+/// [unavailable], made specific when the tab port knows why no browser can serve the call.
+pub(super) fn unavailable_for(reason: Option<super::super::relay::TabUnavailableReason>) -> Value {
+    use super::super::relay::TabUnavailableReason;
+    match reason {
+        Some(TabUnavailableReason::BrowserNotInstalled) => refused(
+            "browser_not_installed",
+            "No browser is installed for GOAT's headless browser on this host, and no GOAT desktop browser is attached; nothing was sent.",
+            "Install Google Chrome or Chromium on this machine (or open the GOAT desktop app here), then run the cell again.",
+        ),
+        Some(TabUnavailableReason::HelperUnavailable) => refused(
+            "helper_unavailable",
+            "GOAT's headless browser is not running on this host and no GOAT desktop browser is attached; nothing was sent.",
+            "Open the GOAT desktop app on this machine, or wait a moment for the headless browser to restart, then run the cell again.",
+        ),
+        None => unavailable_default(),
+    }
+}
+
+fn unavailable_default() -> Value {
     refused(
         "browser_unavailable",
         "No GOAT desktop browser is attached to this host; nothing was sent.",
