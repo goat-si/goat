@@ -52,6 +52,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
 vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: Box }));
 vi.mock("../../components/ui/IconButton", () => ({ IconButton: () => null }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: Box }));
+vi.mock("../../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: () => null }));
 vi.mock("../../components/ui/RowPressable", () => ({ RowPressable: Box }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));

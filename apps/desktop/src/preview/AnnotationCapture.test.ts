@@ -20,6 +20,12 @@ import type { PreviewPort } from "./previewPort.ts";
 import { makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { calls, flush, makeSourcePng } from "../test-fixtures/previewTestkit.ts";
 
+// The capture runs over many awaited CDP commands; wait for its event instead of a fixed number of turns.
+const settleUntil = async (done: () => boolean, turns = 2_000) => {
+  for (let turn = 0; turn < turns && !done(); turn++) await Promise.resolve();
+  await flush();
+};
+
 const makeGuestHarness = (options?: {
   readonly id?: number;
   readonly url?: string;
@@ -149,7 +155,7 @@ describe("AnnotationCapture", () => {
       },
     );
 
-    await flush(80);
+    await settleUntil(() => captured.length === 1);
     assert.equal(kit.manager.isPicking("tab_1"), false);
     assert.deepEqual(pickStates, [
       { tabId: "tab_1", active: true },
@@ -207,7 +213,7 @@ describe("AnnotationCapture", () => {
       },
     );
 
-    await flush(80);
+    await settleUntil(() => captured.length === 1);
     assert.equal(captured.length, 1);
     assert.equal(captured[0]!.annotation.screenshot, null);
     assert.equal(captured[0]!.screenshotFailed, true);
@@ -318,7 +324,7 @@ describe("AnnotationCapture", () => {
       },
     );
 
-    await flush(80);
+    await settleUntil(() => captured.length === 1);
     assert.equal(captured.length, 1);
     assert.equal(captured[0]!.submission, "attach");
     const pageUrl = captured[0]!.annotation.pageUrl;

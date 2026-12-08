@@ -100,6 +100,7 @@ impl CuaAppEngine {
             active_kill: Arc::new(std::sync::Mutex::new(None)),
             capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             driver_secure_input_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]

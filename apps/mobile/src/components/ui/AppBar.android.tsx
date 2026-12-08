@@ -6,6 +6,7 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { AndroidWorkspaceSidebarButton } from "../../features/layout/workspace-sidebar-toolbar";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { AndroidScreenHeader } from "./AndroidScreenHeader";
+import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
 import { ScreenHeaderButton } from "./ScreenHeaderButton.android";
 import { SymbolView } from "./AppSymbol";
 import { Menu } from "./Menu";
@@ -32,36 +33,53 @@ export function AppBar(props: AppBarProps) {
     closeSearch();
     return true;
   });
-  const menuView = props.menus?.map((menu) => (
-    <Menu
-      key={menu.title}
-      actions={androidHeaderMenuActions(menu.items)}
-      isAnchoredToRight
-      title={menu.status ?? menu.title}
-      onPressAction={({ nativeEvent }) => {
-        const action = findHeaderMenuAction(menu.items, nativeEvent.event);
-        if (action && !action.disabled) action.onPress();
-      }}
-    >
-      {search?.mode === "inline" ? (
-        <Pressable
-          accessibilityLabel={menu.title}
-          accessibilityRole="button"
-          className="items-center justify-center rounded-full bg-subtle"
-          style={{ width: buttonSize, height: buttonSize }}
+  const menuView = props.menus?.map((menu) => {
+    const actions = androidHeaderMenuActions(menu.items);
+    const title = menu.status ?? menu.title;
+    const onPressAction = ({ nativeEvent }: { nativeEvent: { event: string } }) => {
+      const action = findHeaderMenuAction(menu.items, nativeEvent.event);
+      if (action && !action.disabled) action.onPress();
+    };
+    if (search?.mode === "inline") {
+      return (
+        <Menu
+          key={menu.title}
+          actions={actions}
+          isAnchoredToRight
+          title={title}
+          onPressAction={onPressAction}
         >
-          <SymbolView
-            name={menu.icon}
-            size={smallIconSize}
-            tintColorClassName="accent-header-foreground"
-            type="monochrome"
-          />
-        </Pressable>
-      ) : (
-        <ScreenHeaderButton accessibilityLabel={menu.title} icon={menu.icon} />
-      )}
-    </Menu>
-  ));
+          <Pressable
+            accessibilityLabel={menu.title}
+            accessibilityRole="button"
+            className="items-center justify-center rounded-full bg-subtle"
+            style={{ width: buttonSize, height: buttonSize }}
+          >
+            <SymbolView
+              name={menu.icon}
+              size={smallIconSize}
+              tintColorClassName="accent-header-foreground"
+              type="monochrome"
+            />
+          </Pressable>
+        </Menu>
+      );
+    }
+    // The header icon button is a Compose button whose node a menu anchor cannot hide, so it
+    // is the one control and opens the menu itself.
+    return (
+      <AndroidAnchoredMenu
+        key={menu.title}
+        actions={actions}
+        title={title}
+        onPressAction={onPressAction}
+      >
+        {(open) => (
+          <ScreenHeaderButton accessibilityLabel={menu.title} icon={menu.icon} onPress={open} />
+        )}
+      </AndroidAnchoredMenu>
+    );
+  });
   const options = (
     <NativeStackScreenOptions
       options={{

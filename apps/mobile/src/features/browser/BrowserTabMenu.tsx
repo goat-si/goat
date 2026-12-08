@@ -11,7 +11,9 @@ import {
   type PreviewViewportSetting,
 } from "@goat/contracts";
 import { PREVIEW_VIEWPORT_PRESETS } from "@goat/shared/previewViewport";
+import { Platform } from "react-native";
 
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
 import { previewEnvironment } from "../../state/preview";
@@ -188,16 +190,29 @@ export function BrowserTabMenu({
     }
   };
 
+  // Remount when streaming changes, so an open menu never keeps offering the other state's actions.
+  const menuKey = `${isGoat2 ? "goat2" : "v1"}:${streaming ? "streaming" : "idle"}`;
+  const menuActions = isGoat2 ? goat2Actions : streaming ? actions : [closeAction];
+  const onPressAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) =>
+    onAction(nativeEvent.event);
+  if (Platform.OS === "android") {
+    // On Android the pill is a Compose icon button, the one accessible button, so it opens the menu.
+    return (
+      <AndroidAnchoredMenu key={menuKey} actions={menuActions} onPressAction={onPressAction}>
+        {(open) => (
+          <ControlPill icon="ellipsis" accessibilityLabel="Browser tab options" onPress={open} />
+        )}
+      </AndroidAnchoredMenu>
+    );
+  }
   return (
     <Menu
-      // Remount when streaming changes, so an open menu never keeps offering
-      // the other state's actions.
-      key={`${isGoat2 ? "goat2" : "v1"}:${streaming ? "streaming" : "idle"}`}
+      key={menuKey}
       accessible
       accessibilityLabel="Browser tab options"
       accessibilityRole="button"
-      actions={isGoat2 ? goat2Actions : streaming ? actions : [closeAction]}
-      onPressAction={({ nativeEvent }) => onAction(nativeEvent.event)}
+      actions={menuActions}
+      onPressAction={onPressAction}
     >
       <ControlPill icon="ellipsis" accessibilityLabel="Browser tab options" />
     </Menu>

@@ -219,21 +219,18 @@ pub(super) async fn launch_on_remote_peer(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        guard.persisted.dispatched.insert(
-            correlation_id.clone(),
-            DispatchedThread {
-                correlation_id: correlation_id.clone(),
-                origin_thread_id: caller.thread_id.clone(),
-                remote_peer_node_id: peer_node_id.clone(),
-                remote_peer_name: peer_name.clone(),
-                remote_thread_id: None,
-                remote_device_id: Some(peer_device_id.clone()),
-                work_kind,
-                notify_on_completion,
-                report_delivery,
-                created_at: now_rfc3339(),
-            },
-        );
+        guard.persisted.record_dispatch(DispatchedThread {
+            correlation_id: correlation_id.clone(),
+            origin_thread_id: caller.thread_id.clone(),
+            remote_peer_node_id: peer_node_id.clone(),
+            remote_peer_name: peer_name.clone(),
+            remote_thread_id: None,
+            remote_device_id: Some(peer_device_id.clone()),
+            work_kind,
+            notify_on_completion,
+            report_delivery,
+            created_at: now_rfc3339(),
+        });
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
@@ -346,7 +343,7 @@ pub(super) async fn launch_on_remote_peer(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        guard.persisted.dispatched.remove(&correlation_id);
+        guard.persisted.forget_dispatch(&correlation_id);
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
         drop(guard);
         host.inner
@@ -380,6 +377,8 @@ pub(super) async fn launch_on_remote_peer(
         lane.started(&final_correlation_id, remote_thread_id.as_ref());
     }
 
+    // Where the launcher's log stands now: a wait of an unwatched dispatch is settled there.
+    let settled_seq = host.inner.store.last_seq(&caller.thread_id).unwrap_or(0);
     {
         let mut guard = host
             .inner
@@ -388,7 +387,7 @@ pub(super) async fn launch_on_remote_peer(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if final_correlation_id != correlation_id {
-            guard.persisted.dispatched.remove(&correlation_id);
+            guard.persisted.forget_dispatch(&correlation_id);
             // A cancel queued while the launch was in flight follows the id the peer kept.
             if let Some(cancel) = guard.persisted.pending_cancels.remove(&correlation_id) {
                 guard
@@ -396,28 +395,29 @@ pub(super) async fn launch_on_remote_peer(
                     .pending_cancels
                     .insert(final_correlation_id.clone(), cancel);
             }
+            // So does this launch's wait on its result.
+            guard
+                .persisted
+                .rename_wait(&correlation_id, &final_correlation_id);
         }
-        guard.persisted.dispatched.insert(
-            final_correlation_id.clone(),
-            DispatchedThread {
-                correlation_id: final_correlation_id.clone(),
-                origin_thread_id: caller.thread_id.clone(),
-                remote_peer_node_id: peer_node_id.clone(),
-                remote_peer_name: peer_name.clone(),
-                remote_thread_id: remote_thread_id.clone(),
-                remote_device_id: Some(peer_device_id.clone()),
-                work_kind,
-                notify_on_completion,
-                report_delivery,
-                created_at: now_rfc3339(),
-            },
-        );
+        guard.persisted.record_dispatch(DispatchedThread {
+            correlation_id: final_correlation_id.clone(),
+            origin_thread_id: caller.thread_id.clone(),
+            remote_peer_node_id: peer_node_id.clone(),
+            remote_peer_name: peer_name.clone(),
+            remote_thread_id: remote_thread_id.clone(),
+            remote_device_id: Some(peer_device_id.clone()),
+            work_kind,
+            notify_on_completion,
+            report_delivery,
+            created_at: now_rfc3339(),
+        });
+        // A retry the peer answered with an unwatched dispatch's correlation brings no wait back:
+        // the one it takes over is settled in this same write.
+        guard
+            .persisted
+            .settle_unwatched_wait(&final_correlation_id, settled_seq);
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
-    }
-    if final_correlation_id != correlation_id {
-        host.inner
-            .remote_dispatch
-            .rename_awaited(&correlation_id, &final_correlation_id);
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.

@@ -127,6 +127,21 @@ pub struct ForgeHost {
     linked_seen: Mutex<linked_refresh::LinkedSeen>,
 }
 
+/// Whether `cwd` names a folder on this host: an absolute path in this OS's own form that is an
+/// existing directory here. A thread started on another machine can carry a folder that is none
+/// of that: empty, relative, another OS's form (a drive path read on Unix, a rooted Unix path read
+/// on Windows), or an absolute path of this OS that only exists over there. The disk check is
+/// bounded ([goat2_engine_api::fs_gate]); a folder that does not answer is not used.
+pub async fn is_local_folder(cwd: &Path) -> bool {
+    if !cwd.is_absolute() {
+        return false;
+    }
+    let folder = cwd.to_path_buf();
+    goat2_engine_api::fs_gate::probe(cwd, move || folder.is_dir())
+        .await
+        .unwrap_or(false)
+}
+
 impl ForgeHost {
     /// Open the host forge coordinator. Performs zero network I/O and spawns no helper process.
     ///
@@ -177,7 +192,9 @@ impl ForgeHost {
                 Some(ForgeService::with_credentials(helper.clone())),
                 Some(helper),
             ),
-            (None, None) if allow_env_helper => match default_helper_config() {
+            (None, None) if allow_env_helper => match default_helper_config()
+                .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
+            {
                 Some(helper_cfg) => {
                     let helper = Arc::new(HelperBackend::new(helper_cfg));
                     let service = ForgeService::with_credentials(helper.clone());

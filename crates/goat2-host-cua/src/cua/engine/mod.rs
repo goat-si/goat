@@ -59,7 +59,7 @@ use super::desktop::input_plan::{
     requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
-use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
+use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
 use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
@@ -601,6 +601,9 @@ pub struct CuaAppEngine {
     /// Cross-OS secure-input signal updated by helpers/drivers (essential on Windows/Linux where
     /// macOS `IsSecureEventInputEnabled()` is unavailable, and additive on macOS).
     driver_secure_input_active: Arc<std::sync::atomic::AtomicBool>,
+    /// Counts helper/driver reports that turned secure input on, so a watch that spans a call
+    /// sees secure input that came and went between its samples.
+    secure_input_rises: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]

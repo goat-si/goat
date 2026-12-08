@@ -413,9 +413,15 @@ pub(super) fn spawn_local_completion_watcher(
                 }
                 last_seq = line.seq;
                 let delivered = match &line.event {
-                    // The launcher turned completion wakes off: a completed run end is not sent.
+                    // The launcher turned completion wakes off, at the launch or later with
+                    // `thread.unwatch`: a completed run end is not sent.
                     LogEvent::RunFinished(finished)
-                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                        if finished.outcome == RunOutcome::Completed
+                            && (!wakes_on_completion
+                                || watched_host
+                                    .inner
+                                    .remote_dispatch
+                                    .local_launch_unwatched(&watched)) =>
                     {
                         true
                     }
@@ -480,15 +486,20 @@ pub(super) fn spawn_local_completion_watcher(
                 }
             }
             if let Some(held) = due_held_completion(&watched_host, &watched, last_seq)
-                && deliver_local_run_completion(
-                    &watched_host,
-                    &watched,
-                    &launcher_thread_id,
-                    &correlation_id,
-                    &held,
-                )
-                .await
+                && (watched_host
+                    .inner
+                    .remote_dispatch
+                    .local_launch_unwatched(&watched)
+                    || deliver_local_run_completion(
+                        &watched_host,
+                        &watched,
+                        &launcher_thread_id,
+                        &correlation_id,
+                        &held,
+                    )
+                    .await)
             {
+                // Sent, or the launcher unwatched the thread since it was held: drop it.
                 watched_host
                     .inner
                     .remote_dispatch
@@ -532,6 +543,10 @@ pub(super) async fn deliver_local_run_completion(
     };
     let summary = completion_summary(host, thread_id, finished).await;
     let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("local-complete-admit:{correlation_id}"))
+        .await;
     let settled = deliver_local_wake(
         host,
         thread_id,
@@ -645,7 +660,33 @@ pub(super) async fn deliver_local_wake(
         client_request_id,
         model_override: None,
     };
-    match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
+    // A completed run end is admitted under the launcher's wake admission lock and checked there,
+    // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
+    let admission = (status == OriginReportStatus::Completed).then(|| {
+        host.inner
+            .remote_dispatch
+            .wake_admission(launcher_thread_id)
+    });
+    let admitted = match &admission {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    if admitted.is_some() && host.inner.remote_dispatch.local_launch_unwatched(thread_id) {
+        return true;
+    }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("local-complete-enqueue:{correlation_id}"))
+        .await;
+    // Only the decision and the send to the launcher's mailbox hold the admission lock: the
+    // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
+    let sent = crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx));
+    drop(admitted);
+    let answer = match sent {
+        Ok(reply) => reply.await,
+        Err(refusal) => Err(refusal),
+    };
+    match answer {
         Ok(_) => true,
         Err(refusal) => {
             let gone = host.inner.store.card(launcher_thread_id).is_none();

@@ -160,6 +160,13 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.last_tree = None;
 }
 
+/// Forget every read the bound window keeps (observation, pages, kept tree, element tokens),
+/// for a read the host refused: nothing it produced may be paged, searched or acted on later.
+pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
+    retire(bound, observations);
+    bound.within_pages = None;
+}
+
 /// v1 settleCaptureIfNeeded.
 async fn settle_capture_if_needed(
     driver: &dyn ObserveDriver,
@@ -289,6 +296,8 @@ fn observe_page(
     let started_at = driver.now_ms();
     let raw_budget = observation_reply_budget(call, 0);
     let basis = bound.frames_basis;
+    // The page is judged by the window its rows were read from, not by a later listing.
+    let window_title = bound.pages.as_ref().and_then(|p| p.window_title.clone());
     let observation = render_page_observation(
         deps.observations,
         bound.pages.as_mut(),
@@ -308,7 +317,7 @@ fn observe_page(
         value: with_timing(observation, &timing, raw_budget.min(128 * 1024)),
         receipt: read_receipt(reason),
         image: None,
-        window_title: None,
+        window_title,
     })
 }
 
@@ -1372,6 +1381,9 @@ pub async fn run_observe(
                 origin,
                 dropped,
                 screen,
+                window_title: string(state.get("window_title"))
+                    .or_else(|| string(state.get("title")))
+                    .map(str::to_owned),
             });
             // Preserve `last_tree` cleanly (`DF-603`): any unfiltered whole read (including
             // unfiltered query/interactive/depth reads whose driver response already carries the
