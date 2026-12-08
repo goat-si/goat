@@ -14,22 +14,23 @@ import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
-/** Request keys by thread and content, kept for the session so a retried save replays instead of writing again. */
+/** Request keys by the whole request (thread, machine, project, title, kind and the text's SHA-256), kept for the
+ * session so a retried save of the same thing replays instead of writing again; anything else gets a new key. */
 const requestKeys = new Map<string, string>();
 
-function requestKeyFor(scope: string): string {
+async function requestKeyFor(identity: Record<string, string | null>, text: string): Promise<string> {
+  const fresh = () => "ui-save-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return fresh();
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  const scope = JSON.stringify({ ...identity, sha256: hex });
   let key = requestKeys.get(scope);
   if (!key) {
-    key = "ui-save-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
+    key = fresh();
     requestKeys.set(scope, key);
   }
   return key;
-}
-
-function contentScope(threadId: string, text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-  return threadId + ":" + text.length + ":" + h.toString(16);
 }
 
 export function SaveAsArtifactButton(props: {
@@ -53,14 +54,16 @@ export function SaveAsArtifactButton(props: {
     setState("saving");
     try {
       const text = await props.load();
-      const answer = await createArtifact(client, {
+      const input = {
         title: props.title.trim() || t("artifacts.save.untitled"),
         kind: "html",
         text,
         threadId: card?.id ?? threadKey,
         projectId: card?.projectId ?? null,
         machine,
-      }, requestKeyFor(contentScope(threadKey, text)));
+      };
+      const key = await requestKeyFor({ threadId: input.threadId, machine: machine?.nodeId ?? null, projectId: input.projectId, title: input.title, kind: input.kind }, text);
+      const answer = await createArtifact(client, input, key);
       if (!answer.ok) {
         setState("idle");
         toastManager.add({ type: "error", title: t("artifacts.save.failed", { reason: answer.message }) });

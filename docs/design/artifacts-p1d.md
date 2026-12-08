@@ -12,7 +12,7 @@ by default (`GOAT2_ARTIFACTS_STORE=0` turns it off).
 |---|---|---|
 | Change feed | P1-B `subscribe_artifacts` / `artifact_updated` (metadata only, `artifacts_resync`) | the shell's artifact cache, re-listing on resync, and the same feed for another machine |
 | Frame for one version | P1-C `artifact_render_open` + `/api/artifacts/render/{token}/index.html` | `ArtifactFrame.tsx`: per-mount `MessageChannel`, `frameGeneration`, port revoked on a second load, hidden preload and crossfade on a new version |
-| Storage bridge | P1-C bootstrap (`goat.bridge.hello` -> `goat.bridge.port` -> `goat.storage`) and `POST /api/artifacts/storage/{op}` | the shell side: checks the hello's source and origin, answers with a fresh port, adds the handle |
+| Storage bridge | P1-C bootstrap and `POST /api/artifacts/storage/{op}` | the shell side; the bootstrap now sends a port it made with its hello (`goat.bridge.hello` + port -> `goat.storage`), so the port belongs to the frame's first document |
 | Forwarding to another machine | `ui_thread_control` (`goat2-host-peer` `thread_commands.rs`), remote storage-cleanup feed (`ws/remote_storage.rs`) | an `Artifacts` command kind and a remote `subscribe_artifacts` |
 | Rail, sidebar, right panel | lifted v1 `destinationRail.logic.ts`, `rightPanelStore.ts` (adapted), GOAT 2 seam `railPrefs.ts`, `ThreadSidebarList.tsx` | the `artifacts` destination, `Artifacts (N)` per project, the `artifact` panel kind |
 
@@ -67,9 +67,10 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
   the thread. `artifact_promote` serves clients that hold a workspace path.
 - Bot Library: an `Artifacts` tab listing the bot conversation's artifacts.
 - `ArtifactFrame.tsx` (new; `BrowserDocumentFrame.tsx` unchanged): opens a render per mount and per
-  version, loads `renderUrl` in a `sandbox="allow-scripts"` iframe, answers the bootstrap hello only
-  from that iframe's `contentWindow` at origin `null` with a new `MessageChannel` port, closes the old
-  port on a second load, preloads a new version hidden and crossfades to it, and forwards
+  version, loads `renderUrl` in a `sandbox="allow-scripts allow-forms"` iframe, takes only the
+  iframe's first hello (from its `contentWindow`, origin `null`) with the `MessageChannel` port the
+  bootstrap made, so a document the artifact navigates to never reaches the bridge; closes the port on
+  the iframe's second load, preloads a new version hidden and crossfades to it, and forwards
   `goat.storage` calls to `/api/artifacts/storage/{op}` with the handle and `frameGeneration`.
 - Desktop: the render route as P1-C designed it (`frame-ancestors` = the exact `goat2*://app` origin);
   the shell CSP keeps `frame-ancestors 'none'` and allows the host origin in `frame-src`.

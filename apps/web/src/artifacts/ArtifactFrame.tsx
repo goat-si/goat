@@ -3,8 +3,8 @@
 // the Visualize sandbox CSP whose frame-ancestors names this shell's exact origin. BrowserDocumentFrame stays as it is;
 // this component owns the artifact-only parts:
 //  - every render open is a new frame generation; the storage bridge handle stays with the shell (never the frame),
-//  - each frame gets its own MessageChannel, handed out only to that iframe's window after the bootstrap's hello,
-//  - a second load of the same iframe (the document navigated or reloaded itself) closes its port for good,
+//  - each frame's first document sends its own MessageChannel port with its hello; only the iframe's first hello is
+//    taken (a document it navigates to never gets the bridge), and its second load closes the port for good,
 //  - a new version opens in a hidden frame and crossfades in once it has loaded, so the old one never blanks.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ArtifactRender } from "@goat2/contracts-rs";
@@ -78,32 +78,36 @@ export function resolveRenderUrl(renderUrl: string, base: string | null): string
 }
 
 /**
- * Wires one iframe to the shell for its lifetime: answers its bootstrap's hello with a fresh MessageChannel port (only
- * from that iframe's own window, whose sandboxed origin is "null"), forwards storage calls with the handle and frame
- * generation, and closes the port on the iframe's second load or on cleanup. Returns the cleanup.
+ * Wires one iframe to the shell for its lifetime. The frame's bootstrap (P1-C storage_bootstrap) runs before any of the
+ * artifact's own script and sends a MessageChannel port it made with its hello, so the port belongs to that document:
+ * a document the frame navigates to later cannot reach it. Messages from one frame arrive in order, so the first hello
+ * from this iframe's window (sandboxed origin "null") is always its first document's; the shell takes only that one
+ * and ignores every later hello. The iframe's second load closes the port. Storage calls on the port go to the host
+ * with the handle and frame generation; the handle never reaches the frame. Returns the cleanup.
  */
 export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch): () => void {
   let port: MessagePort | null = null;
   let loads = 0;
-  let revoked = false;
-  const revoke = () => {
-    revoked = true;
+  let decided = false;
+  const close = () => {
+    decided = true;
     port?.close();
     port = null;
   };
   const onLoad = () => {
     loads += 1;
-    if (loads > 1) revoke();
+    if (loads > 1) close();
   };
   const onMessage = (event: MessageEvent) => {
-    if (revoked || port !== null) return;
+    if (decided) return;
     if (event.source !== iframe.contentWindow || event.origin !== "null") return;
     const data = event.data as { readonly type?: unknown } | null;
     if (!data || data.type !== "goat.bridge.hello") return;
+    decided = true;
+    const own = event.ports[0];
+    // The first hello decides: one without a port, or for a render without the capability, gets nothing.
+    if (!own || !render.bridgeHandle || render.capabilities.storage !== true) { own?.close(); return; }
     const handle = render.bridgeHandle;
-    if (!handle || render.capabilities.storage !== true) return;
-    const channel = new MessageChannel();
-    const own = channel.port1;
     port = own;
     own.onmessage = (portEvent) => {
       const message = readBridgeMessage(portEvent.data);
@@ -112,15 +116,13 @@ export function attachArtifactBridge(iframe: HTMLIFrameElement, render: Artifact
         if (port === own) own.postMessage({ id: message.id, ...reply });
       });
     };
-    // The frame's origin is opaque ("null"), so "*" is the only target that reaches it; the port goes to this window only.
-    iframe.contentWindow?.postMessage({ type: "goat.bridge.port" }, "*", [channel.port2]);
   };
   iframe.addEventListener("load", onLoad);
   window.addEventListener("message", onMessage);
   return () => {
     iframe.removeEventListener("load", onLoad);
     window.removeEventListener("message", onMessage);
-    revoke();
+    close();
   };
 }
 
