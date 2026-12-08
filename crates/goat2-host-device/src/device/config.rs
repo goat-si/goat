@@ -17,12 +17,19 @@ pub(super) fn config_allows_project(cfg: &PersistedDeviceConfig, project_id: Opt
     cfg.enable_agent_device_access
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+/// Phone Use is on by default (owner 2026-12-08): a fresh install lists and drives simulators and emulators
+/// right away. A missing field reads as `true`, an explicit `false` a person saved stays `false`.
+/// Physical phones still start read-only until a person enables control per phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PersistedDeviceConfig {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub(super) enable_device_support: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub(super) enable_agent_device_access: bool,
     #[serde(default, alias = "deviceOnboardingCompleted")]
     pub(super) onboarding_completed: bool,
@@ -34,15 +41,43 @@ pub(super) struct PersistedDeviceConfig {
     pub(super) project_agent_access: BTreeMap<String, bool>,
 }
 
+impl Default for PersistedDeviceConfig {
+    fn default() -> Self {
+        Self {
+            enable_device_support: true,
+            enable_agent_device_access: true,
+            onboarding_completed: false,
+            block_sensitive_apps: false,
+            project_agent_access: BTreeMap::new(),
+        }
+    }
+}
+
+impl PersistedDeviceConfig {
+    /// Used when `config.json` exists but cannot be read or parsed: it may hold a person's opt-out, so the
+    /// on-by-default values must not replace it.
+    fn fail_closed() -> Self {
+        Self {
+            enable_device_support: false,
+            enable_agent_device_access: false,
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn config_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("device").join("config.json")
 }
 
+/// A missing file is a fresh install (defaults on); a file that exists but cannot be read or parsed fails closed.
 pub(super) fn load_persisted_config(data_dir: &Path) -> PersistedDeviceConfig {
-    std::fs::read_to_string(config_file_path(data_dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    match std::fs::read_to_string(config_file_path(data_dir)) {
+        Ok(raw) => {
+            serde_json::from_str(&raw).unwrap_or_else(|_| PersistedDeviceConfig::fail_closed())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PersistedDeviceConfig::default(),
+        Err(_) => PersistedDeviceConfig::fail_closed(),
+    }
 }
 
 pub(super) async fn save_persisted_config(
@@ -87,4 +122,75 @@ pub(super) async fn save_persisted_config(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_raw(data_dir: &Path, raw: &str) {
+        let path = config_file_path(data_dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, raw).unwrap();
+    }
+
+    #[test]
+    fn fresh_install_defaults_phone_use_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = load_persisted_config(tmp.path());
+        assert_eq!(cfg, PersistedDeviceConfig::default());
+        assert!(cfg.enable_device_support);
+        assert!(cfg.enable_agent_device_access);
+        assert!(!cfg.onboarding_completed);
+        assert!(!cfg.block_sensitive_apps);
+        assert!(config_allows_project(&cfg, None));
+    }
+
+    #[test]
+    fn missing_fields_read_as_on_and_explicit_false_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_raw(tmp.path(), r#"{"onboardingCompleted":true}"#);
+        let cfg = load_persisted_config(tmp.path());
+        assert!(cfg.enable_device_support && cfg.enable_agent_device_access);
+        assert!(cfg.onboarding_completed);
+
+        for (raw, support, agent) in [
+            (r#"{"enableDeviceSupport":false}"#, false, true),
+            (r#"{"enableAgentDeviceAccess":false}"#, true, false),
+            (
+                r#"{"enableDeviceSupport":false,"enableAgentDeviceAccess":false,"onboardingCompleted":false}"#,
+                false,
+                false,
+            ),
+        ] {
+            write_raw(tmp.path(), raw);
+            let cfg = load_persisted_config(tmp.path());
+            assert_eq!(cfg.enable_device_support, support, "{raw}");
+            assert_eq!(cfg.enable_agent_device_access, agent, "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_opt_out_survives_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opted_out = PersistedDeviceConfig {
+            enable_device_support: false,
+            enable_agent_device_access: false,
+            ..PersistedDeviceConfig::default()
+        };
+        save_persisted_config(tmp.path(), &opted_out).await.unwrap();
+        let raw = std::fs::read_to_string(config_file_path(tmp.path())).unwrap();
+        assert!(raw.contains(r#""enableDeviceSupport": false"#), "{raw}");
+        assert!(raw.contains(r#""enableAgentDeviceAccess": false"#), "{raw}");
+        assert_eq!(load_persisted_config(tmp.path()), opted_out);
+    }
+
+    #[test]
+    fn unreadable_config_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_raw(tmp.path(), "{not json");
+        let cfg = load_persisted_config(tmp.path());
+        assert!(!cfg.enable_device_support);
+        assert!(!cfg.enable_agent_device_access);
+    }
 }

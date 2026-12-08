@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "GOAT-Kontostatus anzeigen, an- oder abmelden und verknüpfte Computer prüfen.",
-  "settings.search.agentDeviceAccess.description": "Agenten erlauben, lokale iOS-Simulatoren zu prüfen und zu steuern. Nur eine Person kann das einschalten.",
+  "settings.search.agentDeviceAccess.description": "Agenten erlauben, lokale iOS-Simulatoren zu prüfen und zu steuern. Standardmäßig an; nur eine Person kann das ändern.",
   "settings.search.appUpdates.description": "Verfügbarkeit automatischer Updates für diesen Build.",
   "settings.search.appVersion.description": "Aktueller Build-Commit, Branch und Build-Zeitstempel.",
   "settings.search.archiveConfirmation.description": "Vor dem Archivieren eines Threads einen zweiten Klick auf die Inline-Archivieren-Aktion verlangen.",

@@ -275,6 +275,10 @@ pub struct DeviceService {
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
+    /// Set by the first full device list (a person or agent asked for devices) and cleared when device support
+    /// turns off. Device support is on by default, so presence polling waits for this: event subscribers alone
+    /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
+    discovery_requested: std::sync::atomic::AtomicBool,
     phone_bridge: StdRwLock<Option<Arc<dyn PhoneEngineBridge>>>,
 }
 
@@ -550,6 +554,7 @@ impl DeviceService {
                 Some(android_keep_awake_store),
             )),
             presence_watch: StdMutex::new(None),
+            discovery_requested: std::sync::atomic::AtomicBool::new(false),
             presence_probe: StdMutex::new({
                 // Unit tests never touch real usbmuxd/adb unless a test injects a probe.
                 #[cfg(test)]
@@ -621,7 +626,12 @@ impl DeviceService {
     /// One presence check. Returns whether it refreshed the device list. The first check after
     /// a client starts listening only records a baseline (that client already listed devices).
     pub(crate) async fn presence_tick(&self, last: &mut Option<DevicePresence>) -> bool {
-        if self.events_tx.receiver_count() == 0 || !self.is_enabled_and_active() {
+        if self.events_tx.receiver_count() == 0
+            || !self.is_enabled_and_active()
+            || !self
+                .discovery_requested
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
             *last = None;
             return false;
         }
@@ -2026,6 +2036,8 @@ impl DeviceService {
         if !self.is_enabled_and_active() {
             return Ok(self.state().await);
         }
+        self.discovery_requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         let attempt: Result<(), DeviceError> = async {
             let ready = self.readiness_if_supported(retry_host_id).await?;
@@ -2156,6 +2168,8 @@ impl DeviceService {
                 phys.revoke_agent_sessions_and_fence().await;
             }
             if !next_cfg.enable_device_support {
+                self.discovery_requested
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
                 self.stop_media();
                 if let Some(phys) = old_phys {
                     phys.shutdown().await;

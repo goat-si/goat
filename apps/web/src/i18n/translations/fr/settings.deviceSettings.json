@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "Accès des agents et récupération automatique",
-  "settings.deviceSettings.agentDescription": "Seule une personne peut l'activer. Les agents inspectent, tapent, saisissent et vérifient de bout en bout, en s'arrêtant uniquement pour les approbations ou Face ID/code d'accès. Le couplage d’un appareil n’accorde jamais le contrôle à l’agent.",
+  "settings.deviceSettings.agentDescription": "Activé par défaut. Seule une personne peut le modifier. Les agents inspectent, tapent, saisissent et vérifient de bout en bout, en s'arrêtant uniquement pour les approbations ou Face ID/code d'accès. Le couplage d’un appareil n’accorde jamais le contrôle à l’agent.",
   "settings.deviceSettings.agentTitle": "Accès des agents aux appareils",
   "settings.deviceSettings.agentToggleTitle": "Autoriser les agents à contrôler les appareils",
   "settings.deviceSettings.androidDevices": "Émulateurs Android et physiques",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "Un projet peut autoriser ou bloquer les agents de lui-même, avec l’interrupteur « Accès des agents » du panneau Appareil d’un fil.",
   "settings.deviceSettings.overridesEmpty": "Aucun projet n’a son propre paramètre.",
   "settings.deviceSettings.overridesTitle": "Dérogations par projet",
-  "settings.deviceSettings.personOnly": "Seule une personne peut l’activer. Une dérogation de projet ci-dessous peut autoriser ou bloquer un projet individuellement.",
+  "settings.deviceSettings.personOnly": "Activé par défaut. Seule une personne peut le modifier. Une dérogation de projet ci-dessous peut autoriser ou bloquer un projet individuellement.",
   "settings.deviceSettings.physicalApple": "iPhone et iPad physiques",
   "settings.deviceSettings.physicalDevicesHeading": "Appareils physiques connectés ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi prêt",

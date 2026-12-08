@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "Consultez l’état de votre compte GOAT, connectez-vous ou déconnectez-vous et vérifiez les machines associées.",
-  "settings.search.agentDeviceAccess.description": "Autorise les agents à inspecter et contrôler les simulateurs iOS locaux. Seule une personne peut l’activer.",
+  "settings.search.agentDeviceAccess.description": "Autorise les agents à inspecter et contrôler les simulateurs iOS locaux. Activé par défaut ; seule une personne peut le modifier.",
   "settings.search.appUpdates.description": "Disponibilité des mises à jour automatiques pour ce build.",
   "settings.search.appVersion.description": "Commit de build, branche et horodatage actuels.",
   "settings.search.archiveConfirmation.description": "Exige un second clic sur l’action d’archivage en ligne avant d’archiver un fil.",

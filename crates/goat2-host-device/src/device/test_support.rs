@@ -764,3 +764,19 @@ pub async fn enable_device_support(service: &DeviceService, agent_access: bool) 
         state.host_status_detail
     );
 }
+
+/// Turn device support (and agent device access) off for `service`, as a person's opt-out does. Device support is
+/// on by default, so tests of the disabled contract call this first.
+pub async fn disable_device_support(service: &DeviceService) {
+    let state = service
+        .configure(DeviceConfigureInput {
+            enabled: Some(false),
+            agent_access_enabled: Some(false),
+            onboarding_completed: None,
+            block_sensitive_apps: None,
+            project_agent_access: None,
+        })
+        .await
+        .expect("configure device support off");
+    assert_eq!(state.host_status, DeviceHostStatus::Disabled);
+}

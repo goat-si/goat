@@ -910,6 +910,13 @@ async fn screen_run_availability_reports_phone_readiness_when_phone_engine_confi
     );
     let phone_engine = Arc::new(crate::screen::phone_port::Goat2PhoneEngine::new_default());
     opts.phone_engine = Some(phone_engine.clone());
+    // Device support is on by default; save a person's opt-out so the host's policy reports phone unavailable.
+    std::fs::create_dir_all(dir.path().join("device")).unwrap();
+    std::fs::write(
+        dir.path().join("device").join("config.json"),
+        r#"{"enableDeviceSupport":false,"enableAgentDeviceAccess":false}"#,
+    )
+    .unwrap();
     let fake = Arc::new(FakeEngine::new(FakeScript::default()));
     let stall = StallRecorder::open(dir.path()).unwrap();
     let host = Host::open(opts, store, fake, stall).unwrap();
@@ -954,7 +961,7 @@ async fn screen_run_availability_reports_phone_readiness_when_phone_engine_confi
         kind: ThreadKind::User,
     };
 
-    // Fail-closed by default (DenyAllPhonePolicy) -> available: false with reason.
+    // Device support turned off -> available: false with reason.
     let SurfaceResult::Ok { value, .. } = host
         .screen_run(
             &caller,

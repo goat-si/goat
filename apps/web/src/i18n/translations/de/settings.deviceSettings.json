@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "Agentenzugriff und automatische Rückforderung",
-  "settings.deviceSettings.agentDescription": "Nur eine Person kann dies einschalten. Agenten prüfen, tippen, tippen und verifizieren durchgängig und pausieren nur für Genehmigungen oder Face ID/Passcode. Das Koppeln eines Geräts gewährt einem Agenten niemals die Kontrolle.",
+  "settings.deviceSettings.agentDescription": "Standardmäßig an. Nur eine Person kann dies ändern. Agenten prüfen, tippen, tippen und verifizieren durchgängig und pausieren nur für Genehmigungen oder Face ID/Passcode. Das Koppeln eines Geräts gewährt einem Agenten niemals die Kontrolle.",
   "settings.deviceSettings.agentTitle": "Gerätezugriff für Agenten",
   "settings.deviceSettings.agentToggleTitle": "Erlauben Sie Agenten, Geräte zu steuern",
   "settings.deviceSettings.androidDevices": "Android-Emulatoren und physische Geräte",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "Ein Projekt kann Agenten über den Schalter „Agentenzugriff“ im Geräte-Bereich eines Threads selbst erlauben oder sperren.",
   "settings.deviceSettings.overridesEmpty": "Kein Projekt hat eine eigene Einstellung.",
   "settings.deviceSettings.overridesTitle": "Projektausnahmen",
-  "settings.deviceSettings.personOnly": "Nur eine Person kann dies einschalten. Eine Projektausnahme unten kann ein einzelnes Projekt separat erlauben oder sperren.",
+  "settings.deviceSettings.personOnly": "Standardmäßig an. Nur eine Person kann dies ändern. Eine Projektausnahme unten kann ein einzelnes Projekt separat erlauben oder sperren.",
   "settings.deviceSettings.physicalApple": "Physisches iPhone und iPad",
   "settings.deviceSettings.physicalDevicesHeading": "Verbundene physische Geräte ({count})",
   "settings.deviceSettings.physicalReady": "USB / WLAN bereit",

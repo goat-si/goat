@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "에이전트 접근 및 자동 회수",
-  "settings.deviceSettings.agentDescription": "사람만 이 설정을 켤 수 있어요. 에이전트는 화면 확인·터치·입력·검증을 끝까지 수행하며, 승인이나 Face ID/암호가 필요할 때만 멈춰요. 기기를 페어링해도 에이전트 제어 권한은 자동으로 열리지 않아요.",
+  "settings.deviceSettings.agentDescription": "기본으로 켜져 있어요. 사람만 이 설정을 바꿀 수 있어요. 에이전트는 화면 확인·터치·입력·검증을 끝까지 수행하며, 승인이나 Face ID/암호가 필요할 때만 멈춰요. 기기를 페어링해도 에이전트 제어 권한은 자동으로 열리지 않아요.",
   "settings.deviceSettings.agentTitle": "에이전트 디바이스 접근",
   "settings.deviceSettings.agentToggleTitle": "에이전트의 기기 제어 허용",
   "settings.deviceSettings.androidDevices": "Android 에뮬레이터 · 실물 기기",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "프로젝트마다 스레드의 디바이스 패널에 있는 에이전트 접근 스위치로 따로 허용하거나 막을 수 있어요.",
   "settings.deviceSettings.overridesEmpty": "따로 설정한 프로젝트가 없어요.",
   "settings.deviceSettings.overridesTitle": "프로젝트별 설정",
-  "settings.deviceSettings.personOnly": "사람만 켤 수 있어요. 아래 프로젝트별 설정으로 한 프로젝트만 따로 허용하거나 막을 수 있어요.",
+  "settings.deviceSettings.personOnly": "기본으로 켜져 있고, 사람만 바꿀 수 있어요. 아래 프로젝트별 설정으로 한 프로젝트만 따로 허용하거나 막을 수 있어요.",
   "settings.deviceSettings.physicalApple": "실물 iPhone · iPad",
   "settings.deviceSettings.physicalDevicesHeading": "연결된 실물 기기 ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi 준비됨",

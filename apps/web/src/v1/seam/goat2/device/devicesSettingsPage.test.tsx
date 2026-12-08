@@ -177,7 +177,7 @@ describe("Settings › Devices page", () => {
     served = deviceState();
     const container = await mountPage();
     await vi.waitFor(() => expect(isDisabled(switchNamed(container, "Allow agents to control devices"))).toBe(false));
-    expect(container.textContent).toContain("Only a person can turn this on");
+    expect(container.textContent).toContain("On by default. Only a person can change this.");
     served = deviceState({ agentAccessEnabled: true });
     await act(async () => { switchNamed(container, "Allow agents to control devices")?.click(); });
     await vi.waitFor(() => expect(configureBodies).toEqual([{ enableAgentDeviceAccess: true }]));
