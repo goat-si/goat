@@ -167,7 +167,7 @@ fn save_bot_record(host: &Host, record: &BotRecord) -> Result<(), StoreError> {
 }
 
 /// Read any persisted pending deferred provider switch for a bot thread from `bots/<botId>.json`.
-/// Safe to call during startup settlement before `load_bots` populates `host.inner.bot` (its bot profiles).
+/// Safe to call during startup settlement before `load_bots` fills the bot profiles (`host.inner.bot.lock_bots()`).
 pub(crate) fn persisted_pending_deferred_switch(
     host: &Host,
     card: &ThreadCard,
