@@ -27,6 +27,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct ExternalPenStatus {
     pub version: Option<String>,
     pub pid: Option<u32>,
+    /// The status op's feature list (None from a node older than the list).
+    pub features: Option<Vec<String>>,
 }
 
 /// Probes whether the local Pen daemon is responsive (for example via its control socket).
@@ -114,7 +116,14 @@ impl ControlSocketProbe {
                 .get("pid")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok());
-            Ok(ExternalPenStatus { version, pid })
+            let features = obj
+                .get("features")
+                .and_then(|f| serde_json::from_value::<Vec<String>>(f.clone()).ok());
+            Ok(ExternalPenStatus {
+                version,
+                pid,
+                features,
+            })
         };
 
         match tokio::time::timeout(self.timeout, probe_fut).await {
@@ -168,6 +177,16 @@ impl std::fmt::Debug for SpawnEnv {
     }
 }
 
+/// Where the supervisor reports a Pen node behind the bundled goat2-pen (the host's diagnostics; None: in step).
+#[derive(Clone)]
+pub struct NodeReport(pub Arc<dyn Fn(Option<crate::diagnostics::PenNodeProblem>) + Send + Sync>);
+
+impl std::fmt::Debug for NodeReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeReport(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     /// Path to the `goat2-pen` (or channel-appropriate) executable.
@@ -205,6 +224,8 @@ pub struct SupervisorConfig {
     /// Optional explicit version of the bundled `goat2-pen` binary (when unset, probed once via
     /// `<binary> version` so strictly-older external Pen daemons are upgraded on attach).
     pub bundled_version: Option<String>,
+    /// Receives the external node's state against the bundled goat2-pen at every attach.
+    pub node_report: Option<NodeReport>,
 }
 
 impl SupervisorConfig {
@@ -227,6 +248,7 @@ impl SupervisorConfig {
             graceful_stop_timeout: Duration::from_secs(5),
             external_service_managed: false,
             bundled_version: None,
+            node_report: None,
         }
     }
 
@@ -629,56 +651,111 @@ fn stop_marker_present(pen_home: &Path) -> bool {
 }
 
 fn external_service_installed(config: &SupervisorConfig) -> bool {
-    if config.external_service_managed {
-        return true;
+    config.external_service_managed || service_file(config).is_some()
+}
+
+/// The launchd job or systemd unit goat2-pen up installed for this node: only for the channel's default folder
+/// (~/.goat2/pen, ~/.goat2-dev/pen), the only one Pen gives a service.
+fn service_file(
+    config: &SupervisorConfig,
+) -> Option<(PathBuf, goat2_host_mesh::pen_node::ServiceFile)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let product = match config.channel {
+        PenChannel::Release => ".goat2",
+        PenChannel::Dev => ".goat2-dev",
+    };
+    if config.pen_home != home.join(product).join("pen") {
+        return None;
     }
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let file = goat2_host_mesh::pen_node::service_file(config.channel, &home)?;
+    Some((home, file))
+}
+
+/// Brings a running node that is behind the bundled goat2-pen onto it, at most once per supervisor, and reports the
+/// node's state. A service-managed node gets its definition pointed at the bundled goat2-pen and restarted; another
+/// node is stopped so the supervisor starts the bundled one. True when the node was stopped or restarted.
+async fn catch_up_node(
+    config: &SupervisorConfig,
+    probe: &dyn HealthProbe,
+    ext: &ExternalPenStatus,
+    bundled: Option<&str>,
+    tried: &mut bool,
+) -> bool {
+    use goat2_host_mesh::pen_node::{self, Stale};
+    let report = |problem| {
+        if let Some(r) = &config.node_report {
+            (r.0)(problem);
+        }
+    };
+    let stale = pen_node::staleness(ext.version.as_deref(), ext.features.as_deref(), bundled);
+    let (Some(stale), Some(bundled)) = (stale, bundled) else {
+        report(None);
         return false;
     };
-    let default_pen_home = home
-        .join(match config.channel {
-            PenChannel::Release => ".goat2",
-            PenChannel::Dev => ".goat2-dev",
-        })
-        .join("pen");
-    if config.pen_home != default_pen_home {
+    let problem = |action: String| crate::diagnostics::PenNodeProblem {
+        kind: match stale {
+            Stale::Older => "older",
+            Stale::NoServiceDial => "no_service_dial",
+        }
+        .into(),
+        running_version: ext.version.clone(),
+        bundled_version: bundled.strip_prefix("pen ").unwrap_or(bundled).to_owned(),
+        action,
+    };
+    let service = service_file(config);
+    let left = if *tried {
+        Some("left alone: still behind after one restart by this host")
+    } else if cfg!(windows) || (config.external_service_managed && service.is_none()) {
+        Some("left alone: restart it with goat2-pen down, then goat2-pen up")
+    } else {
+        None
+    };
+    if let Some(left) = left {
+        report(Some(problem(left.into())));
         return false;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let plist = match config.channel {
-            PenChannel::Release => "si.goat.goat2.pen.plist",
-            PenChannel::Dev => "si.goat.goat2.dev.pen.plist",
-        };
-        home.join("Library")
-            .join("LaunchAgents")
-            .join(plist)
-            .exists()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let unit = match config.channel {
-            PenChannel::Release => "goat2-pen.service",
-            PenChannel::Dev => "goat2-dev-pen.service",
-        };
-        home.join(".config")
-            .join("systemd")
-            .join("user")
-            .join(unit)
-            .exists()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        false
+    *tried = true;
+    report(Some(problem(
+        "restarting it onto the bundled goat2-pen".into(),
+    )));
+    let done = match service {
+        Some((home, file)) => {
+            let commands = pen_node::SystemCommands;
+            pen_node::refresh_service(&file, &config.binary, &home, &commands)
+                .await
+                .map(|r| format!("{r:?}"))
+        }
+        None => stop_unmanaged(config, probe).await,
+    };
+    match done {
+        Ok(done) => {
+            tracing::info!(running = ?ext.version, bundled, %done, "restarted the Pen node onto the bundled goat2-pen");
+            true
+        }
+        Err(err) => {
+            report(Some(problem(format!("restart failed: {err}"))));
+            false
+        }
     }
 }
 
-fn pen_needs_upgrade(running: Option<&str>, bundled: Option<&str>) -> bool {
-    matches!(
-        (running, bundled),
-        (Some(r), Some(b))
-            if goat2_fleet::auto_update::compare_versions(r, b) == Some(std::cmp::Ordering::Less)
-    )
+/// Stops a node no service manager runs. The stop op leaves Pen's down marker (as goat2-pen down does); this stop was
+/// the host's, so the marker goes again and the supervisor starts the bundled goat2-pen.
+async fn stop_unmanaged(
+    config: &SupervisorConfig,
+    probe: &dyn HealthProbe,
+) -> Result<String, String> {
+    let down = config.pen_home.join("down");
+    let had_down = down.exists();
+    probe.stop_external().await?;
+    let deadline = Instant::now() + config.graceful_stop_timeout;
+    while Instant::now() < deadline && run_probe(probe, config.health_probe_timeout).await.is_ok() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !had_down {
+        let _ = std::fs::remove_file(&down);
+    }
+    Ok("stopped it".into())
 }
 
 async fn resolve_bundled_version(config: &SupervisorConfig) -> Option<String> {
@@ -718,6 +795,7 @@ async fn run_supervisor_loop(
     health_tx: watch::Sender<PenHealthSnapshot>,
 ) {
     let bundled_version = resolve_bundled_version(&config).await;
+    let mut node_restarted = false;
     let mut backoff = BackoffPolicy::new(
         config.initial_backoff,
         config.max_backoff,
@@ -750,9 +828,8 @@ async fn run_supervisor_loop(
             return;
         }
 
-        // Before spawning a child process, check whether an external Pen daemon is already alive
-        // on the control socket. Attach without restarting when versions match or running is newer
-        // (Pen continuity); only stop and spawn bundled `goat2-pen` when running is strictly older.
+        // Before spawning a child process, check whether an external Pen daemon is already alive on the control
+        // socket. Attach to one in step with the bundled goat2-pen (Pen continuity); bring one behind it onto it.
         if let Some(ref health_probe) = probe {
             let external_status = tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -769,26 +846,15 @@ async fn run_supervisor_loop(
             };
             let mut external_alive = external_status.is_some();
             if let Some(ref ext) = external_status
-                && pen_needs_upgrade(ext.version.as_deref(), bundled_version.as_deref())
-                && !stop_marker_present(&config.pen_home)
-                && !external_service_installed(&config)
+                && catch_up_node(
+                    &config,
+                    health_probe.as_ref(),
+                    ext,
+                    bundled_version.as_deref(),
+                    &mut node_restarted,
+                )
+                .await
             {
-                tracing::info!(
-                    running = ?ext.version,
-                    bundled = ?bundled_version,
-                    "external goat2-pen is older than bundled binary; restarting onto bundled version"
-                );
-                let _ = health_probe.stop_external().await;
-                let deadline = Instant::now() + config.graceful_stop_timeout;
-                while Instant::now() < deadline {
-                    if run_probe(health_probe.as_ref(), config.health_probe_timeout)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
                 external_alive = false;
             }
             if external_alive {
@@ -2342,6 +2408,9 @@ mod tests {
         alive: AtomicBool,
         stops: AtomicUsize,
         version: Option<String>,
+        features: Option<Vec<String>>,
+        /// Where a stop writes Pen's down marker, as the real node does.
+        home: Option<PathBuf>,
     }
     impl HealthProbe for VersionedProbe {
         fn check(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -2351,11 +2420,13 @@ mod tests {
         fn status(&self) -> BoxFuture<'_, Result<ExternalPenStatus, String>> {
             let ok = self.alive.load(Ordering::SeqCst);
             let version = self.version.clone();
+            let features = self.features.clone();
             Box::pin(async move {
                 if ok {
                     Ok(ExternalPenStatus {
                         version,
                         pid: Some(77),
+                        features,
                     })
                 } else {
                     Err("stopped".into())
@@ -2365,29 +2436,60 @@ mod tests {
         fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
             self.stops.fetch_add(1, Ordering::SeqCst);
             self.alive.store(false, Ordering::SeqCst);
+            if let Some(home) = &self.home {
+                std::fs::write(home.join("down"), "").unwrap();
+            }
             Box::pin(async { Ok(()) })
         }
     }
 
+    // A node without a version and without service.dial (from before PERF-P1-01) is stopped, the down marker its stop
+    // leaves is removed, the bundled goat2-pen starts, and diagnostics hear about it.
+    #[tokio::test]
+    async fn external_pen_without_service_dial_is_replaced_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
+            pid: 88,
+            healthy: Arc::new(AtomicBool::new(true)),
+            terminated: Arc::new(AtomicBool::new(false)),
+        }]));
+        let probe = Arc::new(VersionedProbe {
+            alive: AtomicBool::new(true),
+            stops: AtomicUsize::new(0),
+            version: None,
+            features: Some(vec!["invite.subject/1".into()]),
+            home: Some(dir.path().into()),
+        });
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = reports.clone();
+        let mut cfg =
+            SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
+        cfg.bundled_version = Some("pen 0.1.0-nightly.20261207.5".into());
+        cfg.health_probe_interval = Duration::from_millis(20);
+        cfg.node_report = Some(NodeReport(Arc::new(move |p| sink.lock().unwrap().push(p))));
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+            s.pid.is_some() && !s.external
+        })
+        .await;
+        assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+        assert!(
+            !dir.path().join("down").exists(),
+            "the host's stop left the down marker"
+        );
+        let reports = reports.lock().unwrap().clone();
+        let first = reports.first().cloned().flatten().expect("a report");
+        assert_eq!(
+            (first.kind.as_str(), first.running_version),
+            ("no_service_dial", None)
+        );
+        sup.stop().await;
+    }
+
     #[tokio::test]
     async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_older() {
-        assert!(!pen_needs_upgrade(
-            Some("pen 0.1.0-nightly.20261205.6"),
-            Some("pen 0.1.0-nightly.20261205.6")
-        ));
-        assert!(!pen_needs_upgrade(
-            Some("pen 0.1.0-nightly.20261205.7"),
-            Some("pen 0.1.0-nightly.20261205.6")
-        ));
-        assert!(pen_needs_upgrade(
-            Some("pen 0.1.0-nightly.20261205.3"),
-            Some("pen 0.1.0-nightly.20261205.6")
-        ));
-        assert!(!pen_needs_upgrade(
-            None,
-            Some("pen 0.1.0-nightly.20261205.6")
-        ));
-
         // Matching version -> attach without restarting (0 stops, 0 spawns).
         let dir = tempfile::tempdir().unwrap();
         let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
@@ -2399,6 +2501,8 @@ mod tests {
             alive: AtomicBool::new(true),
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.6".into()),
+            features: None,
+            home: None,
         });
         let mut cfg =
             SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
@@ -2426,6 +2530,8 @@ mod tests {
             alive: AtomicBool::new(true),
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.3".into()),
+            features: None,
+            home: None,
         });
         let sup2 =
             PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());

@@ -1,0 +1,391 @@
+//! Keeping this machine's Pen node on the goat2-pen the host ships.
+//!
+//! A Pen node that a service manager runs (launchd's `si.goat.goat2.pen`, systemd's `goat2-pen.service`, or the Dev
+//! channel's own names) keeps running the executable it started from: an app or runtime update replaces the bundled
+//! goat2-pen, or the `~/.local/bin` link to it, but never restarts the node. A node from before `service.dial`
+//! (pen/protocol/CONTRACT.md "Service dial") makes the host start one `goat2-pen pipe` process per service stream.
+//! [staleness] tells such a node apart, and [refresh_service] points the existing service definition at the bundled
+//! goat2-pen (only its program; it creates nothing) and restarts the node.
+//!
+//! GOAT 1 never managed the node's version: its server registered with whatever `pen` the person installed
+//! (`apps/server/src/pen/PenRegistrar.ts:52-110` @ 916b5ccc1b2), and launchd's bootstrap right after a bootout can
+//! fail while the old job still exits (`apps/server/src/cloud/bootService.ts:298-303` there), which [refresh_service]
+//! retries.
+
+use std::cmp::Ordering;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use goat2_fleet::auto_update::compare_versions;
+use goat2_mesh::pen::PenChannel;
+
+/// The status feature of a node that opens service streams itself (CONTRACT "Service dial").
+pub const SERVICE_DIAL_FEATURE: &str = "service.dial/1";
+
+/// The arguments every Pen service definition runs the executable with (pen/install/si.goat.pen.plist, pen.service).
+pub const SERVICE_ARGS: [&str; 3] = ["up", "--foreground", "--service"];
+
+/// How the running node is behind the bundled goat2-pen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// Its version is older than the bundled one.
+    Older,
+    /// It has no comparable version and no [SERVICE_DIAL_FEATURE] (a node from before both, or a hand build).
+    NoServiceDial,
+}
+
+/// Whether the node that answered `status` (`version`, `features`) is behind `bundled` (the first line of the
+/// bundled `goat2-pen version`). An unversioned bundled build ("pen dev") never makes a node stale, and neither does
+/// a node of the same or a newer version.
+pub fn staleness(
+    running: Option<&str>,
+    features: Option<&[String]>,
+    bundled: Option<&str>,
+) -> Option<Stale> {
+    let bundled = bundled.filter(|b| compare_versions(b, b).is_some())?;
+    match running.and_then(|r| compare_versions(r, bundled)) {
+        Some(Ordering::Less) => return Some(Stale::Older),
+        Some(_) => return None,
+        None => {}
+    }
+    let dials = features.is_some_and(|f| f.iter().any(|x| x == SERVICE_DIAL_FEATURE));
+    (!dials).then_some(Stale::NoServiceDial)
+}
+
+/// Which service manager runs the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manager {
+    Launchd,
+    Systemd,
+}
+
+/// The node's service definition on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceFile {
+    pub manager: Manager,
+    /// The plist or unit file.
+    pub path: PathBuf,
+    /// The launchd label or the systemd unit name.
+    pub name: &'static str,
+}
+
+/// The service definition `goat2-pen up` writes for `channel` under `home` (pen/internal/state/names.go
+/// LaunchdLabel, SystemdUnit), when it exists. None on other systems.
+pub fn service_file(channel: PenChannel, home: &Path) -> Option<ServiceFile> {
+    let file = if cfg!(target_os = "macos") {
+        let name = match channel {
+            PenChannel::Release => "si.goat.goat2.pen",
+            PenChannel::Dev => "si.goat.goat2.dev.pen",
+        };
+        ServiceFile {
+            manager: Manager::Launchd,
+            path: home
+                .join("Library")
+                .join("LaunchAgents")
+                .join(format!("{name}.plist")),
+            name,
+        }
+    } else if cfg!(target_os = "linux") {
+        let name = match channel {
+            PenChannel::Release => "goat2-pen.service",
+            PenChannel::Dev => "goat2-dev-pen.service",
+        };
+        let path = home.join(".config").join("systemd").join("user").join(name);
+        ServiceFile {
+            manager: Manager::Systemd,
+            path,
+            name,
+        }
+    } else {
+        return None;
+    };
+    file.path.is_file().then_some(file)
+}
+
+/// The program a unit's `ExecStart=` runs and its arguments, unquoted the way pen/internal/cli/service.go
+/// systemdWord quotes them (a double-quoted first word with `\\`, `\"` and `%%`), or a bare word with `%h` for
+/// the home folder (pen/install/pen.service).
+pub fn parse_exec_start(unit: &str, home: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+    let (program, rest) = if let Some(quoted) = line.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = quoted.char_indices();
+        let end = loop {
+            let (i, c) = chars.next()?;
+            match c {
+                '"' => break i + 1,
+                '\\' => out.push(chars.next()?.1),
+                '%' => {
+                    if chars.next()?.1 != '%' {
+                        return None;
+                    }
+                    out.push('%');
+                }
+                c => out.push(c),
+            }
+        };
+        (out, &quoted[end..])
+    } else {
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let home = home.to_str()?;
+        (word.replace("%h", home).replace("%%", "%"), rest)
+    };
+    let args = rest.split_whitespace().map(str::to_owned).collect();
+    Some((PathBuf::from(program), args))
+}
+
+/// `unit` with its `ExecStart=` running `program` (quoted as systemdWord does) with [SERVICE_ARGS].
+pub fn with_exec_start(unit: &str, program: &Path) -> Option<String> {
+    let program = program.to_str()?;
+    if program.contains('$') || program.chars().any(char::is_control) {
+        return None;
+    }
+    let word = format!(
+        "\"{}\"",
+        program
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    );
+    let mut out = String::with_capacity(unit.len() + word.len());
+    let mut done = false;
+    for line in unit.split_inclusive('\n') {
+        if !done && line.starts_with("ExecStart=") {
+            out.push_str(&format!("ExecStart={word} {}\n", SERVICE_ARGS.join(" ")));
+            done = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    done.then_some(out)
+}
+
+/// The executable the definition should start: the one it names when that is the bundled file already (an updated
+/// link keeps working across updates), else `~/.local/bin/<name>` when that links to the bundled file, else the
+/// bundled file itself.
+pub fn service_target(current: &Path, bundled: &Path, home: &Path) -> PathBuf {
+    let same = |p: &Path| match (std::fs::canonicalize(p), std::fs::canonicalize(bundled)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same(current) {
+        return current.to_path_buf();
+    }
+    if let Some(name) = bundled.file_name() {
+        let link = home.join(".local").join("bin").join(name);
+        if same(&link) {
+            return link;
+        }
+    }
+    bundled.to_path_buf()
+}
+
+/// Runs one service manager command and answers its stdout (tests answer for it).
+pub trait ServiceCommands: Send + Sync {
+    fn run<'a>(
+        &'a self,
+        program: &'a str,
+        args: Vec<OsString>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
+}
+
+/// [ServiceCommands] on this machine: each command bounded by 15 s, without the host's runtime variables.
+pub struct SystemCommands;
+
+impl ServiceCommands for SystemCommands {
+    fn run<'a>(
+        &'a self,
+        program: &'a str,
+        args: Vec<OsString>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+            let mut cmd = tokio::process::Command::new(program);
+            cmd.no_console_window();
+            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+            cmd.args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            let child = spawn_locked(|| cmd.spawn()).map_err(|e| format!("{program}: {e}"))?;
+            let out = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+                .await
+                .map_err(|_| format!("{program}: no answer within 15 s"))?
+                .map_err(|e| format!("{program}: {e}"))?;
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr);
+                Err(format!(
+                    "{program} {}: {}",
+                    args.first()
+                        .map(|a| a.to_string_lossy())
+                        .unwrap_or_default(),
+                    err.trim()
+                ))
+            }
+        })
+    }
+}
+
+/// What [refresh_service] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refreshed {
+    /// The definition already starts the bundled goat2-pen: only the node was restarted.
+    Restarted,
+    /// The definition now starts `target` (it started `was`), and the node was restarted.
+    Repointed { was: PathBuf, target: PathBuf },
+}
+
+/// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
+/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is.
+pub async fn refresh_service(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    commands: &dyn ServiceCommands,
+) -> Result<Refreshed, String> {
+    let path = file.path.as_os_str().to_owned();
+    let (current, args, unit) = match file.manager {
+        Manager::Launchd => {
+            let out = commands
+                .run(
+                    "plutil",
+                    os(
+                        &["-extract", "ProgramArguments", "json", "-o", "-"],
+                        Some(&path),
+                    ),
+                )
+                .await?;
+            let mut words: Vec<String> = serde_json::from_str(out.trim()).map_err(|_| {
+                "the Pen service's ProgramArguments is not a list of words".to_owned()
+            })?;
+            if words.is_empty() {
+                return Err("the Pen service names no program".into());
+            }
+            let program = PathBuf::from(words.remove(0));
+            (program, words, None)
+        }
+        Manager::Systemd => {
+            let text = std::fs::read_to_string(&file.path).map_err(|e| e.to_string())?;
+            let (program, args) = parse_exec_start(&text, home)
+                .ok_or_else(|| "the Pen unit has no ExecStart this host can read".to_owned())?;
+            (program, args, Some(text))
+        }
+    };
+    if args != SERVICE_ARGS {
+        return Err(
+            "the Pen service runs other arguments than goat2-pen up writes; left as it is".into(),
+        );
+    }
+    let target = service_target(&current, bundled, home);
+    let repoint = target != current;
+    match file.manager {
+        Manager::Launchd => {
+            let job = format!("gui/{}/{}", uid(), file.name);
+            if !repoint {
+                commands
+                    .run("launchctl", os(&["kickstart", "-k", &job], None))
+                    .await?;
+                return Ok(Refreshed::Restarted);
+            }
+            // The whole list: plutil -replace with an index inserts into an array instead of replacing the item.
+            let program = target
+                .to_str()
+                .ok_or_else(|| format!("{} is not UTF-8", target.display()))?;
+            let mut words = vec![program];
+            words.extend(SERVICE_ARGS);
+            let list = serde_json::to_string(&words).map_err(|e| e.to_string())?;
+            let set = os(
+                &["-replace", "ProgramArguments", "-json", &list],
+                Some(&path),
+            );
+            commands.run("plutil", set).await?;
+            let _ = commands
+                .run("launchctl", os(&["bootout", &job], None))
+                .await;
+            let domain = format!("gui/{}", uid());
+            let mut last = String::new();
+            for attempt in 0..6 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                match commands
+                    .run("launchctl", os(&["bootstrap", &domain], Some(&path)))
+                    .await
+                {
+                    Ok(_) => {
+                        last.clear();
+                        break;
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            if !last.is_empty() {
+                return Err(last);
+            }
+            // bootstrap with RunAtLoad sometimes registers without starting; kickstart without -k starts it then.
+            commands
+                .run("launchctl", os(&["kickstart", &job], None))
+                .await?;
+        }
+        Manager::Systemd => {
+            let user = |verb: &str| os(&["--user", verb], None);
+            if repoint {
+                let text = with_exec_start(unit.as_deref().unwrap_or_default(), &target)
+                    .ok_or_else(|| {
+                        format!("cannot write a unit that starts {}", target.display())
+                    })?;
+                write_replacing(&file.path, &text)?;
+                commands.run("systemctl", user("daemon-reload")).await?;
+            }
+            let mut restart = user("restart");
+            restart.push(file.name.into());
+            commands.run("systemctl", restart).await?;
+        }
+    }
+    Ok(if repoint {
+        Refreshed::Repointed {
+            was: current,
+            target,
+        }
+    } else {
+        Refreshed::Restarted
+    })
+}
+
+fn os(words: &[&str], tail: Option<&OsString>) -> Vec<OsString> {
+    let mut v: Vec<OsString> = words.iter().map(OsString::from).collect();
+    if let Some(tail) = tail {
+        v.push(tail.clone());
+    }
+    v
+}
+
+/// Writes `path` through a sibling file and a rename, so systemd never reads half a unit.
+fn write_replacing(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("service.goat2-host-tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+#[cfg(unix)]
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+#[cfg(not(unix))]
+fn uid() -> u32 {
+    0
+}
+
+#[cfg(test)]
+#[path = "pen_node_tests.rs"]
+mod tests;
