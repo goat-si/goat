@@ -161,7 +161,10 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    if r.pr_templates_base.as_ref().is_some_and(|base| base.contains('\0') || base.len() > 256) {
+    if r.pr_templates_base
+        .as_ref()
+        .is_some_and(|base| base.contains('\0') || base.len() > 256)
+    {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
     Ok((
