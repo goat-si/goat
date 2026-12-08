@@ -102,7 +102,8 @@ function rootOf(head: FleetLiveHead, byId: ReadonlyMap<string, FleetLiveHead>): 
 
 /**
  * Every online, uncached peer's live heads not already shown by a full card, one row per thread tree: a subagent whose
- * parent is live on the same machine folds into the parent's row (a request of the child lifts the row to needs-you).
+ * parent is live on the same machine and not loaded folds into the parent's row (a request of the child lifts the row to
+ * needs-you); loaded heads are left out before folding.
  * Ordered needs-you first, newest bucket first, then nodeId and threadId (code-unit order): the same input always yields
  * the same list. This machine's own heads are never listed (its threads are its own cards), and nothing is listed when
  * the feed does not say which machine this is.
@@ -118,7 +119,9 @@ export function fleetLiveHeadRows(
     const nodeId = ref.nodeId;
     if (nodeId === options.localNodeId || machine.status.state !== "online" || machine.cached === true) continue;
     if (options.skipNode?.(nodeId) === true) continue;
-    const heads = fleetLiveHeadsOf(machine)?.heads;
+    // A head whose card or shell is loaded is shown by that row: it is dropped before folding, so a loaded child never
+    // lists again under its parent's head, and a child under a loaded parent keeps its own row (and its request).
+    const heads = fleetLiveHeadsOf(machine)?.heads.filter((head) => !options.hydrated(nodeId, head.threadId));
     if (heads === undefined || heads.length === 0) continue;
     const byId = new Map(heads.map((head) => [head.threadId, head]));
     const folded = new Map<string, FleetLiveHead[]>();
@@ -131,7 +134,7 @@ export function fleetLiveHeadRows(
     }
     for (const [rootId, group] of folded) {
       const root = group[0];
-      if (root === undefined || options.hydrated(nodeId, rootId)) continue;
+      if (root === undefined) continue;
       const waiting = group.find((head) => head.status === "needs_you");
       rows.push({
         key: threadKey(rootId, ref),

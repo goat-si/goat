@@ -3,8 +3,10 @@
 // opens it the way a remote shell's row does and a loaded shell always wins over its head (one row per thread).
 import {
   compareFleetLiveHeadRows,
+  decodeRemoteMachineThreadId,
   encodeRemoteMachineThreadId,
   fleetLiveHeadRows,
+  fleetLiveHeadsOf,
   type FleetLiveHeadRow,
 } from "@goat2/client";
 import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
@@ -21,11 +23,16 @@ export interface MobileLiveHeadRow extends FleetLiveHeadRow {
 
 const NONE: ReadonlyArray<MobileLiveHeadRow> = [];
 
+/** A machine a hub can list from: online, uncached and with a well-formed live heads digest. */
+function hasUsableHeads(machine: MobileFleetSnapshot["machines"][number]): boolean {
+  return machine.status.state === "online" && machine.cached !== true && fleetLiveHeadsOf(machine) !== undefined;
+}
+
 /**
- * The live rows of the phone's fleet snapshots, in @goat2/client's order: a thread whose shell is loaded (`threads`) is
- * left out, a machine two paired hubs relay is listed once (through the first that sees it online), a machine the phone
- * is paired with directly is never listed (its threads load as its own shells), and `selectedEnvironmentId` (Home's
- * machine filter: a hub or a remote machine's key) narrows the rows to that machine or hub.
+ * The live rows of the phone's fleet snapshots, in @goat2/client's order. A thread whose shell is loaded through any hub
+ * (`threads`) is left out; each peer is listed through one hub, the first that `selectedEnvironmentId` (Home's machine
+ * filter: a hub or a remote machine's key) keeps and that holds usable heads for it; a machine the phone is paired with
+ * directly is never listed (its threads load as its own shells).
  */
 export function mobileLiveHeadRows(
   snapshots: ReadonlyArray<MobileFleetSnapshot>,
@@ -33,30 +40,39 @@ export function mobileLiveHeadRows(
   selectedEnvironmentId: EnvironmentId | null,
 ): ReadonlyArray<MobileLiveHeadRow> {
   if (snapshots.length === 0) return NONE;
-  const loaded = new Set(threads.map((thread) => `${thread.environmentId}\n${thread.id}`));
-  const paired = new Set(snapshots.map((snapshot) => snapshot.localNodeId));
-  const listed = new Set<string>();
+  const paired = new Map(snapshots.map((snapshot) => [snapshot.environmentId, snapshot.localNodeId]));
+  const pairedNodes = new Set(paired.values());
+  // Loaded threads by machine and raw id, whichever hub relays them: a remote shell names its machine in its id, a
+  // directly paired machine's own shells are that machine's threads.
+  const loaded = new Set<string>();
+  for (const thread of threads) {
+    const remote = decodeRemoteMachineThreadId(thread.id);
+    const nodeId = remote?.nodeId ?? paired.get(thread.environmentId);
+    if (nodeId !== undefined) loaded.add(`${nodeId}\n${remote?.threadId ?? thread.id}`);
+  }
+  const keeps = (environmentId: EnvironmentId, nodeId: string) =>
+    selectedEnvironmentId === null ||
+    selectedEnvironmentId === environmentId ||
+    selectedEnvironmentId === remoteMachineKey(environmentId, nodeId);
+  const hubOf = new Map<string, EnvironmentId>();
+  for (const snapshot of snapshots) {
+    const environmentId = snapshot.environmentId as EnvironmentId;
+    for (const machine of snapshot.machines) {
+      const nodeId = machine.status.machine.nodeId;
+      if (pairedNodes.has(nodeId) || hubOf.has(nodeId) || !hasUsableHeads(machine) || !keeps(environmentId, nodeId)) continue;
+      hubOf.set(nodeId, environmentId);
+    }
+  }
   const rows: MobileLiveHeadRow[] = [];
   for (const snapshot of snapshots) {
     const environmentId = snapshot.environmentId as EnvironmentId;
     const projected = fleetLiveHeadRows(snapshot.machines, {
       localNodeId: snapshot.localNodeId,
-      hydrated: (nodeId, threadId) => loaded.has(`${environmentId}\n${encodeRemoteMachineThreadId(nodeId, threadId)}`),
-      skipNode: (nodeId) => paired.has(nodeId) || listed.has(nodeId),
+      hydrated: (nodeId, threadId) => loaded.has(`${nodeId}\n${threadId}`),
+      skipNode: (nodeId) => hubOf.get(nodeId) !== environmentId,
     });
     for (const row of projected) {
-      if (
-        selectedEnvironmentId !== null &&
-        selectedEnvironmentId !== environmentId &&
-        selectedEnvironmentId !== remoteMachineKey(environmentId, row.nodeId)
-      ) {
-        continue;
-      }
       rows.push({ ...row, environmentId, id: ThreadId.make(encodeRemoteMachineThreadId(row.nodeId, row.threadId)) });
-    }
-    for (const machine of snapshot.machines) {
-      const nodeId = machine.status.machine.nodeId;
-      if (nodeId !== snapshot.localNodeId && machine.status.state === "online") listed.add(nodeId);
     }
   }
   return rows.length === 0 ? NONE : rows.sort(compareFleetLiveHeadRows);

@@ -30,17 +30,21 @@ const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
 const NO_LIVE_ROWS: ReadonlyArray<FleetLiveHeadRow> = [];
 
 /**
- * A section's live head rows after its card rows: they take the room the card window leaves, and every row the section
- * does not show yet (cards and heads) counts toward its Show more.
+ * A section's live head rows after its card rows: they take the room the card window leaves, the open thread's row is
+ * listed even past that room (as `windowRows` keeps the route's row), and every row the section does not show yet
+ * (cards and heads) counts toward its Show more.
  */
 function windowLiveRows(
   cards: { readonly shown: ReadonlyArray<unknown>; readonly hidden: number; readonly next: number },
   live: ReadonlyArray<FleetLiveHeadRow>,
   count: number,
+  activeKey: string | null | undefined,
 ): { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number } {
   if (live.length === 0) return { live: NO_LIVE_ROWS, hidden: cards.hidden, next: cards.next };
   const room = cards.hidden > 0 ? 0 : Math.max(0, count - cards.shown.length);
   const shown = live.slice(0, room);
+  const active = activeKey == null ? undefined : live.find((row, index) => index >= room && row.key === activeKey);
+  if (active !== undefined) shown.push(active);
   const hidden = cards.hidden + live.length - shown.length;
   return { live: shown, hidden, next: Math.min(SECTION_PAGE_COUNT, hidden) };
 }
@@ -350,8 +354,8 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const idleWindow = windowRows(idle, idleCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const liveNeedsYou = liveRows.filter((row) => row.status === "needs_you");
   const liveRunning = liveRows.filter((row) => row.status === "running");
-  const needsYouLive = windowLiveRows(needsYouWindow, liveNeedsYou, needsYouCount);
-  const runningLive = windowLiveRows(runningWindow, liveRunning, runningCount);
+  const needsYouLive = windowLiveRows(needsYouWindow, liveNeedsYou, needsYouCount, props.activeThreadKey);
+  const runningLive = windowLiveRows(runningWindow, liveRunning, runningCount, props.activeThreadKey);
   const openLiveHead = props.onOpenLiveHead ?? (() => {});
   const visibleSnoozed = props.snoozedOpen
     ? snoozed
