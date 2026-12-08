@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DeviceStreamView } from "./DeviceStreamView";
+import { DeviceLiveView } from "./DeviceLiveView";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceLiveViewsForTests } from "../../seam/goat2/device/deviceLiveViews";
 
@@ -98,6 +99,11 @@ const view = (extra: Record<string, unknown> = {}) =>
     environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, deviceName: "GOAT Dev iPhone", hostId: HOST_ID,
     visible: true, ...extra,
   });
+const liveView = (extra: Record<string, unknown> = {}) =>
+  createElement(DeviceLiveView, {
+    environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, deviceName: "GOAT Dev iPhone", hostId: HOST_ID,
+    visible: true, ...extra,
+  });
 
 const roots: Root[] = [];
 async function mount(node: ReturnType<typeof createElement>) {
@@ -125,10 +131,10 @@ afterEach(async () => {
 
 describe("one live view per device (UI-01)", () => {
   it("keeps a single live view when a second panel opens the same device, and Show here moves it back", async () => {
-    const first = await mount(view());
+    const first = await mount(liveView());
     expect(first.host.querySelector('[role="application"]')).not.toBeNull();
 
-    const second = await mount(view());
+    const second = await mount(liveView());
     expect(second.host.querySelector('[role="application"]')).not.toBeNull();
     // The older panel stops streaming and says where the device is shown instead of a second live picture.
     expect(first.host.querySelector('[role="application"]')).toBeNull();
@@ -149,9 +155,9 @@ describe("one live view per device (UI-01)", () => {
   });
 
   it("does not hold the device while hidden, and a different device is never blocked", async () => {
-    const hidden = await mount(view({ visible: false }));
-    const other = await mount(view({ deviceId: DeviceId.make("SIM-OTHER") }));
-    const shown = await mount(view());
+    const hidden = await mount(liveView({ visible: false }));
+    const other = await mount(liveView({ deviceId: DeviceId.make("SIM-OTHER") }));
+    const shown = await mount(liveView());
     expect(hidden.host.querySelector("[data-device-live-elsewhere]")).toBeNull();
     expect(other.host.querySelector('[role="application"]')).not.toBeNull();
     expect(shown.host.querySelector('[role="application"]')).not.toBeNull();

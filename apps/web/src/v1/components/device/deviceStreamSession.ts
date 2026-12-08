@@ -32,6 +32,12 @@ export interface DeviceStreamState {
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
   readonly streamError?: { readonly code: string; readonly message: string } | null;
+  /**
+   * The device refused input because it is locked or shows protected content (M13, Android FLAG_SECURE /
+   * iOS lock screen). The canvas was cleared when the refusal arrived and frames stay undrawn until input is
+   * accepted again; a dropped input connection keeps it set.
+   */
+  readonly secureScreen: boolean;
 }
 
 export interface DeviceStreamSession {
@@ -603,6 +609,9 @@ function createPhysicalIosStreamClient(
   };
 }
 
+/** Input refusals that mean the screen itself must not be shown (goat2-phone and physical iOS refusal codes). */
+export const SECURE_SCREEN_INPUT_CODES: ReadonlySet<string> = new Set(["device_locked", "secure_screen_active"]);
+
 export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   status: "connecting",
   detail: undefined,
@@ -613,6 +622,7 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   input: { connected: false },
   duoControl: { pending: false, requested: null, error: null },
   phoneUnavailable: false,
+  secureScreen: false,
 };
 
 export const deviceScreenKey = (environmentId: EnvironmentId, hostId: string, deviceId: string) =>
@@ -644,6 +654,8 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     const canvasSink = createCanvasFrameSink(canvas, () => frameListener?.());
     const frameSink: DeviceFrameSink = {
       present(source, width, height) {
+        // Consumed but never drawn while the device shows a locked or protected screen.
+        if (state.secureScreen) return true;
         if (directFrameSink?.present(source, width, height)) return true;
         return canvasSink.present(source, width, height);
       },
@@ -652,6 +664,16 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       state = { ...state, ...patch };
       session = { ...session, state };
       get.setSelf(session);
+    };
+    // Setting a canvas dimension, even to its current value, resets its bitmap for 2D and WebGL alike.
+    const clearFrame = () => {
+      const width = canvas.width;
+      canvas.width = width;
+    };
+    const applyInput = (connected: boolean, detail?: string) => {
+      const secureScreen = detail ? SECURE_SCREEN_INPUT_CODES.has(detail) : connected ? false : state.secureScreen;
+      if (secureScreen && !state.secureScreen) clearFrame();
+      update({ input: { connected, ...(detail ? { detail } : {}) }, secureScreen });
     };
     const client =
       key.physical && key.platform === "ios"
@@ -664,8 +686,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
             onStreamError: (streamError) => update({ streamError, status: "error" }),
-            onInputConnected: (connected, detail) =>
-              update({ input: { connected, ...(detail ? { detail } : {}) } }),
+            onInputConnected: applyInput,
           })
         : createDeviceStreamClient(
             { platform: key.platform, deviceId: key.deviceId, access: key.access },
@@ -687,8 +708,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               onMjpegFallback: (mjpegUrl) =>
                 update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
               onCanvasVideo: () => update({ mjpegUrl: null }),
-              onInputConnected: (connected, detail) =>
-                update({ input: { connected, ...(detail ? { detail } : {}) } }),
+              onInputConnected: applyInput,
             },
           );
     session = {

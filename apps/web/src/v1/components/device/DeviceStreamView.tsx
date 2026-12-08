@@ -87,7 +87,7 @@ export interface DeviceStreamHandle {
   readonly inputConnected: boolean;
 }
 
-export function DeviceStreamView(props: {
+export type DeviceStreamViewProps = {
   readonly environmentId: EnvironmentId;
   readonly platform: DevicePlatform;
   readonly deviceId: string;
@@ -103,7 +103,9 @@ export function DeviceStreamView(props: {
   readonly viewId?: string;
   /** Called when pressing Escape yields/releases live device control capture (`PD-204`). */
   readonly onYieldControl?: () => void;
-}) {
+};
+
+export function DeviceStreamView(props: DeviceStreamViewProps) {
   const t = useWebT();
   const [resettingStream, setResettingStream] = useState(false);
   const [resetFailed, setResetFailed] = useState(false);
@@ -156,6 +158,8 @@ export function DeviceStreamView(props: {
   const { status, detail, hasFrame, screen, mjpegUrl, mjpegGeneration, duoControl } =
     session?.state ?? IDLE_DEVICE_STREAM_STATE;
   const inputState = session?.state.input ?? IDLE_DEVICE_STREAM_STATE.input;
+  // M13: the session cleared the canvas when the refusal arrived; the view hides every picture of it meanwhile.
+  const secureScreen = session?.state.secureScreen === true;
   const streamError = session?.state.streamError;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
@@ -197,6 +201,7 @@ export function DeviceStreamView(props: {
     (status === "streaming" || retainingFrame) &&
     activeVisible &&
     presentation === "phone" &&
+    !secureScreen &&
     !phoneUnavailable &&
     !mjpegUrl &&
     !props.axOverlay &&
@@ -249,6 +254,8 @@ export function DeviceStreamView(props: {
   const activePointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
+  // An Escape during a composition drops it: the commit the blur causes must not type into the device.
+  const discardCompositionRef = useRef(false);
   const wheelGestureRef = useRef<{
     curX: number;
     curY: number;
@@ -330,8 +337,10 @@ export function DeviceStreamView(props: {
     event.nativeEvent.keyCode === 229 ||
     event.key === "Process";
 
+  // Checked before the IME guard (PD-204): while composing, some browsers report Escape as key "Process" with
+  // keyCode 229, so the physical key code counts too.
   const isBareEscape = (event: React.KeyboardEvent) =>
-    event.key === "Escape" &&
+    (event.key === "Escape" || event.code === "Escape") &&
     !event.metaKey &&
     !event.ctrlKey &&
     !event.altKey &&
@@ -348,6 +357,9 @@ export function DeviceStreamView(props: {
       client?.sendTouch("cancel", gesture.curX, gesture.curY);
     }
     cancelPhoneInput();
+    if (composingRef.current) discardCompositionRef.current = true;
+    composingRef.current = false;
+    if (imeInputRef.current) imeInputRef.current.value = "";
     imeInputRef.current?.blur();
     hostContainerRef.current?.blur();
     props.onYieldControl?.();
@@ -467,12 +479,12 @@ export function DeviceStreamView(props: {
         }
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
-          if (isImeKeyEvent(event)) return;
           if (isBareEscape(event)) {
             event.preventDefault();
             yieldControlCapture();
             return;
           }
+          if (isImeKeyEvent(event)) return;
           if (event.metaKey && !["r", "R"].includes(event.key)) return;
           // Let browser paste chords fire the paste event.
           if (
@@ -492,8 +504,8 @@ export function DeviceStreamView(props: {
         }}
         onKeyUp={(event) => {
           if (event.target !== event.currentTarget) return;
-          if (isImeKeyEvent(event)) return;
           if (isBareEscape(event)) return;
+          if (isImeKeyEvent(event)) return;
           client?.sendKey(event.nativeEvent, "up");
         }}
       >
@@ -509,11 +521,16 @@ export function DeviceStreamView(props: {
           className="pointer-events-none absolute top-0 left-0 size-px opacity-0"
           onCompositionStart={() => {
             composingRef.current = true;
+            discardCompositionRef.current = false;
           }}
           onCompositionEnd={(event) => {
             composingRef.current = false;
             const committed = event.data || event.currentTarget.value;
             event.currentTarget.value = "";
+            if (discardCompositionRef.current) {
+              discardCompositionRef.current = false;
+              return;
+            }
             if (committed) client?.sendText(committed);
           }}
           onInput={(event) => {
@@ -521,6 +538,7 @@ export function DeviceStreamView(props: {
             if (composingRef.current || nativeEvent.isComposing) return;
             const value = event.currentTarget.value;
             event.currentTarget.value = "";
+            if (discardCompositionRef.current) return;
             if (value) client?.sendText(value);
           }}
           onPaste={(event) => {
@@ -531,12 +549,12 @@ export function DeviceStreamView(props: {
             if (text) client?.sendText(text);
           }}
           onKeyDown={(event) => {
-            if (isImeKeyEvent(event)) return;
             if (isBareEscape(event)) {
               event.preventDefault();
               yieldControlCapture();
               return;
             }
+            if (isImeKeyEvent(event)) return;
             if (event.metaKey && !["r", "R"].includes(event.key)) return;
             if (
               (event.ctrlKey && (event.key === "v" || event.key === "V")) ||
@@ -557,8 +575,8 @@ export function DeviceStreamView(props: {
             client?.sendKey(event.nativeEvent, "down");
           }}
           onKeyUp={(event) => {
-            if (isImeKeyEvent(event)) return;
             if (isBareEscape(event)) return;
+            if (isImeKeyEvent(event)) return;
             client?.sendKey(event.nativeEvent, "up");
           }}
         />
@@ -579,6 +597,7 @@ export function DeviceStreamView(props: {
         >
         <div
           data-device-screen=""
+          data-device-secure={secureScreen ? "" : undefined}
           className={cn(
             "relative select-none",
             showFlatBezel && "overflow-hidden bg-black",
@@ -614,10 +633,11 @@ export function DeviceStreamView(props: {
         >
           <div
             ref={mountCanvas}
-            className={cn("absolute top-0 left-0", mjpegUrl && "hidden")}
+            data-device-media=""
+            className={cn("absolute top-0 left-0", mjpegUrl && "hidden", secureScreen && "invisible")}
             style={mediaStyle}
           />
-          {activeVisible && access && mjpegUrl ? (
+          {activeVisible && access && mjpegUrl && !secureScreen ? (
             <img
               key={mjpegGeneration}
               ref={attachMjpegImage}
@@ -707,6 +727,17 @@ export function DeviceStreamView(props: {
         {inputState.detail === "control_disabled" ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
+          </div>
+        ) : null}
+        {secureScreen ? (
+          <div
+            data-device-secure-banner=""
+            role="status"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
+          >
+            <span className="max-w-64 rounded-md bg-background/85 px-2 py-1 text-center text-xs text-muted-foreground">
+              {t("deviceUi.secureScreenHidden")}
+            </span>
           </div>
         ) : null}
         {retainingCanvasFrame ? (
