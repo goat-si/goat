@@ -31,3 +31,7 @@ Edits now compare against the snapshot captured when editing began, and send onl
 On integration base `4440a1830d`, generated contracts and 44 roundtrips, host-core/host test compilation, clippy for contracts and touched host crates, 428 forge tests, all 72 forge wiring tests, workspace typecheck, ratchets, v1-lift and formatting passed. The helper suites passed 10 unit and 25 adapter/read tests; the focused browser suite passed 18 tests and fakeHost/guard unit tests passed 36. After the final refresh identity check, web typecheck, focused browser tests, fakeHost/guard tests and ratchets passed again. Demo Playwright captured `gh35d-review-refresh.png` (the demo still reports its existing ResizeObserver and duplicate-key warnings).
 
 On base `d787aa6f7a`, the wiring suite exposed a shared-scratch collision: `pr_checkout_is_idempotent_and_confines_cwd` failed with `DirectoryNotEmpty` (OS error 66) while removing its fixed directory. The test now creates and automatically cleans its own uniquely named directory under the existing scratch parent, avoiding another lane's checkout.
+
+After rebasing onto `98a2b38791`, contract blessing and roundtrips, host-core/host test compilation, clippy with warnings denied, workspace typecheck, ratchets, v1-lift, formatting, helper (10 unit and 25 adapter/read), fakeHost/guard (36), and focused browser (18) all passed.
+
+The isolated `forge_wiring` rerun on `98a2b38791` passed all 72 tests, including the previously failing checkout case.
