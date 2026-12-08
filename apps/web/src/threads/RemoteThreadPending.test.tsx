@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Follow-up of #4464 (AUDIT-SAME-PEN-UNIFIED-UX): an open thread on machine A whose card has not arrived asks the host
-// where it is (locate_thread). The key names A, so the view opens the thread elsewhere only when the answer proves A
-// does not hold it (review round 1 P1: two machines can hold copies of one id), or when A is this machine itself.
+// where it is (locate_thread). Two machines can hold copies of one id (review round 1 P1) and the host may answer from
+// a cached lookup that never asked A (review round 2 P1), so only a key this app guessed (a child id opened from a
+// thread on A) moves, and only when the answer shows A was asked; a key naming this machine itself opens here.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -32,7 +33,7 @@ function fleetOf(machines: ReadonlyArray<MachineRef>) {
   };
 }
 
-function renderPending(machine: MachineRef, threadId: string, fleetMachines: ReadonlyArray<MachineRef> = FLEET) {
+function renderPending(machine: MachineRef, threadId: string, fleetMachines: ReadonlyArray<MachineRef> = FLEET, inferred = true) {
   let resolveLocate: (result: LocateResult) => void = () => {};
   const located = new Promise<LocateResult>((resolve) => { resolveLocate = resolve; });
   const asked: string[] = [];
@@ -62,7 +63,7 @@ function renderPending(machine: MachineRef, threadId: string, fleetMachines: Rea
   act(() => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date(), desktop: false, build: null },
-      children: createElement(RemoteThreadPending, { machine, threadId, settled: true, onRedirect: (key: string) => void redirects.push(key) }),
+      children: createElement(RemoteThreadPending, { machine, threadId, settled: true, inferred, onRedirect: (key: string) => void redirects.push(key) }),
     }));
   });
   const reply = async (location: ThreadLocation) => {
@@ -77,11 +78,17 @@ function renderPending(machine: MachineRef, threadId: string, fleetMachines: Rea
 }
 
 describe("RemoteThreadPending follows its own locate_thread answer only on proof", () => {
-  it("opens the thread on the other machine the answer names once machine A was asked and said no", async () => {
+  it("opens a guessed key's thread on the other machine the answer names once machine A was asked and said no", async () => {
     const view = renderPending(MACHINE_A, "t-child");
     expect(view.asked).toEqual(["t-child"]);
     await view.reply({ threadId: "t-child", outcome: "remote", machine: MACHINE_B, unreachable: [MACHINE_C] });
     expect(view.redirects).toEqual([threadKey("t-child", MACHINE_B)]);
+  });
+
+  it("keeps a key a link or row named on its machine, even when the answer names another (it may be cached)", async () => {
+    const view = renderPending(MACHINE_A, "t-named", FLEET, false);
+    await view.reply({ threadId: "t-named", outcome: "remote", machine: MACHINE_B });
+    expect(view.redirects).toEqual([]);
   });
 
   it("opens the thread here at once when the key names this machine itself (a scoped link pasted on its own machine)", () => {

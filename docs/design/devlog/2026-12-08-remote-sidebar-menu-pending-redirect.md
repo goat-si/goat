@@ -29,17 +29,22 @@ recorded in `2026-12-08-web-remote-links-projects-dedup.md` (#4464).
   No matching group: no item, as for a local card without a project.
 - Project settings on a remote card is disabled with the remote-action note (never hidden, as other unavailable
   remote actions), and its pick does nothing even if it comes back.
-- RemoteThreadPending's key names a machine, so it moves only on proof that machine does not hold the id (review
-  round 1 P1: two machines can hold copies of one id, and a silent move would send to the wrong machine's thread):
-  - `remote` naming another machine: redirect only when this host's fleet lists the pending machine, it is not in
-    `unreachable`, and `unreachable` is under its cap of 16. The host asks every fleet machine and reports each one
-    that did not answer in time as unreachable (`crates/goat2-host-ws/src/ws/locate_thread.rs` `locate`, `probe`
-    answers "not held" only on `thread_missing`), so the pending machine was asked and said no.
+- RemoteThreadPending's key names a machine. Two machines can hold copies of one id (review round 1 P1), and the host
+  may answer from a lookup cached for 60 s that never asked the pending machine (`locate_thread.rs` `Cache`, review
+  round 2 P1), so the answer cannot prove a named machine lacks the thread:
+  - A key a person or a link named (a scoped link, a sidebar row) stays on its machine; the lookup still pins a cold
+    card there.
+  - A key this app guessed moves: `openFromThread` opened a child id from a thread on A as `A:<id>` with no card
+    naming it (`resolveThreadOpenKey`), and marks it (`apps/web/src/threads/inferredThreadKeys.ts`). That is the
+    #4464 open gap. It moves to the machine a `remote` answer names only when this host's fleet lists A, A is not in
+    `unreachable`, and `unreachable` is under its cap of 16 (`crates/goat2-host-ws/src/ws/locate_thread.rs`
+    `locate` asks every fleet machine; `probe` says "not held" only on `thread_missing`). The mark is spent when
+    the pending view closes.
   - `local`: the host answers it from its own store without asking any other machine, so it proves nothing about
     the pending machine. The view opens the thread here only when the key names this machine itself
     (`findLocalFleetMachine`), which is the case of a remote card's scoped link pasted on its own machine; that
     redirect needs no lookup.
-  - It stays on `remote` naming its own machine, `ambiguous`, `not_found`, failures and any answer without proof.
+  - It stays on `remote` naming its own machine, `ambiguous`, `not_found` and failures.
   The redirect replaces the history entry (`replaceNextThreadRedirect`), so Back does not land on the pending place
   and redirect again.
 - A scoped link's id is decoded once (`parseComposerThreadLinkHref`); MarkdownThreadLink no longer percent-decodes
@@ -64,3 +69,8 @@ NOT RUN: browser or desktop app pass on a real multi-machine mesh, full CI.
 - A remote project's settings cannot be edited from another machine: Settings > Projects has no machine scope.
 - A pending thread whose machine was never asked (offline, not in this host's fleet) keeps waiting on that machine
   even when another machine holds the id; the person can open the other machine's row.
+- A scoped link or row key whose machine does not hold the thread keeps waiting there even when the answer names
+  another machine. Moving it safely needs a fresh per-machine "not held" answer from the host (a `ThreadLocation`
+  contract change, C4), not this web slice.
+- After two review rounds (round 2 P1 fixed with the reviewer's suggested option, no third round per AGENTS.md):
+  the `openFromThread` mark that feeds RemoteThreadPending has no test that renders ThreadMode.
