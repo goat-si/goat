@@ -15,7 +15,13 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as ForgejoCli from "./ForgejoCli.ts";
 import * as ForgejoSourceControlProvider from "./ForgejoSourceControlProvider.ts";
+import { HostRequestContext } from "../../../source-control-core/src/server/HostRequestContext.ts";
 const processOutput = TestSourceControlHost.processOutput;
+
+// GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): ForgejoCli.api sends only the credential the
+// helper admitted for this request fiber, to that credential's origin; it never reads fj keys, tea logins or remotes.
+const admitted = (origin: string, value = "test-token") =>
+  Effect.provideService(HostRequestContext, { credential: { provider: "forgejo", origin, value } });
 
 it.effect("explains a slow fj instead of advising an install when tea is absent", () =>
   Effect.gen(function* () {
@@ -159,6 +165,7 @@ it.effect("re-sends an fj write with its method and body to a renamed repository
     const cli = yield* ForgejoCli.make;
     yield* cli.api({
       cwd: "/repo",
+      host: "forgejo.local",
       repository: "https://forgejo.local/maria/old-name",
       path: "repos/maria/old-name/issues/42/comments",
       method: "POST",
@@ -169,6 +176,7 @@ it.effect("re-sends an fj write with its method and body to a renamed repository
       "https://forgejo.local/api/v1/repos/maria/new-name/issues/42/comments",
     ]);
   }).pipe(
+    admitted("https://forgejo.local"),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -216,6 +224,7 @@ it.effect("never forwards fj credentials to another origin", () => {
     yield* Effect.flip(
       cli.api({
         cwd: "/repo",
+        host: "forgejo.local",
         repository: "https://forgejo.local/maria/old-name",
         path: "repos/maria/old-name/issues/42/comments",
         method: "POST",
@@ -226,6 +235,7 @@ it.effect("never forwards fj credentials to another origin", () => {
       "https://forgejo.local/api/v1/repos/maria/old-name/issues/42/comments",
     ]);
   }).pipe(
+    admitted("https://forgejo.local"),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -269,12 +279,16 @@ it.effect("never forwards fj credentials to another origin", () => {
   );
 });
 
-it.effect("keeps Gitea's failure reason when tea reports an HTTP error", () =>
-  Effect.gen(function* () {
+// GOAT 1 read Gitea's failure from tea's output here; GOAT 2 sends the admitted request over fj HTTP and keeps the
+// server's reason from the response body.
+it.effect("keeps Gitea's failure reason when an admitted request gets an HTTP error", () => {
+  const commands: string[] = [];
+  return Effect.gen(function* () {
     const cli = yield* ForgejoCli.make;
     const result = yield* cli
       .api({
         cwd: "/repo",
+        host: "forgejo.local:3000",
         repository: "http://forgejo.local:3000/maria/project",
         path: "repos/maria/project/pulls/1/merge",
         method: "POST",
@@ -283,10 +297,13 @@ it.effect("keeps Gitea's failure reason when tea reports an HTTP error", () =>
       .pipe(Effect.result);
     assert.strictEqual(result._tag, "Failure");
     if (result._tag === "Failure") {
+      assert.strictEqual(result.failure.httpStatus, 405);
       assert.include(result.failure.detail, "405");
       assert.include(result.failure.detail, "The head branch is behind the base branch");
     }
+    assert.deepStrictEqual(commands, []);
   }).pipe(
+    admitted("http://forgejo.local:3000"),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -295,41 +312,32 @@ it.effect("keeps Gitea's failure reason when tea reports an HTTP error", () =>
     ),
     Effect.provideService(
       HttpClient.HttpClient,
-      HttpClient.make(() => {
-        throw new Error("tea must handle its own HTTP request");
+      HttpClient.make((request) => {
+        assert.strictEqual(request.url, "http://forgejo.local:3000/api/v1/repos/maria/project/pulls/1/merge");
+        assert.deepStrictEqual(requestJson(request), { Do: "merge", delete_branch_after_merge: true });
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              '{"message":"The head branch is behind the base branch","url":"http://forgejo.local:3000/api/swagger"}',
+              { status: 405 },
+            ),
+          ),
+        );
       }),
     ),
     Effect.provide(
       TestSourceControlHost.layer({
         process: {
-          run: (input) =>
-            Effect.succeed(
-              input.args[0] === "login"
-                ? processOutput(
-                    encodeJson([
-                      {
-                        name: "work",
-                        url: "http://forgejo.local:3000",
-                        ssh_host: "forgejo.local",
-                        user: "maria",
-                        default: "true",
-                      },
-                    ]),
-                  )
-                : processOutput(
-                    '{"message":"The head branch is behind the base branch","url":"http://forgejo.local:3000/api/swagger"}',
-                    {
-                      stderr:
-                        "HTTP/1.1 405 Method Not Allowed\nContent-Type: application/json;charset=utf-8\n",
-                    },
-                  ),
-            ),
+          run: (input) => {
+            commands.push(input.command);
+            return Effect.succeed(processOutput(""));
+          },
         },
       }),
     ),
-  ),
-);
-
+  );
+});
 const encodeJsonEffect = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 // Gitea ignores `head=` on the pull request list, so each page holds every branch's pull requests.

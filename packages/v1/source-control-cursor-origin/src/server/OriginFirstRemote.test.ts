@@ -3,6 +3,7 @@ import { GitCommandError } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SourceControlHost from "@goat/source-control-core/server/SourceControlHost";
+import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import * as OriginCli from "./OriginCli.ts";
 
@@ -21,6 +22,9 @@ it.effect.each(["multiple", "single", "missing", "failed"] as const)(
     }).pipe(
       Effect.provide(
         OriginCli.layer.pipe(
+          // GOAT 2: OriginCli reaches Cursor Origin over same-origin HTTP with the admitted credential (forge helper
+          // adaptation); resolving the repository from Git config never sends a request.
+          Layer.provide(Layer.succeed(HttpClient.HttpClient, HttpClient.make(() => Effect.die("unexpected HTTP")))),
           Layer.provide(
             Layer.mock(SourceControlHost.SourceControlHost)({
               git: {
