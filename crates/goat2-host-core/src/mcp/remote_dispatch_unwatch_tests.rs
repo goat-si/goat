@@ -353,3 +353,302 @@ async fn unwatch_with_host_stops_a_remote_launchs_completed_run_end_wakes_on_thi
     );
     host.shutdown().await;
 }
+
+// ---- Round 2: the caller fence, one state write, wakes in flight, and the unwatched marks.
+
+/// A thread launched here by a fresh launcher that waits on its result.
+async fn launched(host: &Host, dir: &Path, name: &str) -> (Caller, ThreadId, String) {
+    let launcher = caller_thread(host, dir, name, None);
+    let mut args = crate::core::bot_work_kind_tests::launch("Worker", dir, None);
+    args.message = None;
+    args.notify_on_completion = Some(true);
+    let launched = ok(host.thread_launch(&launcher, args).await);
+    let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
+    let correlation = local_binding(host, &worker).correlation_id;
+    (launcher, worker, correlation)
+}
+
+fn settled(service: &RemoteDispatchService, correlation: &str) -> bool {
+    service
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .awaited_results
+        .get(correlation)
+        .is_some_and(|a| a.settled_seq.is_some())
+}
+
+/// What a host restarting now would load from `host`'s data folder.
+fn reloaded(dir: &Path) -> Arc<RemoteDispatchService> {
+    RemoteDispatchService::open(Some(dir), None)
+}
+
+async fn reached(reached: oneshot::Receiver<()>) {
+    tokio::time::timeout(Duration::from_secs(30), reached)
+        .await
+        .expect("pause point not reached")
+        .expect("pause point dropped");
+}
+
+/// P1-1: the caller's run cannot end between the fence check and the write. A run that ends at
+/// that boundary (the actor ends it under the caller's fence lock) either waits for the unwatch,
+/// or the unwatch refuses and writes nothing.
+#[tokio::test]
+async fn a_run_ending_at_the_unwatch_write_never_leaves_a_stale_write() {
+    let (host, dir) = make_host().await;
+    let (launcher, worker, _) = launched(&host, dir.path(), "thr_unwatch_fence").await;
+    let (at_commit, release) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("unwatch-commit:{worker}"));
+    let call = {
+        let (host, launcher, worker) = (host.clone(), launcher.clone(), worker.clone());
+        tokio::spawn(async move { host.thread_unwatch(&launcher, unwatch(&worker, None)).await })
+    };
+    reached(at_commit).await;
+    // End the caller's run now if its fence is free, as the actor does.
+    let ended = match host.fence_lock(&launcher.thread_id).try_lock_owned() {
+        Ok(_fence) => {
+            host.inner
+                .runtime
+                .lock()
+                .unwrap()
+                .get_mut(&launcher.thread_id)
+                .unwrap()
+                .active_run = Some(RunId::new("run-next"));
+            true
+        }
+        Err(_) => false,
+    };
+    release.send(()).unwrap();
+    let answer = call.await.unwrap();
+    if ended {
+        assert_eq!(
+            refusal(answer),
+            (ErrorCode::FailedPrecondition, "no_active_run".to_owned()),
+            "the run ended before the write"
+        );
+        assert!(local_binding(&host, &worker).notify_on_completion);
+    } else {
+        assert_eq!(ok(answer)["removed"], true);
+        assert!(!local_binding(&host, &worker).notify_on_completion);
+    }
+    host.shutdown().await;
+}
+
+/// P1-2, local: the unwatch and the end of the launcher's wait reach the disk together, so a
+/// restart at any point never finds an unwatched launch its launcher still waits on.
+#[tokio::test]
+async fn a_restart_right_after_a_local_unwatch_finds_the_wait_settled() {
+    let (host, dir) = make_host().await;
+    let (launcher, worker, correlation) = launched(&host, dir.path(), "thr_unwatch_saved").await;
+    let (saved, release) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("unwatch-saved:{worker}"));
+    let call = {
+        let (host, launcher, worker) = (host.clone(), launcher.clone(), worker.clone());
+        tokio::spawn(async move { host.thread_unwatch(&launcher, unwatch(&worker, None)).await })
+    };
+    reached(saved).await;
+    let restarted = reloaded(dir.path());
+    let unwatched = !restarted.state.lock().unwrap().persisted.local_launches[worker.as_str()]
+        .notify_on_completion;
+    assert!(unwatched, "the unwatch is saved");
+    assert!(
+        settled(&restarted, &correlation),
+        "a restart here would keep the launcher waiting on a launch it unwatched"
+    );
+    release.send(()).unwrap();
+    assert_eq!(ok(call.await.unwrap())["removed"], true);
+    host.shutdown().await;
+}
+
+/// P1-2, remote: the same for a thread launched on another machine.
+#[tokio::test]
+async fn a_restart_right_after_a_remote_unwatch_finds_the_wait_settled() {
+    let (host, dir) = make_host().await;
+    let launcher = caller_thread(&host, dir.path(), "thr_unwatch_rsaved", None);
+    let remote = ThreadId::new("thr_remote_saved");
+    let correlation = "corr-unwatch-saved";
+    dispatch(&host, &launcher.thread_id, correlation, &remote);
+    host.inner
+        .remote_dispatch
+        .await_result(&host, correlation, &launcher.thread_id, None);
+    let (saved, release) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("unwatch-saved:{remote}"));
+    let call = {
+        let (host, launcher, remote) = (host.clone(), launcher.clone(), remote.clone());
+        tokio::spawn(async move {
+            host.thread_unwatch(&launcher, unwatch(&remote, Some(PEER_NAME)))
+                .await
+        })
+    };
+    reached(saved).await;
+    let restarted = reloaded(dir.path());
+    assert!(
+        restarted
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .unwatched_dispatches
+            .contains(correlation),
+        "the unwatch is saved"
+    );
+    assert!(
+        settled(&restarted, correlation),
+        "a restart here would keep the launcher waiting on a launch it unwatched"
+    );
+    release.send(()).unwrap();
+    assert_eq!(ok(call.await.unwrap())["removed"], true);
+    host.shutdown().await;
+}
+
+/// P1-2: a repeat unwatch ends a wait an earlier one left behind (a state saved by a host that
+/// stopped between its writes), here and for another machine.
+#[tokio::test]
+async fn a_repeat_unwatch_settles_a_wait_left_behind() {
+    let (host, dir) = make_host().await;
+    let (launcher, worker, correlation) = launched(&host, dir.path(), "thr_unwatch_left").await;
+    let remote = ThreadId::new("thr_remote_left");
+    let remote_correlation = "corr-unwatch-left";
+    dispatch(&host, &launcher.thread_id, remote_correlation, &remote);
+    host.inner
+        .remote_dispatch
+        .await_result(&host, remote_correlation, &launcher.thread_id, None);
+    {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let persisted = &mut state.persisted;
+        persisted
+            .local_launches
+            .get_mut(worker.as_str())
+            .unwrap()
+            .notify_on_completion = false;
+        persisted
+            .dispatched
+            .get_mut(remote_correlation)
+            .unwrap()
+            .notify_on_completion = false;
+        persisted
+            .unwatched_dispatches
+            .insert(remote_correlation.to_owned());
+        host.inner.remote_dispatch.persist_locked(persisted);
+    }
+    assert!(completion_gate::thread_busy(&host, &launcher.thread_id));
+
+    let local = ok(host.thread_unwatch(&launcher, unwatch(&worker, None)).await);
+    assert_eq!(local["removed"], false);
+    assert!(settled(&host.inner.remote_dispatch, &correlation));
+    let remote_answer = ok(host
+        .thread_unwatch(&launcher, unwatch(&remote, Some(PEER_NAME)))
+        .await);
+    assert_eq!(remote_answer["removed"], false);
+    assert!(settled(&host.inner.remote_dispatch, remote_correlation));
+    assert!(!completion_gate::thread_busy(&host, &launcher.thread_id));
+    host.shutdown().await;
+}
+
+/// P1-3, local: a completed run end already past the watcher's check when the launcher unwatches
+/// is not delivered.
+#[tokio::test]
+async fn a_local_completed_wake_in_flight_when_unwatch_succeeds_is_not_delivered() {
+    let (host, dir) = make_host().await;
+    let (launcher, worker, correlation) = launched(&host, dir.path(), "thr_unwatch_flight").await;
+    let (admitting, release) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("local-complete-admit:{correlation}"));
+    let prefix = format!("local-complete:{correlation}:");
+    let (mut live, _) = host.watch(&launcher.thread_id);
+    run_ending(&host, &worker, "run-flight-done", RunOutcome::Completed);
+    reached(admitting).await;
+    assert_eq!(
+        ok(host.thread_unwatch(&launcher, unwatch(&worker, None)).await)["removed"],
+        true
+    );
+    release.send(()).unwrap();
+    // Run ends are decided in order: once the failure's wake is in, the completed one was decided.
+    run_ending(&host, &worker, "run-flight-failed", RunOutcome::Failed);
+    first_wake(&host, &mut live, &launcher.thread_id, &prefix).await;
+    assert_eq!(
+        wakes(&host, &launcher.thread_id, &prefix),
+        vec![format!("{prefix}run-flight-failed")]
+    );
+    host.shutdown().await;
+}
+
+/// P1-3, remote: a completed run end report already past its check when the launcher unwatches
+/// is not delivered.
+#[tokio::test]
+async fn a_remote_completed_report_in_flight_when_unwatch_succeeds_is_not_delivered() {
+    let (host, dir) = make_host().await;
+    let launcher = caller_thread(&host, dir.path(), "thr_unwatch_rflight", None);
+    let remote = ThreadId::new("thr_remote_flight");
+    let correlation = "corr-unwatch-flight";
+    dispatch(&host, &launcher.thread_id, correlation, &remote);
+    let (admitting, release) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("origin-report-admit:{correlation}"));
+    let report = {
+        let (host, remote) = (host.clone(), remote.clone());
+        tokio::spawn(async move {
+            run_end_report(
+                &host,
+                correlation,
+                &remote,
+                "run-f1",
+                OriginReportStatus::Completed,
+            )
+            .await
+        })
+    };
+    reached(admitting).await;
+    assert_eq!(
+        ok(host
+            .thread_unwatch(&launcher, unwatch(&remote, Some(PEER_NAME)))
+            .await)["removed"],
+        true
+    );
+    release.send(()).unwrap();
+    let answer = report.await.unwrap();
+    assert_eq!(answer["delivered"], false);
+    assert_eq!(answer["suppressed"], true);
+    assert!(wakes(&host, &launcher.thread_id, "remote-complete:").is_empty());
+    host.shutdown().await;
+}
+
+/// P2: an unwatched mark lives only as long as its dispatch in the ledger; a mark whose dispatch
+/// is gone is dropped when the state is loaded.
+#[tokio::test]
+async fn an_unwatched_mark_does_not_outlive_its_dispatch() {
+    let (host, dir) = make_host().await;
+    let launcher = caller_thread(&host, dir.path(), "thr_unwatch_prune", None);
+    let remote = ThreadId::new("thr_remote_prune");
+    let correlation = "corr-unwatch-prune";
+    dispatch(&host, &launcher.thread_id, correlation, &remote);
+    ok(host
+        .thread_unwatch(&launcher, unwatch(&remote, Some(PEER_NAME)))
+        .await);
+    {
+        // The ledger drops the dispatch (as a refused or renamed launch does).
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state.persisted.dispatched.remove(correlation);
+        host.inner.remote_dispatch.persist_locked(&state.persisted);
+    }
+    let restarted = reloaded(dir.path());
+    assert!(
+        !restarted
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .unwatched_dispatches
+            .contains(correlation)
+    );
+    host.shutdown().await;
+}

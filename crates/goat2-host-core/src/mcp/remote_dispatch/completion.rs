@@ -543,6 +543,10 @@ pub(super) async fn deliver_local_run_completion(
     };
     let summary = completion_summary(host, thread_id, finished).await;
     let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("local-complete-admit:{correlation_id}"))
+        .await;
     let settled = deliver_local_wake(
         host,
         thread_id,

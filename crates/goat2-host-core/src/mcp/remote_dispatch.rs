@@ -867,7 +867,13 @@ pub struct RemoteDispatchService {
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
     child_refresh: Mutex<()>,
+    /// Tests only: named points where a test holds an unwatch or a wake ([Self::pause_at]).
+    #[cfg(test)]
+    pauses: Mutex<PausePoints>,
 }
+
+#[cfg(test)]
+type PausePoints = HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>;
 
 impl RemoteDispatchService {
     /// Count one more open view of `thread_id` (a live thread subscription); the returned guard
@@ -1172,7 +1178,40 @@ impl RemoteDispatchService {
             artifacts: Default::default(),
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
+            #[cfg(test)]
+            pauses: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Tests only: the next pass through `point` signals the returned receiver, then waits until
+    /// the returned sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn pause_at(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached_tx, reached_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        self.pauses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(point.to_owned(), (reached_tx, release_rx));
+        (reached_rx, release_tx)
+    }
+
+    /// A point a test can hold with [Self::pause_at]; does nothing outside tests.
+    pub(crate) async fn pause_point(&self, point: &str) {
+        #[cfg(test)]
+        {
+            let pause = self
+                .pauses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(point);
+            if let Some((reached, release)) = pause {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = point;
     }
 
     /// The receiving side of a person's attachments sent from another machine.
@@ -3364,6 +3403,10 @@ async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("origin-report-admit:{correlation_id}"))
+        .await;
 
     let req_key = if let Some(k) = idempotency_key {
         format!("remote-report:{correlation_id}:key:{k}")

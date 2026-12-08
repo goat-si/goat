@@ -36,9 +36,13 @@ pub(crate) async fn thread_unwatch(
     if let Err(refusal) = verify_caller_active(host, caller).await {
         return refusal;
     }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("unwatch-commit:{}", args.thread_id))
+        .await;
     match remote {
-        Some(peer) => unwatch_remote(host, caller, &args.thread_id, &peer),
-        None => unwatch_local(host, caller, &args.thread_id),
+        Some(peer) => unwatch_remote(host, caller, &args.thread_id, &peer).await,
+        None => unwatch_local(host, caller, &args.thread_id).await,
     }
 }
 
@@ -63,52 +67,56 @@ fn not_saved(error: &std::io::Error) -> SurfaceResult {
     )
 }
 
-fn unwatch_local(host: &Host, caller: &Caller, target: &ThreadId) -> SurfaceResult {
+async fn unwatch_local(host: &Host, caller: &Caller, target: &ThreadId) -> SurfaceResult {
     let dispatch = &host.inner.remote_dispatch;
-    let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) else {
-        drop(guard);
-        return match host.inner.store.card(target) {
-            None => SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                format!("thread {target} not found"),
-                false,
-            ),
-            Some(card)
-                if card
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| parent.thread_id == caller.thread_id) =>
-            {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "child_reports_to_parent",
-                    format!(
-                        "{target} is a child task of this thread: it reports to it when it ends, and thread.unwatch cannot stop that. End it with task.cancel or thread.stop."
-                    ),
+    let (removed, correlation_id) = {
+        let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) else {
+            drop(guard);
+            return match host.inner.store.card(target) {
+                None => SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    format!("thread {target} not found"),
                     false,
-                )
-            }
-            Some(_) => not_launcher(target, None),
+                ),
+                Some(card)
+                    if card
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| parent.thread_id == caller.thread_id) =>
+                {
+                    SurfaceResult::err(
+                        ErrorCode::FailedPrecondition,
+                        "child_reports_to_parent",
+                        format!(
+                            "{target} is a child task of this thread: it reports to it when it ends, and thread.unwatch cannot stop that. End it with task.cancel or thread.stop."
+                        ),
+                        false,
+                    )
+                }
+                Some(_) => not_launcher(target, None),
+            };
         };
-    };
-    if binding.launcher_thread_id != caller.thread_id {
-        drop(guard);
-        return not_launcher(target, None);
-    }
-    let removed = completion_wakes(binding.notify_on_completion, binding.report_delivery);
-    let correlation_id = binding.correlation_id.clone();
-    if binding.notify_on_completion {
-        binding.notify_on_completion = false;
-        if let Err(error) = dispatch.persist_checked(&guard.persisted) {
-            if let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) {
-                binding.notify_on_completion = true;
-            }
-            return not_saved(&error);
+        if binding.launcher_thread_id != caller.thread_id {
+            return not_launcher(target, None);
         }
-    }
-    drop(guard);
+        let removed = completion_wakes(binding.notify_on_completion, binding.report_delivery);
+        let correlation_id = binding.correlation_id.clone();
+        if binding.notify_on_completion {
+            binding.notify_on_completion = false;
+            if let Err(error) = dispatch.persist_checked(&guard.persisted) {
+                if let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) {
+                    binding.notify_on_completion = true;
+                }
+                return not_saved(&error);
+            }
+        }
+        (removed, correlation_id)
+    };
+    dispatch
+        .pause_point(&format!("unwatch-saved:{target}"))
+        .await;
     if removed {
         // The launcher no longer waits on this launch's result, and a completed run end the
         // watcher held for later is not sent.
@@ -123,47 +131,56 @@ fn unwatch_local(host: &Host, caller: &Caller, target: &ThreadId) -> SurfaceResu
     }))
 }
 
-fn unwatch_remote(host: &Host, caller: &Caller, target: &ThreadId, peer: &str) -> SurfaceResult {
+async fn unwatch_remote(
+    host: &Host,
+    caller: &Caller,
+    target: &ThreadId,
+    peer: &str,
+) -> SurfaceResult {
     let dispatch = &host.inner.remote_dispatch;
-    let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
-    let persisted = &mut guard.persisted;
-    let mut launched = false;
     // Correlations whose completion wakes this call turns off.
-    let mut ended: Vec<String> = Vec::new();
-    for d in persisted.dispatched.values_mut().filter(|d| {
-        d.origin_thread_id == caller.thread_id
-            && d.remote_thread_id.as_ref() == Some(target)
-            && (d.remote_peer_node_id == peer
-                || d.remote_peer_name == peer
-                || d.remote_device_id.as_deref() == Some(peer))
-    }) {
-        launched = true;
-        if completion_wakes(d.notify_on_completion, d.report_delivery) {
-            d.notify_on_completion = false;
-            ended.push(d.correlation_id.clone());
-        }
-    }
-    if !launched {
-        drop(guard);
-        return not_launcher(target, Some(peer));
-    }
-    if !ended.is_empty() {
-        persisted.unwatched_dispatches.extend(ended.iter().cloned());
-        let dispatched = &persisted.dispatched;
-        persisted
-            .unwatched_dispatches
-            .retain(|correlation_id| dispatched.contains_key(correlation_id));
-        if let Err(error) = dispatch.persist_checked(&guard.persisted) {
-            for correlation_id in &ended {
-                guard.persisted.unwatched_dispatches.remove(correlation_id);
-                if let Some(d) = guard.persisted.dispatched.get_mut(correlation_id) {
-                    d.notify_on_completion = true;
-                }
+    let ended: Vec<String> = {
+        let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        let persisted = &mut guard.persisted;
+        let mut launched = false;
+        let mut ended: Vec<String> = Vec::new();
+        for d in persisted.dispatched.values_mut().filter(|d| {
+            d.origin_thread_id == caller.thread_id
+                && d.remote_thread_id.as_ref() == Some(target)
+                && (d.remote_peer_node_id == peer
+                    || d.remote_peer_name == peer
+                    || d.remote_device_id.as_deref() == Some(peer))
+        }) {
+            launched = true;
+            if completion_wakes(d.notify_on_completion, d.report_delivery) {
+                d.notify_on_completion = false;
+                ended.push(d.correlation_id.clone());
             }
-            return not_saved(&error);
         }
-    }
-    drop(guard);
+        if !launched {
+            return not_launcher(target, Some(peer));
+        }
+        if !ended.is_empty() {
+            persisted.unwatched_dispatches.extend(ended.iter().cloned());
+            let dispatched = &persisted.dispatched;
+            persisted
+                .unwatched_dispatches
+                .retain(|correlation_id| dispatched.contains_key(correlation_id));
+            if let Err(error) = dispatch.persist_checked(&guard.persisted) {
+                for correlation_id in &ended {
+                    guard.persisted.unwatched_dispatches.remove(correlation_id);
+                    if let Some(d) = guard.persisted.dispatched.get_mut(correlation_id) {
+                        d.notify_on_completion = true;
+                    }
+                }
+                return not_saved(&error);
+            }
+        }
+        ended
+    };
+    dispatch
+        .pause_point(&format!("unwatch-saved:{target}"))
+        .await;
     for correlation_id in &ended {
         dispatch.settle_awaited(host, correlation_id);
     }
