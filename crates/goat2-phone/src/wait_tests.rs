@@ -618,3 +618,50 @@ async fn engine_release_hid_unknown_taints_direct_calls_and_batches() {
         "{after:?}"
     );
 }
+
+/// After an unknown release, an observation taken before it cannot clear the taint; a fresh one
+/// can.
+#[tokio::test]
+async fn release_hid_taint_clears_only_with_an_observation_taken_after_it() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter
+        .claim_control("mock-ios-01", "release-boundary")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let engine = adapter.command_engine();
+    let before = engine
+        .execute_one(target.clone(), PhoneCommand::Observe)
+        .await;
+    let before_snapshot = before.snapshot_id.expect("snapshot before the release");
+    driver.arm_release_hid_transport_fault();
+    let released = engine
+        .execute_one(target.clone(), PhoneCommand::ReleaseHid)
+        .await;
+    assert_eq!(released.verdict, CommandVerdict::Unverifiable);
+    assert!(
+        engine
+            .clear_taint("mock-ios-01", &before_snapshot)
+            .await
+            .is_err(),
+        "a pre-release snapshot must not clear the taint"
+    );
+    let after = engine
+        .execute_one(target.clone(), PhoneCommand::Observe)
+        .await;
+    let after_snapshot = after.snapshot_id.expect("fresh snapshot");
+    engine
+        .clear_taint("mock-ios-01", &after_snapshot)
+        .await
+        .expect("a post-release observation clears it");
+    let home = engine
+        .execute_one(
+            target,
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(home.verdict, CommandVerdict::Confirmed, "{home:?}");
+}
