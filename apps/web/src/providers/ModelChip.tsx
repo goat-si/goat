@@ -385,14 +385,16 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const frame = composer
     ? { alignItems: "center", backgroundColor: open ? bg : "transparent", borderRadius: 8, display: "flex", gap: 5, height: 28, paddingLeft: 6, paddingRight: hasComposerEffort ? 3 : 6 } as const
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+  // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
+  // speed hints switch off while the chip is locked.
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
       <HintTooltip label={lockedReason ?? undefined} describe>
         <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-            {selected ? logo : null}<HintTooltip label={shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
-            {tierChoice ? <HintTooltip label={tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span></HintTooltip> : null}
+            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
+            {tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span></HintTooltip> : null}
           </span>
         </button>
       </HintTooltip>
