@@ -166,8 +166,9 @@ where
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit
 /// `false` for every flag that hides part of the screen. Every element must be an object with a
-/// string `label` or `text`; one that is not (null, a bare value, no text field) leaves part of the
-/// screen unread, so the observation cannot prove anything is gone.
+/// string `label` or `text`, and each searched field it carries (`label`, `text`, `value`) must be a
+/// string or null; anything else (a null element, a bare value, no text field, a number where text
+/// belongs) leaves part of the screen unread, so the observation cannot prove anything is gone.
 pub(crate) fn observation_complete(detail: &Value) -> bool {
     let flag_false = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     detail.get("elementsMalformed").and_then(Value::as_bool) != Some(true)
@@ -182,9 +183,13 @@ pub(crate) fn observation_complete(detail: &Value) -> bool {
 
 fn element_readable(item: &Value) -> bool {
     item.as_object().is_some_and(|fields| {
-        ["label", "text"]
-            .iter()
-            .any(|key| fields.get(*key).is_some_and(Value::is_string))
+        let field_ok = |key: &str| fields.get(key).is_none_or(|v| v.is_string() || v.is_null());
+        field_ok("label")
+            && field_ok("text")
+            && field_ok("value")
+            && ["label", "text"]
+                .iter()
+                .any(|key| fields.get(*key).is_some_and(Value::is_string))
     })
 }
 

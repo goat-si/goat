@@ -515,6 +515,8 @@ async fn wait_gone_never_confirms_with_unreadable_elements() {
         json!(["Inbox"]),
         json!([{ "role": "image" }]),
         json!([{ "label": "Inbox" }, { "label": 7 }]),
+        json!([{ "label": "", "text": 7 }]),
+        json!([{ "label": "Inbox", "value": { "nested": "Loading" } }]),
     ] {
         let gate = curtain();
         let out = wait_for_text(
@@ -562,4 +564,57 @@ async fn release_hid_failure_after_dispatch_is_unknown_and_taints() {
         )
         .await;
     assert_eq!(after.error_code.as_deref(), Some("tainted_session"));
+}
+
+/// An unknown release taints the engine itself: a direct engine call and an in-process batch both
+/// refuse later input until a clean observation clears it.
+#[tokio::test]
+async fn engine_release_hid_unknown_taints_direct_calls_and_batches() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter
+        .claim_control("mock-ios-01", "release-engine")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let engine = adapter.command_engine();
+    driver.arm_release_hid_transport_fault();
+    let released = engine
+        .execute_one(target.clone(), PhoneCommand::ReleaseHid)
+        .await;
+    assert_eq!(
+        released.verdict,
+        CommandVerdict::Unverifiable,
+        "{released:?}"
+    );
+    let home = || PhoneCommand::Button {
+        button: "home".to_owned(),
+    };
+    let direct = engine.execute_one(target.clone(), home()).await;
+    assert_eq!(direct.verdict, CommandVerdict::Refused, "{direct:?}");
+    assert_eq!(direct.effect, ActionEffect::NotSent);
+    assert_eq!(direct.error_code.as_deref(), Some("tainted_session"));
+
+    // In-process batch: an unknown release halts the batch and taints what follows.
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter
+        .claim_control("mock-ios-01", "release-batch")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    driver.arm_release_hid_transport_fault();
+    let mut request = crate::BatchActionRequest::new(vec![PhoneCommand::ReleaseHid, home()]);
+    request.stop_on_failure = false;
+    let batch = adapter.act_batch(target.clone(), request).await;
+    assert_eq!(
+        (batch.halted, batch.final_verdict, batch.receipts.len()),
+        (true, CommandVerdict::Unverifiable, 1)
+    );
+    let after = adapter.act(target, home()).await;
+    assert_eq!(
+        after.error_code.as_deref(),
+        Some("tainted_session"),
+        "{after:?}"
+    );
 }

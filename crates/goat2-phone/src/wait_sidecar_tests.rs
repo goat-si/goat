@@ -37,7 +37,8 @@ fn spawn_daemon() -> (FakeDaemon, std::path::PathBuf) {
 }
 
 /// Like [spawn_daemon], with the elements of the n-th observation chosen by elements_for. A
-/// release_hid act gets no reply (the connection drops), like a daemon that died mid-release.
+/// release_hid act or batch gets no reply (the connection drops), like a daemon that died
+/// mid-release.
 fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("agent-iphone.sock");
@@ -70,6 +71,14 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
                             "elements": elements_for(n),
                         },
                     }})
+                }
+                "batch"
+                    if params["batch"]["steps"]
+                        .as_array()
+                        .is_some_and(|steps| steps.iter().any(|s| s["type"] == "release_hid")) =>
+                {
+                    seen_t.lock().unwrap().push("batch:release_hid".to_owned());
+                    continue;
                 }
                 "act" if params["command"]["type"] == "release_hid" => {
                     seen_t.lock().unwrap().push("act:release_hid".to_owned());
@@ -270,6 +279,30 @@ async fn sidecar_release_hid_lost_mid_call_is_unknown_and_taints() {
             .unwrap()
             .iter()
             .any(|m| m == "act:release_hid")
+    );
+    let after = adapter.act(target(), button("home")).await;
+    assert_eq!(after.error_code.as_deref(), Some("tainted_session"));
+}
+
+#[tokio::test]
+async fn sidecar_release_only_batch_lost_mid_call_is_unknown_and_taints() {
+    let (daemon, sock) = spawn_daemon();
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let out = adapter
+        .act_batch(
+            target(),
+            BatchActionRequest::new(vec![PhoneCommand::ReleaseHid]),
+        )
+        .await;
+    assert_eq!(out.final_verdict, CommandVerdict::Unverifiable, "{out:?}");
+    assert!(out.halted);
+    assert!(
+        daemon
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "batch:release_hid")
     );
     let after = adapter.act(target(), button("home")).await;
     assert_eq!(after.error_code.as_deref(), Some("tainted_session"));

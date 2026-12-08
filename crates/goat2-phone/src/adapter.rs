@@ -1034,6 +1034,13 @@ impl Goat2PhoneAdapter {
     ) -> BatchActionReceipt {
         let target = target.into();
         let has_mutating = request.steps.iter().any(PhoneCommand::is_mutating);
+        // A HID release is allowed on a tainted session (it is not input), but its lost or unknown
+        // outcome is as uncertain as input's: it counts for taint and error classification.
+        let has_effect = has_mutating
+            || request
+                .steps
+                .iter()
+                .any(|step| matches!(step, PhoneCommand::ReleaseHid));
         if has_mutating && self.is_adapter_tainted(&target.device_id) {
             return BatchActionReceipt {
                 completed_steps: 0,
@@ -1086,16 +1093,16 @@ impl Goat2PhoneAdapter {
             }
             let mut batch = match self.sidecar.batch(&target, &request).await {
                 Ok(r) => {
-                    if has_mutating && r.receipts.iter().any(|s| s.effect.is_tainting()) {
+                    if has_effect && r.receipts.iter().any(|s| s.effect.is_tainting()) {
                         self.mark_adapter_tainted(&target.device_id);
                     }
                     r
                 }
                 Err(err) => {
-                    if has_mutating && matches!(err, PhoneError::Transport(_)) {
+                    if has_effect && matches!(err, PhoneError::Transport(_)) {
                         self.mark_adapter_tainted(&target.device_id);
                     }
-                    let receipt = sidecar_error_receipt("phone.batch", &err, has_mutating);
+                    let receipt = sidecar_error_receipt("phone.batch", &err, has_effect);
                     let final_verdict = receipt.verdict;
                     BatchActionReceipt {
                         completed_steps: 0,

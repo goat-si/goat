@@ -1392,7 +1392,20 @@ impl CommandEngine {
                     error_code_for(&err),
                     json!({ "method": method, "reason": err.to_string() }),
                 ),
-                Err(err) => unverifiable(None, error_code_for(&err), method),
+                Err(err) => {
+                    // The release may have reached the device: taint the session so later input is
+                    // refused until a clean observation clears it.
+                    let call_id = self.state.lock().await.alloc_call_id();
+                    self.record_taint(
+                        device_id,
+                        call_id,
+                        target.control_epoch.unwrap_or(0),
+                        None,
+                        "HID release outcome unknown",
+                    )
+                    .await;
+                    unverifiable(None, error_code_for(&err), method)
+                }
             };
         }
 
