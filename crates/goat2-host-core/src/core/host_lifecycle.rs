@@ -458,11 +458,57 @@ pub(crate) fn kill_engine_group(group: i32) {
         group,
         "engine did not stop in time; killing its process group"
     );
+    #[cfg(test)]
+    if test_groups::intercept(group) {
+        return;
+    }
     #[cfg(unix)]
     if group > 1 {
         // SAFETY: a negative pid signals that process group; errors are ignored.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Tests: process group ids that stand for a fake engine's process. [kill_engine_group] records a
+/// kill of one instead of sending a signal, so a test sees which engine the host killed without a
+/// real process. Each id is handed out once, so tests running in parallel never see each other's
+/// kills.
+#[cfg(test)]
+pub(crate) mod test_groups {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// Above any real process id, so an id from here never names a live process group.
+    static NEXT: AtomicI32 = AtomicI32::new(2_000_000_000);
+    static KILLS: Mutex<BTreeMap<i32, usize>> = Mutex::new(BTreeMap::new());
+
+    /// A fresh group id whose kills are recorded.
+    pub(crate) fn fake_group() -> i32 {
+        let group = NEXT.fetch_add(1, Ordering::SeqCst);
+        KILLS.lock().expect("test groups").insert(group, 0);
+        group
+    }
+
+    /// How many times [super::kill_engine_group] was called for `group`.
+    pub(crate) fn kills(group: i32) -> usize {
+        KILLS
+            .lock()
+            .expect("test groups")
+            .get(&group)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn intercept(group: i32) -> bool {
+        match KILLS.lock().expect("test groups").get_mut(&group) {
+            Some(kills) => {
+                *kills += 1;
+                true
+            }
+            None => false,
         }
     }
 }

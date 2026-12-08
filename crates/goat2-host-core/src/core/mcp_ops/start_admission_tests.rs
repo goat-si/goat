@@ -255,14 +255,38 @@ async fn stale_interrupt_fixture() -> (
     RunId,
     tokio::sync::watch::Sender<bool>,
 ) {
+    stale_interrupt_fixture_with(false).await
+}
+
+/// Memory the person keeps, seeded before the child's first session gathers it.
+const SEEDED_MEMORY: &str = "Prefers Rust and strict gates.";
+
+/// [stale_interrupt_fixture]; with `memory`, the child's first session starts with memory.
+async fn stale_interrupt_fixture_with(
+    memory: bool,
+) -> (
+    Fixture,
+    tokio::sync::mpsc::UnboundedReceiver<RunId>,
+    tokio::sync::broadcast::Receiver<crate::api::CardUpdate>,
+    RunId,
+    tokio::sync::watch::Sender<bool>,
+) {
     let (armed_tx, mut armed) = tokio::sync::mpsc::unbounded_channel();
     let (late_tx, mut late) = tokio::sync::mpsc::unbounded_channel();
     let (never_tx, never_rx) = tokio::sync::watch::channel(false);
     let fx = fixture(|opts| {
+        if memory {
+            let root = opts.data_dir.join("memory");
+            std::fs::create_dir_all(root.join("projects")).unwrap();
+            std::fs::write(root.join("USER.md"), format!("- {SEEDED_MEMORY}\n")).unwrap();
+        }
         opts.after_start_dispatch_arm_hook = Some(gate_hook(armed_tx, None));
         opts.before_out_of_band_interrupt_hook = Some(gate_hook(late_tx, Some(never_rx)));
     })
     .await;
+    if memory {
+        fx.host.inner.memory.rebuild_index().await.unwrap();
+    }
     fx.fake.empty_interrupts_cancel_held_starts(true);
     let mut cards = fx.host.inner.cards_tx.subscribe();
     let first_hold = fx.fake.hold_all_turn_starts();
@@ -561,4 +585,176 @@ async fn a_stale_interrupt_never_retires_a_session_that_holds_an_open_runless_re
         "the open runless request was not closed by a retirement"
     );
     fx.host.shutdown().await;
+}
+
+/// Resumes the child's queue and waits for the next start after `first` to dispatch.
+async fn next_start(
+    fx: &Fixture,
+    armed: &mut tokio::sync::mpsc::UnboundedReceiver<RunId>,
+    first: &RunId,
+) -> RunId {
+    let (reply, _unawaited) = tokio::sync::oneshot::channel();
+    assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
+    loop {
+        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
+            .await
+            .expect("the next start must run on a fresh session within the bound")
+            .expect("hook sender alive");
+        if run != *first {
+            return run;
+        }
+    }
+}
+
+/// The child's memory is turned off in the memory service, which sends its actor nothing: the
+/// live session still holds the memory, and only a stop of that session withdraws it.
+async fn withdraw_child_memory(fx: &Fixture) {
+    assert!(
+        fx.fake
+            .start_instructions()
+            .iter()
+            .flatten()
+            .any(|started| started
+                .append_system_prompt
+                .as_deref()
+                .is_some_and(|prompt| prompt.contains(SEEDED_MEMORY))),
+        "the child's first session started with memory"
+    );
+    fx.host
+        .inner
+        .memory
+        .set_thread_ceiling(fx.child.clone(), goat2_contracts::MemoryAccessCeiling::None)
+        .await
+        .unwrap();
+}
+
+fn withdrawal_marks_of(fx: &Fixture) -> Vec<crate::engine::fake::WithdrawalMark> {
+    fx.fake
+        .withdrawal_marks()
+        .into_iter()
+        .filter(|mark| mark.thread_id == fx.child)
+        .collect()
+}
+
+fn first_shutdown_of(fx: &Fixture) -> usize {
+    fx.fake
+        .calls()
+        .iter()
+        .position(|call| matches!(call, crate::engine::fake::FakeCall::Shutdown { thread_id } if *thread_id == fx.child))
+        .expect("the retired session was shut down")
+}
+
+/// Final review round 9 (P1-1): a session whose memory was withdrawn, and whose engine never
+/// answered an out-of-band interrupt, is retired. Like an ordinary stop, the retirement withdraws
+/// that memory from the engine before its shutdown, so an engine's own copy of the instructions
+/// (OpenCode 2's server-side entry) never keeps memory the person turned off.
+#[tokio::test(start_paused = true)]
+async fn retiring_a_session_with_withdrawn_memory_withdraws_it_before_the_shutdown() {
+    let (fx, mut armed, _cards, first, never) = stale_interrupt_fixture_with(true).await;
+    withdraw_child_memory(&fx).await;
+    // The old engine never answers its shutdown: the retirement gives it up at its bound.
+    fx.fake.hang_shutdown(&fx.child);
+    let _second_hold = fx.fake.hold_all_turn_starts();
+    next_start(&fx, &mut armed, &first).await;
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
+        .await
+        .expect("the old session's shutdown is given up within the engine shutdown budget");
+
+    let marks = withdrawal_marks_of(&fx);
+    assert_eq!(
+        marks.len(),
+        1,
+        "one withdrawal of the retired session: {marks:?}"
+    );
+    let shutdown = first_shutdown_of(&fx);
+    assert!(
+        marks[0]
+            .answered
+            .is_some_and(|answered| answered <= shutdown),
+        "the withdrawal answered before the shutdown: {marks:?}, shutdown at {shutdown}"
+    );
+    assert_eq!(
+        fx.host.memory_withdrawals(),
+        crate::diagnostics::MemoryWithdrawalCounts::default()
+    );
+    drop(never);
+    fx.host.shutdown().await;
+}
+
+/// Final review round 9 (P1-1): the engine of a retired session never answers the withdrawal
+/// either. As when an ordinary stop waits on it, the withdrawal is given up at its own bound and
+/// only then is the session shut down; the next turn never waits on it. The fresh session that
+/// turn started on replaces the old session's entry in the withdrawal counts, as a session
+/// started after an ordinary stop does (`MemoryWithdrawals::session_started`).
+#[tokio::test(start_paused = true)]
+async fn a_retirement_gives_up_a_withdrawal_the_engine_never_answers_before_the_shutdown() {
+    let (fx, mut armed, _cards, first, never) = stale_interrupt_fixture_with(true).await;
+    withdraw_child_memory(&fx).await;
+    fx.fake.hang_shutdown(&fx.child);
+    let _withdrawal_hold = fx.fake.hold_withdrawals(&fx.child);
+    let _second_hold = fx.fake.hold_all_turn_starts();
+    next_start(&fx, &mut armed, &first).await;
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
+        .await
+        .expect("the old session's shutdown is given up within the engine shutdown budget");
+
+    let marks = withdrawal_marks_of(&fx);
+    assert_eq!(
+        marks.len(),
+        1,
+        "one withdrawal of the retired session: {marks:?}"
+    );
+    assert_eq!(marks[0].answered, None, "the engine never answered it");
+    let shutdown = first_shutdown_of(&fx);
+    assert!(
+        marks[0]
+            .given_up
+            .is_some_and(|given_up| given_up <= shutdown),
+        "the withdrawal was given up at its bound before the shutdown: {marks:?}, shutdown at \
+         {shutdown}"
+    );
+    assert_eq!(
+        fx.host.memory_withdrawals(),
+        crate::diagnostics::MemoryWithdrawalCounts::default()
+    );
+    drop(never);
+    fx.host.shutdown().await;
+}
+
+/// Final review round 9 (P1-2): host shutdown arrives while a retired session's shutdown still
+/// hangs, before the retirement's own budget ran out. The host still owns that engine: it waits
+/// for it within the engine shutdown budget and kills its process group, and never just drops
+/// the retirement with its other background tasks.
+#[tokio::test(start_paused = true)]
+async fn host_shutdown_kills_a_retiring_engine_whose_shutdown_hangs() {
+    let (fx, _armed, _cards, _first, never) = stale_interrupt_fixture().await;
+    let group = crate::core::host_lifecycle::test_groups::fake_group();
+    fx.fake.set_pgid(&fx.child, group);
+    fx.fake.hang_shutdown(&fx.child);
+    let _second_hold = fx.fake.hold_all_turn_starts();
+    let (reply, _unawaited) = tokio::sync::oneshot::channel();
+    assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
+    // Woken inside the retirement's shutdown call: host shutdown begins before the retirement's
+    // own budget can run out.
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_hanging(&fx.child))
+        .await
+        .expect("the unresponsive session is retired past the stop grace");
+    assert_eq!(
+        crate::core::host_lifecycle::test_groups::kills(group),
+        0,
+        "the retirement's own budget has not run out yet"
+    );
+    // The fresh session stops cleanly: only the retiring engine hangs.
+    fx.fake.stop_hanging_shutdown(&fx.child);
+
+    fx.host.shutdown().await;
+    assert_eq!(
+        crate::core::host_lifecycle::test_groups::kills(group),
+        1,
+        "the retiring engine's process group is killed, once, before host shutdown returns"
+    );
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
+        .await
+        .expect("the hanging shutdown of the retired session was given up");
+    drop(never);
 }

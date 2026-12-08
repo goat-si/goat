@@ -218,9 +218,12 @@ struct Shared {
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
     /// Hanging shutdowns ([FakeEngine::hang_shutdown]) whose caller gave up on them, per thread,
-    /// and the notify that wakes [FakeEngine::shutdown_abandoned].
+    /// and the notify that wakes [FakeEngine::shutdown_abandoned] and
+    /// [FakeEngine::shutdown_hanging].
     abandoned_shutdowns: HashMap<ThreadId, usize>,
     abandoned_shutdown_notify: Arc<tokio::sync::Notify>,
+    /// Hanging shutdowns that began, per thread.
+    hanging_shutdowns: HashMap<ThreadId, usize>,
     /// Optional OS children used to exercise process ownership in integration tests.
     shutdown_children: HashMap<ThreadId, tokio::process::Child>,
     /// Threads whose current session reports `is_exited() == true` (simulating a session that
@@ -586,6 +589,19 @@ impl FakeEngine {
     /// Waits until a hanging shutdown of this thread's session ([FakeEngine::hang_shutdown]) was
     /// given up by its caller (its future dropped): a host that abandoned the engine.
     pub async fn shutdown_abandoned(&self, thread_id: &ThreadId) {
+        self.wait_for_shutdowns(|shared| shared.abandoned_shutdowns.get(thread_id))
+            .await;
+    }
+
+    /// Waits until a hanging shutdown of this thread's session ([FakeEngine::hang_shutdown]) has
+    /// begun. The waiter is woken in the shutdown call itself, so it runs before the clock can
+    /// move on.
+    pub async fn shutdown_hanging(&self, thread_id: &ThreadId) {
+        self.wait_for_shutdowns(|shared| shared.hanging_shutdowns.get(thread_id))
+            .await;
+    }
+
+    async fn wait_for_shutdowns(&self, count: impl Fn(&Shared) -> Option<&usize>) {
         loop {
             let notify = self
                 .shared
@@ -596,14 +612,7 @@ impl FakeEngine {
             let abandoned = notify.notified();
             tokio::pin!(abandoned);
             abandoned.as_mut().enable();
-            if self
-                .shared
-                .lock()
-                .expect("fake")
-                .abandoned_shutdowns
-                .get(thread_id)
-                .is_some_and(|n| *n > 0)
-            {
+            if count(&self.shared.lock().expect("fake")).is_some_and(|n| *n > 0) {
                 return;
             }
             abandoned.await;
@@ -617,6 +626,16 @@ impl FakeEngine {
             .expect("fake")
             .hang_shutdown
             .insert(thread_id.clone());
+    }
+
+    /// Shutdowns of this thread's sessions called from now on finish again; one already hanging
+    /// ([FakeEngine::hang_shutdown]) keeps hanging.
+    pub fn stop_hanging_shutdown(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .hang_shutdown
+            .remove(thread_id);
     }
 
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
@@ -2129,6 +2148,7 @@ impl EngineSession for FakeSession {
                 thread_id: self.thread_id.clone(),
                 arrived,
                 answered: None,
+                given_up: None,
             });
             let mark = shared.withdrawal_marks.len() - 1;
             let hold = shared
@@ -2147,7 +2167,10 @@ impl EngineSession for FakeSession {
         if hold.is_some() {
             // Counted down when the wait ends, also when the caller gives up (its bound).
             let _waiting = HeldWithdrawal(self.engine.shared.clone(), self.thread_id.clone());
+            // Records when the caller gave up, if it drops this call while it waits.
+            let mut given_up = GivenUpWithdrawal(Some((self.engine.shared.clone(), mark)));
             wait_for_release(hold).await;
+            given_up.0 = None;
         }
         let mut shared = self.engine.shared.lock().expect("fake");
         shared.withdrawal_marks[mark].answered = Some(shared.calls.len());
@@ -2175,6 +2198,14 @@ impl EngineSession for FakeSession {
             let _ = child.wait().await;
         }
         if hangs {
+            {
+                let mut shared = self.engine.shared.lock().expect("fake");
+                *shared
+                    .hanging_shutdowns
+                    .entry(self.thread_id.clone())
+                    .or_default() += 1;
+                shared.abandoned_shutdown_notify.notify_waiters();
+            }
             // Counted as abandoned when the caller drops this shutdown while it hangs.
             struct Abandoned(Arc<Mutex<Shared>>, ThreadId);
             impl Drop for Abandoned {
@@ -2225,12 +2256,27 @@ struct HeldWithdrawal(Arc<Mutex<Shared>>, ThreadId);
 /// P0-01.8: where one withdraw_memory call sits among [FakeEngine::calls]: `arrived` and
 /// `answered` are the number of calls recorded before it arrived and before it answered (None:
 /// still waiting, or its caller gave up). A [FakeCall::Shutdown] at index `i` came after the
-/// answer when `answered <= i`.
+/// answer when `answered <= i`. `given_up`: the same count when its caller dropped it while it
+/// was held in [FakeEngine::hold_withdrawals].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithdrawalMark {
     pub thread_id: ThreadId,
     pub arrived: usize,
     pub answered: Option<usize>,
+    pub given_up: Option<usize>,
+}
+
+/// Marks a held withdraw_memory call given up when its caller drops it while it waits.
+struct GivenUpWithdrawal(Option<(Arc<Mutex<Shared>>, usize)>);
+
+impl Drop for GivenUpWithdrawal {
+    fn drop(&mut self) {
+        if let Some((shared, mark)) = self.0.take()
+            && let Ok(mut shared) = shared.lock()
+        {
+            shared.withdrawal_marks[mark].given_up = Some(shared.calls.len());
+        }
+    }
 }
 
 impl Drop for HeldWithdrawal {
