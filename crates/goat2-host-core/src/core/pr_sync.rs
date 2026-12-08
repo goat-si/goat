@@ -162,6 +162,12 @@ fn event_refresh(old: Option<&SeenCard>, next: &SeenCard) -> Option<bool> {
     }
 }
 
+fn spawn_sweep(
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(future)
+}
+
 impl FingerprintCadence {
     fn take_if_due(&mut self, thread: &ThreadId, now: Instant, active: bool) -> bool {
         let interval = Duration::from_secs(if active { 5 * 60 } else { 15 * 60 });
@@ -550,7 +556,8 @@ async fn periodic_plan(
     let mut probes: Vec<_> = groups
         .iter()
         .filter_map(|(key, members)| {
-            if members.iter().any(|member| member.matching)
+            if force_discover
+                || members.iter().any(|member| member.matching)
                 || !members.iter().any(|member| member.can_discover)
             {
                 return None;
@@ -766,7 +773,7 @@ async fn run_loop(weak: Weak<Inner>) {
                 let host = Host { inner };
                 let targets = collect_sweep_targets(&host);
                 let pending: Vec<_> = backfill.take(4).into_iter().flat_map(|(_, ids)| ids).collect();
-                sweep = Some(tokio::spawn(async move {
+                sweep = Some(spawn_sweep(async move {
                     if pending.is_empty() { let _ = run_batch(&host, targets, false, None, false).await; }
                     else { let _ = run_batch(&host, pending, false, None, true).await; }
                 }));
@@ -916,6 +923,28 @@ mod tests {
         assert!(first.len() <= 4);
         assert!(second.len() <= 4);
         assert!(first.iter().all(|key| !second.contains(key)));
+    }
+
+    #[tokio::test]
+    async fn slow_revision_probe_does_not_block_event_handling() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let sweep = spawn_sweep(async move {
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+        });
+        started_rx.await.unwrap();
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        event_tx.send(7).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+                .await
+                .unwrap(),
+            Some(7)
+        );
+        assert!(!sweep.is_finished());
+        release_tx.send(()).unwrap();
+        sweep.await.unwrap();
     }
 
     #[test]

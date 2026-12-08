@@ -427,6 +427,16 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
 }
 
 async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
+    create_thread_kind(host, key, cwd, ThreadKind::User, None).await
+}
+
+async fn create_thread_kind(
+    host: &Host,
+    key: &str,
+    cwd: &Path,
+    kind: ThreadKind,
+    parent: Option<ThreadId>,
+) -> ThreadId {
     let val = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -435,11 +445,11 @@ async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
             machine: None,
             req_id: key.into(),
             client_request_id: key.into(),
-            kind: ThreadKind::User,
+            kind,
             title: Some("PR Card Thread".into()),
             project_id: None,
             bot_id: None,
-            parent: None,
+            parent,
             side_chat_of: None,
             cwd: Some(cwd.to_string_lossy().into_owned()),
             model_selection: Some(ModelSelection {
@@ -455,6 +465,68 @@ async fn create_thread(host: &Host, key: &str, cwd: &Path) -> ThreadId {
         .await
         .unwrap();
     val.thread_id.expect("thread id")
+}
+
+#[tokio::test]
+async fn child_completion_discovers_its_branch_without_linking_parent() {
+    let (_parent_repo, parent_work) = init_branch_repo("feat/parent-branch");
+    let (_child_repo, child_work) = init_branch_repo("feat/child-branch");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(99, "feat/child-branch", "success");
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+    let (host, _ws, server) = start_ws_host(
+        data.path(),
+        MockBackend::new(detail, empty_activity()),
+        driver,
+        None,
+    )
+    .await;
+    let parent = create_thread(&host, "child-test-parent", &parent_work).await;
+    let child = create_thread_kind(
+        &host,
+        "child-test-worker",
+        &child_work,
+        ThreadKind::Worker,
+        Some(parent.clone()),
+    )
+    .await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunStarted(
+            goat2_contracts::RunStarted {
+                run_id: "child-run".into(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::task::yield_now().await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunFinished(
+            goat2_contracts::RunFinished {
+                run_id: "child-run".into(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while host.forge().linked_thread_prs(&child).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("child PR was not discovered after completion");
+    assert!(host.forge().linked_thread_prs(&parent).is_empty());
+    server.abort();
+    host.shutdown().await;
 }
 
 #[tokio::test]
