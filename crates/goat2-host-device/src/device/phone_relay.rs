@@ -34,8 +34,12 @@ const RELAY_IOS_PRIME: Duration = Duration::from_secs(2);
 const IOS_MSG_TOUCH: u8 = 0x03;
 const IOS_MSG_BUTTON: u8 = 0x04;
 const IOS_MSG_KEY: u8 = 0x06;
+const IOS_TAG_SCREEN_CONFIG: u8 = 0x82;
 const IOS_TAG_INPUT_ADMITTED: u8 = 0x83;
 const HID_LEFT_SHIFT: u16 = 225;
+
+/// Reads one Android device's `dumpsys window windows` (`None` when it cannot be read).
+pub type AndroidWindowProbe = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// The owner who sends a person's relayed input to a physical iPhone (the operator, as the local
 /// Device tab does).
@@ -110,44 +114,134 @@ pub(crate) fn reencode_frame(raw: &[u8]) -> Result<PhoneRelayImage, DeviceError>
     })
 }
 
-/// Whether `dumpsys window windows` shows any window with `FLAG_SECURE`: `Some(true)` when one does,
-/// `Some(false)` when windows are listed with their flags and none is secure, `None` when the
-/// output lists no window flags (nothing can be ruled out). Any secure window counts, focused or not:
-/// a secure overlay need not hold focus.
-pub(crate) fn android_windows_secure(dumpsys: &str) -> Option<bool> {
+/// What `dumpsys window windows` says about an Android device's windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AndroidWindows {
+    /// Any window, focused or not, carries `FLAG_SECURE` (a secure overlay need not hold focus).
+    pub(crate) secure: bool,
+    /// Each window record's header line, in order: two reads with equal lists saw the same windows.
+    pub(crate) windows: Vec<String>,
+}
+
+/// Parse `dumpsys window windows`: one record per `Window #N Window{...}:` header, each with its
+/// `fl=` flags (symbolic names or `#hex`). `None` (nothing can be ruled out) when no window is
+/// listed, a record has no flags, or a flag list is in a form this does not know.
+pub(crate) fn android_windows(dumpsys: &str) -> Option<AndroidWindows> {
     const FLAG_SECURE: u64 = 0x2000;
-    let mut saw_flags = false;
+    let mut windows: Vec<String> = Vec::new();
+    let mut flags_seen: Vec<bool> = Vec::new();
+    let mut secure = false;
     for line in dumpsys.lines() {
-        let Some(at) = line.find("fl=") else {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Window #") && trimmed.contains("Window{") {
+            windows.push(trimmed.trim_end().to_owned());
+            flags_seen.push(false);
+            continue;
+        }
+        // `fl=` as its own field: at the start of the trimmed line or after whitespace (never
+        // the tail of `pfl=` or `sysuifl=`).
+        let at = if trimmed.starts_with("fl=") {
+            Some(line.len() - trimmed.len())
+        } else {
+            line.find(" fl=").map(|i| i + 1)
+        };
+        let Some(at) = at else {
             continue;
         };
-        saw_flags = true;
+        let seen = flags_seen.last_mut()?;
+        *seen = true;
         let rest = &line[at + 3..];
         if let Some(hex) = rest.strip_prefix('#') {
             let digits: String = hex.chars().take_while(char::is_ascii_hexdigit).collect();
-            match u64::from_str_radix(&digits, 16) {
-                Ok(bits) if bits & FLAG_SECURE != 0 => return Some(true),
-                Ok(_) => {}
-                Err(_) => return None,
-            }
+            let bits = u64::from_str_radix(&digits, 16).ok()?;
+            secure |= bits & FLAG_SECURE != 0;
             continue;
         }
-        // Symbolic flags run until the next `key=` field.
+        let mut any = false;
         for token in rest.split_whitespace() {
-            if token.contains('=') {
+            if token.contains('=') || token.starts_with('}') {
                 break;
             }
-            if token == "SECURE" || token == "FLAG_SECURE" {
-                return Some(true);
+            let token = token.trim_end_matches('}');
+            if token.is_empty()
+                || !token
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                return None;
             }
+            any = true;
+            secure |= token == "SECURE" || token == "FLAG_SECURE";
+        }
+        if !any {
+            return None;
         }
     }
-    saw_flags.then_some(false)
+    if windows.is_empty() || flags_seen.iter().any(|seen| !seen) {
+        return None;
+    }
+    Some(AndroidWindows { secure, windows })
 }
 
-async fn android_secure_state(serial: &str) -> Option<bool> {
-    let out = super::actions_android::read_shell(serial, &["dumpsys", "window", "windows"]).await?;
-    android_windows_secure(&out)
+/// An iOS Simulator screen as serve-sim's helper reports it (tag `0x82`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct IosScreen {
+    width: f64,
+    height: f64,
+    orientation: IosOrientation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IosOrientation {
+    Portrait,
+    PortraitUpsideDown,
+    LandscapeLeft,
+    LandscapeRight,
+}
+
+impl IosScreen {
+    pub(crate) const PORTRAIT: IosScreen = IosScreen {
+        width: 1.0,
+        height: 2.0,
+        orientation: IosOrientation::Portrait,
+    };
+
+    /// The helper's screen config, and whether it says input is unavailable.
+    fn parse(payload: &[u8]) -> Option<(Self, bool)> {
+        let value: Value = serde_json::from_slice(payload).ok()?;
+        let width = value.get("width")?.as_f64().filter(|w| *w > 0.0)?;
+        let height = value.get("height")?.as_f64().filter(|h| *h > 0.0)?;
+        let orientation = match value.get("orientation")?.as_str()? {
+            "portrait" => IosOrientation::Portrait,
+            "portrait_upside_down" => IosOrientation::PortraitUpsideDown,
+            "landscape_left" => IosOrientation::LandscapeLeft,
+            "landscape_right" => IosOrientation::LandscapeRight,
+            _ => return None,
+        };
+        let unavailable = value.get("inputUnavailable").and_then(Value::as_bool) == Some(true);
+        Some((
+            Self {
+                width,
+                height,
+                orientation,
+            },
+            unavailable,
+        ))
+    }
+
+    /// serve-sim takes touches in the raw framebuffer; a rotated device's picture point is
+    /// remapped into it (the web client's `rawPoint`).
+    fn raw_point(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.width > self.height {
+            return (x, y);
+        }
+        match self.orientation {
+            IosOrientation::LandscapeLeft => (y, 1.0 - x),
+            IosOrientation::LandscapeRight => (1.0 - y, x),
+            IosOrientation::PortraitUpsideDown => (1.0 - x, 1.0 - y),
+            IosOrientation::Portrait => (x, y),
+        }
+    }
 }
 
 fn unit(v: u16) -> f64 {
@@ -241,10 +335,12 @@ fn unsupported(what: &str) -> DeviceError {
 fn hub_messages(
     platform: DevicePlatform,
     input: &PhoneRelayInput,
+    screen: IosScreen,
 ) -> Result<(Vec<Message>, Duration), DeviceError> {
     let ios = platform == DevicePlatform::Ios;
     let touch = |phase: &str, x: f64, y: f64| {
         if ios {
+            let (x, y) = screen.raw_point(x, y);
             tagged(IOS_MSG_TOUCH, &json!({"type": phase, "x": x, "y": y}))
         } else {
             let action = match phase {
@@ -421,20 +517,24 @@ impl DeviceService {
         let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         if device.platform == DevicePlatform::Android {
-            // FLAG_SECURE before and after the capture: a picture is sent only when neither check
-            // saw a secure window (Android also blanks secure layers in its own capture).
-            let before = android_secure_state(&device.id).await;
-            if before != Some(false) {
-                return Ok(secure_or_unknown(before));
-            }
+            // FLAG_SECURE before and after the capture: a picture is sent only when both reads saw
+            // the same windows and none of them secure. A window list that changed during the
+            // capture withholds it, since a secure window may have come and gone in between.
+            let before = match self.android_windows(&device.id).await {
+                Some(w) if !w.secure => w,
+                state => return Ok(secure_or_unknown(state.map(|w| w.secure))),
+            };
             let shot = operations::screenshot(self.host.http(), &ready.origin, &device).await?;
-            return match android_secure_state(&device.id).await {
-                Some(false) => Ok(PhoneRelayFrame {
-                    secure_screen: false,
-                    reason: None,
-                    frame: Some(reencode_frame(&shot.bytes)?),
-                }),
-                state => Ok(secure_or_unknown(state)),
+            return match self.android_windows(&device.id).await {
+                Some(after) if !after.secure && after.windows == before.windows => {
+                    Ok(PhoneRelayFrame {
+                        secure_screen: false,
+                        reason: None,
+                        frame: Some(reencode_frame(&shot.bytes)?),
+                    })
+                }
+                Some(after) if after.secure => Ok(withheld("secure_screen_active")),
+                _ => Ok(withheld("secure_state_unknown")),
             };
         }
         let shot = operations::screenshot(self.host.http(), &ready.origin, &device).await?;
@@ -492,19 +592,64 @@ impl DeviceService {
                 "unsupported",
             ));
         }
-        let (messages, gap) = hub_messages(device.platform, input)?;
-        if !messages.is_empty() {
-            Box::pin(self.send_hub_input(&ready.origin, &device, messages, gap)).await?;
+        // Refuse what the device cannot take before anything is sent.
+        let (messages, _) = hub_messages(device.platform, input, IosScreen::PORTRAIT)?;
+        if messages.is_empty() {
+            return Ok(json!({ "accepted": true }));
         }
+        if device.platform == DevicePlatform::Android {
+            match self.android_windows(&device.id).await {
+                Some(w) if !w.secure => {}
+                Some(_) => {
+                    return Err(relay_error(
+                        "secure_screen_active",
+                        "secure_screen_active: the device shows a secure screen; input was not sent.",
+                        false,
+                    ));
+                }
+                None => {
+                    return Err(relay_error(
+                        "secure_state_unknown",
+                        "secure_screen_active: the device's secure state could not be read; input was not sent.",
+                        true,
+                    ));
+                }
+            }
+        }
+        Box::pin(self.send_hub_input(&ready.origin, &device, input)).await?;
         Ok(json!({ "accepted": true }))
+    }
+
+    async fn android_windows(&self, serial: &str) -> Option<AndroidWindows> {
+        let probe = self
+            .android_window_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let out = match probe {
+            Some(probe) => probe(serial)?,
+            None => {
+                super::actions_android::read_shell(serial, &["dumpsys", "window", "windows"])
+                    .await?
+            }
+        };
+        android_windows(&out)
+    }
+
+    /// Replace how the phone relay reads Android windows (tests: a fake `dumpsys`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_android_window_probe_for_test(&self, probe: AndroidWindowProbe) {
+        *self
+            .android_window_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(probe);
     }
 
     async fn send_hub_input(
         &self,
         origin: &str,
         device: &DeviceSummary,
-        messages: Vec<Message>,
-        gap: Duration,
+        input: &PhoneRelayInput,
     ) -> Result<(), DeviceError> {
         let encoded: String = url::form_urlencoded::byte_serialize(device.id.as_bytes()).collect();
         let ios = device.platform == DevicePlatform::Ios;
@@ -536,45 +681,81 @@ impl DeviceService {
             let (mut ws, _) = tokio_tungstenite::connect_async(&url)
                 .await
                 .map_err(|_| unavailable())?;
+            // serve-sim admits input (0x83) and reports its screen (0x82: orientation, input
+            // availability); touches need the orientation, so both must arrive.
+            let mut screen = IosScreen::PORTRAIT;
             if ios {
-                loop {
+                let (mut admitted, mut configured) = (false, None);
+                while !(admitted && configured.is_some()) {
                     match ws.next().await {
-                        Some(Ok(Message::Binary(bytes)))
-                            if bytes.first() == Some(&IOS_TAG_INPUT_ADMITTED) =>
-                        {
-                            break;
-                        }
-                        Some(Ok(_)) => continue,
+                        Some(Ok(Message::Binary(bytes))) => match bytes.split_first() {
+                            Some((&IOS_TAG_INPUT_ADMITTED, _)) => admitted = true,
+                            Some((&IOS_TAG_SCREEN_CONFIG, payload)) => {
+                                configured =
+                                    Some(IosScreen::parse(payload).ok_or_else(unavailable)?);
+                            }
+                            _ => {}
+                        },
+                        Some(Ok(_)) => {}
                         _ => return Err(unavailable()),
                     }
                 }
+                let (config, input_unavailable) = configured.ok_or_else(unavailable)?;
+                if input_unavailable {
+                    return Err(unavailable());
+                }
+                screen = config;
             }
-            Ok(ws)
+            Ok((ws, screen))
         };
-        let mut ws = tokio::time::timeout(RELAY_INPUT_CONNECT, connect)
+        let (mut ws, screen) = tokio::time::timeout(RELAY_INPUT_CONNECT, connect)
             .await
             .map_err(|_| unavailable())??;
+        let (messages, gap) = hub_messages(device.platform, input, screen)?;
+        let unknown = || {
+            relay_error(
+                "unknown_outcome",
+                "The device's input socket closed mid-input; part of it may have reached the device.",
+                true,
+            )
+        };
         let total = messages.len();
         for (i, message) in messages.into_iter().enumerate() {
             if ws.send(message).await.is_err() {
-                return Err(relay_error(
-                    "unknown_outcome",
-                    "The device's input socket closed mid-input; part of it may have reached the device.",
-                    true,
-                ));
+                return Err(unknown());
             }
             if !gap.is_zero() && i + 1 < total {
                 tokio::time::sleep(gap).await;
             }
         }
-        // Close and wait for the hub's close answer: it reads in order, so once it answers every
-        // input above has reached it.
-        let _ = ws.close(None).await;
-        let _ = tokio::time::timeout(RELAY_INPUT_CONNECT, async {
-            while let Some(Ok(_)) = ws.next().await {}
+        // Close and wait for the hub's close answer, or for it to end the connection after our
+        // close: it reads in order, so either way every input above has reached it. A timeout or
+        // a broken connection leaves the outcome unknown.
+        if ws.close(None).await.is_err() {
+            return Err(unknown());
+        }
+        let confirmed = tokio::time::timeout(RELAY_INPUT_CONNECT, async {
+            use tokio_tungstenite::tungstenite::Error as WsError;
+            use tokio_tungstenite::tungstenite::error::ProtocolError;
+            while let Some(message) = ws.next().await {
+                match message {
+                    Ok(Message::Close(_)) => return true,
+                    Ok(_) => {}
+                    Err(
+                        WsError::ConnectionClosed
+                        | WsError::AlreadyClosed
+                        | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake),
+                    ) => return true,
+                    Err(_) => return false,
+                }
+            }
+            true
         })
         .await;
-        Ok(())
+        match confirmed {
+            Ok(true) => Ok(()),
+            _ => Err(unknown()),
+        }
     }
 }
 
@@ -589,44 +770,67 @@ fn secure_or_unknown(state: Option<bool>) -> PhoneRelayFrame {
 mod tests {
     use super::*;
 
+    const PLAIN: &str = "  Window #3 Window{a1 u0 com.example/.Main}:\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fmt=TRANSLUCENT\n      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED\n      pfl=FORCE_DRAW_STATUS_BAR_BACKGROUND}\n";
+
     #[test]
-    fn android_secure_windows_are_seen_in_symbolic_and_hex_flags() {
-        let plain = "  Window #3 Window{a u0 com.example/.Main}:\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fmt=TRANSLUCENT\n      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED\n      pfl=FORCE_DRAW_STATUS_BAR_BACKGROUND}\n";
-        assert_eq!(android_windows_secure(plain), Some(false));
-        let secure = "    fl=LAYOUT_IN_SCREEN SECURE HARDWARE_ACCELERATED pfl=0x0\n";
+    fn android_windows_read_every_record_and_fail_closed() {
+        let plain = android_windows(PLAIN).unwrap();
+        assert!(!plain.secure);
+        assert_eq!(plain.windows.len(), 1);
+        // A secure overlay that is not focused still counts.
+        let overlay = format!(
+            "{PLAIN}  Window #4 Window{{b2 u0 com.bank/.Pin}}:\n    fl=LAYOUT_IN_SCREEN SECURE HARDWARE_ACCELERATED pfl=0x0\n"
+        );
+        assert!(android_windows(&overlay).unwrap().secure);
+        let hex = |fl: &str| format!("  Window #0 Window{{c3 u0 x}}:\n    fl=#{fl} pfl=0x0\n");
+        assert!(android_windows(&hex("81812100")).unwrap().secure);
+        assert!(!android_windows(&hex("81810100")).unwrap().secure);
+        // Unknown: nothing listed, a record without flags, only `pfl=`, unknown flag forms.
+        assert_eq!(android_windows(""), None);
+        assert_eq!(android_windows("error: device offline"), None);
         assert_eq!(
-            android_windows_secure(&format!("{plain}{secure}")),
-            Some(true)
+            android_windows("  Window #1 Window{d4 u0 x}:\n    pfl=SECURE\n"),
+            None
         );
         assert_eq!(
-            android_windows_secure("    fl=#81812100 pfl=0x0"),
-            Some(true)
+            android_windows(&format!(
+                "{PLAIN}  Window #5 Window{{e5 u0 y}}:\n    ty=TOAST\n"
+            )),
+            None
         );
         assert_eq!(
-            android_windows_secure("    fl=#81810100 pfl=0x0"),
-            Some(false)
+            android_windows("  Window #1 Window{d4 u0 x}:\n    fl=layout_in_screen\n"),
+            None
         );
-        // Nothing listed (adb missing, a device that answered something else): unknown.
-        assert_eq!(android_windows_secure(""), None);
-        assert_eq!(android_windows_secure("error: device offline"), None);
-        // A secure token after the flag list belongs to another field, not the flags.
         assert_eq!(
-            android_windows_secure("    fl=LAYOUT_IN_SCREEN pfl=SECURE"),
-            Some(false)
+            android_windows("  Window #1 Window{d4 u0 x}:\n    fl=#zz\n"),
+            None
         );
+        // Flags before any window header belong to no record.
+        assert_eq!(android_windows("    fl=LAYOUT_IN_SCREEN\n"), None);
+        // A secure token in another field is not a flag.
+        assert!(
+            !android_windows("  Window #1 Window{d4 u0 x}:\n    fl=LAYOUT_IN_SCREEN pfl=SECURE\n")
+                .unwrap()
+                .secure
+        );
+    }
+
+    fn text(m: &Message) -> String {
+        match m {
+            Message::Text(t) => t.to_string(),
+            Message::Binary(b) => format!("bin:{:02x}:{}", b[0], String::from_utf8_lossy(&b[1..])),
+            _ => String::new(),
+        }
     }
 
     #[test]
     fn hub_messages_match_the_web_client_protocols() {
-        let text = |m: &Message| match m {
-            Message::Text(t) => t.to_string(),
-            Message::Binary(b) => format!("bin:{:02x}:{}", b[0], String::from_utf8_lossy(&b[1..])),
-            _ => String::new(),
-        };
+        let portrait = IosScreen::PORTRAIT;
         let escape = PhoneRelayInput::PressKey {
             key: "Escape".into(),
         };
-        let (ios, _) = hub_messages(DevicePlatform::Ios, &escape).unwrap();
+        let (ios, _) = hub_messages(DevicePlatform::Ios, &escape, portrait).unwrap();
         assert_eq!(
             ios.iter().map(text).collect::<Vec<_>>(),
             [
@@ -634,20 +838,68 @@ mod tests {
                 r#"bin:06:{"type":"up","usage":41}"#
             ]
         );
-        let (android, _) = hub_messages(DevicePlatform::Android, &escape).unwrap();
+        let (android, _) = hub_messages(DevicePlatform::Android, &escape, portrait).unwrap();
         assert_eq!(text(&android[0]), r#"{"type":"back"}"#);
         let upper = PhoneRelayInput::PressKey { key: "A".into() };
-        let (shifted, _) = hub_messages(DevicePlatform::Ios, &upper).unwrap();
+        let (shifted, _) = hub_messages(DevicePlatform::Ios, &upper, portrait).unwrap();
         assert_eq!(shifted.len(), 4, "Shift down, A down, A up, Shift up");
         assert!(text(&shifted[0]).contains("225"));
         let back = PhoneRelayInput::Button {
             name: PhoneRelayButton::Back,
         };
-        assert!(hub_messages(DevicePlatform::Ios, &back).is_err());
-        let (release, _) = hub_messages(DevicePlatform::Ios, &PhoneRelayInput::ReleaseHid).unwrap();
+        assert!(hub_messages(DevicePlatform::Ios, &back, portrait).is_err());
+        let (release, _) =
+            hub_messages(DevicePlatform::Ios, &PhoneRelayInput::ReleaseHid, portrait).unwrap();
         assert!(release.is_empty(), "nothing is held between relayed inputs");
         let unknown = PhoneRelayInput::PressKey { key: "F13".into() };
-        assert!(hub_messages(DevicePlatform::Ios, &unknown).is_err());
+        assert!(hub_messages(DevicePlatform::Ios, &unknown, portrait).is_err());
+    }
+
+    #[test]
+    fn rotated_simulator_touches_are_remapped_like_the_web_client() {
+        let tap = PhoneRelayInput::Tap { x: 5000, y: 2500 };
+        let at = |orientation: &str| {
+            let (screen, unavailable) = IosScreen::parse(
+                format!(r#"{{"width":390,"height":844,"orientation":"{orientation}"}}"#).as_bytes(),
+            )
+            .unwrap();
+            assert!(!unavailable);
+            let (messages, _) = hub_messages(DevicePlatform::Ios, &tap, screen).unwrap();
+            text(&messages[0])
+        };
+        assert_eq!(
+            at("portrait"),
+            r#"bin:03:{"type":"begin","x":0.5,"y":0.25}"#
+        );
+        assert_eq!(
+            at("landscape_left"),
+            r#"bin:03:{"type":"begin","x":0.25,"y":0.5}"#
+        );
+        assert_eq!(
+            at("landscape_right"),
+            r#"bin:03:{"type":"begin","x":0.75,"y":0.5}"#
+        );
+        assert_eq!(
+            at("portrait_upside_down"),
+            r#"bin:03:{"type":"begin","x":0.5,"y":0.75}"#
+        );
+        // A landscape framebuffer is already in picture space.
+        let (wide, _) =
+            IosScreen::parse(br#"{"width":844,"height":390,"orientation":"landscape_left"}"#)
+                .unwrap();
+        let (messages, _) = hub_messages(DevicePlatform::Ios, &tap, wide).unwrap();
+        assert_eq!(
+            text(&messages[0]),
+            r#"bin:03:{"type":"begin","x":0.5,"y":0.25}"#
+        );
+        let (_, unavailable) = IosScreen::parse(
+            br#"{"width":390,"height":844,"orientation":"portrait","inputUnavailable":true}"#,
+        )
+        .unwrap();
+        assert!(unavailable);
+        assert!(
+            IosScreen::parse(br#"{"width":390,"height":844,"orientation":"sideways"}"#).is_none()
+        );
     }
 
     #[test]

@@ -43,5 +43,39 @@ Branch `goat2_pen2_phone_relay`, base `origin/goat2` @ `50b1d8176d`.
    control and for worker/voter/phone), device-crate unit tests for the physical iOS lock -> secure state and
    the Android `dumpsys` parser.
 
-Out of scope (follow-up): web client wiring of the remote live picture (`apps/web`, needs screenshots);
-physical Android input (operator control grants), continuous push streaming over `/mesh/panel_stream`.
+Out of scope (follow-up): web client wiring of the remote live picture and input in `RemoteDeviceView`
+(`apps/web`, needs screenshots; the TS types `PhoneRelayInput`/`PhoneRelayFrame` are generated); physical Android
+input (operator control grants there), continuous push streaming over `/mesh/panel_stream`. Until the web wiring
+lands nothing in the app sends the new kinds, so the relay is invisible to people.
+
+## A-gate (gpt-6.1-terra xhigh)
+
+Round 1 (plan) P1s and how the build answers them:
+
+1. Frame trust: `phoneFrame` and `phoneInput` both need `ControlThreads` on the owner (`needs_thread_control`).
+2. Android race: pixels go only when `dumpsys window windows` reads, before and after the capture, show the same
+   window list and no `FLAG_SECURE` window (any window, not only the focused one); unknown formats withhold.
+3. Dedupe: `phoneInput` is a keyed write (`changes_setup`), `device_settings` request keys are scoped per Pen-proved
+   peer on the owner, `phoneFrame` reruns.
+4. Filter: only `/deviceSettings/frame/dataBase64` of a `phoneFrame` answer skips the peer secret filter; it is
+   always a JPEG the owner decoded (bounded PNG) and re-encoded, so text chunks and trailing bytes never cross.
+5. Web wiring: documented follow-up (above).
+
+## C-gate
+
+Round 1 P1s fixed: Android parser reads whole `Window #` records and fails closed (`pfl=` alone, missing or unknown
+flags); Android input is refused while secure or unknown; iOS Simulator input waits for the helper's screen config,
+honours `inputUnavailable` and remaps touches for rotation like the web client's `rawPoint`; input is `accepted` only
+after the hub answers or ends the socket after our close (else `unknown_outcome`). P2 noted, not fixed: iOS
+Simulator keys take letters, digits and named keys only (punctuation refused); the hub screenshot body is bounded
+after it is read (`RELAY_SOURCE_MAX_BYTES`).
+
+## Verification
+
+- Red first: `eb5356b9d9` (5 new two-host tests failing on the stubbed owner).
+- `cargo test -p goat2-host --test remote_devices`: 11 passed.
+- `cargo test -p goat2-host-device --features test-support -- phone_relay`: 5 passed.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`, then without bless: 6 passed.
+
+NOT RUN: a live two-machine mesh with a real simulator, emulator or iPhone; Android `dumpsys` output from real
+devices beyond the formats in the unit tests; full workspace CI.

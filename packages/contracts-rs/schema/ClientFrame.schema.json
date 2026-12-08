@@ -1079,7 +1079,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).\nEach input is complete on its own (a tap is down and up), so nothing stays pressed between\nrequests. Refused with `device_locked` / `secure_screen_active` while the device is locked\nor shows a secure screen.",
+          "description": "One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).\nEach input is complete on its own (a tap is down and up), so nothing stays pressed between\nrequests. Refused with `device_locked` / `secure_screen_active` while the device is locked\nor shows a secure screen (physical iPhones and Android); Android input is also refused with\n`secure_state_unknown` when that cannot be read. The iOS Simulator reports no lock or\nsecure-screen state, so its pictures and input are not gated on one.",
           "properties": {
             "deviceId": {
               "maxLength": 256,

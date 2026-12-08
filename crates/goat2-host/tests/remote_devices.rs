@@ -233,12 +233,25 @@ async fn devices_on_peer_without_capability_is_remote_outdated() {
 const SIM: &str = "11111111-2222-3333-4444-555555555555";
 const EMU: &str = "emulator-5554";
 
+const PLAIN_WINDOWS: &str =
+    "  Window #3 Window{a1 u0 com.example/.Main}:\n    fl=LAYOUT_IN_SCREEN HARDWARE_ACCELERATED\n";
+const SECURE_WINDOWS: &str = "  Window #3 Window{a1 u0 com.example/.Main}:\n    fl=LAYOUT_IN_SCREEN HARDWARE_ACCELERATED\n  Window #4 Window{b2 u0 com.bank/.Pin}:\n    fl=LAYOUT_IN_SCREEN SECURE\n";
+
+/// What Mac B's emulator answers to `dumpsys window windows`, read by read: each read takes the
+/// first entry while more than one is left, then repeats the last (`None`: adb gave no answer).
+type Dumpsys = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+fn set_dumpsys(dumpsys: &Dumpsys, reads: &[Option<&str>]) {
+    *dumpsys.lock().unwrap() = reads.iter().map(|r| r.map(str::to_owned)).collect();
+}
+
 /// A mesh whose Mac B runs its device service over a fake device hub with one booted iOS
-/// Simulator and one booted Android emulator; Mac A has none of them.
+/// Simulator and one booted Android emulator (no secure window); Mac A has none of them.
 async fn phone_mesh() -> (
     Mesh,
     Arc<goat2_host_device::test_support::FakeDeviceHost>,
     tempfile::TempDir,
+    Dumpsys,
 ) {
     use goat2_host_device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     let fake = FakeDeviceHost::with_android(vec![
@@ -252,9 +265,20 @@ async fn phone_mesh() -> (
         fake.clone(),
     );
     enable_device_support(&service, false).await;
+    let dumpsys: Dumpsys = Arc::new(std::sync::Mutex::new(vec![Some(PLAIN_WINDOWS.into())]));
+    let reads = dumpsys.clone();
+    service.set_android_window_probe_for_test(Arc::new(move |serial| {
+        assert_eq!(serial, EMU);
+        let mut reads = reads.lock().unwrap();
+        if reads.len() > 1 {
+            reads.remove(0)
+        } else {
+            reads.first().cloned().flatten()
+        }
+    }));
     let devices = service.clone();
     let mesh = Mesh::with_b_options(move |opts| opts.devices = Some(devices)).await;
-    (mesh, fake, dir)
+    (mesh, fake, dir, dumpsys)
 }
 
 fn phone_frame(id: &str, device: &str) -> Value {
@@ -271,7 +295,7 @@ fn phone_input(id: &str, device: &str, input: Value) -> Value {
 #[tokio::test]
 async fn phone_frame_is_relayed_from_the_target_without_metadata() {
     use base64::Engine as _;
-    let (mesh, fake, _dir) = phone_mesh().await;
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
     fake.hub()
         .set_screenshot(goat2_host_device::test_support::real_png(
             60,
@@ -304,7 +328,7 @@ async fn phone_frame_is_relayed_from_the_target_without_metadata() {
 
 #[tokio::test]
 async fn phone_input_and_escape_reach_the_target_device() {
-    let (mesh, fake, _dir) = phone_mesh().await;
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
     let mut ws = mesh.connect().await;
     for (req, device, input) in [
         ("tap", SIM, json!({"type": "tap", "x": 5000, "y": 2500})),
@@ -368,17 +392,30 @@ async fn phone_input_and_escape_reach_the_target_device() {
 
 #[tokio::test]
 async fn phone_relay_withholds_unconfirmed_android_pixels_and_refuses_bad_input() {
-    let (mesh, fake, _dir) = phone_mesh().await;
+    let (mesh, fake, _dir, dumpsys) = phone_mesh().await;
     fake.hub()
         .set_screenshot(goat2_host_device::test_support::real_png(40, 80, ""));
     let mut ws = mesh.connect().await;
-    // No adb answers for the fake emulator: FLAG_SECURE cannot be ruled out, so no pixels.
+    // No adb answer for the emulator: FLAG_SECURE cannot be ruled out, so no pixels and no input.
+    set_dumpsys(&dumpsys, &[None]);
     let res = command(&mut ws, "af", phone_frame("af-k", EMU)).await;
     assert_eq!(res["ok"], true, "{res}");
     let answer = &res["value"]["deviceSettings"];
     assert_eq!(answer["secureScreen"], true, "{res}");
     assert_eq!(answer["reason"], "secure_state_unknown", "{res}");
     assert!(answer.get("frame").is_none(), "{res}");
+    let res = command(
+        &mut ws,
+        "ai",
+        phone_input("ai-k", EMU, json!({"type": "pressKey", "key": "Escape"})),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "secure_state_unknown", "{res}");
+    assert!(
+        fake.hub().log().ws_inputs.is_empty(),
+        "nothing reached the emulator"
+    );
     for (req, input) in [
         ("far", json!({"type": "tap", "x": 10001, "y": 0})),
         ("key", json!({"type": "pressKey", "key": "\u{7}"})),
@@ -392,7 +429,7 @@ async fn phone_relay_withholds_unconfirmed_android_pixels_and_refuses_bad_input(
 
 #[tokio::test]
 async fn phone_relay_needs_thread_control_and_denies_narrow_roles() {
-    let (mesh, fake, _dir) = phone_mesh().await;
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
     let mut ws = mesh.connect().await;
     mesh.access
         .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
@@ -464,4 +501,103 @@ async fn phone_relay_on_peer_without_capability_is_remote_outdated() {
     }
     a.host.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn android_secure_window_withholds_pixels_and_refuses_input() {
+    let (mesh, fake, _dir, dumpsys) = phone_mesh().await;
+    fake.hub()
+        .set_screenshot(goat2_host_device::test_support::real_png(40, 80, ""));
+    let mut ws = mesh.connect().await;
+    let plain = command(&mut ws, "p", phone_frame("p-k", EMU)).await;
+    assert_eq!(
+        plain["value"]["deviceSettings"]["secureScreen"], false,
+        "{plain}"
+    );
+    assert_eq!(
+        plain["value"]["deviceSettings"]["frame"]["width"], 40,
+        "{plain}"
+    );
+
+    // A secure overlay (not focused) is up: no pixels, and input is refused before it is sent.
+    set_dumpsys(&dumpsys, &[Some(SECURE_WINDOWS)]);
+    let secure = command(&mut ws, "s", phone_frame("s-k", EMU)).await;
+    assert_eq!(
+        secure["value"]["deviceSettings"]["secureScreen"], true,
+        "{secure}"
+    );
+    assert_eq!(
+        secure["value"]["deviceSettings"]["reason"], "secure_screen_active",
+        "{secure}"
+    );
+    assert!(secure["value"]["deviceSettings"].get("frame").is_none());
+    let input = command(
+        &mut ws,
+        "si",
+        phone_input("si-k", EMU, json!({"type": "tap", "x": 5000, "y": 5000})),
+    )
+    .await;
+    assert_eq!(input["ok"], false, "{input}");
+    assert_eq!(input["error"]["reason"], "secure_screen_active", "{input}");
+    assert!(
+        input["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("secure_screen_active")),
+        "the code the Device tab latches on: {input}"
+    );
+
+    // The windows changed while the picture was taken (a secure window may have come and gone).
+    set_dumpsys(
+        &dumpsys,
+        &[
+            Some(PLAIN_WINDOWS),
+            Some(
+                SECURE_WINDOWS
+                    .replace("SECURE", "HARDWARE_ACCELERATED")
+                    .as_str(),
+            ),
+            Some(PLAIN_WINDOWS),
+        ],
+    );
+    let changed = command(&mut ws, "c", phone_frame("c-k", EMU)).await;
+    assert_eq!(
+        changed["value"]["deviceSettings"]["secureScreen"], true,
+        "{changed}"
+    );
+    assert_eq!(
+        changed["value"]["deviceSettings"]["reason"], "secure_state_unknown",
+        "{changed}"
+    );
+    assert!(
+        fake.hub().log().ws_inputs.is_empty(),
+        "nothing reached the emulator"
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn rotated_simulator_input_is_remapped_and_unavailable_input_is_refused() {
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
+    let mut ws = mesh.connect().await;
+    fake.hub()
+        .set_sim_screen(json!({"width": 390, "height": 844, "orientation": "landscape_left"}));
+    let tap = json!({"type": "tap", "x": 5000, "y": 2500});
+    let res = command(&mut ws, "rot", phone_input("rot-k", SIM, tap.clone())).await;
+    assert_eq!(res["ok"], true, "{res}");
+    let inputs = fake.hub().log().ws_inputs;
+    assert!(
+        inputs
+            .iter()
+            .any(|(_, m)| m == r#"bin:03:{"type":"begin","x":0.25,"y":0.5}"#),
+        "picture point remapped into the raw framebuffer: {inputs:?}"
+    );
+    fake.hub().set_sim_screen(
+        json!({"width": 390, "height": 844, "orientation": "portrait", "inputUnavailable": true}),
+    );
+    let before = fake.hub().log().ws_inputs.len();
+    let res = command(&mut ws, "un", phone_input("un-k", SIM, tap)).await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "input_unavailable", "{res}");
+    assert_eq!(fake.hub().log().ws_inputs.len(), before, "nothing was sent");
+    mesh.close().await;
 }

@@ -75,7 +75,9 @@ pub enum DeviceSettingsRequest {
     /// One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).
     /// Each input is complete on its own (a tap is down and up), so nothing stays pressed between
     /// requests. Refused with `device_locked` / `secure_screen_active` while the device is locked
-    /// or shows a secure screen.
+    /// or shows a secure screen (physical iPhones and Android); Android input is also refused with
+    /// `secure_state_unknown` when that cannot be read. The iOS Simulator reports no lock or
+    /// secure-screen state, so its pictures and input are not gated on one.
     PhoneInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]

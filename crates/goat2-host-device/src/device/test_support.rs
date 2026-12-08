@@ -169,6 +169,8 @@ pub struct FakeHubState {
     android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
     /// When set, the screenshot routes answer these bytes instead of [fake_png].
     screenshot: StdMutex<Option<Vec<u8>>>,
+    /// The screen config (tag `0x82`) a serve-sim helper socket reports before it admits input.
+    sim_screen: StdMutex<Value>,
 }
 
 impl FakeHubState {
@@ -181,7 +183,16 @@ impl FakeHubState {
             stop: StdMutex::new(watch::channel(false).0),
             android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
             screenshot: StdMutex::new(None),
+            sim_screen: StdMutex::new(
+                json!({ "width": 390, "height": 844, "orientation": "portrait" }),
+            ),
         })
+    }
+
+    /// Every later serve-sim helper socket reports this screen config (orientation,
+    /// `inputUnavailable`).
+    pub fn set_sim_screen(&self, config: Value) {
+        *self.sim_screen.lock().unwrap_or_else(|p| p.into_inner()) = config;
     }
 
     /// Every later screenshot answers `bytes` (e.g. a decodable PNG from [real_png]).
@@ -601,8 +612,8 @@ async fn hub_ws_echo(ws: WebSocketUpgrade) -> Response {
 }
 
 /// serve-sim's helper socket and serve-emu's socket: echo like [hub_ws_echo] and record every
-/// message. A serve-sim helper socket opened for a `device` first admits input (tag `0x83`), as
-/// the real helper does once it is running.
+/// message. A serve-sim helper socket opened for a `device` first reports its screen (tag
+/// `0x82`) and admits input (tag `0x83`), as the real helper does once it is running.
 async fn hub_input_ws(
     State(state): State<Arc<FakeHubState>>,
     uri: axum::http::Uri,
@@ -613,9 +624,20 @@ async fn hub_input_ws(
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
     let admit = uri.path().ends_with("/helper/ws") && !query_device_param(&uri).is_empty();
+    let screen = state
+        .sim_screen
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .to_string();
     ws.on_upgrade(move |mut socket| async move {
-        if admit && socket.send(WsMsg::Binary(vec![0x83].into())).await.is_err() {
-            return;
+        if admit {
+            let mut config = vec![0x82];
+            config.extend_from_slice(screen.as_bytes());
+            if socket.send(WsMsg::Binary(config.into())).await.is_err()
+                || socket.send(WsMsg::Binary(vec![0x83].into())).await.is_err()
+            {
+                return;
+            }
         }
         while let Some(Ok(msg)) = socket.recv().await {
             let (seen, reply) = match msg {
