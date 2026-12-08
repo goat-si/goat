@@ -1,5 +1,5 @@
 import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { voiceInputBlocksSubmission, type VoiceInputState } from "@goat/client-runtime/voice-input";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
@@ -24,8 +24,9 @@ export function useVoiceInputController(
   const global = useGlobalVoiceInput();
   const { setOwnerFocused, session } = global;
   const latestInput = useRef(input);
-  // oxlint-disable-next-line react/refs -- Transcription finishes asynchronously and must reach the composer's current selection setter, not the one captured at start.
-  latestInput.current = input;
+  useLayoutEffect(() => {
+    latestInput.current = input;
+  });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;

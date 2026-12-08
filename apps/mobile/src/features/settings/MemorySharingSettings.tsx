@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useSafeGT } from "../../i18n/safeGT";
+import { runWithFinally } from "../../lib/asyncFinally";
 import {
   type EnvironmentId,
   MemoryOperationId,
@@ -315,57 +316,7 @@ export function MemoryAdministration({
     setBusy(true);
     setError(null);
     const generation = attemptGeneration.current;
-    try {
-      if (!flow.current) {
-        const deviceConnection = readPreparedConnection(device)!;
-        deviceAttempt.current = { connection: deviceConnection, deviceId: device, generation };
-        const target = await getHub({ environmentId: device, input: {} });
-        if (!live() || generation !== attemptGeneration.current) return;
-        if (readPreparedConnection(device) !== deviceConnection) {
-          recover(
-            gt("Device connection changed. Review the latest devices before setting it up again."),
-          );
-          return;
-        }
-        if (target._tag === "Failure") throw new Error();
-        const selected = device;
-        setPending("device");
-        flow.current = memoryDeviceFlow({
-          hubId: environmentId,
-          deviceId: selected,
-          endpoint,
-          hubVersion: hub.version,
-          deviceVersion: target.value.version,
-          action,
-          requestIds: [operationId(), operationId(), operationId()],
-          isActive: () =>
-            live() &&
-            readPreparedConnection(selected) === deviceConnection &&
-            writable(environmentId) &&
-            writable(selected),
-          update: async (id, input) => {
-            if (!live() || !writable(id) || !readPreparedConnection(id)) throw new Error();
-            const result = await updateHub({ environmentId: id, input });
-            if (result._tag === "Failure") {
-              if (versionConflict(result.cause)) throw new Error("revision_changed");
-              const failure = Option.getOrNull(Cause.findErrorOption(result.cause));
-              throw failure ?? new Error("Request failed");
-            }
-            return result.value;
-          },
-        });
-      }
-      const view = await flow.current.run();
-      if (!live() || generation !== attemptGeneration.current) return;
-      deviceAttempt.current = null;
-      setHub(view);
-      flow.current.dispose();
-      flow.current = null;
-      setPending(null);
-      setConfirm(null);
-      setDevice(null);
-      onSharingRefresh?.();
-    } catch (failure) {
+    const handleSetupFailure = (failure: unknown) => {
       if (generation !== attemptGeneration.current) return;
       const attempt = deviceAttempt.current;
       if (attempt && readPreparedConnection(attempt.deviceId) !== attempt.connection) {
@@ -404,9 +355,74 @@ export function MemoryAdministration({
             "Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up.",
           ),
         );
-    } finally {
-      if (live() && generation === attemptGeneration.current) setBusy(false);
-    }
+    };
+    await runWithFinally(
+      async () => {
+        try {
+          if (!flow.current) {
+            const deviceConnection = readPreparedConnection(device)!;
+            deviceAttempt.current = { connection: deviceConnection, deviceId: device, generation };
+            const target = await getHub({ environmentId: device, input: {} });
+            if (!live()) return;
+            if (generation !== attemptGeneration.current) return;
+            if (readPreparedConnection(device) !== deviceConnection) {
+              recover(
+                gt(
+                  "Device connection changed. Review the latest devices before setting it up again.",
+                ),
+              );
+              return;
+            }
+            if (target._tag === "Failure") {
+              handleSetupFailure(new Error());
+              return;
+            }
+            const selected = device;
+            setPending("device");
+            flow.current = memoryDeviceFlow({
+              hubId: environmentId,
+              deviceId: selected,
+              endpoint,
+              hubVersion: hub.version,
+              deviceVersion: target.value.version,
+              action,
+              requestIds: [operationId(), operationId(), operationId()],
+              isActive: () =>
+                live() &&
+                readPreparedConnection(selected) === deviceConnection &&
+                writable(environmentId) &&
+                writable(selected),
+              update: async (id, input) => {
+                if (!live() || !writable(id) || !readPreparedConnection(id)) throw new Error();
+                const result = await updateHub({ environmentId: id, input });
+                if (result._tag === "Failure") {
+                  if (versionConflict(result.cause)) throw new Error("revision_changed");
+                  const failure = Option.getOrNull(Cause.findErrorOption(result.cause));
+                  throw failure ?? new Error("Request failed");
+                }
+                return result.value;
+              },
+            });
+          }
+          const view = await flow.current.run();
+          if (!live()) return;
+          if (generation !== attemptGeneration.current) return;
+          deviceAttempt.current = null;
+          setHub(view);
+          flow.current.dispose();
+          flow.current = null;
+          setPending(null);
+          setConfirm(null);
+          setDevice(null);
+          if (onSharingRefresh) onSharingRefresh();
+        } catch (failure) {
+          handleSetupFailure(failure);
+        }
+      },
+      () => {
+        if (live() && generation === attemptGeneration.current) setBusy(false);
+      },
+    );
   }
   const policy = owner ? presentMemoryOwnerPolicy(owner) : null;
   const blocked = busy || !canHub || pending !== null || recovery;

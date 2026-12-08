@@ -1,5 +1,5 @@
 import { useEvent } from "expo";
-import { useVideoPlayer, VideoView } from "expo-video";
+import { useVideoPlayer, VideoView, type VideoPlayer } from "expo-video";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -13,6 +13,22 @@ import { useMediaVideoPlayback } from "../lib/useMediaVideoPlayback";
 import { MediaActionsMenu } from "./MediaActionsMenu";
 import { createAudioPlaybackSession } from "../lib/audioSession";
 import { useSafeGT } from "../i18n/safeGT";
+
+function applyRestoredPlayback(
+  player: VideoPlayer,
+  restore: {
+    readonly currentTime: number;
+    readonly volume: number;
+    readonly muted: boolean;
+    readonly playbackRate: number;
+  },
+) {
+  // Expo native players expose writable playback properties for restoring a replaced source.
+  player.currentTime = restore.currentTime;
+  player.volume = restore.volume;
+  player.muted = restore.muted;
+  player.playbackRate = restore.playbackRate;
+}
 
 function LoadedMediaVideo(props: {
   readonly uri: string;
@@ -79,13 +95,16 @@ function LoadedMediaVideo(props: {
     playbackRate: number;
   } | null>(null);
   const rememberPlayback = useEffectEvent(() => {
-    pendingRestore.current ??= {
-      currentTime: Number.isFinite(player.currentTime) ? player.currentTime : 0,
-      playing: wasPlaying.current,
-      volume: Number.isFinite(player.volume) ? player.volume : 1,
-      muted: player.muted,
-      playbackRate: Number.isFinite(player.playbackRate) && player.playbackRate > 0 ? player.playbackRate : 1,
-    };
+    if (pendingRestore.current === null) {
+      pendingRestore.current = {
+        currentTime: Number.isFinite(player.currentTime) ? player.currentTime : 0,
+        playing: wasPlaying.current,
+        volume: Number.isFinite(player.volume) ? player.volume : 1,
+        muted: player.muted,
+        playbackRate:
+          Number.isFinite(player.playbackRate) && player.playbackRate > 0 ? player.playbackRate : 1,
+      };
+    }
   });
   useEffect(() => {
     const subscription = player.addListener("playingChange", ({ isPlaying }) => {
@@ -110,11 +129,7 @@ function LoadedMediaVideo(props: {
     loadedUri.current = uri;
     latestAtLoad.current = props.uri;
     if (restore !== null) {
-      // oxlint-disable-next-line react/immutability -- Expo native players expose writable playback properties for restoring a replaced source.
-      player.currentTime = restore.currentTime;
-      player.volume = restore.volume;
-      player.muted = restore.muted;
-      player.playbackRate = restore.playbackRate;
+      applyRestoredPlayback(player, restore);
       pendingRestore.current = null;
     }
     if (restore?.playing ?? props.playRequested) await playIfUninterrupted();

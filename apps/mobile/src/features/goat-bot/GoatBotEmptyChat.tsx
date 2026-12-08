@@ -67,7 +67,7 @@ export function GoatBotEmptyChat(props: {
   if (props.availability === "error")
     return <Line>{`Couldn't load messages from ${props.title}.`}</Line>;
   if (props.taskView) return <Line>Messages for this task will appear here.</Line>;
-  if (props.availability !== "ready") return <Line>No messages yet.</Line>;
+  if (props.availability !== "ready") return <Line>{gt("No messages yet.")}</Line>;
 
   const starters = props.isMember ? memberStarters : mainStarters;
   const onSelectStarter = props.onSelectStarter;

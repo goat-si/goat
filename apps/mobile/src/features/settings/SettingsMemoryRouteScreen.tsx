@@ -63,8 +63,18 @@ import {
 } from "@goat/client-runtime/memory-browsing";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { AppState, FlatList, Pressable, View } from "react-native";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -318,7 +328,9 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     readonly error: string | null;
   }>({ snapshot: null, client: null, generation: 0, loading: true, error: null });
   const snapshotRef = useRef<MemoryV2Snapshot | null>(null);
-  snapshotRef.current = state.snapshot;
+  useLayoutEffect(() => {
+    snapshotRef.current = state.snapshot;
+  }, [state.snapshot]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Own the live memory subscription and abort it on retry, reconnect, or unmount.
   useEffect(() => {
@@ -344,7 +356,7 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     };
   }, [client, deviceLabel, retryVersion]);
 
-  const actions = useMemo<MemoryV2Actions>(() => ({
+  const actions: MemoryV2Actions = {
     onSearch: client
       ? (query) => Effect.runPromise(client[GOAT2_MEMORY_METHODS.search]({ query }))
       : undefined,
@@ -367,7 +379,7 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
           return withGoat2MemoryHistory(file, document);
         }
       : undefined,
-  }), [client]);
+  };
 
   if (state.error && !state.snapshot) {
     return (
@@ -788,13 +800,14 @@ function ScopedMemoryBrowser({
     (project) => project.environmentId === params.environmentId,
   );
   const [projectRef, setProjectRef] = useState(params.project);
+  const sameProject = projectRef?.projectId === params.project?.projectId;
   const effectiveParams = useMemo(
     () => ({
       ...params,
       project: projectRef,
-      thread: projectRef?.projectId === params.project?.projectId ? params.thread : undefined,
+      thread: sameProject ? params.thread : undefined,
     }),
-    [params, projectRef],
+    [params, projectRef, sameProject],
   );
   const [binding, setBinding] = useState<MemoryProjectBinding | null>(null);
   const acceptBinding = useCallback((value: MemoryProjectBinding | null) => setBinding(value), []);
@@ -1284,34 +1297,39 @@ function MemoryDetails({
       if (!live) return;
       intent.current = { operationId: operationId(), expectedHeads: memoryExpectedHeads(live) };
     }
+    const activeIntent = intent.current;
+    if (!activeIntent) return;
     busy.current = true;
     setPending(true);
-    try {
-      const result = await onForget(
-        { memorySpaceId, memoryId, ...intent.current },
-        live?.status === "active" && live.payload.evidence.some((e) => e.origin === "import"),
-      );
-      if (!mounted.current || !registry.get(memory.forget.permissionAtom(params.environmentId)))
-        return;
-      if (AsyncResult.isSuccess(result)) {
-        if (result.value.outcome === "rejected") {
+    await runWithFinally(
+      async () => {
+        const result = await onForget(
+          { memorySpaceId, memoryId, ...activeIntent },
+          live?.status === "active" && live.payload.evidence.some((e) => e.origin === "import"),
+        );
+        if (!mounted.current || !registry.get(memory.forget.permissionAtom(params.environmentId)))
+          return;
+        if (AsyncResult.isSuccess(result)) {
+          if (result.value.outcome === "rejected") {
+            intent.current = null;
+            setRetry(false);
+            setNotice(gt("Could not forget this memory. Review the record before trying again."));
+            return;
+          }
           intent.current = null;
           setRetry(false);
-          setNotice(gt("Could not forget this memory. Review the record before trying again."));
-          return;
+          registry.refresh(readAtom);
+          registry.refresh(historyAtom);
+        } else if (AsyncResult.isFailure(result)) {
+          setRetry(true);
+          setNotice(gt("{message} Retry uses the same request.", { message: failureMessage(result) }));
         }
-        intent.current = null;
-        setRetry(false);
-        registry.refresh(readAtom);
-        registry.refresh(historyAtom);
-      } else if (AsyncResult.isFailure(result)) {
-        setRetry(true);
-        setNotice(gt("{message} Retry uses the same request.", { message: failureMessage(result) }));
-      }
-    } finally {
-      busy.current = false;
-      if (mounted.current) setPending(false);
-    }
+      },
+      () => {
+        busy.current = false;
+        if (mounted.current) setPending(false);
+      },
+    );
   }
   if (session.start && memoryEnabled)
     return (
@@ -1696,22 +1714,25 @@ function MemoryRevertControl({
     busy.current = true;
     setPending(true);
     setError(null);
-    try {
-      const response = await revert({ environmentId, input });
-      if (!active()) return;
-      if (AsyncResult.isFailure(response)) {
-        setError(gt("Revert request failed. Retry uses the same request."));
-      } else if (AsyncResult.isSuccess(response)) {
-        setResult(response.value);
-        setIntent(null);
-        setSelected(null);
-        registry.refresh(originalsAtom);
-        onSettled();
-      }
-    } finally {
-      busy.current = false;
-      if (active()) setPending(false);
-    }
+    await runWithFinally(
+      async () => {
+        const response = await revert({ environmentId, input });
+        if (!active()) return;
+        if (AsyncResult.isFailure(response)) {
+          setError(gt("Revert request failed. Retry uses the same request."));
+        } else if (AsyncResult.isSuccess(response)) {
+          setResult(response.value);
+          setIntent(null);
+          setSelected(null);
+          registry.refresh(originalsAtom);
+          onSettled();
+        }
+      },
+      () => {
+        busy.current = false;
+        if (active()) setPending(false);
+      },
+    );
   }
   return (
     <View>

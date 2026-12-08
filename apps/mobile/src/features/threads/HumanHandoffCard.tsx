@@ -8,6 +8,7 @@ import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { CopyTextButton } from "./CopyTextButton";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import {
@@ -214,36 +215,39 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
     setBusy(true);
     setError(null);
     const input = { threadId: handoff.requestedBy.threadId, handoffId: handoff.handoffId };
-    try {
-      if (action === "opened") {
-        const result = await open({ environmentId: props.environmentId, input });
-        if (generation !== lifetime.current) return;
-        if (result._tag === "Success") setHuman(result.value.human);
-        else setError(gt("Could not open this handoff. Check its status and your permissions."));
-      } else {
-        const result = await respond({
-          environmentId: props.environmentId,
-          input: {
-            ...input,
-            action,
-            ...(computerUseScope === undefined ? {} : { computerUseScope }),
-          },
-        });
-        if (generation !== lifetime.current) return;
-        if (result._tag === "Success") {
-          setHuman(null);
-          if (isProviderHome && action === "completed" && canRefresh) await checkProviderRoute();
-        } else
-          setError(
-            isProviderHome
-              ? codexRouteErrorMessage(squashAtomCommandFailure(result))
-              : handoffRespondErrorMessage(squashAtomCommandFailure(result)),
-          );
-      }
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
+    await runWithFinally(
+      async () => {
+        if (action === "opened") {
+          const result = await open({ environmentId: props.environmentId, input });
+          if (generation !== lifetime.current) return;
+          if (result._tag === "Success") setHuman(result.value.human);
+          else setError(gt("Could not open this handoff. Check its status and your permissions."));
+        } else {
+          const result = await respond({
+            environmentId: props.environmentId,
+            input: {
+              ...input,
+              action,
+              ...(computerUseScope === undefined ? {} : { computerUseScope }),
+            },
+          });
+          if (generation !== lifetime.current) return;
+          if (result._tag === "Success") {
+            setHuman(null);
+            if (isProviderHome && action === "completed" && canRefresh) await checkProviderRoute();
+          } else
+            setError(
+              isProviderHome
+                ? codexRouteErrorMessage(squashAtomCommandFailure(result))
+                : handoffRespondErrorMessage(squashAtomCommandFailure(result)),
+            );
+        }
+      },
+      () => {
+        inFlight.current = false;
+        setBusy(false);
+      },
+    );
   };
   const openProviderSetup = () => {
     if (human === null) return;

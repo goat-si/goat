@@ -558,16 +558,19 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
             rightThreshold={actionsWidth * 0.42}
             simultaneousWith={Platform.OS === "ios" ? props.simultaneousWith : undefined}
           >
-            {
-              /* oxlint-disable react/refs -- The render callback receives a close/open handler; only invoking that handler accesses the ref. */
-              props.children(close)
-              /* oxlint-enable react/refs */
-            }
+            <SwipeableRowContent render={props.children} close={close} />
           </ReanimatedSwipeable>
         </View>
       </Animated.View>
     </View>
   );
+}
+
+function SwipeableRowContent(props: {
+  readonly render: (close: () => void) => ReactNode;
+  readonly close: () => void;
+}) {
+  return props.render(props.close);
 }
 
 function SwipeActionButton(props: {

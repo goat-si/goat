@@ -173,10 +173,11 @@ function useVoiceInputRuntime() {
   const [initialLevels] = useState(() => Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0));
   const audioLevelsRef = useRef(initialLevels);
   const audioLevels = useSharedValue(initialLevels);
-  const audioToken = useRef<ReturnType<typeof acquireAudioSession> | null>(null);
 
-  /* oxlint-disable react/refs -- The initializer captures the audio-session ref for later recording callbacks; it does not read it. */
   const [{ session, recorder }] = useState(() => {
+    const audioToken: { current: ReturnType<typeof acquireAudioSession> | null } = {
+      current: null,
+    };
     let session: VoiceInputSession | null = null;
     const recorder = createLazyVoiceRecorder({
       create: () => new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
@@ -271,7 +272,6 @@ function useVoiceInputRuntime() {
     });
     return { session, recorder };
   });
-  /* oxlint-enable react/refs */
 
   const controller = session.controller;
 

@@ -1,4 +1,5 @@
-import { useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useEffect } from "react";
 import { Modal, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -83,15 +84,28 @@ export function AccountMenuPopover(props: {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly openPrCount?: number;
+  readonly suppressed?: boolean;
 }) {
   const gt = useSafeGT();
+  const isFocused = useIsFocused();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceState();
   const demo = useMobilePreviewDemoState();
+  const { open, onClose, suppressed = false } = props;
 
-  const visible = props.open || demo.accountMenuOpen;
+  const isOpen = open || demo.accountMenuOpen;
+  const shouldDismiss = !isFocused || suppressed;
+  useEffect(() => {
+    if (!shouldDismiss || !isOpen) return;
+    if (demo.accountMenuOpen) {
+      setMobilePreviewDemoState({ accountMenuOpen: false });
+    }
+    if (open) onClose();
+  }, [demo.accountMenuOpen, isOpen, onClose, open, shouldDismiss]);
+
+  const visible = !shouldDismiss && isOpen;
   if (!visible) return null;
 
   const machineCount = demo.enabled ? demo.machineCount : workspace.environments.length;

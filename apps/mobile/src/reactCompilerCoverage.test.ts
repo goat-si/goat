@@ -14,24 +14,6 @@ const metroConfig: Promise<{ transformer: { babelTransformerPath: string } }> =
 
 // Remove bailout entries and manual memoization when compilation starts; this check rejects stale entries.
 const KNOWN_BAILOUTS: Record<string, string> = {
-  "src/components/ComposerAttachmentStrip.tsx": "unsupported syntax",
-  "src/components/MediaVideoPlayer.tsx": "??=",
-  "src/components/ui/Menu.tsx": "ref read during render",
-  "src/features/connection/ConnectionsNewRouteScreen.tsx": "try/finally",
-  "src/features/decisions/useDecisionInbox.ts": "optional chain in a condition",
-  "src/features/diffs/nativeReviewDiffSurface.ts": "ref read during render",
-  "src/features/goat-bot/useMobileGoatBotSession.ts": "throw inside try",
-  "src/features/home/thread-swipe-actions.tsx": "ref read during render",
-  "src/features/settings/CodexHomeRouteStatus.tsx": "try/finally",
-  "src/features/settings/MemoryImportSettings.tsx": "try/finally",
-  "src/features/settings/MemoryProjectSettings.tsx": "try/finally",
-  "src/features/settings/MemorySharingSettings.tsx": "try/finally",
-  "src/features/settings/SettingsMemoryRouteScreen.tsx": "try/finally",
-  "src/features/threads/HumanHandoffCard.tsx": "try without catch",
-  "src/features/threads/ThreadArrangementSheet.tsx": "ref read during render",
-  "src/features/threads/ThreadMarkdownImage.tsx": "try/finally",
-  "src/features/voice-input/VoiceInputProvider.tsx": "ref read during render",
-  "src/features/voice-input/useVoiceInputController.ts": "ref read during render",
   "src/native/GoatComposerEditor.ios.tsx": "ref read during render",
   "src/native/GoatComposerEditor.native.tsx": "ref read during render",
 };

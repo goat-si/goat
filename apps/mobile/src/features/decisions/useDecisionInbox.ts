@@ -215,7 +215,9 @@ export function useDecisionInbox(
 
   useEffect(() => {
     if (!isFocused()) return;
-    if (selected?.id !== current?.id || payloadOf(selected) !== payloadOf(current))
+    const selectedId = selected?.id;
+    const nextId = current?.id;
+    if (selectedId !== nextId || payloadOf(selected) !== payloadOf(current))
       setSelected(current);
   }, [current, selected, setSelected, isFocused]);
 
@@ -332,6 +334,36 @@ export function useDecisionInbox(
     );
   }
 
+  function editableItem(requestId: RuntimeRequestId) {
+    if (!current || paused || responding || !canOperateThread || inFlight.current.has(current.id))
+      return;
+    const item = readActionItem(current.id);
+    return item?.kind === "user_input" && item.request.requestId === requestId ? item : undefined;
+  }
+
+  function onChangeCustomAnswer(requestId: RuntimeRequestId, questionId: string, value: string) {
+    const item = editableItem(requestId);
+    const question = item?.request.questions.find((entry) => entry.id === questionId);
+    if (!item || !question || question.allowCustomAnswer === false) return;
+    setDraftsById((previous) => {
+      const seeded = seedUserInputDraftAnswers(item.request.questions, previous[item.id] ?? {});
+      return {
+        ...previous,
+        [item.id]: {
+          ...seeded,
+          [question.id]: setPendingUserInputCustomAnswer(question, seeded[question.id], value),
+        },
+      };
+    });
+    // Also where the thread's question card keeps answers, so Stop returns this one to the
+    // thread's draft through the one resolution listener, as web's inbox does.
+    setUserInputDraftCustomAnswer(
+      userInputDraftKey(item.ref.environmentId, item.ref.threadId, requestId),
+      question,
+      value,
+    );
+  }
+
   async function onSubmit() {
     if (current === null || inFlight.current.has(current.id)) return;
     const item = readActionItem(current.id);
@@ -371,13 +403,6 @@ export function useDecisionInbox(
         );
       return result;
     });
-  }
-
-  function editableItem(requestId: RuntimeRequestId) {
-    if (!current || paused || responding || !canOperateThread || inFlight.current.has(current.id))
-      return;
-    const item = readActionItem(current.id);
-    return item?.kind === "user_input" && item.request.requestId === requestId ? item : undefined;
   }
 
   async function onAnswerDecision(answer: DecisionAnswerInput) {
@@ -427,29 +452,6 @@ export function useDecisionInbox(
         },
       };
     });
-  }
-
-  function onChangeCustomAnswer(requestId: RuntimeRequestId, questionId: string, value: string) {
-    const item = editableItem(requestId);
-    const question = item?.request.questions.find((entry) => entry.id === questionId);
-    if (!item || !question || question.allowCustomAnswer === false) return;
-    setDraftsById((previous) => {
-      const seeded = seedUserInputDraftAnswers(item.request.questions, previous[item.id] ?? {});
-      return {
-        ...previous,
-        [item.id]: {
-          ...seeded,
-          [question.id]: setPendingUserInputCustomAnswer(question, seeded[question.id], value),
-        },
-      };
-    });
-    // Also where the thread's question card keeps answers, so Stop returns this one to the
-    // thread's draft through the one resolution listener, as web's inbox does.
-    setUserInputDraftCustomAnswer(
-      userInputDraftKey(item.ref.environmentId, item.ref.threadId, requestId),
-      question,
-      value,
-    );
   }
 
   function skip() {

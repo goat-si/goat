@@ -1,4 +1,5 @@
 import { useSafeGT } from "../../i18n/safeGT";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
@@ -87,42 +88,52 @@ export function MemoryProjectSettings({
     setBusy(true);
     setNotice(null);
     const token = ++generation.current;
-    try {
-      await beforeChange();
-      if (token !== generation.current) return;
-      const result = await update({
-        environmentId,
-        input: {
-          memorySpaceId,
-          project,
-          requestId: MemoryOperationId.make(Crypto.randomUUID()),
-          expectedVersion: binding.version,
-          ...(action === "setExplicit" ? { action, sharedProjectId } : { action }),
-        },
-      });
-      if (token !== generation.current) return;
-      if (result._tag === "Success") {
-        setBinding(result.value.binding);
-        onBinding(result.value.binding);
-        setNotice(gt("Project binding updated for future memories. Existing scopes stay unchanged."));
-      } else {
-        setBinding(null);
-        onBinding(null);
-        setNotice(
-          gt(
-            "Project binding changed or could not be saved. Review the latest binding before trying again.",
-          ),
-        );
-      }
-    } catch {
-      if (token === generation.current)
-        setNotice(
-          gt("Could not retire the previous import. Reopen Settings before changing the binding."),
-        );
-    } finally {
-      pending.current = false;
-      if (token === generation.current) setBusy(false);
-    }
+    const bindingAction = action === "setExplicit" ? { action, sharedProjectId } : { action };
+    await runWithFinally(
+      async () => {
+        try {
+          await beforeChange();
+          if (token !== generation.current) return;
+          const result = await update({
+            environmentId,
+            input: {
+              memorySpaceId,
+              project,
+              requestId: MemoryOperationId.make(Crypto.randomUUID()),
+              expectedVersion: binding.version,
+              ...bindingAction,
+            },
+          });
+          if (token !== generation.current) return;
+          if (result._tag === "Success") {
+            setBinding(result.value.binding);
+            onBinding(result.value.binding);
+            setNotice(
+              gt("Project binding updated for future memories. Existing scopes stay unchanged."),
+            );
+          } else {
+            setBinding(null);
+            onBinding(null);
+            setNotice(
+              gt(
+                "Project binding changed or could not be saved. Review the latest binding before trying again.",
+              ),
+            );
+          }
+        } catch {
+          if (token === generation.current)
+            setNotice(
+              gt(
+                "Could not retire the previous import. Reopen Settings before changing the binding.",
+              ),
+            );
+        }
+      },
+      () => {
+        pending.current = false;
+        if (token === generation.current) setBusy(false);
+      },
+    );
   }
   return (
     <SettingsSection title={gt("Project memory binding")}>

@@ -353,7 +353,11 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
           <WorkspaceSidebarTabs />
         ) : null}
         {usesMuseDock ? <WorkspaceMuseDock onNewTask={startNewTask} /> : null}
-        <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
+        <AccountMenuPopover
+          open={accountMenuOpen}
+          suppressed={settingsOpen}
+          onClose={closeAccountMenu}
+        />
         {/* Native iOS toolbar/search applies to Threads & Settings when not using a custom header. */}
         {enabled.length === 0 && !settingsOpen ? null : (
             settingsOpen

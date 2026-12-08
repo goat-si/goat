@@ -23,6 +23,7 @@ import { Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useFilePreviewGallery } from "../../components/FilePreviewGallery";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { FilePreviewSource } from "../../components/FilePreviewModal";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
@@ -143,25 +144,41 @@ export function ThreadMarkdownImageView(props: {
     if (retryInFlight.current) return;
     retryInFlight.current = true;
     setRetrying(true);
-    try {
-      const renewed = props.onRetry ? await props.onRetry() : props.uri;
-      if (renewed !== null) {
-        const revision = (retry?.revision ?? 0) + 1;
-        const hash = renewed.indexOf("#");
-        const base = hash < 0 ? renewed : renewed.slice(0, hash);
-        const fragment = hash < 0 ? "" : renewed.slice(hash);
-        const retryUri = /^https?:/i.test(base)
-          ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${revision}${fragment}`
-          : renewed;
-        setRetry({ source: props.uri, sourceKey: props.sourceKey, uri: retryUri, revision });
-        setFailure({ uri: props.uri, failed: false });
-      }
-    } catch {
-      // Keep the failed image and its retry action available after a signing failure.
-    } finally {
-      retryInFlight.current = false;
-      setRetrying(false);
-    }
+    const onRetry = props.onRetry;
+    const fallbackUri = props.uri;
+    const nextRevision = (retry?.revision ?? 0) + 1;
+    await runWithFinally(
+      async () => {
+        let renewed: string | null = fallbackUri;
+        try {
+          if (onRetry) {
+            renewed = await onRetry();
+          }
+        } catch {
+          // Keep the failed image and its retry action available after a signing failure.
+          return;
+        }
+        if (renewed !== null) {
+          const hash = renewed.indexOf("#");
+          const base = hash < 0 ? renewed : renewed.slice(0, hash);
+          const fragment = hash < 0 ? "" : renewed.slice(hash);
+          const retryUri = /^https?:/i.test(base)
+            ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${nextRevision}${fragment}`
+            : renewed;
+          setRetry({
+            source: props.uri,
+            sourceKey: props.sourceKey,
+            uri: retryUri,
+            revision: nextRevision,
+          });
+          setFailure({ uri: props.uri, failed: false });
+        }
+      },
+      () => {
+        retryInFlight.current = false;
+        setRetrying(false);
+      },
+    );
   };
 
   const sourceSize = decodedSize ?? props.knownSize ?? null;

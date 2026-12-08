@@ -14,4 +14,15 @@ describe("compact editor insets", () => {
       { left: 52, right: 116 },
     );
   });
+
+  it("preserves a 14px pill edge inset when no leading control precedes the editor slot", () => {
+    expect(compactEditorInsets({ slotX: 0, slotWidth: 300, rowWidth: 360, isRTL: false })).toEqual({
+      left: 14,
+      right: 64,
+    });
+    expect(compactEditorInsets({ slotX: 60, slotWidth: 300, rowWidth: 360, isRTL: true })).toEqual({
+      left: 14,
+      right: 64,
+    });
+  });
 });
