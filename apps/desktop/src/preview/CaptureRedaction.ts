@@ -19,7 +19,9 @@
 //    that navigated in between has lost its masks: the pixels are discarded), and always calls cleanup().
 // Every CDP command here has a deadline (CAPTURE_REDACTION_COMMAND_TIMEOUT_MS): a cross-process frame that drops a
 // command mid-redirect must not hold the tab's capture lock. A child session that misses one deadline is not asked
-// again in this capture, so its frames stay masked; a miss on the tab's own session refuses the capture.
+// again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
+// capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
+// shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import {
   captureRedactionPage,
@@ -88,6 +90,8 @@ const OBJECT_GROUP = "goat2-capture-redaction";
 export class CaptureRedactionCommandTimeoutError extends Error {
   readonly method: string;
   readonly timeoutMs: number;
+  /** False when the command was never sent (its session had missed an earlier deadline): it had no effect. */
+  readonly sent: boolean;
   constructor(method: string, timeoutMs: number, stalledEarlier: boolean) {
     super(
       stalledEarlier
@@ -97,6 +101,7 @@ export class CaptureRedactionCommandTimeoutError extends Error {
     this.name = "CaptureRedactionCommandTimeoutError";
     this.method = method;
     this.timeoutMs = timeoutMs;
+    this.sent = !stalledEarlier;
   }
 }
 
@@ -728,7 +733,13 @@ export const prepareCaptureRedaction = async (input: {
           throw new Error("frame owner not found");
         frame.ownerShown = true;
       } catch (cause) {
-        log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
+        if (cause instanceof CaptureRedactionCommandTimeoutError && cause.sent && cause.method === "Runtime.callFunctionOn") {
+          // The page may still run the unmask: hold this frame to the rules of a shown one.
+          frame.ownerShown = true;
+          log(`capture redaction: frame ${frame.frameId} may be shown (owner: ${String(cause)})`);
+        } else {
+          log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
+        }
       }
     }
   } catch (error) {

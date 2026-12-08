@@ -984,3 +984,51 @@ describe("prepareCaptureRedaction with CDP commands that never answer", () => {
     assert.equal(rootAutoAttachOn(cdp), 2);
   });
 });
+
+describe("prepareCaptureRedaction when unmasking a frame does not answer", () => {
+  // A deadline does not cancel a CDP command: a showOwner that timed out may still unhide the frame's element.
+  const FAST = { commandMs: 25, documentMs: 25 } as const;
+  const OOPIF: FakeFrame = { frameId: "oopif", parentId: "top", sessionId: "S1", ownerBackendNodeId: 71, texts: ["ad"] };
+  const setup = async (hang: Set<string>) => {
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME, OOPIF],
+      childSessions: [{ sessionId: "S1", targetId: "oopif", parentFrameId: "top" }],
+      hang,
+    });
+    const redaction = await prepareCaptureRedaction({
+      debuggee: cdp.debuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: () => {},
+      token: "u1",
+      timeouts: FAST,
+    });
+    return { cdp, redaction };
+  };
+  const refused = (error: unknown) =>
+    error instanceof PreviewCaptureRedactionError &&
+    error.reason === "verification-mismatch" &&
+    error.subreason === "subframe-navigated";
+
+  it("refuses the capture when a frame whose unmask timed out navigates", async () => {
+    // The top session's only node call is the frame owner's showOwner (no shadow roots).
+    const { cdp, redaction } = await setup(new Set(["Runtime.callFunctionOn@"]));
+    try {
+      cdp.emit("Page.frameNavigated", { frame: { id: "oopif" } });
+      await assert.rejects(() => redaction.verify(), refused);
+    } finally {
+      await redaction.cleanup();
+    }
+  });
+
+  it("refuses the capture when a frame whose unmask timed out stops verifying", async () => {
+    const hang = new Set(["Runtime.callFunctionOn@"]);
+    const { redaction } = await setup(hang);
+    try {
+      hang.add("Runtime.evaluate@S1");
+      await assert.rejects(() => redaction.verify(), refused);
+    } finally {
+      await redaction.cleanup();
+    }
+  });
+});
