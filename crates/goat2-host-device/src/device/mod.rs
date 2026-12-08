@@ -2756,9 +2756,27 @@ impl DeviceService {
         mut input: DeviceActionInput,
     ) -> Result<DeviceDetail, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
+        // Typed actions are `xcrun simctl` / adb commands; a physical iPhone has none, and a UDID
+        // handed to simctl fails with a misleading error. Refuse from the known physical rows
+        // before starting the hub, and again after resolving.
+        let host = Self::ensure_local_host_id(input.host_id())?;
+        if self.is_known_physical_ios(host, input.device_id()) {
+            return Err(DeviceError::action_unavailable(
+                "action",
+                DevicePlatform::Ios,
+                "unsupported",
+            ));
+        }
         let (ready, device) = self
             .resolve_device(input.host_id(), input.device_id())
             .await?;
+        if device.physical && device.platform == DevicePlatform::Ios {
+            return Err(DeviceError::action_unavailable(
+                "action",
+                DevicePlatform::Ios,
+                "unsupported",
+            ));
+        }
         if input.device_id() != device.id {
             input.set_device_id(device.id.clone());
         }
@@ -2770,6 +2788,17 @@ impl DeviceService {
         )
         .await?;
         operations::read_detail(&ready.helpers, &device.host_id, device.platform, &device.id).await
+    }
+
+    fn is_known_physical_ios(&self, host: &str, device_id: &str) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let matches = |d: &DeviceSummary| {
+            d.host_id == host
+                && d.id.eq_ignore_ascii_case(device_id)
+                && d.platform == DevicePlatform::Ios
+                && d.physical
+        };
+        guard.physical_ios_devices.iter().any(matches) || guard.state.devices.iter().any(matches)
     }
 
     pub async fn screenshot(
