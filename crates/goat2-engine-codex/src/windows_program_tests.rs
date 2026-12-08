@@ -229,6 +229,62 @@ fn options_with_path(path: &Path) -> crate::engine::CodexEngineOptions {
     options
 }
 
+#[cfg(windows)]
+#[test]
+fn default_uses_the_packaged_cli_only_when_path_cannot_supply_one() {
+    let root = scratch("desktop");
+    let bin = root.join("path");
+    let package = root.join("installed package");
+    let resources = package.join("app").join("resources");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&resources).unwrap();
+    let packaged = resources.join("codex.exe");
+    let resolve = || {
+        let mut options = options_with_path(&bin);
+        super::use_desktop_fallback(&mut options, || Some(package.clone()));
+        options.program
+    };
+    assert_eq!(resolve(), Path::new("codex"), "no CLI in the package");
+    std::fs::write(&packaged, b"").unwrap();
+    assert_eq!(resolve(), packaged, "desktop-only installation");
+    std::fs::write(bin.join("codex.cmd"), b"@echo custom wrapper").unwrap();
+    assert_eq!(resolve(), packaged, "a foreign script is never started");
+    let mut options = options_with_path(&bin);
+    super::use_desktop_fallback(&mut options, || None);
+    assert!(crate::probe::resolve_binary(&options.program, &options).is_none());
+    std::fs::write(bin.join("codex.exe"), b"").unwrap();
+    super::use_desktop_fallback(&mut options, || panic!("PATH should win"));
+    assert!(crate::probe::resolve_binary(&options.program, &options).is_some());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Opt-in Windows smoke: no credentials, server, or model request. Exercise the same effective
+/// instance options as the real probe and launch, with a PATH that contains only a wrapper.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the registered Codex desktop app"]
+fn registered_desktop_cli_runs_without_a_provider_override() {
+    let root = scratch("registered");
+    std::fs::write(root.join("codex.cmd"), b"@exit /b 1").unwrap();
+    let options = options_with_path(&root);
+    let implicit = crate::engine::instance_options(&options, None);
+    let explicit = goat2_engine_api::LaunchSpec {
+        binary: Some(PathBuf::from("codex")),
+        ..Default::default()
+    };
+    let overridden = crate::engine::instance_options(&options, Some(&explicit));
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(overridden.program, Path::new("codex"));
+    let package = super::registered_desktop_root().expect("Codex desktop is installed");
+    assert_eq!(implicit.program, package.join("app/resources/codex.exe"));
+    let version = std::process::Command::new(implicit.program)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("codex-cli "));
+}
+
 /// Real Windows: an npm i -g @openai/codex tree on disk is refused by the spawn with the way out
 /// (the native binary's npm location), and the probe reports no binary.
 #[cfg(windows)]
