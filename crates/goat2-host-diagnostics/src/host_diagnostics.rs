@@ -117,6 +117,52 @@ pub struct HostDiagnosticsSnapshot {
     /// leaves it None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<crate::McpTelemetrySnapshot>,
+    /// Per-agent memory limits (PERF-P1-07).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_memory_limit: Option<AgentMemoryLimitReport>,
+}
+
+/// Per-agent memory limits (PERF-P1-07): whether agent sessions run in memory-limited scopes on
+/// this host, with what limits, and why not when they do not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMemoryLimitReport {
+    /// `available`, `disabled`, `unavailable` or `unsupported`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_high: Option<String>,
+    /// The host's service unit the scopes stop after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Agent processes placed in a scope since the host started.
+    pub confined: u64,
+    /// Of those, agents some of whose early processes stayed outside their scope.
+    #[serde(default)]
+    pub partial: u64,
+    /// Agent processes that asked for a limit and run without one.
+    pub fell_back: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fallback: Option<String>,
+}
+
+impl From<goat2_engine_api::agent_memory_limit::LimitStatus> for AgentMemoryLimitReport {
+    fn from(status: goat2_engine_api::agent_memory_limit::LimitStatus) -> Self {
+        Self {
+            state: status.state.as_str().to_owned(),
+            memory_max: status.memory_max,
+            memory_high: status.memory_high,
+            bound_to: status.bound_to,
+            reason: status.reason,
+            confined: status.confined,
+            partial: status.partial,
+            fell_back: status.fell_back,
+            last_fallback: status.last_fallback,
+        }
+    }
 }
 
 struct Inner {
@@ -180,6 +226,39 @@ impl HostDiagnostics {
         &self.inner.host_log
     }
 
+    /// Check per-agent memory limits (PERF-P1-07) on the blocking pool, so the first agent start
+    /// does not wait for it, and log the answer once: info when agents are limited or the limit is
+    /// turned off, a warning with the reason when this Linux machine cannot do it. Nothing is
+    /// logged off Linux. Needs a tokio runtime; without one the first agent start checks instead.
+    pub fn check_agent_memory_limit(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let host_log = self.inner.host_log.clone();
+        runtime.spawn_blocking(move || {
+            let report =
+                AgentMemoryLimitReport::from(goat2_engine_api::agent_memory_limit::status());
+            let (level, message) = match report.state.as_str() {
+                "available" => (
+                    HostLogLevel::Info,
+                    "agent sessions run in memory-limited scopes",
+                ),
+                "disabled" => (HostLogLevel::Info, "per-agent memory limits are off"),
+                "unavailable" => (
+                    HostLogLevel::Warn,
+                    "per-agent memory limits are unavailable; agents start without them",
+                ),
+                _ => return,
+            };
+            host_log.record(
+                level,
+                "agent_memory_limit",
+                message,
+                serde_json::to_value(&report).ok(),
+            );
+        });
+    }
+
     pub fn strays(&self) -> &StrayProcessMonitor {
         &self.inner.strays
     }
@@ -240,7 +319,16 @@ impl HostDiagnostics {
             }
         };
 
-        let (strays, storage) = tokio::join!(strays_fut, storage_fut);
+        // The first call checks the machine (bounded, blocking); later calls read the kept answer.
+        let memory_limit_fut = async {
+            tokio::task::spawn_blocking(goat2_engine_api::agent_memory_limit::status)
+                .await
+                .ok()
+                .map(AgentMemoryLimitReport::from)
+        };
+
+        let (strays, storage, agent_memory_limit) =
+            tokio::join!(strays_fut, storage_fut, memory_limit_fut);
 
         let stall_summary = stalls.map(|recorder| {
             let since = Instant::now()
@@ -284,6 +372,7 @@ impl HostDiagnostics {
             host_log: host_log_stats,
             recent_logs,
             mcp_servers: None,
+            agent_memory_limit,
         }
     }
 }
@@ -652,6 +741,28 @@ mod tests {
             .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
             .await;
         assert!(snap.data_dir_volume.is_none());
+        // PERF-P1-07: every snapshot says whether agents get memory limits here.
+        let limit = snap
+            .agent_memory_limit
+            .as_ref()
+            .expect("agent memory limit status");
+        if cfg!(target_os = "linux") {
+            assert!(
+                ["available", "disabled", "unavailable"].contains(&limit.state.as_str()),
+                "{limit:?}"
+            );
+            assert_eq!(
+                limit.reason.is_none(),
+                limit.state == "available",
+                "{limit:?}"
+            );
+        } else {
+            assert_eq!(limit.state, "unsupported");
+        }
+        assert_eq!(
+            serde_json::to_value(&snap).unwrap()["agentMemoryLimit"]["state"],
+            serde_json::json!(limit.state)
+        );
         assert!(
             serde_json::to_value(&snap)
                 .unwrap()

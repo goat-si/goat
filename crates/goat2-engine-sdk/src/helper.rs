@@ -244,12 +244,18 @@ impl HelperFactory {
         })
     }
 
-    /// Start a helper process with its stdio connected.
-    fn spawn(&self, cwd: Option<PathBuf>) -> Result<Spawned, EngineError> {
+    /// Start a helper process with its stdio connected. A session's helper asks for its own
+    /// memory-limited scope (`memory_limit`, PERF-P1-07); auth, probe and text helpers do not.
+    fn spawn(
+        &self,
+        cwd: Option<PathBuf>,
+        memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
+    ) -> Result<Spawned, EngineError> {
         let mut launch = Launch::new(&self.launch.node);
         launch.args.extend(self.launch.node_args.iter().cloned());
         let mut launch = launch.arg(&self.launch.entry).without_host_identity();
         launch.cwd = cwd;
+        launch.memory_limit = memory_limit;
         launch.env_set.extend(self.launch.env.iter().cloned());
         let mut process = ChildProcess::spawn(&launch).map_err(|error| {
             EngineError::Unavailable(format!(
@@ -507,8 +513,10 @@ impl EngineFactory for HelperFactory {
             );
         }
         let redaction = Arc::new(HelperRedaction::from_spec(&spec));
-        let (mut process, client, mut inbound) =
-            self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
+        let (mut process, client, mut inbound) = self.spawn(
+            Some(PathBuf::from(&spec.engine.cwd)),
+            goat2_engine_api::agent_memory_limit::MemoryLimit::Own,
+        )?;
         let pgid = process.pid();
         let params = self.initialize_params(&spec);
         let mut steers = None;
@@ -705,7 +713,7 @@ impl EngineFactory for HelperFactory {
         if !matches!(self.engine, HelperEngine::Cursor) {
             return Err(EngineError::Unsupported("auth_methods".into()));
         }
-        let (mut process, client, _inbound) = self.spawn(None)?;
+        let (mut process, client, _inbound) = self.spawn(None, Default::default())?;
         let params = self.auth_target_params(target);
         let answer = client.call("auth.methods", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
@@ -734,7 +742,7 @@ impl EngineFactory for HelperFactory {
             previous.cancel_and_shutdown(target).await;
         }
         let flow_id = next_auth_flow_id();
-        let (mut process, client, inbound) = self.spawn(None)?;
+        let (mut process, client, inbound) = self.spawn(None, Default::default())?;
         let mut params = self.auth_target_params(target);
         if let Value::Object(map) = &mut params {
             map.insert("flowId".into(), json!(flow_id));
@@ -855,7 +863,7 @@ impl EngineFactory for HelperFactory {
         if let Some(active) = self.auth_flows.take_instance(target.instance_id.as_str()) {
             active.cancel_and_shutdown(target).await;
         }
-        let (mut process, client, _inbound) = self.spawn(None)?;
+        let (mut process, client, _inbound) = self.spawn(None, Default::default())?;
         let params = self.auth_target_params(target);
         let answer = client.call("auth.logout", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
@@ -906,7 +914,7 @@ impl HelperFactory {
         cwd: Option<&Path>,
     ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
         let redaction = HelperRedaction::from_server_password(server_password, home);
-        let (mut process, client, _inbound) = self.spawn(None)?;
+        let (mut process, client, _inbound) = self.spawn(None, Default::default())?;
         let mut params = self.probe_params(instance_id, home, launch, server_url, server_password);
         if let Some(cwd) = cwd {
             params["cwd"] = Value::String(cwd.to_string_lossy().into_owned());
@@ -1005,7 +1013,7 @@ impl HelperFactory {
             target.server_password.as_deref(),
             target.home.as_deref(),
         );
-        let (mut process, client, _inbound) = self.spawn(None)?;
+        let (mut process, client, _inbound) = self.spawn(None, Default::default())?;
         let params = self.generate_text_params(target, &request);
         let answer = client.call("generate_text", params, request.timeout).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;

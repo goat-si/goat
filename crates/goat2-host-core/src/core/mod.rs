@@ -1749,6 +1749,8 @@ impl Host {
                     "pid": std::process::id(),
                 })),
             );
+            // PERF-P1-07: check once now whether agent sessions can get memory-limited scopes.
+            diag.check_agent_memory_limit();
             // Windows: the thread store trusts file ids only on a local NTFS or ReFS drive and
             // refuses thread writes elsewhere; say so once at start (host.diagnostics
             // dataDirVolume, one host log error) instead of only failing each write.
