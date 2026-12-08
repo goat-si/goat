@@ -182,7 +182,11 @@ impl Goat2PhoneEngine {
         }
     }
 
-    async fn handle_bind(&self, args: &Value) -> Result<PhoneReply, PhoneError> {
+    async fn handle_bind(
+        &self,
+        ctx: &PhoneCallCtx,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
         let requested = args
             .get("deviceId")
             .or_else(|| args.get("device_id"))
@@ -255,17 +259,36 @@ impl Goat2PhoneEngine {
                 .find(|d| d.device_id == device_id),
         };
         let control = self.adapter.lock_state(&device_id).await;
+        let expected_owner = format!("screen-cell:{}", ctx.thread.as_str());
+        let now_ms = current_unix_epoch_ms();
+        let rehydrated_epoch = control.as_ref().and_then(|lock| {
+            let not_expired = lock
+                .expires_at_ms
+                .is_none_or(|exp| now_ms > 0 && exp > now_ms);
+            (lock.allow_control
+                && !lock.paused
+                && lock.control_epoch > 0
+                && not_expired
+                && lock.owner.as_deref() == Some(expected_owner.as_str()))
+            .then_some(lock.control_epoch)
+        });
         let binding = PhoneBinding {
             device_id: device_id.clone(),
-            control_epoch: None,
+            control_epoch: rehydrated_epoch,
         };
+        let mut value = json!({
+            "deviceId": device_id,
+            "binding": binding,
+            "device": descriptor,
+            "control": control,
+        });
+        if let Some(epoch) = rehydrated_epoch
+            && let Some(obj) = value.as_object_mut()
+        {
+            obj.insert("controlEpoch".into(), json!(epoch));
+        }
         Ok(PhoneReply {
-            value: json!({
-                "deviceId": device_id,
-                "binding": binding,
-                "device": descriptor,
-                "control": control,
-            }),
+            value,
             effect: Effect::NotSent,
             image: None,
         })
@@ -296,6 +319,12 @@ impl Goat2PhoneEngine {
             .then(|| receipt.snapshot_id.clone())
             .flatten();
         let mut reply = map_receipt(receipt, false)?;
+        if let Some(ref snapshot_id) = confirmed_snapshot
+            && let Some(obj) = reply.value.as_object_mut()
+            && !obj.contains_key("snapshotId")
+        {
+            obj.insert("snapshotId".into(), json!(snapshot_id.as_str()));
+        }
 
         // Check full element list and privacy curtain before maxElements truncation can hide a
         // secure element, and always strip raw screenshotBase64 from the JSON payload.
@@ -433,8 +462,7 @@ impl Goat2PhoneEngine {
                 }
             }
         } else {
-            let ref_id = parse_nonempty_str(args, "ref", "refId")?;
-            let snapshot_id = parse_optional_snapshot_id(args)?;
+            let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
             let receipt = self
                 .adapter
                 .act(
@@ -455,13 +483,12 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
-        let ref_id = parse_nonempty_str(args, "ref", "refId")?;
+        let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
         let text = args
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_arg("phone.type requires a text string."))?
             .to_owned();
-        let snapshot_id = parse_optional_snapshot_id(args)?;
         let receipt = self
             .adapter
             .act(
@@ -578,7 +605,7 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_explicit_privacy_curtain(&binding.device_id)?;
-        let raw_handle = parse_nonempty_str(args, "handle", "secretRef")?;
+        let raw_handle = parse_secret_handle_arg(args)?;
         let host_ref = crate::secrets::SecretRef::has_ref_prefix(&raw_handle)
             .then(|| crate::secrets::SecretRef::new(raw_handle.clone()));
         let handle = SecretHandle::new(raw_handle)
@@ -712,7 +739,7 @@ impl PhoneEngine for Goat2PhoneEngine {
         match method {
             PhoneMethod::PhoneBind => {
                 self.require_readiness(&ctx.thread).await?;
-                self.handle_bind(&args).await
+                self.handle_bind(&ctx, &args).await
             }
             PhoneMethod::PhoneDescribe => {
                 self.require_readiness(&ctx.thread).await?;
@@ -779,7 +806,38 @@ impl PhoneEngine for Goat2PhoneEngine {
                 self.handle_release_control(&ctx, binding).await
             }
             PhoneMethod::PhoneEmergencyStop => {
-                let report = self.emergency_stop_all().await;
+                let stop_all = match args.get("all") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => {
+                        return Err(invalid_arg(
+                            "phone.emergencyStop({ all }) requires a boolean all flag.",
+                        ));
+                    }
+                };
+                let report = if stop_all {
+                    let mut report = self.emergency_stop_all().await;
+                    if let Some(obj) = report.as_object_mut() {
+                        obj.insert("scope".into(), json!("all"));
+                    }
+                    report
+                } else if let Some(binding) = ctx.binding.as_ref() {
+                    let mut report = serde_json::to_value(
+                        self.adapter.emergency_stop_device(&binding.device_id).await,
+                    )
+                    .unwrap_or_else(|_| json!({ "privacyCurtainActive": true }));
+                    if let Some(obj) = report.as_object_mut() {
+                        obj.insert("deviceId".into(), json!(binding.device_id));
+                        obj.insert("scope".into(), json!("device"));
+                    }
+                    report
+                } else {
+                    let mut report = self.emergency_stop_all().await;
+                    if let Some(obj) = report.as_object_mut() {
+                        obj.insert("scope".into(), json!("all"));
+                    }
+                    report
+                };
                 Ok(PhoneReply {
                     value: report,
                     effect: Effect::Started,
@@ -821,6 +879,100 @@ fn privacy_curtain_error() -> PhoneError {
     .with_next_step("Wait for the privacy curtain to clear before observing or acting.")
     .with_raw_code(token.clone())
     .with_detail(token)
+}
+
+fn current_unix_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_secret_handle_arg(args: &Value) -> Result<String, PhoneError> {
+    let mut found: Option<String> = None;
+    for key in ["handle", "secretRef", "secret_ref"] {
+        let Some(candidate) = args.get(key) else {
+            continue;
+        };
+        if candidate.is_null() {
+            continue;
+        }
+        let s = candidate
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid_arg("Secret handle must be a nonempty string."))?;
+        if let Some(prev) = &found
+            && prev != s
+        {
+            return Err(invalid_arg(
+                "Pass either handle or secretRef, not conflicting values.",
+            ));
+        }
+        found = Some(s.to_owned());
+    }
+    let handle =
+        found.ok_or_else(|| invalid_arg("Required string argument is missing or empty."))?;
+    let looks_like_element_ref = handle
+        .strip_prefix("@e")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    if looks_like_element_ref {
+        return Err(invalid_arg(
+            "phone.fillSecret requires a secret handle or secretRef, not an @eN element ref.",
+        ));
+    }
+    Ok(handle)
+}
+
+fn parse_phone_ref_and_snapshot(args: &Value) -> Result<(String, Option<SnapshotId>), PhoneError> {
+    let nested = args.get("elementRef").or_else(|| args.get("element_ref"));
+    let mut found: Option<String> = None;
+    for candidate in [
+        args.get("ref"),
+        args.get("refId"),
+        args.get("ref_id"),
+        nested.and_then(|n| n.get("ref")),
+        nested.and_then(|n| n.get("refId")),
+        nested.and_then(|n| n.get("ref_id")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if candidate.is_null() {
+            continue;
+        }
+        let s = candidate
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid_arg("Phone element ref/refId must be a nonempty string."))?;
+        if let Some(prev) = &found
+            && prev != s
+        {
+            return Err(invalid_arg(
+                "Pass either ref or refId, not conflicting values.",
+            ));
+        }
+        found = Some(s.to_owned());
+    }
+    let ref_id =
+        found.ok_or_else(|| invalid_arg("Required string argument is missing or empty."))?;
+    let valid_ref = ref_id
+        .strip_prefix("@e")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    if !valid_ref {
+        return Err(invalid_arg(
+            "Phone element target ref/refId must match @e<digits>.",
+        ));
+    }
+    let snapshot_id = match parse_optional_snapshot_id(args)? {
+        Some(snap) => Some(snap),
+        None => match nested {
+            Some(n) => parse_optional_snapshot_id(n)?,
+            None => None,
+        },
+    };
+    Ok((ref_id, snapshot_id))
 }
 
 fn parse_nonempty_str(args: &Value, primary: &str, fallback: &str) -> Result<String, PhoneError> {

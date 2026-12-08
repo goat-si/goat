@@ -43,6 +43,7 @@ pub struct MockPhoneDriver {
     tapped_refs: StdMutex<Vec<String>>,
     custom_elements: StdMutex<Option<Vec<ObservedElement>>>,
     custom_foreground: StdMutex<Option<String>>,
+    orientation: StdMutex<Orientation>,
     echo_secret_in_fill_error: AtomicBool,
 }
 
@@ -68,6 +69,7 @@ impl MockPhoneDriver {
             tapped_refs: StdMutex::new(Vec::new()),
             custom_elements: StdMutex::new(None),
             custom_foreground: StdMutex::new(None),
+            orientation: StdMutex::new(Orientation::Portrait),
             echo_secret_in_fill_error: AtomicBool::new(false),
         }
     }
@@ -90,6 +92,13 @@ impl MockPhoneDriver {
     pub fn set_foreground_bundle(&self, bundle: Option<String>) {
         if let Ok(mut guard) = self.custom_foreground.lock() {
             *guard = bundle;
+        }
+    }
+
+    /// Sets the orientation reported by subsequent `observe()` calls.
+    pub fn set_orientation(&self, orientation: Orientation) {
+        if let Ok(mut guard) = self.orientation.lock() {
+            *guard = orientation;
         }
     }
 
@@ -265,11 +274,16 @@ impl PhoneDriver for MockPhoneDriver {
             .lock()
             .ok()
             .and_then(|guard| guard.clone());
+        let orientation = self
+            .orientation
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(Orientation::Portrait);
         Ok(Observation {
             device_id: self.device_id.clone(),
             snapshot_id,
             platform: Platform::Mock,
-            orientation: Orientation::Portrait,
+            orientation,
             foreground_bundle: Some(custom_foreground.unwrap_or_else(|| {
                 if locked {
                     "com.apple.springboard".to_owned()
@@ -413,6 +427,7 @@ struct DeviceSession {
     taint: TaintTracker,
     wait_auth: WaitAuthController,
     last_observation: Option<Observation>,
+    emergency_stopped: bool,
 }
 
 struct EngineState {
@@ -462,6 +477,15 @@ pub fn default_sidecar_capabilities() -> Vec<DeviceCapabilities> {
         },
         DeviceCapabilities {
             platform: Platform::PhysicalAndroid,
+            supports_ax_tree: true,
+            supports_hevc_stream: true,
+            supports_hid_input: true,
+            supports_lock_state: true,
+            supports_zero_touch_secret: true,
+            implemented: true,
+        },
+        DeviceCapabilities {
+            platform: Platform::AndroidEmulator,
             supports_ax_tree: true,
             supports_hevc_stream: true,
             supports_hid_input: true,
@@ -533,6 +557,7 @@ impl CommandEngine {
                 taint: TaintTracker::new(),
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
+                emergency_stopped: false,
             },
         );
         Self {
@@ -581,6 +606,7 @@ impl CommandEngine {
                 taint: TaintTracker::new(),
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
+                emergency_stopped: false,
             },
         );
     }
@@ -610,7 +636,14 @@ impl CommandEngine {
             let devices: Vec<DeviceDescriptor> = state
                 .sessions
                 .values()
-                .map(|s| s.descriptor.clone())
+                .map(|s| {
+                    let mut desc = s.descriptor.clone();
+                    if let Some(obs) = s.last_observation.as_ref() {
+                        desc.orientation = obs.orientation;
+                        desc.locked = obs.locked;
+                    }
+                    desc
+                })
                 .filter(|d| device_id.is_none_or(|id| d.device_id == id))
                 .collect();
             let locks: Vec<ControlLockState> = devices
@@ -624,7 +657,16 @@ impl CommandEngine {
                     caps.push(drv_cap);
                 }
             }
-            (devices, locks, caps, state.emergency_stopped)
+            let emergency_stopped = match device_id {
+                Some(id) => {
+                    state.emergency_stopped
+                        || state.sessions.get(id).is_some_and(|s| s.emergency_stopped)
+                }
+                None => {
+                    state.emergency_stopped || state.sessions.values().any(|s| s.emergency_stopped)
+                }
+            };
+            (devices, locks, caps, emergency_stopped)
         };
         let _ = &mut caps;
         let secret_aliases = match &self.secret_provider {
@@ -649,7 +691,12 @@ impl CommandEngine {
         owner: impl Into<String>,
     ) -> Result<ControlLockLease, ControlLockDenied> {
         let mut state = self.state.lock().await;
-        if state.emergency_stopped {
+        if state.emergency_stopped
+            || state
+                .sessions
+                .get(device_id)
+                .is_some_and(|s| s.emergency_stopped)
+        {
             return Err(ControlLockDenied::Paused {
                 device_id: device_id.to_owned(),
             });
@@ -668,7 +715,12 @@ impl CommandEngine {
         owner: impl Into<String>,
     ) -> Result<ControlLockLease, PhoneError> {
         let mut state = self.state.lock().await;
-        if state.emergency_stopped {
+        if state.emergency_stopped
+            || state
+                .sessions
+                .get(device_id)
+                .is_some_and(|s| s.emergency_stopped)
+        {
             return Err(PhoneError::ControlLocked(
                 "emergency stop is active; resume required".to_owned(),
             ));
@@ -729,10 +781,31 @@ impl CommandEngine {
     pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
         let mut state = self.state.lock().await;
         let epoch = state.locks.resume(device_id)?;
-        if !state.locks.any_paused() {
-            state.emergency_stopped = false;
-            self.privacy_curtain.set_global_curtain(false);
+        if let Some(session) = state.sessions.get_mut(device_id) {
+            session.emergency_stopped = false;
         }
+        self.privacy_curtain.set_device_curtain(device_id, false);
+        // Demote any global emergency stop / global curtain onto the remaining still-paused
+        // devices so the resumed device is immediately usable while unresumed devices stay
+        // stopped and curtained (SIM-13).
+        let still_paused: Vec<String> = state
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                id.as_str() != device_id
+                    && (s.emergency_stopped || state.locks.get(id).is_some_and(|l| l.paused))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let was_global_estop = state.emergency_stopped;
+        for other_id in &still_paused {
+            if was_global_estop && let Some(other) = state.sessions.get_mut(other_id) {
+                other.emergency_stopped = true;
+            }
+            self.privacy_curtain.set_device_curtain(other_id, true);
+        }
+        state.emergency_stopped = false;
+        self.privacy_curtain.set_global_curtain(false);
         Ok(epoch)
     }
 
@@ -788,11 +861,71 @@ impl CommandEngine {
         Ok(stopped)
     }
 
+    /// Scoped emergency stop for a single `device_id` (SIM-13): pauses and bumps `control_epoch`
+    /// only on `device_id`, raises only that device's privacy curtain, and releases HID/streams
+    /// solely for `device_id` without disturbing unrelated devices.
+    pub async fn emergency_stop_device_report(&self, device_id: &str) -> EmergencyStopReport {
+        let started = Instant::now();
+        let (stopped_devices, target) = {
+            let mut state = self.state.lock().await;
+            self.privacy_curtain.set_device_curtain(device_id, true);
+            if let Some(session) = state.sessions.get_mut(device_id) {
+                session.emergency_stopped = true;
+                let driver = Arc::clone(&session.driver);
+                let _ = state.locks.pause(device_id);
+                (1usize, Some(driver))
+            } else {
+                let _ = state.locks.pause(device_id);
+                (0usize, None)
+            }
+        };
+
+        let mut errors = Vec::new();
+        if let Some(driver) = target {
+            let (hid_res, stream_res) = tokio::join!(
+                tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.release_hid(device_id)),
+                tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.stop_streams(device_id)),
+            );
+            if let Ok(Err(e)) = hid_res {
+                errors.push(EmergencyStopDeviceError {
+                    device_id: device_id.to_owned(),
+                    error: format!("release_hid: {e}"),
+                });
+            } else if hid_res.is_err() {
+                errors.push(EmergencyStopDeviceError {
+                    device_id: device_id.to_owned(),
+                    error: "release_hid timed out".to_owned(),
+                });
+            }
+            if let Ok(Err(e)) = stream_res {
+                errors.push(EmergencyStopDeviceError {
+                    device_id: device_id.to_owned(),
+                    error: format!("stop_streams: {e}"),
+                });
+            } else if stream_res.is_err() {
+                errors.push(EmergencyStopDeviceError {
+                    device_id: device_id.to_owned(),
+                    error: "stop_streams timed out".to_owned(),
+                });
+            }
+        }
+        EmergencyStopReport {
+            stopped_devices,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            privacy_curtain_active: self.privacy_curtain.is_active(device_id),
+            errors,
+        }
+    }
+
     pub async fn emergency_stop_all_report(&self) -> EmergencyStopReport {
         let started = Instant::now();
         let (stopped_devices, targets) = {
             let mut state = self.state.lock().await;
             state.emergency_stopped = true;
+            for (id, session) in state.sessions.iter_mut() {
+                session.emergency_stopped = true;
+                self.privacy_curtain.set_device_curtain(id, true);
+            }
             self.privacy_curtain.set_global_curtain(true);
             let stopped_devices = state.locks.emergency_stop_all();
             let targets: Vec<(String, Arc<dyn PhoneDriver>)> = state
@@ -961,7 +1094,12 @@ impl CommandEngine {
 
         let (driver, platform, last_obs, call_id) = {
             let mut state = self.state.lock().await;
-            if state.emergency_stopped {
+            if state.emergency_stopped
+                || state
+                    .sessions
+                    .get(device_id)
+                    .is_some_and(|s| s.emergency_stopped)
+            {
                 return Err(PhoneError::ControlLocked(
                     "emergency stop is active; resume and re-claim control first".to_owned(),
                 ));
@@ -1114,6 +1252,8 @@ impl CommandEngine {
                     });
                     let mut state = self.state.lock().await;
                     if let Some(session) = state.sessions.get_mut(device_id) {
+                        session.descriptor.orientation = obs.orientation;
+                        session.descriptor.locked = obs.locked;
                         session.last_observation = Some(obs);
                     }
                     return CommandReceipt {
@@ -1250,7 +1390,12 @@ impl CommandEngine {
 
         let (driver, platform, last_obs, active_epoch, call_id) = {
             let mut state = self.state.lock().await;
-            if state.emergency_stopped {
+            if state.emergency_stopped
+                || state
+                    .sessions
+                    .get(device_id)
+                    .is_some_and(|s| s.emergency_stopped)
+            {
                 return refused(None, "emergency_stopped", json!({ "method": method }));
             }
             let Some(lock) = state.locks.get(device_id).cloned() else {
@@ -1580,7 +1725,12 @@ impl CommandEngine {
         snapshot_id: &SnapshotId,
     ) -> Result<(), &'static str> {
         let state = self.state.lock().await;
-        if state.emergency_stopped {
+        if state.emergency_stopped
+            || state
+                .sessions
+                .get(device_id)
+                .is_some_and(|s| s.emergency_stopped)
+        {
             return Err("emergency_stopped");
         }
         if let Err(denied) = state.locks.validate_epoch_detailed(device_id, active_epoch) {

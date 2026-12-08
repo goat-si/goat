@@ -545,3 +545,47 @@ async fn device_open_refuses_paused_device_before_opening() {
     assert_eq!(err.reason, "device_paused");
     assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn and01_mcp_device_open_and_screenshot_resolve_android_avd_alias() {
+    let caller = test_caller("thr-and01");
+    let mut emu = sample_device("emulator-5554", "local", DevicePlatform::Android, true);
+    emu.name = "goat-dev".to_owned();
+    let backend = MockBackend::new(
+        true,
+        vec![emu],
+        vec![DeviceSession {
+            thread_id: "thr-and01".to_owned(),
+            host_id: "local".to_owned(),
+            device_id: "emulator-5554".to_owned(),
+            platform: DevicePlatform::Android,
+            opened_at: "2026-12-08T00:00:00Z".to_owned(),
+        }],
+    );
+
+    // Warm device.open({ deviceId: "goat-dev" }) resolves booted emulator-5554.
+    let open_res = handle_with_backend(
+        &backend,
+        &caller,
+        "device.open",
+        json!({ "deviceId": "goat-dev" }),
+    )
+    .await;
+    assert!(
+        open_res.error().is_none(),
+        "warm device.open('goat-dev') must succeed: {open_res:?}"
+    );
+
+    // device.screenshot({ deviceId: "goat-dev" }) finds the open emulator-5554 session.
+    let shot_res = handle_with_backend(
+        &backend,
+        &caller,
+        "device.screenshot",
+        json!({ "deviceId": "goat-dev" }),
+    )
+    .await;
+    assert!(
+        shot_res.error().is_none(),
+        "device.screenshot('goat-dev') must resolve open emulator-5554 session: {shot_res:?}"
+    );
+}
