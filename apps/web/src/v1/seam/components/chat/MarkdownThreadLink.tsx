@@ -19,7 +19,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { resolveThreadLinkKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { ContextChip, ContextChipLabel } from "../../../components/ContextChip.tsx";
 import { MessagesSquareIcon } from "../../../components/solar";
@@ -49,31 +49,30 @@ function MarkdownStandardThreadLink(props: {
   const decodedId = percentDecodedThreadLinkId(rawThreadId);
   // The message's own machine (null: this one). A scoped link names its machine itself.
   const contextNodeId = scoped ? scoped.host : props.environmentId === GOAT2_ENVIRONMENT_ID ? null : String(props.environmentId);
-  // GOAT 1 (MarkdownThreadLink.tsx:20-41 @916b5ccc, threadLinks.ts:171 resolveThreadLinkRef): the link's own
-  // environment first, then the one other environment holding the id (none when two do), and it opens the matched
-  // thread's environment. A link to a thread on another machine that this app holds a card for opens there.
+  // GOAT 1 (MarkdownThreadLink.tsx:20-41 @916b5ccc, threadLinks.ts:171 resolveThreadLinkRef) and the phone
+  // (mobileThreadLinks.ts resolveMobileThreadLink): the message's own machine, then the one other machine holding the
+  // id (none when two do), and it opens the matched thread's machine (resolveThreadLinkKey).
   const resolvedKey = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     () => {
       if (!client) return null;
       const cards = client.getSnapshot().state.cards;
       const ids = decodedId === null ? [rawThreadId] : [rawThreadId, decodedId];
-      // Both the written and the decoded id on the link's own machine first (GOAT 1 threadLinks.ts:175-181); a scoped
-      // link names its machine and resolves there only, never to another machine's card with that id.
-      for (const id of ids) {
-        const key = contextNodeId === null || contextNodeId === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: contextNodeId });
-        if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+      // A scoped link names its machine and resolves there only, never to another machine's card with that id.
+      if (scoped) {
+        for (const id of ids) {
+          const key = contextNodeId === null || contextNodeId === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: contextNodeId });
+          if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+        }
+        return null;
       }
-      if (scoped) return null;
-      for (const id of ids) {
-        const resolved = resolveThreadOpenKey(cards, id, contextNodeId);
-        if (resolved.held || resolved.ambiguous) return JSON.stringify(resolved);
-      }
-      return null;
+      // Both the written and the decoded id at each step (GOAT 1 threadLinks.ts:175-181).
+      const resolved = resolveThreadLinkKey(cards, ids, contextNodeId);
+      return resolved.held || resolved.ambiguous ? JSON.stringify(resolved) : null;
     },
     () => null,
   );
-  const resolved = resolvedKey === null ? null : (JSON.parse(resolvedKey) as ReturnType<typeof resolveThreadOpenKey>);
+  const resolved = resolvedKey === null ? null : (JSON.parse(resolvedKey) as ReturnType<typeof resolveThreadLinkKey>);
   const heldKey = resolved?.held ? resolved.key : null;
   const parts = heldKey === null ? null : threadKeyParts(heldKey);
   const targetEnvId = parts ? EnvironmentId.make(parts.nodeId) : heldKey !== null ? GOAT2_ENVIRONMENT_ID : scoped ? EnvironmentId.make(scoped.host) : props.environmentId;
@@ -91,24 +90,38 @@ function MarkdownStandardThreadLink(props: {
     void navigate({ to: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}` });
   };
   const handleOpen = () => {
+    // Two machines other than the message's own hold the id: open neither (GOAT 1 threadLinks.ts:183-190). The host
+    // cannot settle it: locate_thread answers "local" whenever this machine holds the id (goat2-host-ws
+    // locate_thread.rs locate), so asking it would open this machine's thread anyway (review round 2 P1).
     if (resolved?.ambiguous) {
       toastManager.add({ type: "error", title: webT("chat.threadAmbiguous") });
       return;
     }
-    // A held card, a scoped link, or a link inside a thread on another machine (a child or report of that thread lives
-    // there: the open view links that machine and says so when it cannot reach it).
-    if (heldKey !== null || scoped || contextNodeId !== null || !client) {
+    // A held card or a scoped link opens its machine.
+    if (heldKey !== null || scoped || !client) {
       go(targetEnvId, resolvedId);
       return;
     }
-    // No card here names the id: the host asks the machines it is linked to (locate_thread, bounded and cached).
+    // No card here names the id, even inside a thread on another machine (audit P1-2: opening that machine blindly
+    // waited forever when the thread ran elsewhere): the host asks the machines it is linked to (locate_thread,
+    // bounded and cached; it also pins a cold card of a linked machine) and names the owners when more than one has it.
     if (locating) return;
     setLocating(true);
     void client.locateThread(decodedId ?? rawThreadId).then((answer) => {
       setLocating(false);
       const outcome = locateOutcome(answer);
-      if (outcome.kind === "open") go(outcome.environmentId, outcome.threadId);
-      else toastManager.add({ type: outcome.kind === "error" ? "error" : "info", title: outcome.title, ...(outcome.description ? { description: outcome.description } : {}) });
+      if (outcome.kind === "open") {
+        go(outcome.environmentId, outcome.threadId);
+        return;
+      }
+      // A host without locate_thread (an older host refuses it as unsupported): inside a thread on another machine
+      // the thread most likely runs there, as the phone's last step opens it (mobileThreadLinks.ts step 5); the open
+      // view links that machine and says so when the card does not arrive. Any other failure says so.
+      if (!answer.ok && answer.error.reason === "unsupported" && contextNodeId !== null) {
+        go(targetEnvId, resolvedId);
+        return;
+      }
+      toastManager.add({ type: outcome.kind === "error" ? "error" : "info", title: outcome.title, ...(outcome.description ? { description: outcome.description } : {}) });
     });
   };
 
