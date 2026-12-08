@@ -50,6 +50,15 @@ and the web client's `watchPullRequestRefreshes` (`apps/web/src/host/pullRequest
   `entry.stop` and drops answers older than its latest read.
 - Fix-forward taken: the pr header names the range the host read (head -> base), so several linked PRs stay legible.
 
+## Check (C gate, same Grok reviewer, `7c745f5fb3`)
+- C-GATE: PASS (A-gate P1 confirmed closed; no new P0/P1).
+- Fix-forward taken before the PR: a failed refresh `pull_request_get` replaced a shown detail with a failure; it now keeps
+  the shown detail (a first read's failure still shows). Red: the extended detail test failed with
+  `expected false to be 'merged'`; green after.
+- Fix-forward left: `watchForgeCapability` calls `load()` on every `forge: true` host_status, not only on the rising edge
+  (pre-existing); the recreated refresh watch takes the current revision as its baseline, so no move is lost, but each
+  such frame re-reads and resubscribes.
+
 ## Decisions
 - The Pull request item stays visible and disabled ("No linked pull request") when the card lists none, rather than
   hidden, so the scope is discoverable; a stored `pr` selection whose link went away shows the host's unavailable sentence

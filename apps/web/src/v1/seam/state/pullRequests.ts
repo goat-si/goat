@@ -30,6 +30,7 @@ import type {
   ThreadPullRequestStatus as WireThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
@@ -617,11 +618,17 @@ const detailAtomFamily = Atom.family((serialized: string) => {
     ) {
       const read = (cwd: string, refresh: boolean) => {
         const currentGen = ++generation;
+        // A refresh read that fails keeps a detail already shown (the next epoch reads again); a first read shows it.
+        const keepShown = () => {
+          const shown = get.self<DetailResult>();
+          return refresh && Option.isSome(shown) && AsyncResult.isSuccess(shown.value);
+        };
         void client
           .pullRequestGet({ cwd, pullRequest: ref, includeDetail: true, ...(refresh ? { refresh: true } : {}) })
           .then((result) => {
             if (!live || currentGen !== generation) return;
             if (!result.ok) {
+              if (keepShown()) return;
               get.setSelf(
                 AsyncResult.failure(
                   Cause.fail(new Error(result.error?.message ?? "Could not load pull request.")),
@@ -637,6 +644,7 @@ const detailAtomFamily = Atom.family((serialized: string) => {
           })
           .catch((error: unknown) => {
             if (!live || currentGen !== generation) return;
+            if (keepShown()) return;
             get.setSelf(
               AsyncResult.failure(
                 Cause.fail(error instanceof Error ? error : new Error(String(error))),

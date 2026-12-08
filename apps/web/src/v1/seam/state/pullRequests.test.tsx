@@ -391,13 +391,21 @@ describe("pullRequests seam", () => {
       expect(AsyncResult.isSuccess(updated) && updated.value.body).toBe("Merged body");
       // Re-reading does not open a second live pull request subscription.
       expect(h.sent.filter((f) => f.type === "subscribe_pull_request")).toHaveLength(1);
+      // A refresh read that fails keeps the last good detail (the first read's failure is still shown).
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 43 } as HostFrame);
+      expect(gets()).toHaveLength(3);
+      h.emit({ type: "command_result", reqId: gets()[2]!.reqId, ok: false, error: { code: "forge_unavailable", message: "GitHub is unreachable." } } as HostFrame);
+      await Promise.resolve();
+      await Promise.resolve();
+      const afterFailure = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(afterFailure) && afterFailure.value.state).toBe("merged");
 
       // Forge goes off while the host still tracks pull requests: the view stops following the feed (its last watcher,
       // so the client leaves it) and a later epoch reads nothing, keeping the last good detail.
       status({ forge: false, threadPrTracking: true });
       expect(h.sent.some((f) => f.type === "unsubscribe" && (f as { subId: string }).subId === feedSubId)).toBe(true);
-      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 43 } as HostFrame);
-      expect(gets()).toHaveLength(2);
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 44 } as HostFrame);
+      expect(gets()).toHaveLength(3);
       const kept = appAtomRegistry.get(atom!);
       expect(AsyncResult.isSuccess(kept) && kept.value.state).toBe("merged");
     } finally {
