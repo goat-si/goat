@@ -622,14 +622,21 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             connection_id,
             slack_user_id,
         } => {
-            let capability_fence = host.inner.memory.send_fence_pause().await.ok_or_else(|| {
-                command_error(
-                    Reason::NotAvailable,
-                    "a policy-protected send is still in progress",
-                )
-            })?;
+            let capability_fence = host
+                .inner
+                .secrets
+                .memory()
+                .send_fence_pause()
+                .await
+                .ok_or_else(|| {
+                    command_error(
+                        Reason::NotAvailable,
+                        "a policy-protected send is still in progress",
+                    )
+                })?;
             host.inner
-                .memory
+                .secrets
+                .memory()
                 .invalidate_capability_policy()
                 .map_err(|err| command_error(Reason::Internal, err))?;
             let manager = rt.manager.clone();

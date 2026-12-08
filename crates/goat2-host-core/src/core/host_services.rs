@@ -252,20 +252,21 @@ impl Host {
     /// first access (keeping `Arc::get_mut(&mut host.inner)` valid right after `Host::open`).
     pub fn secret_requests(&self) -> Option<&Arc<crate::secrets::SecretRequests>> {
         self.inner
-            .secret_requests
+            .secrets
+            .secret_requests()
             .get_or_init(|| {
                 let secrets_dir = self.inner.opts.data_dir.join("secrets");
                 let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
                     Arc::downgrade(&self.inner),
-                    self.inner.secret_clock.clone(),
+                    self.inner.secrets.secret_clock().clone(),
                 ));
                 crate::secrets::FileSecretStore::open(secrets_dir)
                     .and_then(|store| {
                         crate::secrets::SecretRequests::new(
                             Arc::new(store),
                             ledger,
-                            Some(self.inner.secret_reader.clone()),
-                            self.inner.secret_clock.clone(),
+                            Some(self.inner.secrets.secret_reader().clone()),
+                            self.inner.secrets.secret_clock().clone(),
                         )
                     })
                     .map(Arc::new)
@@ -280,12 +281,12 @@ impl Host {
 
     /// Password-manager reference reader wired into this host.
     pub fn secret_reader(&self) -> &Arc<dyn crate::secrets::ReferenceReader> {
-        &self.inner.secret_reader
+        self.inner.secrets.secret_reader()
     }
 
     /// OS passkey backend wired into this host (`default_passkey_backend()` by default).
     pub fn passkey_backend(&self) -> &Arc<dyn crate::secrets::PasskeyBackend> {
-        &self.inner.passkey_backend
+        self.inner.secrets.passkey_backend()
     }
 
     /// Scope that secret refs minted for `thread_id` are bound to (v1 `thread.projectId`).
@@ -294,15 +295,19 @@ impl Host {
     }
 
     pub(crate) fn secret_now_ms(&self) -> i64 {
-        (self.inner.secret_clock)()
+        (self.inner.secrets.secret_clock())()
     }
 
     pub(crate) fn notify_secret_request(&self, thread_id: &ThreadId) {
-        let _ = self.inner.secret_events.send(Some(thread_id.clone()));
+        let _ = self
+            .inner
+            .secrets
+            .secret_events()
+            .send(Some(thread_id.clone()));
     }
 
     pub(crate) fn subscribe_secret_events(&self) -> broadcast::Receiver<Option<ThreadId>> {
-        self.inner.secret_events.subscribe()
+        self.inner.secrets.secret_events().subscribe()
     }
 
     pub(crate) fn begin_secret_answer(
@@ -311,13 +316,7 @@ impl Host {
         request_id: &RequestId,
     ) -> SecretAnswerGuard {
         let key = (thread_id.clone(), request_id.clone());
-        *self
-            .inner
-            .secret_answers_in_flight
-            .lock()
-            .expect("secret answers in flight")
-            .entry(key.clone())
-            .or_insert(0) += 1;
+        self.inner.secrets.begin_answer(key.clone());
         SecretAnswerGuard {
             host: self.clone(),
             key,
@@ -330,11 +329,8 @@ impl Host {
         request_id: &RequestId,
     ) -> bool {
         self.inner
-            .secret_answers_in_flight
-            .lock()
-            .expect("secret answers in flight")
-            .get(&(thread_id.clone(), request_id.clone()))
-            .is_some_and(|count| *count > 0)
+            .secrets
+            .has_answer_in_flight(&(thread_id.clone(), request_id.clone()))
     }
 
     /// How many times the inbox feed computed the inbox (tests count recomputes with it).
@@ -361,7 +357,7 @@ impl Host {
     }
 
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
-        &self.inner.memory
+        self.inner.secrets.memory()
     }
 
     /// What only a real server starts (fake-engine test hosts do not): the pricing refresh, and this
@@ -486,7 +482,7 @@ impl Host {
     }
 
     pub(super) fn start_memory_v2_subsystems(&self) {
-        let memory = self.inner.memory.clone();
+        let memory = self.inner.secrets.memory().clone();
         let control_plane = self.control_plane();
         let pen_links = self.inner.pen_links.clone();
 
@@ -518,7 +514,7 @@ impl Host {
     }
 
     pub(super) fn spawn_memory_sync_trigger_loop(&self) {
-        let memory = self.inner.memory.clone();
+        let memory = self.inner.secrets.memory().clone();
         let pen_links = self.inner.pen_links.clone();
         let mut rx = memory.subscribe_sync_triggers();
         let task = tokio::spawn(async move {

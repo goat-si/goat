@@ -406,7 +406,7 @@ impl Actor {
                 input.creation_source,
                 Some(goat2_contracts::CreationSource::Mcp)
             ) {
-            Some(self.host.inner.memory.send_fence_read().await)
+            Some(self.host.inner.secrets.memory().send_fence_read().await)
         } else {
             None
         };

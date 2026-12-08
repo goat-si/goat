@@ -480,7 +480,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
     let is_recovered = recovered.is_some();
     let workspace_root = std::path::PathBuf::from(&cwd);
-    let capability_fence = host.inner.memory.send_fence_read().await;
+    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
     let created = match recovered {
         Some(card) => Ok(card),
         None => crate::core::commands::create_thread_with_workspace_and_capabilities(

@@ -346,7 +346,12 @@ impl Host {
             });
         }
         if let Some(client) = &grant.client {
-            if !self.inner.client_tokens.is_active(&client.token_id) {
+            if !self
+                .inner
+                .secrets
+                .client_tokens()
+                .is_active(&client.token_id)
+            {
                 return Err(SurfaceError::new(
                     ErrorCode::Unauthenticated,
                     "token_revoked",

@@ -351,7 +351,7 @@ pub(crate) async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> 
             true,
         );
     };
-    let environment = match host.inner.memory.device_id().await {
+    let environment = match host.inner.secrets.memory().device_id().await {
         Ok(id) => id,
         Err(_) => {
             return SurfaceResult::err(

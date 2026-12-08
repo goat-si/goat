@@ -143,7 +143,8 @@ impl Host {
         ceiling: goat2_contracts::MemoryAccessCeiling,
     ) -> Result<(), crate::memory::service::PolicyChangeRefused> {
         self.inner
-            .memory
+            .secrets
+            .memory()
             .set_thread_ceiling(thread.clone(), ceiling)
             .await?;
         self.withdraw_live_memory(Some(&thread));
@@ -152,6 +153,6 @@ impl Host {
 
     /// P0-01.8: how many live sessions' memory withdrawals are pending or failed.
     pub fn memory_withdrawals(&self) -> crate::diagnostics::MemoryWithdrawalCounts {
-        self.inner.memory_withdrawals.counts()
+        self.inner.secrets.memory_withdrawals().counts()
     }
 }

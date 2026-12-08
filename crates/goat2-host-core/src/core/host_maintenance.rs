@@ -33,7 +33,7 @@ impl Host {
     pub async fn import_from_dev(
         &self,
     ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
-        let Some(memory_fence) = self.inner.memory.send_fence_pause().await else {
+        let Some(memory_fence) = self.inner.secrets.memory().send_fence_pause().await else {
             return Err(crate::dev_import::DevImportError::Internal(
                 "Nothing was imported: a provider write that carries memory is still in progress. Try again."
                     .into(),
@@ -257,12 +257,7 @@ impl Host {
                 self.send(&id, Msg::MemoryLimit { pgen, bytes });
             } else if bytes.saturating_mul(100)
                 >= limit.saturating_mul(u64::from(ENGINE_MEMORY_WARN_PERCENT))
-                && self
-                    .inner
-                    .memory_warned
-                    .lock()
-                    .expect("warned")
-                    .insert((id.clone(), pgen))
+                && self.inner.secrets.note_memory_warned((id.clone(), pgen))
             {
                 self.inner.stall.note(
                     "memory_warning",

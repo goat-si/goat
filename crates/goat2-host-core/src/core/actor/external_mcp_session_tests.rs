@@ -38,7 +38,7 @@ async fn revocation_host() -> (
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.update_settings(false, false);
+    host.inner.secrets.memory().update_settings(false, false);
     host.inner
         .mcp_servers
         .as_ref()
@@ -308,10 +308,13 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
 
     // Before session start, neither secret is registered in ApprovalValues.
     assert_eq!(
-        host.inner.approval_values.redact(stored_secret),
+        host.inner.secrets.approval_values().redact(stored_secret),
         stored_secret
     );
-    assert_eq!(host.inner.approval_values.redact(ref_secret), ref_secret);
+    assert_eq!(
+        host.inner.secrets.approval_values().redact(ref_secret),
+        ref_secret
+    );
 
     // Send an input so the actor starts an engine session.
     host.command(goat2_contracts::ClientFrame::SendInput {
@@ -367,7 +370,8 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     // While the session is alive, ApprovalValues scrubs both resolved secrets.
     assert_eq!(
         host.inner
-            .approval_values
+            .secrets
+            .approval_values()
             .redact(&format!("env={stored_secret} hdr={ref_secret}")),
         "env=[REDACTED] hdr=[REDACTED]"
     );
@@ -400,12 +404,12 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     .expect("session should drop after engine exit");
 
     assert_eq!(
-        host.inner.approval_values.redact(stored_secret),
+        host.inner.secrets.approval_values().redact(stored_secret),
         stored_secret,
         "stored secret guard must drop when session stops"
     );
     assert_eq!(
-        host.inner.approval_values.redact(ref_secret),
+        host.inner.secrets.approval_values().redact(ref_secret),
         ref_secret,
         "reference secret guard must drop when session stops"
     );
@@ -445,12 +449,12 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     .expect("failed start should settle with a resend request");
 
     assert_eq!(
-        host.inner.approval_values.redact(stored_secret),
+        host.inner.secrets.approval_values().redact(stored_secret),
         stored_secret,
         "failed start must not retain approval secret guards"
     );
     assert_eq!(
-        host.inner.approval_values.redact(ref_secret),
+        host.inner.secrets.approval_values().redact(ref_secret),
         ref_secret,
         "failed start must not retain reference secret guards"
     );

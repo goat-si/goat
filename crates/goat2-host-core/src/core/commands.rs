@@ -2065,12 +2065,12 @@ impl WsHost for Host {
             .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
-        Some(self.inner.memory.clone())
+        Some(self.inner.secrets.memory().clone())
     }
     fn watch_memory_status(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {
-        Some(self.inner.memory.watch_status())
+        Some(self.inner.secrets.memory().watch_status())
     }
     fn peer_device_id(&self, pen_node_id: &str) -> Option<String> {
         let links = self

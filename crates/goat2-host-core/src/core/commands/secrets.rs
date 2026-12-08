@@ -84,7 +84,7 @@ where
         return Err(command_error(Reason::NotAvailable, "host is shutting down"));
     }
     let dir = host.options().data_dir.join("secrets");
-    let clock = host.inner.secret_clock.clone();
+    let clock = host.inner.secrets.secret_clock().clone();
     tokio::task::spawn_blocking(move || {
         let vault = crate::secrets::ManagedSecretsVault::open(dir, clock)?;
         op(vault)

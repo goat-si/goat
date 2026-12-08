@@ -432,7 +432,7 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
     } else {
         card.workspace.clone()
     };
-    let capability_fence = host.inner.memory.send_fence_read().await;
+    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
     let mut capability_ceiling =
         crate::bot::capabilities::effective_thread_capabilities(host, &card.id);
     if let Some((parent, _, _)) = &child {

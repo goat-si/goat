@@ -180,7 +180,7 @@ fn a_late_value_split_by_an_earlier_redaction_is_resealed() {
     let _late_token = host
         .register_approval_value("LATEPART-Bearer abcdefgh12345678-TAIL")
         .unwrap();
-    let _publication = host.inner.approval_values.publication();
+    let _publication = host.inner.secrets.approval_values().publication();
     host.reseal_tool_outputs(&mut events, sealed);
     host.redact_approval_events(&mut events);
     for event in &events {
@@ -245,7 +245,7 @@ fn a_value_registered_between_the_passes_never_leaves_a_piece() {
     }))];
     let sealed = host.seal_tool_outputs(&mut events);
     let _live = host.register_approval_value(SECRET).unwrap();
-    let _publication = host.inner.approval_values.publication();
+    let _publication = host.inner.secrets.approval_values().publication();
     host.reseal_tool_outputs(&mut events, sealed);
     host.redact_approval_events(&mut events);
     let LogEvent::ItemCompleted(done) = &events[0] else {
@@ -306,7 +306,7 @@ fn file_change_patch_late_registered_value_never_leaks() {
     let sealed = host.seal_tool_outputs(&mut events);
     let _live_split = host.register_approval_value(split_secret).unwrap();
     let _live_multi = host.register_approval_value(multiline_secret).unwrap();
-    let _publication = host.inner.approval_values.publication();
+    let _publication = host.inner.secrets.approval_values().publication();
     host.reseal_tool_outputs(&mut events, sealed);
     host.redact_approval_events(&mut events);
     let LogEvent::ItemCompleted(done) = &events[0] else {

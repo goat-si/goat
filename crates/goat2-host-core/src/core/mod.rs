@@ -39,6 +39,7 @@ mod host_options;
 mod host_pressure;
 mod host_publish;
 mod host_runs;
+mod host_secrets;
 mod host_services;
 mod host_threads;
 mod host_tokens;
@@ -792,7 +793,6 @@ pub struct Inner {
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     tokens: Mutex<HashMap<String, McpGrant>>,
-    client_tokens: crate::auth::ClientTokenStore,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
     remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
     pub(crate) screen: Arc<crate::screen::supervisor::Supervisor>,
@@ -814,7 +814,6 @@ pub struct Inner {
     pub(crate) tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
     /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
     browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
-    pub(crate) approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
@@ -834,8 +833,6 @@ pub struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) sessions: Mutex<HashMap<ThreadId, LiveSession>>,
-    /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).
-    memory_withdrawals: memory_withdraw::MemoryWithdrawals,
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub(crate) shutting_down: std::sync::atomic::AtomicBool,
@@ -869,7 +866,6 @@ pub struct Inner {
     /// One bot reconciliation pass at a time (see [crate::bot::models]).
     pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub(crate) terminals: Arc<crate::terminal::TerminalService>,
     /// Simulator/emulator device service and serve-sim proxy hub.
@@ -936,32 +932,16 @@ pub struct Inner {
     pub(crate) skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
     pub(crate) mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
-    /// Password-manager reference reader for external MCP server `SecretReference` slots and
-    /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
-    secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
-    /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
-    passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
-    /// Clock used by [Self::secret_requests] and secret request expiry checks.
-    secret_clock: crate::secrets::Clock,
-    /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
-    /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
-    secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
-    /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
-    /// run end; `None` on host shutdown).
-    secret_events: broadcast::Sender<Option<ThreadId>>,
     /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
     /// before start or when its state could not open.
     pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
-    /// In-flight `AnswerSecretRequest` counts by `(thread_id, request_id)` so a waiting
-    /// `handoff.create` never reads `saved_ref` before `SecretRequests::answer` clears
-    /// `unconfirmed`.
-    secret_answers_in_flight: Mutex<HashMap<(ThreadId, RequestId), usize>>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
     pub(crate) search: OnceLock<Arc<crate::search::SearchIndex>>,
-    /// Markdown-first memory store & Pen 2 memory sync service (Lane MS-H).
-    pub(crate) memory: Arc<crate::memory::MemoryService>,
+    /// Secrets, client tokens, approval values and memory (core/host_secrets.rs); its locks are
+    /// private to that module.
+    pub(crate) secrets: host_secrets::SecretsState,
     /// Non-blocking incremental Usage Ledger service.
     usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
@@ -1035,19 +1015,7 @@ pub(crate) struct SecretAnswerGuard {
 
 impl Drop for SecretAnswerGuard {
     fn drop(&mut self) {
-        let mut in_flight = self
-            .host
-            .inner
-            .secret_answers_in_flight
-            .lock()
-            .expect("secret answers in flight");
-        if let Some(count) = in_flight.get_mut(&self.key) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                in_flight.remove(&self.key);
-            }
-        }
-        drop(in_flight);
+        self.host.inner.secrets.end_answer(&self.key);
         self.host.notify_secret_request(&self.key.0);
     }
 }

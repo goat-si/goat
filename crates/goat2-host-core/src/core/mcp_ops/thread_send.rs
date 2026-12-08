@@ -226,7 +226,7 @@ impl Host {
                         Ok(guard) => guard,
                         Err(error) => return *error,
                     };
-                    let _policy_fence = self.inner.memory.send_fence_read().await;
+                    let _policy_fence = self.inner.secrets.memory().send_fence_read().await;
                     if !crate::bot::capabilities::effective_thread_capabilities(self, &sender.id)
                         .chats
                     {

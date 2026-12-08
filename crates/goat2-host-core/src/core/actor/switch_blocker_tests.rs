@@ -924,7 +924,7 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
         .await
         .expect("the turn was prepared")
         .unwrap();
-    host.inner.memory.update_settings(false, false);
+    host.inner.secrets.memory().update_settings(false, false);
     release_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&tid).is_none() {
@@ -1159,7 +1159,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
-        host.inner.memory.rebuild_index().await.unwrap();
+        host.inner.secrets.memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
                 context_records: None,
@@ -1224,9 +1224,9 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
             .expect("the memory was gathered")
             .unwrap();
         // The person turns memory off (Settings), after the memory was gathered.
-        let generation = host.inner.memory.policy_generation();
-        host.inner.memory.update_settings(false, false);
-        assert_ne!(host.inner.memory.policy_generation(), generation);
+        let generation = host.inner.secrets.memory().policy_generation();
+        host.inner.secrets.memory().update_settings(false, false);
+        assert_ne!(host.inner.secrets.memory().policy_generation(), generation);
         release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while fake.active_turn(&tid).is_none() {
@@ -1295,16 +1295,16 @@ async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() 
         .unwrap()
     };
     assert!(host.inner.settings.get().memory_enabled);
-    let generation = host.inner.memory.policy_generation();
-    let admitted = host.inner.memory.send_fence_read().await;
+    let generation = host.inner.secrets.memory().policy_generation();
+    let admitted = host.inner.secrets.memory().send_fence_read().await;
     let refused = host.command(memory_off("off-1")).await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(host.inner.settings.get().memory_enabled, "nothing changed");
-    assert_eq!(host.inner.memory.policy_generation(), generation);
+    assert_eq!(host.inner.secrets.memory().policy_generation(), generation);
     drop(admitted);
     host.command(memory_off("off-2")).await.unwrap();
     assert!(!host.inner.settings.get().memory_enabled);
-    assert_ne!(host.inner.memory.policy_generation(), generation);
+    assert_ne!(host.inner.secrets.memory().policy_generation(), generation);
     host.shutdown().await;
 }
 
@@ -1356,7 +1356,7 @@ kind: project
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
-        host.inner.memory.rebuild_index().await.unwrap();
+        host.inner.secrets.memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
                 context_records: None,
@@ -1507,7 +1507,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -1676,7 +1676,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -1894,7 +1894,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -1955,7 +1955,8 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     .expect("turn 1 settled");
     std::fs::write(mem_root.join("USER.md"), "- NEW_CEILING_FACT.\n").unwrap();
     host.inner
-        .memory
+        .secrets
+        .memory()
         .set_thread_ceiling(tid.clone(), MemoryAccessCeiling::Read)
         .await
         .unwrap();
@@ -2024,7 +2025,7 @@ async fn memory_host(
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -2166,7 +2167,8 @@ async fn a_ceiling_on_another_thread_neither_restarts_this_session_nor_drops_its
     let child = ThreadId::new("thr_child_of_someone");
     for ceiling in [MemoryAccessCeiling::Read, MemoryAccessCeiling::None] {
         host.inner
-            .memory
+            .secrets
+            .memory()
             .set_thread_ceiling(child.clone(), ceiling)
             .await
             .unwrap();
@@ -2223,7 +2225,8 @@ async fn a_resumed_session_never_reuses_a_block_built_before_a_policy_change() {
             }
         } else {
             host.inner
-                .memory
+                .secrets
+                .memory()
                 .set_thread_ceiling(tid.clone(), MemoryAccessCeiling::Read)
                 .await
                 .unwrap();
@@ -2354,7 +2357,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
 
     let created = host
         .command(ClientFrame::StartThread {
@@ -2430,7 +2433,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     );
 
     // Both Provided and Recalled receipts captured on turn 1.
-    let receipts1 = host.inner.memory.thread_turn_receipts(&tid);
+    let receipts1 = host.inner.secrets.memory().thread_turn_receipts(&tid);
     assert_eq!(receipts1.len(), 1);
     assert!(
         receipts1[0]
@@ -2488,7 +2491,11 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     .await
     .expect("turn 2 active");
     assert_eq!(
-        host.inner.memory.model_manager().active_sessions(),
+        host.inner
+            .secrets
+            .memory()
+            .model_manager()
+            .active_sessions(),
         1,
         "second turn on same engine session must not double-increment Bekko active_sessions"
     );
@@ -2611,7 +2618,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
     // Trigger canonical resolution/migration before rebuilding the index.
     let _ = crate::bot::notes::resolved_notes_path(dir.path(), main.bot_id.as_str());
     assert!(!legacy_bot_path.exists());
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
 
     let tid = main.session_thread_id.clone();
     host.command(ClientFrame::SendInput {
@@ -2807,7 +2814,7 @@ async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() 
             "## Current\n<!-- fact:ops.omega observed:2026-12-01 src:user -->\n- Bot-local omega_project_secret checklist.\n",
         )
         .unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
 
     // Launch a Worker thread whose parent is the isolated bot's session thread.
     let worker_tid = host
@@ -2909,7 +2916,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
 
     let tid = host
         .command(ClientFrame::StartThread {
@@ -2950,7 +2957,11 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .await
     .expect("turn 1 active");
     assert_eq!(
-        host.inner.memory.model_manager().active_sessions(),
+        host.inner
+            .secrets
+            .memory()
+            .model_manager()
+            .active_sessions(),
         1,
         "active engine session must increment Bekko active_sessions"
     );
@@ -3012,7 +3023,11 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .await
     .expect("turn 2 active");
     assert_eq!(
-        host.inner.memory.model_manager().active_sessions(),
+        host.inner
+            .secrets
+            .memory()
+            .model_manager()
+            .active_sessions(),
         1,
         "resumed engine session must increment Bekko active_sessions"
     );
@@ -3044,7 +3059,14 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .expect("turn 2 settled");
     assert!(fake.crash(&tid, "session ended"));
     tokio::time::timeout(Duration::from_secs(3), async {
-        while host.inner.memory.model_manager().active_sessions() != 0 {
+        while host
+            .inner
+            .secrets
+            .memory()
+            .model_manager()
+            .active_sessions()
+            != 0
+        {
             // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -3053,7 +3075,11 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .expect("exited session must decrement Bekko active_sessions back to 0");
     host.shutdown().await;
     assert_eq!(
-        host.inner.memory.model_manager().active_sessions(),
+        host.inner
+            .secrets
+            .memory()
+            .model_manager()
+            .active_sessions(),
         0,
         "host shutdown must leave zero leaked Bekko active_sessions"
     );
@@ -3721,7 +3747,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
         "## Current\n- Bot-only SHARED_LAUNCH_SECRET_99.\n",
     )
     .unwrap();
-    host.inner.memory.rebuild_index().await.unwrap();
+    host.inner.secrets.memory().rebuild_index().await.unwrap();
 
     // 1. Create a Worker under the isolated bot.
     let worker_tid = host
@@ -3976,7 +4002,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
         kind: ThreadKind::Worker,
     };
     std::fs::write(
-        host.inner.memory.memory_root().join("MEMORY.md"),
+        host.inner.secrets.memory().memory_root().join("MEMORY.md"),
         "# Global Operating Rules\n- Shared rule visible to user workers.\n",
     )
     .unwrap();

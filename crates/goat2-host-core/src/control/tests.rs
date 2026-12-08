@@ -1003,7 +1003,12 @@ async fn settings_read_and_machine_status_redact_secrets_without_prompt_outside_
 
     // Seed a token pattern into threadTitleInstructions and register a live approval secret.
     let live_secret = "live-secret-approval-value-xyz789";
-    let _reg = host.inner.approval_values.register(live_secret).unwrap();
+    let _reg = host
+        .inner
+        .secrets
+        .approval_values()
+        .register(live_secret)
+        .unwrap();
     host.inner
         .settings
         .update(|s| {

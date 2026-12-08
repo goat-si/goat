@@ -137,7 +137,7 @@ impl Actor {
         let continuations: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&continuations);
         if let Some(s) = self.session.take() {
-            self.host.inner.memory.on_session_ended();
+            self.host.inner.secrets.memory().on_session_ended();
             let mut sessions = self.host.inner.sessions.lock().expect("sessions");
             if sessions.get(&self.id).is_some_and(|(p, _)| *p == s.pgen) {
                 sessions.remove(&self.id);
@@ -220,7 +220,7 @@ impl Actor {
             live.pgen,
         );
         let (host, thread, tx) = (self.host.clone(), self.id.clone(), self.tx.clone());
-        let withdrawals = &self.host.inner.memory_withdrawals;
+        let withdrawals = self.host.inner.secrets.memory_withdrawals();
         let bound = withdrawals.bound();
         withdrawals.begin(&thread, pgen);
         tokio::spawn(async move {
@@ -235,9 +235,11 @@ impl Actor {
             // engine's: not counted.
             let cut_by_stop =
                 failure.is_some() && host_stopped.load(std::sync::atomic::Ordering::SeqCst);
-            host.inner
-                .memory_withdrawals
-                .ended(&thread, pgen, failure.is_none() || cut_by_stop);
+            host.inner.secrets.memory_withdrawals().ended(
+                &thread,
+                pgen,
+                failure.is_none() || cut_by_stop,
+            );
             let _ = ended_tx.send(true);
             match failure {
                 Some(why) if cut_by_stop => tracing::info!(
@@ -290,7 +292,8 @@ impl Actor {
             host_stopped,
             // The call answers within the bound; the margin only covers a call task that never
             // got to run.
-            wait: self.host.inner.memory_withdrawals.bound() + std::time::Duration::from_secs(1),
+            wait: self.host.inner.secrets.memory_withdrawals().bound()
+                + std::time::Duration::from_secs(1),
         })
     }
 

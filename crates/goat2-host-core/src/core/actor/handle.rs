@@ -86,7 +86,11 @@ impl Actor {
                         Phase::Idle => {}
                     }
                     self.stop_session("deleted").await;
-                    self.host.inner.memory_withdrawals.forget(&self.id);
+                    self.host
+                        .inner
+                        .secrets
+                        .memory_withdrawals()
+                        .forget(&self.id);
                     self.set_held(false);
                     // A queued start still deciding (its engine start admitted) never starts now:
                     // answer it here, since a deleted actor answers nothing else until it ends, which

@@ -53,7 +53,7 @@ impl Actor {
             Ok(handle) => {
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
-                let policy_fence = self.host.inner.memory.send_fence_read().await;
+                let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;
                 if !capability_policy_current(&self.host, &self.id, capabilities.policy) {
                     handle.session.shutdown().await;
                     drop(policy_fence);
@@ -108,7 +108,7 @@ impl Actor {
                     _ => (false, std::collections::HashSet::new(), 0, None),
                 };
                 crate::memory::context::persist_session_memory_state(
-                    self.host.inner.memory.memory_root().to_path_buf(),
+                    self.host.inner.secrets.memory().memory_root().to_path_buf(),
                     self.id.clone(),
                     crate::memory::context::PersistedSessionMemoryState {
                         engine_ref: handle.engine_ref.clone(),
@@ -146,7 +146,7 @@ impl Actor {
                     })
                     .is_none()
                 {
-                    self.host.inner.memory.on_session_started();
+                    self.host.inner.secrets.memory().on_session_started();
                 }
                 let mut events = handle.events;
                 let tx = self.tx.clone();
@@ -176,7 +176,8 @@ impl Actor {
                 });
                 self.host
                     .inner
-                    .memory_withdrawals
+                    .secrets
+                    .memory_withdrawals()
                     .session_started(&self.id, pgen);
                 drop(policy_fence);
                 if let Some(pending) = self.pending_goal_control.take() {

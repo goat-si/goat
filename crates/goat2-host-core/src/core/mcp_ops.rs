@@ -610,8 +610,11 @@ impl McpHost for Host {
         if matched.is_some() {
             return matched;
         }
-        if let Some(client_grant) = self.inner.client_tokens.verify(token) {
-            self.inner.client_tokens.mark_used(&client_grant.token_id);
+        if let Some(client_grant) = self.inner.secrets.client_tokens().verify(token) {
+            self.inner
+                .secrets
+                .client_tokens()
+                .mark_used(&client_grant.token_id);
             return Some(McpGrant::outside_client(client_grant));
         }
         None
@@ -963,8 +966,13 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_search_with_scope(&self.inner.memory, caller, args, &bot_scope)
-            .await
+        crate::memory::mcp::handle_search_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            args,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_read(
@@ -976,8 +984,13 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_read_with_scope(&self.inner.memory, caller, args, &bot_scope)
-            .await
+        crate::memory::mcp::handle_read_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            args,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_edit(
@@ -989,8 +1002,13 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_edit_with_scope(&self.inner.memory, caller, args, &bot_scope)
-            .await
+        crate::memory::mcp::handle_edit_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            args,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_remember(
@@ -1010,7 +1028,7 @@ impl McpHost for Host {
         ));
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_remember_with_scope(
-            &self.inner.memory,
+            self.inner.secrets.memory(),
             caller,
             args,
             default_project,
@@ -1028,8 +1046,13 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_forget_with_scope(&self.inner.memory, caller, args, &bot_scope)
-            .await
+        crate::memory::mcp::handle_forget_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            args,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_source(
@@ -1041,8 +1064,13 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_source_with_scope(&self.inner.memory, caller, args, &bot_scope)
-            .await
+        crate::memory::mcp::handle_source_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            args,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_status(
@@ -1054,7 +1082,12 @@ impl McpHost for Host {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
-        crate::memory::mcp::handle_status_with_scope(&self.inner.memory, caller, &bot_scope).await
+        crate::memory::mcp::handle_status_with_scope(
+            self.inner.secrets.memory(),
+            caller,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn authorize_schedule_write(
@@ -1840,7 +1873,7 @@ impl McpHost for Host {
     }
 
     fn redact_text(&self, text: &str) -> String {
-        let without_live = self.inner.approval_values.redact(text);
+        let without_live = self.inner.secrets.approval_values().redact(text);
         let without_secrets = crate::secrets::redact::redact_text(&without_live);
         crate::auth::redact_client_tokens(&without_secrets)
     }

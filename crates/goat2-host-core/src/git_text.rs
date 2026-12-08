@@ -85,7 +85,7 @@ pub(crate) async fn thread_context(
     let card = host.store().card(thread_id)?;
     let store = host.store().clone();
     let thread = thread_id.clone();
-    let values = host.inner.approval_values.clone();
+    let values = host.inner.secrets.approval_values().clone();
     tokio::task::spawn_blocking(move || {
         thread_context_from_store(store.as_ref(), &thread, &card, values.as_ref())
     })

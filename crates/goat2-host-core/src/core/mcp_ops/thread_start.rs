@@ -512,7 +512,7 @@ impl Host {
         let child_strategy = (args.isolation
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
-        let capability_fence = self.inner.memory.send_fence_read().await;
+        let capability_fence = self.inner.secrets.memory().send_fence_read().await;
         let child = match crate::core::commands::create_thread_with_workspace_and_capabilities(
             self,
             child_id,

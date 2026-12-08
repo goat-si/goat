@@ -31,7 +31,8 @@ use crate::store::LaneAStore;
 fn mint_outside_caller(host: &Host, label: &str) -> (ClientTokenGrant, Caller) {
     let created = host
         .inner
-        .client_tokens
+        .secrets
+        .client_tokens()
         .create(CreateClientTokenRequest {
             label: label.to_owned(),
             mode: Some(ClientTokenMode::FullAccess),
@@ -42,7 +43,12 @@ fn mint_outside_caller(host: &Host, label: &str) -> (ClientTokenGrant, Caller) {
             ttl_secs: Some(3600),
         })
         .unwrap();
-    let grant = host.inner.client_tokens.verify(&created.token).unwrap();
+    let grant = host
+        .inner
+        .secrets
+        .client_tokens()
+        .verify(&created.token)
+        .unwrap();
     let caller = Caller {
         process_generation: 1,
         thread_id: ThreadId::new(format!("client:{}", grant.token_id)),

@@ -464,14 +464,22 @@ impl Actor {
         // append.
         self.host.stream_clear(&self.id);
         let appended = self.append(events);
-        self.host.inner.memory.end_turn_receipt(&self.id);
-        if self.host.inner.memory.receipts().has_receipts(&self.id) {
+        self.host.inner.secrets.memory().end_turn_receipt(&self.id);
+        if self
+            .host
+            .inner
+            .secrets
+            .memory()
+            .receipts()
+            .has_receipts(&self.id)
+        {
             self.host
                 .inner
-                .memory
+                .secrets
+                .memory()
                 .receipts()
                 .persist_thread_receipts_async(
-                    self.host.inner.memory.memory_root().to_path_buf(),
+                    self.host.inner.secrets.memory().memory_root().to_path_buf(),
                     self.id.clone(),
                 );
         }
@@ -491,7 +499,8 @@ impl Actor {
                     let ceiling = self
                         .host
                         .inner
-                        .memory
+                        .secrets
+                        .memory()
                         .thread_ceiling(&self.id)
                         .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
@@ -530,7 +539,11 @@ impl Actor {
                     // Enqueues onto M3's extraction queue with `try_send`: never awaits or blocks
                     // `finish_run`; the extractor applies the incognito/ceiling/zero-signal guards.
                     if memory_enabled {
-                        self.host.inner.memory.on_session_run_completed(digest);
+                        self.host
+                            .inner
+                            .secrets
+                            .memory()
+                            .on_session_run_completed(digest);
                     }
                 }
             } else {

@@ -427,12 +427,19 @@ pub(crate) async fn update_bot_with_memory_isolation(
         || exclude_shared_memory.is_some()
         || change.tools.is_some()
     {
-        Some(host.inner.memory.send_fence_pause().await.ok_or_else(|| {
-            command_error(
-                Reason::NotAvailable,
-                "a policy-protected send is still in progress",
-            )
-        })?)
+        Some(
+            host.inner
+                .secrets
+                .memory()
+                .send_fence_pause()
+                .await
+                .ok_or_else(|| {
+                    command_error(
+                        Reason::NotAvailable,
+                        "a policy-protected send is still in progress",
+                    )
+                })?,
+        )
     } else {
         None
     };
@@ -448,7 +455,8 @@ pub(crate) async fn update_bot_with_memory_isolation(
         || before_explicit != candidate.capabilities.is_some();
     if caps_changed {
         host.inner
-            .memory
+            .secrets
+            .memory()
             .invalidate_capability_policy()
             .map_err(|e| command_error(Reason::Internal, e))?;
     }
@@ -968,7 +976,8 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let bot_mem_prefix = format!("bots/{}/", bot_id.as_str());
     let mut bot_mem_paths: std::collections::BTreeSet<String> = host
         .inner
-        .memory
+        .secrets
+        .memory()
         .list_files(Some(bot_mem_prefix.clone()), true)
         .await
         .unwrap_or_default()
@@ -982,7 +991,8 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     for rel_path in bot_mem_paths {
         if let Err(err) = host
             .inner
-            .memory
+            .secrets
+            .memory()
             .forget(goat2_memory::ForgetRequest {
                 memory_id: None,
                 sentence: None,
@@ -998,11 +1008,12 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     }
     let _ = host
         .inner
-        .memory
+        .secrets
+        .memory()
         .remove_bot_notes_index(bot_id.as_str().to_owned())
         .await;
     if let Ok(bot_mem_dir) = goat2_memory::paths::resolve_no_symlinks(
-        host.inner.memory.memory_root(),
+        host.inner.secrets.memory().memory_root(),
         std::path::Path::new("bots").join(bot_id.as_str()).as_path(),
     ) && bot_mem_dir.exists()
     {
@@ -2059,7 +2070,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = open_test_host(dir.path()).await;
         let member = create_member_bot(&host, "member-wire-iso", "Wire Isolated Bot").await;
-        let mem_root = host.inner.memory.memory_root().to_path_buf();
+        let mem_root = host.inner.secrets.memory().memory_root().to_path_buf();
         std::fs::write(mem_root.join("USER.md"), "- SHARED_USER_FACT_WIRE.\n").unwrap();
         std::fs::create_dir_all(mem_root.join("bots").join(member.bot_id.as_str())).unwrap();
         std::fs::write(
@@ -2122,7 +2133,8 @@ mod tests {
         caps.personal_memory = false;
         let generation_before = host
             .inner
-            .memory
+            .secrets
+            .memory()
             .policy_generation_for(&member.session_thread_id);
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
@@ -2156,7 +2168,8 @@ mod tests {
         assert!(explicit.rendered.contains("BOT_ONLY_FACT_WIRE"));
         assert_ne!(
             host.inner
-                .memory
+                .secrets
+                .memory()
                 .policy_generation_for(&member.session_thread_id),
             generation_before
         );
