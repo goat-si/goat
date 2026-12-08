@@ -12,12 +12,12 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 )
 
-// slowRelay fronts target with a TCP proxy that holds every chunk coming back from the relay for delay: the same relay
-// reached over a long path (owner's home Wi-Fi, 2026-12-08: KT routes the workers.dev relay to Los Angeles, about 140 ms
-// per round trip, while the Oracle Seoul relay answers in 8 ms).
-func slowRelay(t *testing.T, target string, delay time.Duration) string {
+// stalledRelay takes TCP connections at a relay URL and never answers: a saved relay that has not answered yet because
+// it is reached over a long path (owner's home Wi-Fi, 2026-12-08: the ISP routes the workers.dev relay to Los Angeles,
+// about 140 ms per round trip and 600 ms or more for a confirmed session, while the Oracle Seoul relay answers in 8 ms).
+func stalledRelay(t *testing.T, like string) string {
 	t.Helper()
-	u, err := url.Parse(target)
+	u, err := url.Parse(like)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,36 +32,16 @@ func slowRelay(t *testing.T, target string, delay time.Duration) string {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				up, err := net.Dial("tcp", u.Host)
-				if err != nil {
-					return
-				}
-				defer up.Close()
-				go func() { _, _ = io.Copy(up, c) }()
-				buf := make([]byte, 32*1024)
-				for {
-					n, err := up.Read(buf)
-					if n > 0 {
-						time.Sleep(delay)
-						if _, werr := c.Write(buf[:n]); werr != nil {
-							return
-						}
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
+			go func() { defer c.Close(); _, _ = io.Copy(io.Discard, c) }()
 		}
 	}()
 	return u.Scheme + "://" + ln.Addr().String()
 }
 
-// A saved relay that answers only over a long path must not hold the session when another relay on this build's
-// allowlist answers at once: after the fallback head start the allowlisted relays join the race and the fast one wins.
-func TestAPhoneRacesAllowlistedRelaysWhenItsSavedRelayIsSlow(t *testing.T) {
+// A saved relay that has not answered must not hold the session while another relay on this build's allowlist answers
+// at once: after the fallback head start the allowlisted relays join the race and the one that answers wins. Before,
+// the fallbacks waited for the saved relay to fail (the 15 s race bound), longer than this 5 s dial.
+func TestAPhoneRacesAllowlistedRelaysWhenItsSavedRelayHasNotAnswered(t *testing.T) {
 	defer pathrace.ForgetRelayWinners()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -72,16 +52,16 @@ func TestAPhoneRacesAllowlistedRelaysWhenItsSavedRelayIsSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	mac := startMacNode(t, ctx, fast, phone)
-	slow := slowRelay(t, fast.URL, time.Second)
+	slow := stalledRelay(t, fast.URL)
 	useFallbackRelays(t, slow, fast.URL)
 
 	node, err := NewNode(mac.nodeID, mac.noisePub, slow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := Dial(phone, node, "goat2", 20000)
+	s, err := Dial(phone, node, "goat2", 5000)
 	if err != nil {
-		t.Fatalf("dial with a slow saved relay: %v", err)
+		t.Fatalf("dial with a saved relay that has not answered: %v", err)
 	}
 	defer s.Close()
 	if s.Path() != fast.URL {
