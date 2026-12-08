@@ -46,10 +46,16 @@ no edits to `scripts/ratchets.json` or `cua/permissions.rs`.
 - `cargo test -p goat2-host-cua -- --list`: 656 tests; sorted list diff vs baseline empty.
 - `cargo test -p goat2-host-cua`: 649 passed, 0 failed, 7 ignored (0 doc-tests); 0 `.dSYM` bundles.
 - `pnpm run check:ratchets`: pass; `rust-file-lines-over-1000` dropped `244 -> 243 / 244` (`scripts/ratchets.json` intentionally left untouched to avoid parallel R6–R11 conflicts).
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: pending commit verification (updated after commit and Terra review).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: `discipline: 0 finding(s)` (exit 0 on `e12b44f57c410edfe7ffbbca5659626369402c77`).
 
 NOT RUN: Linux/Windows cross-compilation (macOS host; non-macOS `#[cfg]` blocks manually audited for `crate::cua::` path correctness); full `cargo test --workspace`.
 
 ## Review
 
-- Terra (`gpt-6.1-terra`, `reasoningEffort: xhigh`, `role: review`): pending.
+- Terra (`gpt-6.1-terra`, `reasoningEffort: xhigh`, `role: review`, `thr_4351aeeca0f4d9d1d74fec1d54c51f12`): **APPROVE (Round 1)** on `e12b44f57c410edfe7ffbbca5659626369402c77` vs `75ade9b03c7263e30943ac5843ac05aecd99eec7` — zero P0/P1 findings; static normalized line comparison confirmed only intended module/path/visibility changes, formatting, `BatchMemberRef<'a>` alias, and batch delegations; `#[cfg]` blocks, re-exports, and tracing targets verified; zero parity regressions identified.
+
+## Active Branches / SHAs
+
+| Branch | Scope | Code SHA |
+| --- | --- | --- |
+| `goat2_r12_split_cua_engine` | `cua/engine/mod.rs` split (<1,000 lines/file) | `e12b44f57c410edfe7ffbbca5659626369402c77` (pushed under `.2` release freeze; no PR opened) |
