@@ -2063,10 +2063,15 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
         }
 
         async fn resume_emergency_stop(&self) -> bool {
+            // Mirror real AppEngine::resume_from_emergency_stop ordering: clear pause state first,
+            // then invoke control_state_observer(false) later without holding the pause lock.
             let resumed_state = ComputerUseControlState::default();
-            *self.state.lock().unwrap() = resumed_state;
+            *self.state.lock().unwrap() = resumed_state.clone();
             self.resume_entered.notify_waiters();
             self.allow_resume_finish.notified().await;
+            if let Some(obs) = self.observer.lock().unwrap().clone() {
+                obs(resumed_state);
+            }
             true
         }
     }
@@ -2083,9 +2088,11 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
         .await
         .expect("resume did not enter barrier");
 
-    // Fire a newer emergency stop (simulating physical Esc) while resume is mid-flight.
+    // Fire physical Esc AFTER resume cleared internal pause state, BEFORE resume invokes its
+    // stale control_state_observer(false) callback.
     app.trigger_esc();
     assert!(host.is_computer_use_emergency_stopped());
+    assert!(host.inner.computer_use_state.borrow().emergency_stopped);
 
     app.allow_resume_finish.notify_waiters();
     let resumed = tokio::time::timeout(Duration::from_secs(5), resume_task)
@@ -2102,7 +2109,17 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
     );
     assert!(
         host.inner.computer_use_state.borrow().emergency_stopped,
-        "published computer_use_state must remain emergency_stopped=true"
+        "published computer_use_state must remain emergency_stopped=true after stale false callback"
+    );
+
+    // Even a late stale observer(false) callback arriving outside resume_computer_use_emergency_stop
+    // while AppEngine::control_state() is emergency_stopped=true must be ignored.
+    if let Some(obs) = app.observer.lock().unwrap().clone() {
+        obs(ComputerUseControlState::default());
+    }
+    assert!(
+        host.inner.computer_use_state.borrow().emergency_stopped,
+        "stale observer(false) must never overwrite an active emergency stop"
     );
 
     let blocked = host

@@ -1704,6 +1704,7 @@ pub struct Supervisor {
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     emergency_stop: Option<watch::Receiver<goat2_contracts::ComputerUseControlState>>,
+    stop_generation: watch::Sender<u64>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     vault_policy: Mutex<Option<VaultPolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
@@ -1829,6 +1830,7 @@ impl Supervisor {
             cursor_phases: None,
             site_notes: None,
             emergency_stop: None,
+            stop_generation: watch::channel(0u64).0,
             secret_requests: Mutex::new(None),
             vault_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
@@ -1903,6 +1905,8 @@ impl Supervisor {
     /// calls while any in-flight or subsequent tab call inside them is aborted immediately via the
     /// live emergency-stop watch channel in `ScreenChild`.
     pub fn cancel_screen_cells(&self) -> Vec<String> {
+        self.stop_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         let entries: Vec<(String, Arc<Thread>)> = self
             .threads
             .lock()
@@ -2124,9 +2128,13 @@ impl Supervisor {
             SecretVaultPolicy::Disabled { .. } => None,
         };
         let vault_policy = self.vault_policy.lock().unwrap().clone();
+        let emergency_stop_watch = super::child::EmergencyStopWatch {
+            state: self.emergency_stop.clone(),
+            generation: self.stop_generation.subscribe(),
+        };
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(cancel_error()); },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, self.emergency_stop.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {

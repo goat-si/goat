@@ -248,6 +248,20 @@ impl Drop for ActiveStopGuard {
     }
 }
 
+struct ActiveResumeGuard {
+    clock: Arc<std::sync::Mutex<crate::core::EmergencyStopClock>>,
+}
+
+impl Drop for ActiveResumeGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .clock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.resume_in_progress = false;
+    }
+}
+
 impl Host {
     /// Whether a host-wide computer-use emergency stop is currently active.
     pub fn is_computer_use_emergency_stopped(&self) -> bool {
@@ -287,6 +301,7 @@ impl Host {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             clock.stop_epoch = clock.stop_epoch.wrapping_add(1);
             clock.active_stops = clock.active_stops.saturating_add(1);
+            clock.latest_stop_state = Some(immediate_state.clone());
             let _ = self
                 .inner
                 .computer_use_state
@@ -333,12 +348,13 @@ impl Host {
             }
         }
         {
-            let clock = self
+            let mut clock = self
                 .inner
                 .computer_use_stop_clock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if clock.stop_epoch == stop_epoch && state.emergency_stopped {
+                clock.latest_stop_state = Some(state.clone());
                 let _ = self.inner.computer_use_state.send_replace(state);
             }
         }
@@ -349,7 +365,7 @@ impl Host {
     pub async fn resume_computer_use_emergency_stop(&self) -> bool {
         let _control_guard = self.inner.computer_use_control_lock.lock().await;
         let (was_stopped, epoch_before) = {
-            let clock = self
+            let mut clock = self
                 .inner
                 .computer_use_stop_clock
                 .lock()
@@ -357,10 +373,14 @@ impl Host {
             if clock.active_stops > 0 {
                 return false;
             }
+            clock.resume_in_progress = true;
             (
                 self.inner.computer_use_state.borrow().emergency_stopped,
                 clock.stop_epoch,
             )
+        };
+        let _active_resume = ActiveResumeGuard {
+            clock: self.inner.computer_use_stop_clock.clone(),
         };
         let (resumed, state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
@@ -379,21 +399,46 @@ impl Host {
         }
         self.inner.devices.resume_all_devices().await;
         let superseded = {
-            let clock = self
+            let mut clock = self
                 .inner
                 .computer_use_stop_clock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let newer_stop = clock.stop_epoch != epoch_before
-                || clock.active_stops > 0
-                || self
-                    .inner
-                    .opts
-                    .app_engine
-                    .as_ref()
-                    .is_some_and(|engine| engine.control_state().emergency_stopped);
+            let engine_state = self
+                .inner
+                .opts
+                .app_engine
+                .as_ref()
+                .map(|engine| engine.control_state());
+            let engine_stopped = engine_state
+                .as_ref()
+                .is_some_and(|current| current.emergency_stopped);
+            let newer_stop =
+                clock.stop_epoch != epoch_before || clock.active_stops > 0 || engine_stopped;
+            clock.resume_in_progress = false;
             if !newer_stop {
                 let _ = self.inner.computer_use_state.send_replace(state);
+            } else {
+                let restored = engine_state
+                    .filter(|current| current.emergency_stopped)
+                    .or_else(|| {
+                        clock
+                            .latest_stop_state
+                            .clone()
+                            .filter(|saved| saved.emergency_stopped)
+                    })
+                    .unwrap_or_else(|| {
+                        let stopped_at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as u64);
+                        goat2_contracts::ComputerUseControlState {
+                            emergency_stopped: true,
+                            reason: Some(crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned()),
+                            stopped_at: Some(stopped_at),
+                        }
+                    });
+                clock.latest_stop_state = Some(restored.clone());
+                let _ = self.inner.computer_use_state.send_replace(restored);
             }
             newer_stop
         };

@@ -147,6 +147,13 @@ pub fn helper_path() -> io::Result<PathBuf> {
         .with_file_name(format!("goat2-screen-cell{}", std::env::consts::EXE_SUFFIX)))
 }
 
+#[derive(Clone)]
+pub(super) struct EmergencyStopWatch {
+    pub(super) state:
+        Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>>,
+    pub(super) generation: tokio::sync::watch::Receiver<u64>,
+}
+
 impl ScreenChild {
     pub async fn spawn(path: &Path) -> Result<Self, ChildError> {
         Self::spawn_inner(path, None).await
@@ -411,9 +418,7 @@ impl ScreenChild {
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
         secret_policy: SecretVaultPolicy,
         vault_policy: Option<super::supervisor::VaultPolicy>,
-        emergency_stop: Option<
-            tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>,
-        >,
+        emergency_stop: Option<EmergencyStopWatch>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -1233,10 +1238,15 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
-                                    if emergency_stop
+                                    let start_stop_gen = emergency_stop
                                         .as_ref()
-                                        .is_some_and(|rx| rx.borrow().emergency_stopped)
-                                    {
+                                        .map(|estop| *estop.generation.borrow());
+                                    if emergency_stop.as_ref().is_some_and(|estop| {
+                                        estop
+                                            .state
+                                            .as_ref()
+                                            .is_some_and(|rx| rx.borrow().emergency_stopped)
+                                    }) {
                                         actions.lock().unwrap().note_tab(method);
                                         let err_obj = json!({
                                             "code": "computer_use_emergency_stopped",
@@ -1313,21 +1323,45 @@ impl ScreenChild {
                                         upload_roots,
                                         site_notes,
                                     };
-                                    let mut estop_rx = emergency_stop.clone();
+                                    let mut estop_watch = emergency_stop.clone();
                                     let wait_estop = async {
-                                        match estop_rx.as_mut() {
-                                            Some(rx) => {
-                                                if rx.borrow_and_update().emergency_stopped {
+                                        let Some(estop) = estop_watch.as_mut() else {
+                                            return std::future::pending::<()>().await;
+                                        };
+                                        let start_gen = start_stop_gen.unwrap_or(0);
+                                        let mut state_rx = estop.state.take();
+                                        let gen_rx = &mut estop.generation;
+                                        let wait_gen = async {
+                                            if *gen_rx.borrow_and_update() != start_gen {
+                                                return;
+                                            }
+                                            while gen_rx.changed().await.is_ok() {
+                                                if *gen_rx.borrow() != start_gen {
                                                     return;
                                                 }
-                                                while rx.changed().await.is_ok() {
-                                                    if rx.borrow().emergency_stopped {
+                                            }
+                                            std::future::pending::<()>().await
+                                        };
+                                        let wait_state = async {
+                                            match state_rx.as_mut() {
+                                                Some(rx) => {
+                                                    if rx.borrow_and_update().emergency_stopped {
                                                         return;
                                                     }
+                                                    while rx.changed().await.is_ok() {
+                                                        if rx.borrow().emergency_stopped {
+                                                            return;
+                                                        }
+                                                    }
+                                                    std::future::pending::<()>().await
                                                 }
-                                                std::future::pending::<()>().await
+                                                None => std::future::pending::<()>().await,
                                             }
-                                            None => std::future::pending::<()>().await,
+                                        };
+                                        tokio::select! {
+                                            biased;
+                                            _ = wait_gen => {}
+                                            _ = wait_state => {}
                                         }
                                     };
                                     let reply_outcome = tokio::select! {

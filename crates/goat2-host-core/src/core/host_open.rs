@@ -621,6 +621,7 @@ impl Host {
             let tx = host.inner.computer_use_state.clone();
             let clock = host.inner.computer_use_stop_clock.clone();
             let screen = Arc::downgrade(&host.inner.screen);
+            let engine_weak = Arc::downgrade(engine);
             engine.set_control_state_observer(Arc::new(move |state| {
                 let emergency_stopped = state.emergency_stopped;
                 {
@@ -629,8 +630,14 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if emergency_stopped {
                         guard.stop_epoch = guard.stop_epoch.wrapping_add(1);
+                        guard.latest_stop_state = Some(state.clone());
                         let _ = tx.send_replace(state);
-                    } else if guard.active_stops == 0 {
+                    } else if guard.active_stops == 0
+                        && !guard.resume_in_progress
+                        && engine_weak
+                            .upgrade()
+                            .is_none_or(|e| !e.control_state().emergency_stopped)
+                    {
                         let _ = tx.send_replace(state);
                     }
                 }

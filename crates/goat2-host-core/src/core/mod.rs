@@ -759,6 +759,8 @@ pub struct Inner {
 pub(crate) struct EmergencyStopClock {
     pub(crate) stop_epoch: u64,
     pub(crate) active_stops: usize,
+    pub(crate) resume_in_progress: bool,
+    pub(crate) latest_stop_state: Option<goat2_contracts::ComputerUseControlState>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
