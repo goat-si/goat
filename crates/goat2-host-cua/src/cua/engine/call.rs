@@ -297,6 +297,9 @@ impl CuaAppEngine {
         };
         if method == AppMethod::EndForeground {
             inner.leases.release_thread(&ctx.thread);
+            if inner.foreground_ended.len() >= 4096 {
+                inner.foreground_ended.clear();
+            }
             inner
                 .foreground_ended
                 .insert((ctx.thread.clone(), ctx.run_id.clone()));
