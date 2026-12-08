@@ -27,6 +27,10 @@ impl CuaDriver {
             apply_linux_wayland_env(&mut env, gnome_major);
         }
 
+        #[cfg(all(test, target_os = "macos"))]
+        let mut command =
+            crate::cua::test_script::tokio_command_for_test_executable(&launch.executable);
+        #[cfg(not(all(test, target_os = "macos")))]
         let mut command = tokio::process::Command::new(&launch.executable);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command

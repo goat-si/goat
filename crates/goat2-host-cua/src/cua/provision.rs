@@ -519,6 +519,9 @@ impl ProvisionOps for SystemProvisionOps {
     }
 
     async fn read_driver_version(&self, driver_exe: &Path) -> Result<String, ProvisionError> {
+        #[cfg(all(test, target_os = "macos"))]
+        let mut cmd = crate::cua::test_script::tokio_command_for_test_executable(driver_exe);
+        #[cfg(not(all(test, target_os = "macos")))]
         let mut cmd = tokio::process::Command::new(driver_exe);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
         cmd.env_clear()

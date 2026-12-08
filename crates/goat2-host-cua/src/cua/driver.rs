@@ -1457,11 +1457,21 @@ mod macos_spawn {
         } else {
             executable.to_path_buf()
         };
-        let exe_c = os_str_to_cstring(resolved_exe.as_os_str())?;
+        #[cfg(test)]
+        let (spawn_path, prefix_args) =
+            crate::cua::test_script::resolve_test_script_exec(&resolved_exe)
+                .unwrap_or_else(|| (resolved_exe.clone(), Vec::new()));
+        #[cfg(not(test))]
+        let (spawn_path, prefix_args): (std::path::PathBuf, Vec<std::ffi::OsString>) =
+            (resolved_exe.clone(), Vec::new());
+        let exe_c = os_str_to_cstring(spawn_path.as_os_str())?;
         let cwd_c = os_str_to_cstring(cwd.as_os_str())?;
 
-        let mut argv_c = Vec::with_capacity(args.len() + 1);
+        let mut argv_c = Vec::with_capacity(prefix_args.len() + args.len() + 1);
         argv_c.push(exe_c.clone());
+        for arg in &prefix_args {
+            argv_c.push(os_str_to_cstring(arg.as_os_str())?);
+        }
         for arg in args {
             argv_c.push(os_str_to_cstring(arg)?);
         }
@@ -1813,6 +1823,10 @@ impl CuaDriver {
             })?;
             (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
         } else {
+            #[cfg(test)]
+            let mut command =
+                crate::cua::test_script::tokio_command_for_test_executable(&launch.executable);
+            #[cfg(not(test))]
             let mut command = tokio::process::Command::new(&launch.executable);
             goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
             command
