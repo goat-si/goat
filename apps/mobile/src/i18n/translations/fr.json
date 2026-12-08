@@ -2547,5 +2547,7 @@
   "a38c25e7b8565f15": "Avec supervision",
   "cceea5cef0684b31": "Accepter automatiquement les modifications",
   "fd064d8807f0aaa2": "Automatique",
-  "1eed3d794eed6b65": "Accès complet"
+  "1eed3d794eed6b65": "Accès complet",
+  "ce2d6fc7e0cc101a": "Cela ressemble à un ordinateur GOAT 2. L'adresse et le code servent aux hubs GOAT 1. Pour associer GOAT 2, ouvrez Réglages › Machines › Associer un appareil sur l'ordinateur, puis scannez son code QR ou collez son lien d'association ci-dessous.",
+  "2e091fd9fa3a987f": "L'adresse et le code associent un hub GOAT 1. Un ordinateur GOAT 2 s'associe avec son code QR ou son lien d'association."
 }

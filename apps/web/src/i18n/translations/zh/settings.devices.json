@@ -12,6 +12,11 @@
   "settings.devices.decline": "拒绝",
   "settings.devices.empty": "没有已配对设备。配对设备后即可在手机上使用 GOAT。",
   "settings.devices.expiresIn": "{time}后过期",
+  "settings.devices.lanFailed": "这台电脑无法接受此网络上的连接：{message}",
+  "settings.devices.lanOfferAction": "打开并配对",
+  "settings.devices.lanOfferLine": "没有 GOAT 账户时，手机通过 Tailscale 或此 Wi-Fi 直接连接这台电脑。这需要打开“此网络上的连接”。配对后它会保持打开，以便手机继续工作；你可以在 设置 › 设备 中关闭它。",
+  "settings.devices.lanOfferTitle": "让手机连接到这台电脑",
+  "settings.devices.lanTimeout": "这台电脑未能及时开始接受此网络上的连接。请再次尝试配对设备。",
   "settings.devices.lastSeenAgo": "最后在线 {time}",
   "settings.devices.pairDevice": "配对设备",
   "settings.devices.pairedAgo": "配对于 {time}",
@@ -23,6 +28,8 @@
   "settings.devices.revokeAllOthers": "撤销其他全部设备",
   "settings.devices.scanDetail": "手机随后会显示一个六位数代码；若与此处一致，请在此接受。",
   "settings.devices.scanTitle": "用手机上的 GOAT 扫描",
+  "settings.devices.statusWait": "这台电脑尚未报告其连接设置。请稍后再试。",
   "settings.devices.title": "可连接的设备",
-  "settings.devices.wantsToConnect": "{name} 请求连接"
+  "settings.devices.wantsToConnect": "{name} 请求连接",
+  "settings.devices.windowsSignIn": "Windows 电脑通过 GOAT 账户与手机连接。请在这台电脑上登录以配对手机。"
 }
