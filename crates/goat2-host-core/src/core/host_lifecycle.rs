@@ -56,6 +56,7 @@ impl Host {
         self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
         crate::bot::capabilities::install_vault_policy(self);
+        self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }

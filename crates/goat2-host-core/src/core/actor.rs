@@ -190,7 +190,7 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
 /// Recomputes the live [SessionCapabilityMask] for a running engine session from current host
 /// settings, relay/app-engine attachment, provider code-mode setting, sandbox probe, and MCP
 /// surface listing.
-fn compute_live_capability_mask(
+pub(crate) fn compute_live_capability_mask(
     host: &Host,
     has_goat_tools: bool,
     screen_capable_driver: bool,
@@ -206,10 +206,10 @@ fn compute_live_capability_mask(
         .collect();
     let screen_base = has_goat_tools && screen_capable_driver && crate::mcp::listed("screen.run");
     let screen_capable = screen_base && !disabled_set.contains("screen-code");
-    let browser_capable = screen_base
-        && host.inner.screen_relay.serves()
-        && host.inner.screen_relay.is_attached()
-        && !disabled_set.contains("browser");
+    // Same source as session start (permit.rs): a desktop adapter attached to the relay or the
+    // headless browser helper ready.
+    let browser_capable =
+        screen_base && host.inner.tab_port.tabs_ready() && !disabled_set.contains("browser");
     let computer_use_enabled = screen_base
         && host.inner.opts.app_engine.is_some()
         && settings.computer_use_enabled

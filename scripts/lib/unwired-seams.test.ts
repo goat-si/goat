@@ -96,6 +96,30 @@ test("builtin-skill-core-wiring groups core declarations by skill and ignores im
   assert.deepEqual(auditBuiltinSkillCoreWiring(repoOf(wired)), []);
 });
 
+test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through canonical_built_in_skill_name", () => {
+  const files = skillFiles(" out.push_str(NEW_THING_SKILL_CORE);");
+  files[SKILL_BUILTIN] = [
+    "pub const SCREEN_CODE_SKILL_CORE: &str = \"<screen_code>\";",
+    "pub const NEW_THING_SKILL_CORE: &str = \"<new_thing>\";",
+    "pub fn computer_use_skill_core(p: Os) -> String { String::new() }",
+    "pub fn computer_use_skill_core_for_current_os() -> String { computer_use_skill_core(Os::Mac) }",
+    "pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[",
+    "    BuiltInSkillEntry { slug: \"screen-code\", kind: K::Capability, description: \"Run cells.\" },",
+    "    BuiltInSkillEntry { slug: \"computer-use\", kind: K::Capability, description: \"Operate apps.\" },",
+    "    BuiltInSkillEntry { slug: \"new-thing\", kind: K::Named, description: \"New.\" },",
+    "];",
+    "pub fn built_in_skill_entry(name: &str) -> Option<&'static BuiltInSkillEntry> { BUILT_IN_SKILL_REGISTRY.iter().find(|e| e.slug == name.trim()) }",
+    "pub fn canonical_built_in_skill_name(name: &str) -> Option<&'static str> { built_in_skill_entry(name).map(|e| e.slug) }",
+    "pub fn is_registered_built_in_skill_name(name: &str) -> bool { BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name) }",
+  ].join("\n");
+  files[SKILL_SET_ENABLED] =
+    "pub fn validate_skill_set_enabled(name: &str, scope: Option<&str>) -> Result<(), String> { match scope { Some(\"built_in\") => { if canonical_built_in_skill_name(name).is_none() { return Err(\"Unknown built-in skill.\".into()); } Ok(()) } _ => Ok(()) } }";
+  assert.deepEqual(auditBuiltinSkillCoreWiring(repoOf(files)), []);
+  // A slug missing from the registry is still reported in both layers.
+  files[SKILL_BUILTIN] = files[SKILL_BUILTIN].replace(/.*"new-thing".*\n/u, "");
+  assert.deepEqual(auditBuiltinSkillCoreWiring(repoOf(files)), ["registry:new-thing", "set_enabled:new-thing"]);
+});
+
 // ---------- Seam C ----------
 
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({

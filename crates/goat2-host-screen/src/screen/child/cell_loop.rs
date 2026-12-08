@@ -34,6 +34,7 @@ pub(super) struct CellEnv<'a> {
     pub(super) upload_roots: &'a [PathBuf],
     pub(super) site_notes: Option<&'a screen::site_notes::SiteNotesStore>,
     pub(super) phone_engine: &'a Option<Arc<dyn screen::phone_port::PhoneEngine>>,
+    pub(super) surface_policy: &'a Option<screen::supervisor::SurfacePolicy>,
     pub(super) code_limits: screen::goat_port::CodeCellLimits,
     pub(super) app_limits: screen::app_port::AppLimits,
     pub(super) read_sem: &'a Arc<Semaphore>,
@@ -366,6 +367,18 @@ impl CellState<'_> {
             return Ok(Flow::Continue);
         }
 
+        // A screen surface whose built-in skill is turned off in Settings (browser, phone-use,
+        // computer-use) refuses its calls before anything is sent; the other surfaces go on.
+        if let Some(error) = disabled_surface_refusal(env, &frame, method_name) {
+            record_screen_call(actions, &frame, &json!({"error": error}), call_started);
+            send_frame(
+                input,
+                &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":error}),
+            )
+            .await?;
+            return Ok(Flow::Continue);
+        }
+
         // Tab calls go through the desktop relay; any other method on a tab
         // target is not connected yet (never the app engine's).
         let tab_target = screen::tabs::is_tab_target(&frame);
@@ -410,4 +423,38 @@ impl CellState<'_> {
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
     }
+}
+
+/// The structured refusal for a call on a screen surface whose built-in skill is turned off, or
+/// `None` when the call goes on. Routes exactly as `on_call` does: a tab method or any call on
+/// a tab target is the tab surface, then phone methods, then app methods.
+fn disabled_surface_refusal(env: &CellEnv<'_>, frame: &Value, method: &str) -> Option<Value> {
+    let policy = env.surface_policy.as_ref()?;
+    let tab_target = screen::tabs::is_tab_target(frame);
+    let (skill, surface) =
+        if tab_target || screen::tabs::TabMethod::route(method, tab_target).is_some() {
+            ("browser", "screen.tab() and screen.openTab() calls")
+        } else if screen::phone_port::PhoneMethod::from_wire(method).is_some() {
+            ("phone-use", "screen.phone() calls")
+        } else if screen::app_port::AppMethod::from_wire(method).is_some() {
+            ("computer-use", "screen.app() and desktop app calls")
+        } else {
+            return None;
+        };
+    let off = policy(env.thread);
+    let disabled = match skill {
+        "browser" => off.tab,
+        "phone-use" => off.phone,
+        _ => off.app,
+    };
+    disabled.then(|| {
+        json!({
+            "code": "skill_disabled",
+            "skill": skill,
+            "message": format!("{surface} are off: the {skill} built-in skill is turned off in Settings. Nothing was sent."),
+            "effectStarted": false,
+            "nothingSent": true,
+            "nextStep": format!("Turn the {skill} skill back on in Settings > Skills, or use another screen surface."),
+        })
+    })
 }

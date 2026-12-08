@@ -580,7 +580,7 @@ pub(super) async fn execute_code_run(
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "code_mode_disabled",
-            "Code Mode (goat_run) is disabled for this provider.",
+            "Code Mode (goat_run) is turned off: by this provider's Code Mode setting or by the code-mode built-in skill in Settings.",
             false,
         );
     }

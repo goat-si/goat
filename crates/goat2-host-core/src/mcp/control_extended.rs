@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{
-    BotFace, BotId, BotRole, BuiltInSkillName, ClientFrame, GOAT_SKILL_NAME_PREFIX, GoatBotAlerts,
-    MachineState, McpSecretSlot, McpServerConfig, ModelSelection,
+    BotFace, BotId, BotRole, ClientFrame, GOAT_SKILL_NAME_PREFIX, GoatBotAlerts, MachineState,
+    McpSecretSlot, McpServerConfig, ModelSelection,
 };
 use serde_json::{Map, Value, json};
 
@@ -23,7 +23,7 @@ use crate::mcp_servers::{
     supported_transports_for_driver_kind,
 };
 use crate::skills::SkillListOptions;
-use crate::skills::builtin::{built_in_skill_str, parse_built_in_skill};
+use crate::skills::builtin::{BUILT_IN_SKILL_REGISTRY, canonical_built_in_skill_name};
 
 const DEFAULT_BOT_FACE_SHAPE: &str = "squircle";
 const DEFAULT_BOT_FACE_COLOR: &str = "zinc";
@@ -967,34 +967,6 @@ async fn handle_mcp_server_status(host: &Host, args: Value) -> SurfaceResult {
 
 // ------------------------------------------------------------------ 4. skill.*
 
-const ALL_BUILT_IN_SKILLS: [(BuiltInSkillName, &str, &str); 5] = [
-    (
-        BuiltInSkillName::ComputerUse,
-        "capability",
-        "Operate admitted desktop application windows.",
-    ),
-    (
-        BuiltInSkillName::Browser,
-        "capability",
-        "Observe and automate browser tabs.",
-    ),
-    (
-        BuiltInSkillName::ScreenCode,
-        "capability",
-        "Execute bounded JavaScript cells on screen targets.",
-    ),
-    (
-        BuiltInSkillName::GoatDiscipline,
-        "named",
-        "Development workflow discipline guidance invoked on demand.",
-    ),
-    (
-        BuiltInSkillName::GoatDocs,
-        "named",
-        "Host documentation guidance invoked on demand.",
-    ),
-];
-
 async fn handle_skill_list(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let args: SkillListArgs = match serde_json::from_value(args) {
         Ok(v) => v,
@@ -1072,10 +1044,10 @@ async fn handle_skill_list(host: &Host, caller: &Caller, args: Value) -> Surface
             .iter()
             .map(String::as_str)
             .collect();
-        ALL_BUILT_IN_SKILLS
+        BUILT_IN_SKILL_REGISTRY
             .iter()
-            .filter_map(|&(skill, kind, description)| {
-                let name = built_in_skill_str(skill);
+            .filter_map(|entry| {
+                let name = entry.slug;
                 let enabled = !disabled_set.contains(name);
                 if enabled_only && !enabled {
                     return None;
@@ -1084,8 +1056,8 @@ async fn handle_skill_list(host: &Host, caller: &Caller, args: Value) -> Surface
                     "name": name,
                     "scope": "built_in",
                     "enabled": enabled,
-                    "kind": kind,
-                    "description": description,
+                    "kind": entry.kind.as_str(),
+                    "description": entry.description,
                 }))
             })
             .collect()
@@ -1136,7 +1108,7 @@ async fn handle_skill_set_enabled(host: &Host, caller: &Caller, args: Value) -> 
         Some("built_in") => "built_in",
         Some("global") => "global",
         None => {
-            if parse_built_in_skill(trimmed).is_some() {
+            if canonical_built_in_skill_name(trimmed).is_some() {
                 "built_in"
             } else {
                 "global"
@@ -1152,13 +1124,13 @@ async fn handle_skill_set_enabled(host: &Host, caller: &Caller, args: Value) -> 
         };
 
     let (canonical_name, alias) = if resolved_scope == "built_in" {
-        let Some(built_in) = parse_built_in_skill(trimmed) else {
+        let Some(built_in) = canonical_built_in_skill_name(trimmed) else {
             return invalid_params(format!(
                 "Unknown built-in skill '{}'.",
                 crate::secrets::redact::redact_text(trimmed)
             ));
         };
-        (built_in_skill_str(built_in).to_owned(), None)
+        (built_in.to_owned(), None)
     } else {
         let canonical = trimmed.to_owned();
         let alias = if let Some(folder) = trimmed.strip_prefix(GOAT_SKILL_NAME_PREFIX) {

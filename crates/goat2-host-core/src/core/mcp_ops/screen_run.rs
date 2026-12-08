@@ -2,7 +2,50 @@
 
 use super::*;
 
+/// Screen surfaces turned off by a built-in skill toggle in Settings: `browser` turns off tabs,
+/// `phone-use` the phone surface and `computer-use` desktop apps.
+pub(crate) fn disabled_screen_surfaces(
+    settings: &goat2_contracts::HostSettings,
+) -> crate::screen::supervisor::DisabledScreenSurfaces {
+    let off = |skill: &str| settings.disabled_built_in_skills.iter().any(|s| s == skill);
+    crate::screen::supervisor::DisabledScreenSurfaces {
+        tab: off("browser"),
+        phone: off("phone-use"),
+        app: off("computer-use"),
+    }
+}
+
+/// Availability entry for a screen surface turned off by its built-in skill.
+fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
+    json!({
+        "kind": kind,
+        "available": false,
+        "reason": "no_host",
+        "code": "skill_disabled",
+        "nextStep": format!("Turn the {skill} skill back on in Settings > Skills."),
+    })
+}
+
 impl Host {
+    /// Installs the per-call screen surface check that reads the live built-in skill toggles, so
+    /// a turned-off surface refuses calls in `screen.run` and `code.run` cells alike. Fails
+    /// closed (every surface off) once the host is gone.
+    pub(crate) fn install_screen_surface_policy(&self) {
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        self.inner
+            .screen
+            .set_surface_policy(std::sync::Arc::new(move |_thread| {
+                inner.upgrade().map_or(
+                    crate::screen::supervisor::DisabledScreenSurfaces {
+                        tab: true,
+                        phone: true,
+                        app: true,
+                    },
+                    |inner| disabled_screen_surfaces(&inner.settings.get()),
+                )
+            }));
+    }
+
     pub(super) async fn screen_run_owned(
         &self,
         caller: &Caller,
@@ -35,6 +78,22 @@ impl Host {
                 ErrorCode::Unavailable,
                 "screen_engine_not_ready",
                 "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
+        // The screen-code built-in skill turned off in Settings refuses screen cells live.
+        if self
+            .inner
+            .settings
+            .get()
+            .disabled_built_in_skills
+            .iter()
+            .any(|s| s == "screen-code")
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "skill_disabled",
+                "Screen cells are off: the screen-code built-in skill is turned off in Settings. Turn it back on in Settings > Skills.",
                 false,
             );
         }
@@ -127,6 +186,7 @@ impl Host {
         let limits =
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
         crate::bot::capabilities::install_vault_policy(self);
+        self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
@@ -384,6 +444,7 @@ impl Host {
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
         // `@goat2/browser-helper` fallback is ready (S2-16).
+        let off = disabled_screen_surfaces(&self.inner.settings.get());
         let tab_availability = if self.is_computer_use_emergency_stopped() {
             json!({
                 "kind": "tab",
@@ -392,11 +453,15 @@ impl Host {
                 "code": "computer_use_emergency_stopped",
                 "nextStep": "Resume computer use explicitly before using browser automation.",
             })
+        } else if off.tab {
+            skill_disabled_availability("tab", "browser")
         } else {
             self.inner.tab_port.availability_json()
         };
         let mut availability = vec![tab_availability];
-        if self.inner.opts.app_engine.is_some() {
+        if self.inner.opts.app_engine.is_some() && off.app {
+            availability.push(skill_disabled_availability("app", "computer-use"));
+        } else if self.inner.opts.app_engine.is_some() {
             let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;
             let mut app_availability = json!({"kind": "app", "available": app_diag.available});
             if !app_diag.available {
@@ -424,7 +489,9 @@ impl Host {
             }
             availability.push(app_availability);
         }
-        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+        if self.inner.opts.phone_engine.is_some() && off.phone {
+            availability.push(skill_disabled_availability("phone", "phone-use"));
+        } else if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let phone_availability = match phone_engine.readiness(&caller.thread_id).await {
                 crate::screen::phone_port::PhoneReadiness::Ready => {
                     json!({"kind": "phone", "available": true})

@@ -3521,6 +3521,39 @@ async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_dr
     host.shutdown().await;
 }
 
+/// code-mode turned off in Settings keeps the code-mode skill and the <code_mode> block out of a
+/// new session even though the provider, the probe and the sandbox would allow it.
+#[tokio::test]
+async fn a_disabled_code_mode_skill_keeps_code_mode_out_of_the_session_prompt() {
+    use std::time::Duration;
+
+    #[cfg(windows)]
+    crate::screen::test_support::ensure_helper();
+    let dir = tempfile::tempdir().unwrap();
+    let (host, claude) = claude_code_mode_host(dir.path(), None).await;
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        host.sandbox_probe().wait_settled(),
+    )
+    .await
+    .expect("sandbox probe settles");
+    assert_eq!(host.sandbox_probe().gate_reason(), None);
+    host.inner
+        .settings
+        .update(|s| s.disabled_built_in_skills = vec!["code-mode".to_owned()])
+        .expect("settings update");
+
+    let prompt = start_claude_code_mode_thread(&host, &claude).await;
+
+    let skills = claude.start_skills();
+    assert_eq!(skills.len(), 1);
+    assert!(skills[0].code_mode_skill_path.is_none());
+    assert!(!skills[0].built_in_skills.iter().any(|s| s == "code-mode"));
+    assert!(!prompt.contains("<code_mode>"), "{prompt}");
+
+    host.shutdown().await;
+}
+
 /// A sandbox_probe.json left in the data dir (what an earlier build wrote, or a forgery) does
 /// not turn code mode on: the host deletes it, and until this start's probe passes the gate
 /// says pending and no code-mode skill is offered.
