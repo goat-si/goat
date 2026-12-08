@@ -1041,6 +1041,30 @@
       ],
       "type": "string"
     },
+    "IssueRef": {
+      "additionalProperties": false,
+      "description": "Repository-scoped issue identity.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
@@ -9458,6 +9482,48 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read one issue using the target host's admitted forge credential.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/IssueRef"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "issue_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "issue"
       ],
       "type": "object"
     },

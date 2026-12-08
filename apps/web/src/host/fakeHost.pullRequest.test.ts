@@ -42,3 +42,13 @@ it("advertises comment deletion alongside viewed-file support in the demo", asyn
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "viewed")).toMatchObject({ ok: true, value: { pullRequestViewedFiles: { files: expect.any(Array) } } });
   host.close();
 });
+
+it("serves the configured demo issue only for its exact repository and number", async () => {
+  const world = demoWorld(); world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");
+  const host = new FakeHost(world); const frames: HostFrame[] = []; host.onFrame((frame) => frames.push(frame)); await tick();
+  host.send({ type: "issue_get", reqId: "issue", clientRequestId: "issue", cwd: "/demo/web-dashboard", issue: { host: "github.com", repository: "goat-si/goat", number: 7688 } } as ClientFrame);
+  host.send({ type: "issue_get", reqId: "other", clientRequestId: "other", cwd: "/demo/web-dashboard", issue: { host: "github.com", repository: "other/repo", number: 7688 } } as ClientFrame); await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "issue")).toMatchObject({ ok: true, value: { issue: { title: "Keep provider caches isolated" } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "other")).toMatchObject({ ok: false });
+  host.close();
+});

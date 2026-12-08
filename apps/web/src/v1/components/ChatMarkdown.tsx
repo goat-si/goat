@@ -163,6 +163,7 @@ import {
 } from "../browser/openFileInPreview";
 import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
+import { IssueLinkPreview, resolveIssuePreviewTarget } from "../seam/components/issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
 import { splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
@@ -1092,6 +1093,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
             url: pullRequestCandidateUrl,
           })
         : null;
+      const issuePreviewTarget = href && pullRequestsEnabled
+        ? resolveIssuePreviewTarget(href, projects, environmentId)
+        : null;
       const isSameDocumentLink = href?.startsWith("#") ?? false;
       const onClick = props.onClick;
       const canOpenInPreview =
@@ -1244,6 +1248,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
         withLinkedImagePage(element, { node, environmentId, openInPreview });
       if (!faviconHost || !href) {
         return withPage(link);
+      }
+      if (issuePreviewTarget !== null) {
+        return withPage(<IssueLinkPreview link={link} originalUrl={href} target={issuePreviewTarget} cwd={cwd} threadId={threadRef?.threadId} />);
       }
       if (pullRequestPreviewTarget !== null) {
         return withPage(

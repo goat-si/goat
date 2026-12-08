@@ -1339,6 +1339,18 @@ export const client_frame__import_from_dev = {
   "type": "import_from_dev"
 } satisfies ClientFrame;
 
+export const client_frame__issue_get = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "issue": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "issue_get"
+} satisfies ClientFrame;
+
 export const client_frame__keybindings_get = {
   "clientRequestId": "kb-get-1",
   "reqId": "req-kb-1",

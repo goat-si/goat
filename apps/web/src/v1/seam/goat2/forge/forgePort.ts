@@ -161,6 +161,8 @@ export interface ForgePort extends PrActionsPort {
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
+  supportsIssueGet?(): boolean;
+  getIssue?(input: Omit<CommandBody<"issue_get">, "type">): Promise<import("@goat2/contracts-rs").IssueDetail>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
   getPullRequestViewedFiles?(input: ForgePullRequestGetInput): Promise<{ files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }>;
@@ -719,6 +721,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         }
         return applied;
       });
+    },
+    supportsIssueGet: () => enabled && prWriteMethods.has("issue_get"),
+    async getIssue(input) {
+      if (!enabled || !prWriteMethods.has("issue_get")) throw unavailableError();
+      const result = await client.issueGet(input);
+      if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
+      if (!result.value?.issue) throw new Error(webT("forge.invalidResponse", { operation: "issue_get" }));
+      return result.value.issue;
     },
     supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
     async getPullRequestWorkflowRuns(input) {
