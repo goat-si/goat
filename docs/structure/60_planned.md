@@ -26,7 +26,7 @@ All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right
 
 ## Remaining `apps/web/src/planned/registry.ts` Entries
 
-These 10 entries are the whole registry, and each one is rendered at runtime (audited 2026-12-08). When a capability below finishes host wiring, delete its entry from `apps/web/src/planned/registry.ts`, its `planned.<id>` key in every `apps/web/src/i18n/translations/<locale>/planned.json`, and its row here (then run `node scripts/check-ratchets.ts --lower`). `apps/web/src/planned/registry.test.ts` fails on any entry without a non-test caller.
+These 10 entries are the whole registry, and each one is rendered at runtime (audited 2026-12-08). When a capability below finishes host wiring, delete its entry from `apps/web/src/planned/registry.ts`, its `planned.<id>` key in every `apps/web/src/i18n/translations/<locale>/planned.json`, and its row here (then run `node scripts/check-ratchets.ts --lower`). `apps/web/src/planned/registry.test.ts` fails when an id no longer appears as a quoted string in any non-test file that imports the planned modules; it is a coarse orphan check and does not prove the shell is reachable.
 
 | Registry id | State | Where it renders | Reason / Prerequisite |
 |---|---|---|---|
@@ -36,7 +36,7 @@ These 10 entries are the whole registry, and each one is rendered at runtime (au
 | `files-office` | `planned` | `OfficeFilePreview.tsx` via `AttachmentFilePreview.tsx` | Word / Excel / PowerPoint viewer not yet bundled |
 | `files-archive` | `planned` | `BinaryFilePreview.tsx` via `AttachmentFilePreview.tsx` | `jszip` / `sql.js` viewer not yet bundled |
 | `machines-run-agents`, `machines-connect`, `machines-phone-notifications` | `planned` | Settings › Machines "On this machine" toggles (`settings/machines/MachineControls.tsx`) | Host wire commands not yet built |
-| `machines-pairing` | `planned` | Settings › Machines Devices section (`MachinesSettingsPage.tsx`) | Pair / revoke host commands not yet built |
+| `machines-pairing` | `gated` | Settings › Machines Devices fallback (`MachinesSettingsPage.tsx`), shown by `settings/DevicesSection.tsx` while the host serves no phones (`host_status.phones` absent) | Live pairing and revoke controls replace it when the host reports phone capacity; prune once every host serves phones |
 | `machines-add` | `planned` | Settings › Machines "Add machine" button when the host cannot add machines | Live when the add-machine flow is available |
 
 Retired ids with no registry entry or translation key: `machines`, `routines`, `settings-section`, `thread-details`, `panel-files`, `panel-diff`, `settings-accounts`, `runtime-picker-other`, `terminal-lens`, `thread-filters`.
