@@ -914,6 +914,17 @@ impl CommandEngine {
             .sessions
             .get_mut(device_id)
             .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
+        // Only the session's latest observation can clear taint: an older snapshot may predate the
+        // action whose outcome is unknown.
+        if session.taint.is_tainted()
+            && session.last_observation.as_ref().map(|o| &o.snapshot_id)
+                != Some(observed_snapshot_id)
+        {
+            return Err(PhoneError::StaleSnapshot {
+                expected: "the latest post-taint observation".to_owned(),
+                got: observed_snapshot_id.as_str().to_owned(),
+            });
+        }
         session.taint.clear_taint(observed_snapshot_id)
     }
 
@@ -1933,15 +1944,13 @@ impl CommandEngine {
         }
     }
 
-    /// Taints the session after a HID release whose outcome is unknown. The recovery boundary is
-    /// the session's latest observation, so only an observation taken after the release clears it;
-    /// a session that is already tainted keeps its earlier, stricter boundary.
+    /// Taints the session after a HID release whose outcome is unknown. The recovery boundary moves
+    /// to the session's latest observation even when the session was already tainted, so only an
+    /// observation taken after the release clears it.
     async fn record_release_taint(&self, device_id: &str, control_epoch: u64) {
         let mut state = self.state.lock().await;
         let call_id = state.alloc_call_id();
-        if let Some(session) = state.sessions.get_mut(device_id)
-            && !session.taint.is_tainted()
-        {
+        if let Some(session) = state.sessions.get_mut(device_id) {
             let snapshot_id = session
                 .last_observation
                 .as_ref()

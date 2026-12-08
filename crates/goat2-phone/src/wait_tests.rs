@@ -665,3 +665,59 @@ async fn release_hid_taint_clears_only_with_an_observation_taken_after_it() {
         .await;
     assert_eq!(home.verdict, CommandVerdict::Confirmed, "{home:?}");
 }
+
+/// A release with an unknown outcome on an already tainted session moves the recovery boundary:
+/// neither the snapshot observed between the two failures nor an older one clears it.
+#[tokio::test]
+async fn release_hid_on_a_tainted_session_moves_the_recovery_boundary() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter
+        .claim_control("mock-ios-01", "release-retaint")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let engine = adapter.command_engine();
+    let s1 = engine
+        .execute_one(target.clone(), PhoneCommand::Observe)
+        .await
+        .snapshot_id
+        .expect("s1");
+    driver.arm_unknown_fault();
+    let unknown = engine
+        .execute_one(
+            target.clone(),
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(unknown.verdict, CommandVerdict::Unverifiable, "{unknown:?}");
+    let s2 = engine
+        .execute_one(target.clone(), PhoneCommand::Observe)
+        .await
+        .snapshot_id
+        .expect("s2");
+    driver.arm_release_hid_transport_fault();
+    let released = engine
+        .execute_one(target.clone(), PhoneCommand::ReleaseHid)
+        .await;
+    assert_eq!(released.verdict, CommandVerdict::Unverifiable);
+    assert!(
+        engine.clear_taint("mock-ios-01", &s2).await.is_err(),
+        "s2 predates the release"
+    );
+    assert!(
+        engine.clear_taint("mock-ios-01", &s1).await.is_err(),
+        "s1 is older still"
+    );
+    let s3 = engine
+        .execute_one(target, PhoneCommand::Observe)
+        .await
+        .snapshot_id
+        .expect("s3");
+    engine
+        .clear_taint("mock-ios-01", &s3)
+        .await
+        .expect("an observation after the release clears it");
+}
