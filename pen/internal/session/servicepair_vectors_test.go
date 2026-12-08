@@ -59,7 +59,7 @@ func buildPairVectors(t *testing.T) pairFile {
 	id := serviceInviteID(secret)
 	psk := servicePSK(t, secret, node.NodeID(), node.NoisePub, name)
 	tr := run(t, KindJoin, node, phone, psk, Payload{V: 1, Stream: "service-pair", Invite: id, Name: name},
-		bytes.Repeat([]byte{0xaa}, 32), bytes.Repeat([]byte{0xbb}, 32))
+		bytes.Repeat([]byte{0xaa}, 32), bytes.Repeat([]byte{0xbb}, 32), PQOff, systemKEM)
 	if replayed := handshakeHash(t, KindJoin, node, phone, psk, tr); replayed != tr.HandshakeHash {
 		t.Fatalf("offline replay h %s, live h %s", replayed, tr.HandshakeHash)
 	}
