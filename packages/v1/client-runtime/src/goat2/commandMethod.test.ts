@@ -32,6 +32,8 @@ import {
   handoffGoat2Worktree,
   isGoat2SendOutcomeUnknown,
   launchGoat2Thread,
+  controlGoat2Goal,
+  stopGoat2HeldTurn,
 } from "./commandMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
@@ -1566,5 +1568,131 @@ describe("remote rename through a host with remoteThreadCommands", () => {
     expect(result.sent.filter((f) => f.type === "rename_thread")).toEqual([expect.objectContaining({ threadId: "thread-1", machine: expect.objectContaining({ nodeId: "peer-1" }), title: "New name" })]);
     expect(result.sent.some((f) => f.type === "change_thread_workspace")).toBe(false);
     expect((result.mixed as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+  });
+});
+
+describe("remote ops behind remoteSideChatFork, remoteMoreThreadCommands and remoteComputerUse", () => {
+  const remoteId = "goat2-remote:peer-1:thread-1";
+  // Each op names the host status flag that turns it on (REMOTE_THREAD_OPS since, shared with web).
+  const ops = [
+    { flag: "remoteSideChatFork", body: { type: "fork_thread", threadId: remoteId } },
+    { flag: "remoteMoreThreadCommands", body: { type: "stop_held_turn", threadId: remoteId, nativeTurnId: "turn-1" } },
+    { flag: "remoteMoreThreadCommands", body: { type: "goal_control", threadId: remoteId, action: "pause" } },
+    { flag: "remoteMoreThreadCommands", body: { type: "reorder_pinned_thread", threadId: remoteId, orderKey: "a0" } },
+    { flag: "remoteComputerUse", body: { type: "list_computer_use_apps", threadId: remoteId } },
+    { flag: "remoteComputerUse", body: { type: "revoke_computer_use_app", threadId: remoteId, app: "com.apple.Safari" } },
+    { flag: "remoteMergeAndReceipts", body: { type: "merge_back", threadId: remoteId, targetThreadId: "goat2-remote:peer-1:origin-1" } },
+    { flag: "remoteRemoveWorktree", body: { type: "remove_worktree", threadId: remoteId } },
+  ] as const;
+  const allFlags = { remoteSideChatFork: true, remoteMoreThreadCommands: true, remoteComputerUse: true, remoteMergeAndReceipts: true, remoteRemoveWorktree: true };
+
+  it("keeps every remote capability flag from host_status and drops it when a later status omits it", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      const before = [wire.remoteSideChatFork(), wire.remoteMoreThreadCommands(), wire.remoteComputerUse()];
+      host.push({ type: "host_status", ...allFlags });
+      const on = [wire.remoteSideChatFork(), wire.remoteMoreThreadCommands(), wire.remoteComputerUse()];
+      host.push({ type: "host_status" });
+      const off = [wire.remoteSideChatFork(), wire.remoteMoreThreadCommands(), wire.remoteComputerUse()];
+      return { before, on, off };
+    })));
+    expect(result.before).toEqual([null, null, null]);
+    expect(result.on).toEqual([true, true, true]);
+    expect(result.off).toEqual([false, false, false]);
+  });
+
+  it("refuses each op on a host that omits its flag and forwards it to the thread's machine once the flag is set", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const refused = [];
+      for (const op of ops) refused.push(yield* Effect.flip(wire.command(op.body as unknown as Parameters<typeof wire.command>[0])));
+      const before = host.sent.filter((f) => ops.some((op) => op.body.type === f.type));
+      host.push({ type: "host_status", ...allFlags });
+      for (const op of ops) yield* wire.command(op.body as unknown as Parameters<typeof wire.command>[0]);
+      return { refused, before, sent: host.sent };
+    })));
+    expect(result.before).toEqual([]);
+    for (const error of result.refused) expect(error).toMatchObject({ reason: "remote_unsupported", message: expect.stringContaining("peer-1") });
+    for (const op of ops) {
+      expect(result.sent.find((f) => f.type === op.body.type)).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+    }
+  });
+
+  it("forwards only the op whose own flag is set", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteComputerUse: true });
+      yield* wire.command({ type: "list_computer_use_apps", threadId: remoteId } as Parameters<typeof wire.command>[0]);
+      const fork = yield* Effect.flip(wire.command({ type: "fork_thread", threadId: remoteId } as Parameters<typeof wire.command>[0]));
+      return { fork, sent: host.sent.map((f) => f.type) };
+    })));
+    expect(result.sent).toContain("list_computer_use_apps");
+    expect(result.sent).not.toContain("fork_thread");
+    expect(result.fork).toMatchObject({ reason: "remote_unsupported", message: "Forking a thread on peer-1 isn't available from here yet." });
+  });
+
+  it("dispatches a remote pinned reorder only through a host with remoteMoreThreadCommands", async () => {
+    const reorder = { type: "thread.pin.reorder", commandId: cid("reorder-remote"), threadId: ThreadId.make(remoteId), orderKey: "a1" } as Parameters<typeof dispatchGoat2Command>[1];
+    const older = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteThreadCommands: true });
+      const err = yield* Effect.flip(dispatchGoat2Command(wire, reorder));
+      return { err, sent: host.sent };
+    })));
+    expect(older.sent.some((f) => f.type === "reorder_pinned_thread")).toBe(false);
+    expect((older.err as OrchestrationV2DispatchCommandError).message).toBe("Reordering pinned a thread on peer-1 isn't available from here yet.");
+    const newer = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteThreadCommands: true, remoteMoreThreadCommands: true });
+      yield* dispatchGoat2Command(wire, reorder);
+      return host.sent;
+    })));
+    expect(newer.find((f) => f.type === "reorder_pinned_thread")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" }, orderKey: "a1" });
+  });
+
+  it("stops a held turn and controls a goal on the thread's machine, and refuses both on an older host", async () => {
+    const older = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteThreadCommands: true });
+      const stop = yield* Effect.flip(stopGoat2HeldTurn(wire, { threadId: ThreadId.make(remoteId), nativeTurnId: "turn-1" } as Parameters<typeof stopGoat2HeldTurn>[1]));
+      const goal = yield* Effect.flip(controlGoat2Goal(wire, { threadId: remoteId, action: "pause" }));
+      return { stop, goal, sent: host.sent.map((f) => f.type) };
+    })));
+    expect(older.sent).not.toContain("stop_held_turn");
+    expect(older.sent).not.toContain("goal_control");
+    expect(older.stop).toMatchObject({ detail: "Stopping a held Codex turn of a thread on peer-1 isn't available from here yet." });
+    expect(older.goal.message).toBe("Controlling the goal of a thread on peer-1 isn't available from here yet.");
+    const newer = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteMoreThreadCommands: true });
+      yield* stopGoat2HeldTurn(wire, { threadId: ThreadId.make(remoteId), nativeTurnId: "turn-1" } as Parameters<typeof stopGoat2HeldTurn>[1]);
+      yield* controlGoat2Goal(wire, { threadId: remoteId, action: "pause" });
+      return host.sent;
+    })));
+    expect(newer.find((f) => f.type === "stop_held_turn")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" }, nativeTurnId: "turn-1" });
+    expect(newer.find((f) => f.type === "goal_control")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" }, action: "pause" });
+  });
+
+  it("forks a remote thread on its machine and answers the fork's machine-scoped id", async () => {
+    const forkHost = makeHostDouble({ command: (frame) => frame.type === "fork_thread" ? { type: "command_result", ok: true, value: { threadId: "fork-9" } } : { type: "command_result", ok: true } });
+    const input: OrchestrationV2ThreadForkInput = {
+      commandId: cid("fork-remote"),
+      sourceThreadId: tid(remoteId),
+      targetThreadId: tid("placeholder"),
+      sourcePoint: { type: "latest_stable" },
+      workspace: { type: "current" },
+    };
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const refused = yield* Effect.flip(forkGoat2Thread(wire, input));
+      host.push({ type: "host_status", remoteSideChatFork: true });
+      const forked = yield* forkGoat2Thread(wire, input);
+      return { refused, forked, sent: host.sent.filter((f) => f.type === "fork_thread") };
+    }), forkHost));
+    expect(result.refused).toMatchObject({ reason: "unsupported", message: "Forking a thread on peer-1 isn't available from here yet." });
+    expect(result.sent).toEqual([expect.objectContaining({ threadId: "thread-1", machine: expect.objectContaining({ nodeId: "peer-1" }) })]);
+    expect(result.forked.targetThreadId).toBe("goat2-remote:peer-1:fork-9");
   });
 });

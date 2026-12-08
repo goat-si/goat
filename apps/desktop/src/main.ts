@@ -54,7 +54,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
-import { inspectCliShims } from "./cliShim.ts";
+import { syncCliShimsAtStartup } from "./cliShim.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
@@ -529,22 +529,28 @@ const passkeyBridgeServer = new PasskeyBridgeServer({
 });
 
 const expectedHostVersion = shippedHostVersion();
-let cliShimDiagnosticLogged = false;
-function logCliShimDiagnostics(state?: HostState): void {
-  if (!app.isPackaged || process.platform === "win32" || cliShimDiagnosticLogged) return;
-  cliShimDiagnosticLogged = true;
+let cliShimSynced = false;
+/**
+ * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
+ * binaries (packaged macOS only; Dev never takes links from Nightly or Release, regular files and a running service
+ * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup).
+ */
+function syncCliShimsOnce(state?: HostState): void {
+  if (cliShimSynced) return;
+  cliShimSynced = true;
   try {
-    const report = inspectCliShims({
-      bundledBinDir: join(process.resourcesPath, "bin"),
+    syncCliShimsAtStartup({
+      packaged: app.isPackaged,
+      platform: process.platform,
+      channel: CHANNEL.channel,
+      resourcesPath: process.resourcesPath,
       homeDir: homedir(),
       expectedVersion: expectedHostVersion,
       runningServiceHost: state?.mode === "attached" && state.owner === "service",
+      log,
     });
-    for (const diagnostic of report.diagnostics) {
-      log(`cli-shim: ${diagnostic}`);
-    }
   } catch (error) {
-    log(`cli-shim: inspection failed: ${String(error)}`);
+    log(`cli-shim: sync failed: ${String(error)}`);
   }
 }
 
@@ -565,7 +571,7 @@ const supervisor = new HostSupervisor({
   log,
   onState: (state) => {
     updateTitles(state);
-    if (hostReady(state)) logCliShimDiagnostics(state);
+    if (hostReady(state)) syncCliShimsOnce(state);
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
     screenRelay.update(screenRelayTarget(state));

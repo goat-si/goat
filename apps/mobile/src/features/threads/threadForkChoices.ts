@@ -11,6 +11,18 @@ export const FORK_THREAD_PICKER = {
 };
 export const FORK_RESPONSE_PICKER = { title: "Fork from here", message: undefined };
 
+/**
+ * A thread on another machine forks there, through a paired host with host_status.remoteSideChatFork, and only when
+ * the phone addresses it by its machine-scoped id (the wire forwards only those). Local threads always qualify.
+ */
+export function remoteThreadForkAllowed(input: {
+  readonly remote: boolean;
+  readonly threadId: string;
+  readonly remoteForkSupported: boolean;
+}): boolean {
+  return !input.remote || (input.remoteForkSupported && input.threadId.startsWith("goat2-remote:"));
+}
+
 export function forkInPlaceLabel(inWorktree: boolean): string {
   return inWorktree ? "Fork thread in same worktree" : "Fork thread";
 }

@@ -18,6 +18,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import type { DesktopBuildChannel } from "./app/desktopChannel.ts";
+
 export const CLI_SHIM_NAMES = ["goat2", "goat2-host", "goat2-pen"] as const;
 export type CliShimName = (typeof CLI_SHIM_NAMES)[number];
 
@@ -65,6 +67,8 @@ export type CliShimSyncAction =
   | "skipped_regular_file"
   | "skipped_running_service_host"
   | "skipped_non_regular_entry"
+  | "skipped_other_channel"
+  | "skipped_foreign_symlink"
   | "error";
 
 export interface CliShimSyncEntryResult {
@@ -110,6 +114,54 @@ export interface CliShimInspectOptions {
 export interface CliShimSyncOptions extends CliShimInspectOptions {
   /** When true, only inspects without creating or updating symlinks. */
   readonly dryRun?: boolean;
+  /**
+   * The channel of the app that syncs (desktopChannel.ts). With it, a stale symlink is replaced only when it dangles
+   * or points into a GOAT 2 app of the same or a lower channel (Dev < Nightly < Release); a live link into a higher
+   * channel's app or outside any GOAT 2 app (a hand build, another install) is left alone. Without it every stale
+   * symlink is replaced.
+   */
+  readonly channel?: DesktopBuildChannel;
+}
+
+const CHANNEL_RANK: Readonly<Record<DesktopBuildChannel, number>> = { dev: 0, nightly: 1, stable: 2 };
+/** App bundle names per channel (desktopChannel.ts displayName + ".app"). */
+const APP_BUNDLE_CHANNEL: Readonly<Record<string, DesktopBuildChannel>> = {
+  "GOAT 2 (Dev).app": "dev",
+  "GOAT 2 (Nightly).app": "nightly",
+  "GOAT 2.app": "stable",
+};
+
+/** The channel of the GOAT 2 app bundle a path lies in, or null outside any GOAT 2 app. */
+export function cliShimTargetChannel(targetPath: string): DesktopBuildChannel | null {
+  for (const segment of targetPath.split(/[\\/]/)) {
+    if (Object.hasOwn(APP_BUNDLE_CHANNEL, segment)) return APP_BUNDLE_CHANNEL[segment] ?? null;
+  }
+  return null;
+}
+
+/** Why a channel-aware sync leaves a stale symlink alone, or null when it may replace it. */
+function channelSkip(
+  entry: CliShimEntryReport,
+  channel: DesktopBuildChannel,
+): { readonly action: "skipped_other_channel" | "skipped_foreign_symlink"; readonly diagnostic: string } | null {
+  if (entry.status !== "symlink_stale") return null;
+  // A dangling link (its app was deleted or moved, or an older version folder is gone) is repaired by any channel.
+  if (entry.resolvedTarget === null) return null;
+  const target = entry.linkTarget === null ? entry.resolvedTarget : resolve(dirname(entry.shimPath), entry.linkTarget);
+  const owner = cliShimTargetChannel(target) ?? cliShimTargetChannel(entry.resolvedTarget);
+  if (owner === null) {
+    return {
+      action: "skipped_foreign_symlink",
+      diagnostic: `CLI symlink ${entry.shimPath} points to ${target}, outside any GOAT 2 app; GOAT 2 left it untouched.`,
+    };
+  }
+  if (CHANNEL_RANK[owner] > CHANNEL_RANK[channel]) {
+    return {
+      action: "skipped_other_channel",
+      diagnostic: `CLI symlink ${entry.shimPath} points to the ${owner} app; this ${channel} app left it untouched.`,
+    };
+  }
+  return null;
 }
 
 function exeName(name: CliShimName, platform: NodeJS.Platform): string {
@@ -382,6 +434,12 @@ export function syncCliShims(options: CliShimSyncOptions): CliShimSyncReport {
       results.push({ name: entry.name, action: "skipped_non_regular_entry", entry });
       continue;
     }
+    const skip = options.channel === undefined ? null : channelSkip(entry, options.channel);
+    if (skip !== null) {
+      diagnostics.push(skip.diagnostic);
+      results.push({ name: entry.name, action: skip.action, entry });
+      continue;
+    }
     if (!entry.bundledExists) {
       results.push({ name: entry.name, action: "skipped_missing_bundled", entry });
       continue;
@@ -418,4 +476,59 @@ export function syncCliShims(options: CliShimSyncOptions): CliShimSyncReport {
   }
 
   return { report, results, diagnostics };
+}
+
+export interface CliShimStartupOptions {
+  /** app.isPackaged: an unpackaged (developer) run never touches ~/.local/bin. */
+  readonly packaged: boolean;
+  readonly platform: NodeJS.Platform;
+  readonly channel: DesktopBuildChannel;
+  /** process.resourcesPath of the running app; its bin/ holds the bundled binaries. */
+  readonly resourcesPath: string;
+  readonly homeDir: string;
+  readonly expectedVersion: string | null;
+  readonly runningServiceHost: boolean;
+  readonly log: (line: string) => void;
+  readonly readVersion?: (binaryPath: string, name: CliShimName) => string | null;
+}
+
+export type CliShimStartupOutcome = "skipped" | "inspected" | "synced";
+
+/**
+ * Once per app run, after the host is ready: on macOS a packaged app points ~/.local/bin/{goat2,goat2-host,goat2-pen}
+ * at its own bundled binaries (so an upgrade from GOAT 2 (Dev) to GOAT 2 (Nightly) moves the CLI along), under the
+ * channel rule of syncCliShims and its regular-file and running-host guards. A copy running from App Translocation is
+ * only inspected, since that path vanishes. Linux only reports; Windows and unpackaged runs do nothing.
+ */
+export function syncCliShimsAtStartup(options: CliShimStartupOptions): CliShimStartupOutcome {
+  if (!options.packaged || options.platform === "win32") return "skipped";
+  const base: CliShimInspectOptions = {
+    bundledBinDir: join(options.resourcesPath, "bin"),
+    homeDir: options.homeDir,
+    platform: options.platform,
+    expectedVersion: options.expectedVersion,
+    runningServiceHost: options.runningServiceHost,
+    ...(options.readVersion ? { readVersion: options.readVersion } : {}),
+  };
+  if (options.platform !== "darwin" || options.resourcesPath.includes("/AppTranslocation/")) {
+    for (const diagnostic of inspectCliShims(base).diagnostics) options.log(`cli-shim: ${diagnostic}`);
+    return "inspected";
+  }
+  const sync = syncCliShims({ ...base, channel: options.channel });
+  for (const result of sync.results) {
+    if (result.action === "linked" || result.action === "updated_symlink") {
+      const was = result.entry.linkTarget === null ? "" : ` (was ${result.entry.linkTarget})`;
+      options.log(`cli-shim: ${result.action} ${result.entry.shimPath} -> ${result.entry.bundledPath}${was}`);
+    }
+  }
+  // Diagnostics of entries it just repaired no longer hold.
+  const repaired = new Set(
+    sync.results
+      .filter((result) => result.action === "linked" || result.action === "updated_symlink")
+      .map((result) => result.entry.diagnostic),
+  );
+  for (const diagnostic of sync.diagnostics) {
+    if (!repaired.has(diagnostic)) options.log(`cli-shim: ${diagnostic}`);
+  }
+  return "synced";
 }
