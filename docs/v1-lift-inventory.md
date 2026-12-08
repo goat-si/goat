@@ -5479,6 +5479,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | packages/contracts/src/botProfile.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/botProfile.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/botProfile.ts | ./modelSelection.ts | LIFT | packages/contracts/src/modelSelection.ts |
+| packages/contracts/src/botProfile.ts | ./providerPolicy.ts | LIFT | packages/contracts/src/providerPolicy.ts |
 | packages/contracts/src/browserClaims.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/browserClaims.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/browserClaimsRpc.ts | effect/Schema | EXTERNAL | effect |
