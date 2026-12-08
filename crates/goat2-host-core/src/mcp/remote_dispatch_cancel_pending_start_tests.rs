@@ -1,7 +1,7 @@
-//! A peer's cancel_thread (remote task.cancel) while the named thread, or a thread it started
-//! here, sits inside begin_run waiting on the engine's turn start. The peer's call must answer
-//! while that start is still held; a capability-change cancel's session stop still lands once
-//! begin_run is done.
+//! A peer's cancel_thread (remote task.cancel) and stop_thread while the named thread, or a
+//! thread it started here, sits inside begin_run waiting on the engine's turn start. The peer's
+//! call must answer while that start is still held; a capability-change cancel's session stop
+//! still lands once begin_run is done.
 
 use super::*;
 use crate::core::mcp_ops::task_cancel_pending_start_tests::{
@@ -205,5 +205,54 @@ async fn peer_cancel_answers_while_a_descendants_engine_start_is_held() {
 
     hold.release();
     assert_capability_stop_landed(&fx, &mut cards, &fx.child, &run).await;
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn peer_stop_answers_while_the_named_threads_engine_start_is_held() {
+    let (armed_tx, mut armed_rx) = tokio::sync::mpsc::unbounded_channel();
+    let fx = fixture(|opts| {
+        opts.after_start_dispatch_arm_hook = Some(gate_hook(armed_tx, None));
+    })
+    .await;
+    launched_by_peer(&fx.host, &fx.child);
+    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let hold = fx.fake.hold_all_turn_starts();
+    let run = held_start(&fx, &mut armed_rx, &fx.child).await;
+
+    let answer = tokio::time::timeout(
+        HANG_GUARD,
+        handle_remote_stop(
+            &fx.host,
+            &peer(),
+            ThreadId::from(ORIGIN_THREAD),
+            fx.child.clone(),
+        ),
+    )
+    .await
+    .expect("the peer's stop must answer while the engine's turn start is still held");
+    assert_eq!(
+        fx.fake.turn_starts_held_by_all(),
+        1,
+        "the peer's stop answered before the engine's start was released"
+    );
+    let SurfaceResult::Ok { value, .. } = answer else {
+        panic!("stop_thread failed: {answer:?}");
+    };
+    assert_eq!(value, json!({ "threadId": fx.child, "stoppedRunId": run }));
+
+    hold.release();
+    let done = run_finished(&fx.host, &mut cards, &fx.child, &run).await;
+    assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
+    assert_eq!(
+        done.stopped_by, None,
+        "a peer's stop is not a person's stop: {done:?}"
+    );
+    assert_nothing_left(&fx.host, &fx.child).await;
+    assert_eq!(
+        fx.fake.turn_texts(&fx.child).len(),
+        1,
+        "no turn starts after the stop"
+    );
     fx.host.shutdown().await;
 }

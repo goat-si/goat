@@ -14,7 +14,7 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use crate::api::{Caller, McpHost, SurfaceResult, TaskCancelArgs};
+use crate::api::{Caller, McpHost, SurfaceResult, TaskCancelArgs, ThreadStopArgs};
 use crate::core::actor::{CancelTaskOutcome, Msg};
 use crate::core::commands::{NewThread, ask, create_thread};
 use crate::core::{Host, HostOptions, StartDispatchHook};
@@ -371,6 +371,58 @@ async fn task_cancel_answers_during_pre_dispatch_and_start_turn_is_never_called(
             .iter()
             .all(|(thread, _)| *thread != fx.child),
         "start_turn is never called for a start cancelled before dispatch"
+    );
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn thread_stop_answers_while_engine_start_turn_is_held_and_the_turn_never_runs() {
+    let (armed_tx, mut armed_rx) = tokio::sync::mpsc::unbounded_channel();
+    let fx = fixture(|opts| {
+        opts.after_start_dispatch_arm_hook = Some(gate_hook(armed_tx, None));
+    })
+    .await;
+    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let hold = fx.fake.hold_all_turn_starts();
+    send_input(&fx.host, &fx.child).await;
+    let run = tokio::time::timeout(HANG_GUARD, armed_rx.recv())
+        .await
+        .expect("the child arms its turn start")
+        .expect("hook sender alive");
+    assert_eq!(fx.fake.turn_starts_held_by_all(), 1);
+
+    let stop = fx.host.thread_stop(
+        &fx.caller,
+        ThreadStopArgs {
+            thread_id: fx.child.clone(),
+            host: None,
+        },
+    );
+    let result = tokio::time::timeout(HANG_GUARD, stop)
+        .await
+        .expect("thread.stop must answer while the engine's turn start is still held");
+    assert_eq!(
+        fx.fake.turn_starts_held_by_all(),
+        1,
+        "the stop answered before the engine's start was released"
+    );
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("thread.stop failed: {result:?}");
+    };
+    assert_eq!(value, json!({ "threadId": fx.child, "stoppedRunId": run }));
+
+    hold.release();
+    let done = run_finished(&fx.host, &mut cards, &fx.child, &run).await;
+    assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
+    assert_eq!(
+        done.stopped_by, None,
+        "an agent's thread.stop is not a person's stop: {done:?}"
+    );
+    assert_nothing_left(&fx.host, &fx.child).await;
+    assert_eq!(
+        fx.fake.turn_texts(&fx.child).len(),
+        1,
+        "no turn starts after the stop"
     );
     fx.host.shutdown().await;
 }
