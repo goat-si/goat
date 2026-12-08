@@ -96,6 +96,12 @@ struct EscapeTapLiveness {
   /// After the system turned the tap off and it was enabled again: is it on now?
   mutating func reenabled(isEnabled: Bool) -> Bool? { set(isEnabled) }
 
+  /// The tap's thread finished setting it up: it runs only with its run loop source attached to
+  /// that thread's loop and the tap enabled there. Until then it counts as not running.
+  mutating func attached(sourceAdded: Bool, isEnabled: Bool) -> Bool? {
+    set(sourceAdded && isEnabled)
+  }
+
   /// An event came through the tap, so it runs.
   mutating func received() -> Bool? { set(true) }
 
@@ -161,8 +167,9 @@ final class InputActivity {
     self.onEscapeAvailability = onEscapeAvailability
   }
 
-  /// Whether the physical Esc tap runs now: true once CGEvent.tapCreate succeeded, false when it
-  /// failed, was never tried (no Input Monitoring) or the system left it turned off.
+  /// Whether the physical Esc tap runs now: true once the tap's thread attached its run loop
+  /// source and the tap is enabled there, false before that, when CGEvent.tapCreate failed, was
+  /// never tried (no Input Monitoring) or the system left it turned off.
   /// onEscapeAvailability hears each later change.
   var escapeAvailable: Bool {
     stopLock.lock()
@@ -241,21 +248,26 @@ final class InputActivity {
         userInfo: Unmanaged.passUnretained(self).toOpaque())
     else { return false }
     queue.sync { self.tap = tap }
-    stopLock.lock()
-    liveness = EscapeTapLiveness(live: true)
-    stopLock.unlock()
     let thread = Thread {
       let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
       let loop = CFRunLoopGetCurrent()
+      var sourceAdded = false
       if let source, let loop {
         CFRunLoopAddSource(loop, source, .commonModes)
+        sourceAdded = true
       }
       CGEvent.tapEnable(tap: tap, enable: true)
+      // Report the tap live only now, from the thread that runs it: a missing source or an
+      // enable the system refused leaves it unavailable, so the desktop keeps its own Escape.
+      let enabled = sourceAdded && CGEvent.tapIsEnabled(tap: tap)
       let alreadyStopped: Bool = self.queue.sync {
         self.tapLoop = loop
         return self.isStopped
       }
-      if !alreadyStopped { CFRunLoopRun() }
+      if !alreadyStopped {
+        self.updateLiveness { $0.attached(sourceAdded: sourceAdded, isEnabled: enabled) }
+        if sourceAdded { CFRunLoopRun() }
+      }
       if let source, let loop {
         CFRunLoopRemoveSource(loop, source, .commonModes)
         CFRunLoopSourceInvalidate(source)

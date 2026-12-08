@@ -136,6 +136,18 @@ struct HumanInputTests {
       made.received() == true && made.received() == nil && made.live)
     var never = EscapeTapLiveness(live: false)
     check("a tap never made stays unavailable", !never.live && never.reenabled(isEnabled: false) == nil)
+    var pending = EscapeTapLiveness(live: false)
+    check(
+      "a made tap whose run loop source was never attached stays unavailable",
+      pending.attached(sourceAdded: false, isEnabled: true) == nil && !pending.live)
+    check(
+      "a made tap the system did not enable stays unavailable",
+      pending.attached(sourceAdded: true, isEnabled: false) == nil && !pending.live)
+    var attached = EscapeTapLiveness(live: false)
+    check(
+      "a tap runs only once its source is attached and it is enabled, reported once",
+      attached.attached(sourceAdded: true, isEnabled: true) == true && attached.live
+        && attached.attached(sourceAdded: true, isEnabled: true) == nil)
 
     exit(failures == 0 ? 0 : 1)
   }
