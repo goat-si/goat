@@ -21,3 +21,7 @@ The route-mismatch fake transport, GraphQL primary-without-headers fake transpor
 The helper serializes quota/pause snapshot capture for the same credential and attaches a monotonic helper-generation revision. The host validates revisions and only applies a newer snapshot, for normal and canceled replies. Refusal events retain their independent sequence and logging. Snapshot revision eviction keeps credentials with outstanding replies so a stale in-flight response cannot become current after cache churn.
 
 NOT RUN: final rebased gates and live GitHub rate-limit verification.
+
+The review fixes were rebased onto `1a41a9ad2db3b3730746d23fc99b3521804ed7ff`. On code head `7298992dcaf609c0e04f30ae9fd2887fa6236faa`, the helper suite (228 + 305), workspace typecheck, ratchets, v1-lift, `check:v1`, formatting, contracts bless (6) and roundtrip (45), clippy on touched host crates, host check, host-forge (438), and the host-diagnostics handler test passed. The snapshot regression verifies reversed normal and canceled responses, quota and pause preservation, and restart restoration; the fake-transport mismatch regression verifies both routing buckets after restart. An initial clippy run identified style warnings, which were fixed before the passing run.
+
+NOT RUN: live GitHub rate-limit verification; cross-platform host verification.
