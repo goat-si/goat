@@ -2463,6 +2463,7 @@ async fn within(limit: Duration, cond: impl Fn() -> bool) -> bool {
         if cond() {
             return true;
         }
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait for a condition (outer timeout), no fake child
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     cond()
@@ -2514,6 +2515,7 @@ async fn sidebar_input_does_not_leave_a_standing_service_lease() {
         .claim_control(NATIVE_UDID, AGENT_OWNER)
         .await
         .expect("agent claim after a sidebar tap");
+    // discipline-allow: test-fixed-sleep proves a negative: no service release lands after the 2 s idle window; load can only delay a release, never cause one
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert_eq!(lease_owner(&fake).as_deref(), Some(AGENT_OWNER));
     backend
@@ -2534,6 +2536,7 @@ async fn sidebar_input_does_not_leave_a_standing_service_lease() {
         .send_live_touch(NATIVE_UDID, begin, 0, Orientation::Portrait)
         .await
         .unwrap();
+    // discipline-allow: test-fixed-sleep proves a negative: the lease is still held past the 2 s idle window while a contact is down
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert_eq!(
         lease_owner(&fake).as_deref(),
@@ -2694,6 +2697,7 @@ async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_re
         service_releases(&fake)
     );
     // Retries are bounded: no attempt after the last one, and the lease still stands.
+    // discipline-allow: test-fixed-sleep proves a negative: no release attempt after the last bounded retry (0.5 + 1 + 2 s)
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(service_releases(&fake).len(), 4);
     assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
@@ -2715,6 +2719,7 @@ async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_re
     assert!(within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await);
     // Settled: later status reads release nothing more.
     assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    // discipline-allow: test-fixed-sleep proves a negative: a settled lease is not released again by later status reads
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(service_releases(&fake).len(), 5);
 }
@@ -2739,8 +2744,10 @@ async fn service_lease_release_retries_stop_on_revoke_and_shutdown() {
         } else {
             backend.revoke_control(NATIVE_UDID, 1).await.unwrap();
         }
+        // discipline-allow: test-fixed-sleep lets an in-flight retry observe the revoke or shutdown before counting attempts
         tokio::time::sleep(Duration::from_millis(300)).await;
         let attempts = service_releases(&fake).len();
+        // discipline-allow: test-fixed-sleep proves a negative: no release attempt after revoke or shutdown
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert_eq!(
             service_releases(&fake).len(),

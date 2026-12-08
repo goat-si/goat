@@ -242,6 +242,7 @@ async fn a_cancelled_keep_awake_start_clears_its_flight_and_is_undone() {
             {
                 return;
             }
+            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for a condition (outer timeout), no fake child
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -253,6 +254,7 @@ async fn a_cancelled_keep_awake_start_clears_its_flight_and_is_undone() {
     service.screenshot_png(UDID).await.unwrap();
     let restarted = async {
         while !service.idle.engage_keep_awake(UDID, backend.clone()).await {
+            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for a condition (outer timeout), no fake child
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
