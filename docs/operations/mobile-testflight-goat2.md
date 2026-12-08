@@ -86,7 +86,10 @@ case "$VARIANT" in
 esac
 BUILD=${BUILD:-$(( $(date +%s) / 60 ))}     # pinned so the output path is known
 SIM="GOAT Dev iPhone"                       # or "iPhone 17e"; never create a per-task simulator
-OUT=/tmp/goat2-sim-gate; rm -rf "$OUT"; mkdir -p "$OUT"
+OUT="$HOME/.cache/goat2/scratch/${LANE:-release}/sim-gate"   # this lane's own scratch folder
+rm -rf "$OUT"; mkdir -p "$OUT"
+LOG_PID=""
+trap '[ -z "$LOG_PID" ] || kill "$LOG_PID" 2>/dev/null || true; xcrun simctl shutdown "$SIM" 2>/dev/null || true' EXIT
 node scripts/mobile-testflight.ts --simulator --variant "$VARIANT" --build-number "$BUILD"
 APP=$(find "apps/mobile/.testflight/$VARIANT-$BUILD/DerivedData/Build/Products/Release-iphonesimulator" \
   -maxdepth 1 -name '*.app' -print -quit)
@@ -100,7 +103,6 @@ xcrun simctl spawn "$SIM" log stream --style ndjson \
   --predicate 'subsystem == "com.facebook.react.log" AND (messageType == error OR messageType == fault)' \
   > "$OUT/js-errors.ndjson" &
 LOG_PID=$!
-trap 'kill "$LOG_PID" 2>/dev/null || true; xcrun simctl shutdown "$SIM" || true' EXIT
 sleep 3; kill -0 "$LOG_PID"                 # the error stream is running
 xcrun simctl launch "$SIM" "$BUNDLE_ID"
 sleep 20                                    # cold Hermes start, then the first screen
@@ -119,13 +121,13 @@ The gate passes only when the block prints `simulator gate passed` and the scree
 app UI with the splash screen gone. Any failed step (build, app identity, boot, install, launch, a
 crash, a dead log stream or a JS error) stops the block with a non-zero exit. Attach the screenshot to
 the release PR or the upload report with
-`scripts/pr-evidence-upload.sh <pr-number> /tmp/goat2-sim-gate/release.png`; never commit it.
+`scripts/pr-evidence-upload.sh <pr-number> ~/.cache/goat2/scratch/<lane>/sim-gate/release.png`; never commit it.
 
 The same rule applies to every mobile PR: the PR Evidence check
 (`.github/workflows/pr-evidence.yml`) fails a PR that changes production code under `apps/mobile/`
 until its description embeds an iOS Simulator screenshot of the current head, taken past the splash
-screen and uploaded with `scripts/pr-evidence-upload.sh` from that head (or, from a fork, drag-dropped
-with a line `iOS Simulator evidence: <head sha>`). Evidence from an older head does not count.
+screen and uploaded with `scripts/pr-evidence-upload.sh` from that head (for a fork without push
+access, a maintainer boots the head and uploads). Evidence from an older head does not count.
 
 ### Build numbers and archive verification
 

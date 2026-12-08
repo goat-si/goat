@@ -191,8 +191,8 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   build config; tests, `__tests__`, Markdown and the `modules/*/go` bridge are exempt) boots `GOAT Dev iPhone` (or
   `iPhone 17e`) with the Hermes build of its head, checks the app gets past the splash screen into the live UI with no JS
   errors, and embeds a real simulator screenshot in the PR description with
-  `scripts/pr-evidence-upload.sh <pr-number> <png>` run from that head (a fork without push access drags the image in
-  with a visible line `iOS Simulator evidence: <head sha>`). The PR Evidence check fails these PRs with
+  `scripts/pr-evidence-upload.sh <pr-number> <png>` run from that head (for a fork without push access, a maintainer
+  boots the head and uploads). The PR Evidence check fails these PRs with
   `missing_mobile_simulator_screenshot` until evidence for the current head is there: after every push, boot and upload
   again. Any other image or a "no UI change" comment does not count. Never ask
   for or apply `ui-screenshot-waived` on a mobile runtime, i18n, UI or startup change: it is only for test or refactor PRs

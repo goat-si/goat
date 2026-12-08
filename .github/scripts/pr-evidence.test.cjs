@@ -27,6 +27,11 @@ test("native Go bridge changes do not require screenshots, but UI changes do", (
   assert.equal(e.assess(input), null);
   assert.equal(e.uiPathsChanged(["apps/web/server/main.go"]), false);
   assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-pen/go/go.mod"]), false);
+  // Mobile exemptions are narrow: snapshot-named asset folders and stray Go outside modules/*/go still ship.
+  for (const path of ["apps/mobile/assets/snapshots/icon.png", "apps/mobile/src/e2e/flags.ts", "apps/mobile/scripts/tool.go"]) {
+    assert.equal(e.mobileProductionPathsChanged([path]), true, path);
+    assert.equal(e.uiPathsChanged([path]), true, path);
+  }
   for (const path of ["apps/mobile/src/App.tsx", "apps/mobile/modules/goat-review-diff/ios/GoatReviewDiffView.swift", "apps/mobile/modules/goat-review-diff/android/GoatReviewDiffView.kt", "apps/mobile/assets/icon.png", "apps/mobile/src/style.css", "apps/mobile/modules/other/gopher/view.tsx"]) {
     assert.equal(e.uiPathsChanged([path]), true, path);
     assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1}), "missing_mobile_simulator_screenshot", path);
@@ -84,7 +89,8 @@ test("any production mobile file, not just JSX or CSS, needs iOS Simulator evide
     assert.match(message.reason, needle);
   }
   assert.match(message.reason, /current head/i);
-  assert.match(message.reason, /iOS Simulator evidence: <head sha>/);
+  assert.match(message.reason, /maintainer/i);
+  assert.doesNotMatch(message.reason, /iOS Simulator evidence: <head sha>/);
 });
 
 test("mobile tests, fixtures, docs and the Go bridge need no screenshot", () => {
@@ -136,6 +142,9 @@ test("head evidence assets come only from pr-evidence-upload.sh links for this r
     `![fork.png](${assetUrl(HEAD, {repo: "someone/goat"})})`,
     "```", `![fenced.png](${assetUrl(HEAD, {name: "fenced.png"})})`, "```",
     `<!-- ![hidden.png](${assetUrl(HEAD, {name: "hidden.png"})}) -->`,
+    "",
+    `    ![indented.png](${assetUrl(HEAD, {name: "indented.png"})})`,
+    `\t![tab.png](${assetUrl(HEAD, {name: "tab.png"})})`,
     `bare ${assetUrl(HEAD, {name: "bare.png"})}`,
   ].join("\n");
   assert.deepEqual(e.headEvidenceAssets(body, ctx), [
@@ -146,15 +155,11 @@ test("head evidence assets come only from pr-evidence-upload.sh links for this r
   for (const value of [null, "", `![old](${assetUrl(OLD_HEAD)})`]) assert.deepEqual(e.headEvidenceAssets(value, ctx), []);
 });
 
-test("a head attestation counts only with a rendered image and the current head sha", () => {
-  const image = "https://github.com/user-attachments/assets/123-abc";
-  assert.equal(e.hasHeadAttestation(`iOS Simulator evidence: ${HEAD.slice(0, 12)}\n${image}`, HEAD), true);
-  assert.equal(e.hasHeadAttestation(`iOS Simulator evidence: ${HEAD}\n${image}`, HEAD), true);
+test("a typed head attestation is never mobile evidence: only a verified head upload is", () => {
+  assert.equal(e.hasHeadAttestation, undefined);
   for (const body of [
-    `iOS Simulator evidence: ${HEAD.slice(0, 12)}`,
-    `iOS Simulator evidence: ${OLD_HEAD.slice(0, 12)}\n${image}`,
-    `iOS Simulator evidence: ${HEAD.slice(0, 7)}\n${image}`,
-    `<!-- iOS Simulator evidence: ${HEAD.slice(0, 12)} -->\n${image}`,
-    null,
-  ]) assert.equal(e.hasHeadAttestation(body, HEAD), false, String(body));
+    `iOS Simulator evidence: ${HEAD}\n![broken](missing.png)`,
+    `iOS Simulator evidence: ${HEAD}\n\n    ![x](missing.png)`,
+    `iOS Simulator evidence: ${HEAD}\nhttps://github.com/user-attachments/assets/123-abc`,
+  ]) assert.deepEqual(e.headEvidenceAssets(body, ctx), [], body);
 });

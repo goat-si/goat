@@ -37,7 +37,7 @@ jobs:
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
-            const { assess, evidenceMessage, headEvidenceAssets, hasHeadAttestation } = require('./.github/scripts/pr-evidence.cjs');
+            const { assess, evidenceMessage, headEvidenceAssets } = require('./.github/scripts/pr-evidence.cjs');
             const { owner, repo } = context.repo;
             const pull_number = context.issue.number;
             const params = { owner, repo, pull_number };
@@ -45,9 +45,9 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pull_number, per_page: 100 });
             const last = (await github.rest.pulls.get(params)).data;
-            // Mobile evidence must belong to this head: an attested drag-drop, or an upload that exists.
+            // Mobile evidence must be a scripts/pr-evidence-upload.sh asset for this head that exists.
             const headSha = last.head.sha;
-            let mobileEvidence = hasHeadAttestation(last.body, headSha);
+            let mobileEvidence = false;
             for (const asset of headEvidenceAssets(last.body, { repo: `${owner}/${repo}`, number: pull_number, headSha })) {
               if (mobileEvidence) break;
               try {
