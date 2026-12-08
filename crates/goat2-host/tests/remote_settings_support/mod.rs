@@ -309,6 +309,48 @@ pub async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Val
 
 pub struct DropAfterReceiveDialer;
 
+/// A target that advertises exactly `capabilities` in its hello, reads one request and drops (an
+/// older GOAT 2 that knows some of the surfaces only).
+pub struct CapsDialer(pub Vec<&'static str>);
+
+#[async_trait]
+impl PeerDialer for CapsDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let capabilities = self.0.iter().map(|c| (*c).to_owned()).collect();
+        tokio::spawn(async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
+                return;
+            };
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities,
+                    host_version: "0.1.0".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            let _ = ws
+                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await;
+            let _ = ws.next().await;
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
 #[async_trait]
 impl PeerDialer for DropAfterReceiveDialer {
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {

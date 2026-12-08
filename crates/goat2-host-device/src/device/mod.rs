@@ -20,6 +20,7 @@ mod hub_proxy;
 mod local_host_proc;
 mod media_tickets;
 mod mjpeg;
+mod phone_relay;
 #[cfg(test)]
 mod physical_ios_wiring_tests;
 #[cfg(test)]

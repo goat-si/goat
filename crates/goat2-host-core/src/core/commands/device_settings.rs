@@ -68,5 +68,8 @@ pub(crate) async fn run(
             .settings_physical_ios_control_mode(udid, *allow_control)
             .await
             .map_err(unavailable),
+        DeviceSettingsRequest::PhoneFrame { .. } | DeviceSettingsRequest::PhoneInput { .. } => {
+            Err(unavailable("phone relay not wired".into()))
+        }
     }
 }

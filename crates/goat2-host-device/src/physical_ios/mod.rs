@@ -1350,6 +1350,15 @@ impl PhysicalIosService {
         )
         .await
     }
+    /// Let go of whatever the device's HID session may still hold (a person's relayed
+    /// `releaseHid`). Allowed while paused or locked, like an emergency stop: it only releases.
+    pub async fn release_hid(&self, id: &str) -> Result<(), PhysicalIosError> {
+        let _activity = self.activity_gate.read().await;
+        self.ensure_running()?;
+        let id = validate_udid(id)?;
+        self.clear_active_live_touches_for_device(&id);
+        self.backend.release_hid(&id).await
+    }
     pub async fn pause(&self, id: &str) -> Result<StopMediaOutcome, PhysicalIosError> {
         let id = validate_udid(id)?;
         // Flip policy and revoke open sessions immediately before awaiting the per-device lock.

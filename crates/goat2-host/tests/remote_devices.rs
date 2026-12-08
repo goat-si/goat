@@ -227,3 +227,241 @@ async fn devices_on_peer_without_capability_is_remote_outdated() {
     a.host.shutdown().await;
     server.abort();
 }
+
+// ---- Pen 2 phone relay (ui_remote_settings.devices.phone_relay/1) ----
+
+const SIM: &str = "11111111-2222-3333-4444-555555555555";
+const EMU: &str = "emulator-5554";
+
+/// A mesh whose Mac B runs its device service over a fake device hub with one booted iOS
+/// Simulator and one booted Android emulator; Mac A has none of them.
+async fn phone_mesh() -> (
+    Mesh,
+    Arc<goat2_host_device::test_support::FakeDeviceHost>,
+    tempfile::TempDir,
+) {
+    use goat2_host_device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::ios(SIM, "iPhone 17").booted(),
+        FakeHubDevice::android(EMU, "Pixel 9").booted(),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let service = goat2_host_device::DeviceService::with_host(
+        dir.path().to_path_buf(),
+        "ui-token".into(),
+        fake.clone(),
+    );
+    enable_device_support(&service, false).await;
+    let devices = service.clone();
+    let mesh = Mesh::with_b_options(move |opts| opts.devices = Some(devices)).await;
+    (mesh, fake, dir)
+}
+
+fn phone_frame(id: &str, device: &str) -> Value {
+    devices(id, json!({"kind": "phoneFrame", "deviceId": device}))
+}
+
+fn phone_input(id: &str, device: &str, input: Value) -> Value {
+    devices(
+        id,
+        json!({"kind": "phoneInput", "deviceId": device, "input": input}),
+    )
+}
+
+#[tokio::test]
+async fn phone_frame_is_relayed_from_the_target_without_metadata() {
+    use base64::Engine as _;
+    let (mesh, fake, _dir) = phone_mesh().await;
+    fake.hub()
+        .set_screenshot(goat2_host_device::test_support::real_png(
+            60,
+            120,
+            "hunter2-metadata",
+        ));
+    let mut ws = mesh.connect().await;
+    let res = command(&mut ws, "f-1", phone_frame("f-k1", SIM)).await;
+    assert_eq!(res["ok"], true, "{res}");
+    let answer = &res["value"]["deviceSettings"];
+    assert_eq!(answer["secureScreen"], false, "{res}");
+    let frame = &answer["frame"];
+    assert_eq!(frame["mimeType"], "image/jpeg", "{res}");
+    assert_eq!(frame["width"], 60, "{res}");
+    assert_eq!(frame["height"], 120, "{res}");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(frame["dataBase64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8], "a JPEG");
+    assert!(
+        !bytes.windows(7).any(|w| w == b"hunter2"),
+        "PNG text chunks never cross"
+    );
+    assert!(
+        fake.hub().log().screenshots.iter().any(|d| d == SIM),
+        "Mac B's hub took the picture"
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn phone_input_and_escape_reach_the_target_device() {
+    let (mesh, fake, _dir) = phone_mesh().await;
+    let mut ws = mesh.connect().await;
+    for (req, device, input) in [
+        ("tap", SIM, json!({"type": "tap", "x": 5000, "y": 2500})),
+        ("esc", SIM, json!({"type": "pressKey", "key": "Escape"})),
+        ("rel", SIM, json!({"type": "releaseHid"})),
+        ("a-esc", EMU, json!({"type": "pressKey", "key": "Escape"})),
+        (
+            "a-swipe",
+            EMU,
+            json!({"type": "swipe", "x1": 5000, "y1": 8000, "x2": 5000, "y2": 2000, "durationMs": 50}),
+        ),
+    ] {
+        let res = command(
+            &mut ws,
+            req,
+            phone_input(&format!("{req}-k"), device, input),
+        )
+        .await;
+        assert_eq!(res["ok"], true, "{req}: {res}");
+        assert_eq!(
+            res["value"]["deviceSettings"]["accepted"], true,
+            "{req}: {res}"
+        );
+    }
+    let inputs = fake.hub().log().ws_inputs;
+    let on = |path: &str| -> Vec<String> {
+        inputs
+            .iter()
+            .filter(|(p, _)| p.starts_with(path))
+            .map(|(_, m)| m.clone())
+            .collect()
+    };
+    let sim = on(&format!("/vendor/serve-sim/helper/ws?device={SIM}"));
+    assert!(
+        sim.contains(&r#"bin:03:{"type":"begin","x":0.5,"y":0.25}"#.to_owned())
+            && sim.contains(&r#"bin:03:{"type":"end","x":0.5,"y":0.25}"#.to_owned()),
+        "tap as a serve-sim touch: {inputs:?}"
+    );
+    assert!(
+        sim.contains(&r#"bin:06:{"type":"down","usage":41}"#.to_owned())
+            && sim.contains(&r#"bin:06:{"type":"up","usage":41}"#.to_owned()),
+        "Escape as HID usage 41: {inputs:?}"
+    );
+    let emu = on(&format!("/vendor/serve-emu/ws?device={EMU}"));
+    assert!(
+        emu.contains(&r#"{"type":"back"}"#.to_owned()),
+        "Escape is Android back: {inputs:?}"
+    );
+    assert!(
+        emu.first()
+            .is_some_and(|m| m.contains(r#""action":"down""#))
+            || emu.iter().any(|m| m.contains(r#""action":"down""#)),
+        "swipe starts with a touch down: {inputs:?}"
+    );
+    assert!(
+        emu.iter().any(|m| m.contains(r#""action":"up""#)),
+        "swipe ends with a touch up: {inputs:?}"
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn phone_relay_withholds_unconfirmed_android_pixels_and_refuses_bad_input() {
+    let (mesh, fake, _dir) = phone_mesh().await;
+    fake.hub()
+        .set_screenshot(goat2_host_device::test_support::real_png(40, 80, ""));
+    let mut ws = mesh.connect().await;
+    // No adb answers for the fake emulator: FLAG_SECURE cannot be ruled out, so no pixels.
+    let res = command(&mut ws, "af", phone_frame("af-k", EMU)).await;
+    assert_eq!(res["ok"], true, "{res}");
+    let answer = &res["value"]["deviceSettings"];
+    assert_eq!(answer["secureScreen"], true, "{res}");
+    assert_eq!(answer["reason"], "secure_state_unknown", "{res}");
+    assert!(answer.get("frame").is_none(), "{res}");
+    for (req, input) in [
+        ("far", json!({"type": "tap", "x": 10001, "y": 0})),
+        ("key", json!({"type": "pressKey", "key": "\u{7}"})),
+        ("ios-back", json!({"type": "button", "name": "back"})),
+    ] {
+        let res = command(&mut ws, req, phone_input(&format!("{req}-k"), SIM, input)).await;
+        assert_eq!(res["ok"], false, "{req}: {res}");
+    }
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn phone_relay_needs_thread_control_and_denies_narrow_roles() {
+    let (mesh, fake, _dir) = phone_mesh().await;
+    let mut ws = mesh.connect().await;
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+    let still = command(&mut ws, "s", devices("s-k", json!({"kind": "state"}))).await;
+    assert_eq!(still["ok"], true, "plain state reads stay: {still}");
+    for (req, frame) in [
+        ("f", phone_frame("f-k", SIM)),
+        (
+            "i",
+            phone_input("i-k", SIM, json!({"type": "pressKey", "key": "Escape"})),
+        ),
+    ] {
+        let res = command(&mut ws, req, frame).await;
+        assert_eq!(res["ok"], false, "{req} without thread control: {res}");
+        assert_eq!(res["error"]["reason"], "not_allowed", "{res}");
+    }
+    for (label, role) in [
+        ("worker", PeerRole::Worker),
+        ("voter", PeerRole::Voter),
+        ("phone", PeerRole::Phone),
+    ] {
+        mesh.access.set_member_role("node-a", role);
+        let res = command(
+            &mut ws,
+            &format!("f-{label}"),
+            phone_frame(&format!("f-{label}-k"), SIM),
+        )
+        .await;
+        assert_eq!(res["ok"], false, "{label}: {res}");
+    }
+    let log = fake.hub().log();
+    assert!(log.screenshots.is_empty(), "{log:?}");
+    assert!(log.ws_inputs.is_empty(), "{log:?}");
+    mesh.close().await;
+}
+
+/// A target with Settings > Devices but without the phone relay answers `remote_outdated` before the
+/// request leaves; its plain device reads still go out.
+#[tokio::test]
+async fn phone_relay_on_peer_without_capability_is_remote_outdated() {
+    let a = open_test_host("device-a", "Mac A").await;
+    a.host.set_peer_dialer(Arc::new(CapsDialer(vec![
+        "cards",
+        goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH,
+        goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS,
+        goat2_host::ws::peer::MESH_CAP_UI_REMOTE_DEVICES,
+    ])));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app_router = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    for (req, frame) in [
+        ("f", phone_frame("f-k", SIM)),
+        (
+            "i",
+            phone_input("i-k", SIM, json!({"type": "pressKey", "key": "Escape"})),
+        ),
+    ] {
+        let res = command(&mut ws, req, frame).await;
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["reason"], "remote_outdated", "{req}: {res}");
+        assert!(
+            res["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("phone")),
+            "{res}"
+        );
+    }
+    a.host.shutdown().await;
+    server.abort();
+}

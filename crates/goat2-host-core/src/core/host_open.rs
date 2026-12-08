@@ -180,13 +180,16 @@ impl Host {
                 },
             ));
         }
-        let devices = match opts.shared_phone_daemon.clone() {
-            Some(daemon) => crate::device::DeviceService::new_with_shared_phone_daemon(
+        let devices = match (opts.devices.clone(), opts.shared_phone_daemon.clone()) {
+            (Some(devices), _) => devices,
+            (None, Some(daemon)) => crate::device::DeviceService::new_with_shared_phone_daemon(
                 opts.data_dir.clone(),
                 opts.ui_token.clone(),
                 daemon,
             ),
-            None => crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone()),
+            (None, None) => {
+                crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone())
+            }
         };
         let mut terminal_token_secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);

@@ -122,7 +122,7 @@ async fn shell_output(
 async fn shell(serial: &str, args: &[&str], op: &str) -> Result<(), DeviceError> {
     check_command_ok(op, shell_output(serial, args, op).await?)
 }
-async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
+pub(crate) async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
     let out = shell_output(serial, args, "read").await.ok()?;
     out.status
         .success()
