@@ -93,6 +93,7 @@ function resetPhysicalTicketRefreshCooldown(deviceKey: string): void {
 const PHYSICAL_TRANSIENT_WS_REFUSAL_CODES = new Set([
   "control_disabled",
   "device_locked",
+  "secure_screen_active",
   "incoming_call_active",
   "blocked_bundle",
   "device_paused",
@@ -175,6 +176,8 @@ function createPhysicalIosStreamClient(
     readonly onScreen: (screen: DeviceScreenSize) => void;
     readonly onUnauthorized: () => void;
     readonly onInputConnected: (connected: boolean, detail?: string) => void;
+    /** The device accepted an input (WS `ok: true` or a successful HTTP act): the only signal that ends M13's latch. */
+    readonly onInputAccepted: () => void;
     readonly onStreamError: (error: { code: string; message: string }) => void;
   },
 ): DeviceStreamClient {
@@ -297,6 +300,7 @@ function createPhysicalIosStreamClient(
           const record = parsed as Record<string, unknown>;
           if (record.ok === true) {
             callbacks.onInputConnected(true);
+            callbacks.onInputAccepted();
             return;
           }
           if (record.ok === false) {
@@ -424,6 +428,7 @@ function createPhysicalIosStreamClient(
       .then(() => {
         if (stopped) return;
         callbacks.onInputConnected(true);
+        callbacks.onInputAccepted();
         if (!isInputWsOpen() && !inputConnecting) {
           clearInputReconnectTimer();
           inputReconnectAttempt = 0;
@@ -433,6 +438,14 @@ function createPhysicalIosStreamClient(
       .catch((cause: unknown) => {
         if (stopped) return;
         const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        const code =
+          typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
+            ? cause.code
+            : (/\b(device_locked|secure_screen_active)\b/u.exec(message)?.[1] ?? "");
+        if (SECURE_SCREEN_INPUT_CODES.has(code)) {
+          callbacks.onInputConnected(true, code);
+          return;
+        }
         if (/control_disabled|control is disabled/iu.test(message) || (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "control_disabled")) {
           callbacks.onInputConnected(true, "control_disabled");
           return;
@@ -670,10 +683,15 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       const width = canvas.width;
       canvas.width = width;
     };
+    // A secure-screen refusal latches; only an accepted input ends it (a reconnect, a drop or another refusal says
+    // nothing about the screen).
     const applyInput = (connected: boolean, detail?: string) => {
-      const secureScreen = detail ? SECURE_SCREEN_INPUT_CODES.has(detail) : connected ? false : state.secureScreen;
+      const secureScreen = state.secureScreen || (detail !== undefined && SECURE_SCREEN_INPUT_CODES.has(detail));
       if (secureScreen && !state.secureScreen) clearFrame();
       update({ input: { connected, ...(detail ? { detail } : {}) }, secureScreen });
+    };
+    const acceptInput = () => {
+      if (state.secureScreen) update({ secureScreen: false });
     };
     const client =
       key.physical && key.platform === "ios"
@@ -687,6 +705,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
             onStreamError: (streamError) => update({ streamError, status: "error" }),
             onInputConnected: applyInput,
+            onInputAccepted: acceptInput,
           })
         : createDeviceStreamClient(
             { platform: key.platform, deviceId: key.deviceId, access: key.access },

@@ -545,14 +545,32 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "control_disabled" });
       ws?.receiveJson({ ok: false, code: "device_locked", message: "Device is locked" });
       expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      // M13: the lock latches until the device accepts input; a reconnect or another refusal does not reveal it.
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.open();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.receiveJson({ ok: false, code: "control_lock_held", message: "Another session holds control" });
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.receiveJson({ ok: false, code: "secure_screen_active", message: "A protected screen is showing" });
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "secure_screen_active" });
+      expect(registry.get(atom).state.secureScreen).toBe(true);
       ws?.receiveJson({ ok: true });
       expect(registry.get(atom).state.input).toEqual({ connected: true });
+      expect(registry.get(atom).state.secureScreen).toBe(false);
 
       // Closing WS gracefully falls back to HTTP POST /act with current orientation, and cancel does not fire HTTP.
       ws?.closeFromServer();
       session.stream.sendTouch("begin", 0.3, 0.3);
       session.stream.sendTouch("cancel", 0.3, 0.3);
       expect(streamMock.physicalAct).not.toHaveBeenCalled();
+
+      // The HTTP fallback keeps the structured refusal code, and its accepted input clears the latch again.
+      streamMock.physicalAct.mockRejectedValueOnce(Object.assign(new Error("The device is locked."), { code: "device_locked" }));
+      session.stream.pressButton("home");
+      await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(true));
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      session.stream.pressButton("home");
+      await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(false));
 
       session.stream.sendTouch("begin", 0.4, 0.4);
       session.stream.sendTouch("end", 0.4, 0.4);
@@ -857,15 +875,16 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
       expect(drawImage).toHaveBeenCalledTimes(1);
       expect(frameListener).toHaveBeenCalledTimes(1);
 
-      // A dropped input connection does not reveal the screen; only accepted input does.
+      // Nothing on this path says the device accepted input, so neither a drop nor a reconnect reveals the screen
+      // (the physical iOS test covers the acceptance that ends the latch).
       streamMock.callbacks?.onInputConnected?.(false);
       expect(registry.get(atom).state.secureScreen).toBe(true);
       streamMock.callbacks?.onInputConnected?.(true, "device_locked");
       expect(registry.get(atom).state.secureScreen).toBe(true);
       streamMock.callbacks?.onInputConnected?.(true);
-      expect(registry.get(atom).state.secureScreen).toBe(false);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
       expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
-      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenCalledTimes(1);
       unsub();
     } finally {
       getContextSpy.mockRestore();
