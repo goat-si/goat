@@ -288,6 +288,7 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
     let opened = opens.load(std::sync::atomic::Ordering::SeqCst);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while opens.load(std::sync::atomic::Ordering::SeqCst) < opened + 6 {
+        // discipline-allow: test-wall-clock a 10 s safety deadline on a poll; the check itself is the counter
         assert!(tokio::time::Instant::now() < deadline, "probes stopped");
         // discipline-allow: test-fixed-sleep bounded poll for a counter under a 10 s deadline, no fake child
         tokio::time::sleep(Duration::from_millis(10)).await;
