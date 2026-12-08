@@ -11,6 +11,7 @@
 // reason; scripts/lib/web-i18n-hardcoded.test.ts caps the rest so it only goes down.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 export const HARDCODED_UI_ROOTS: readonly string[] = ["apps/web/src", "packages"];
@@ -47,6 +48,27 @@ export interface HardcodedUiText {
   readonly text: string;
 }
 
+/**
+ * Seam folders holding the body of an adapted GOAT 1 lift ("split:<adapted path> <folder>" in scripts/v1-lift.d, which
+ * scripts/v1-lift.py scans as part of that lift): their text is GOAT 1's, as it was inside the lifted file.
+ */
+export function liftSplitFolders(liftListDir: string): readonly string[] {
+  if (!NodeFS.existsSync(liftListDir)) return [];
+  const folders: string[] = [];
+  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
+    if (!name.endsWith(".txt")) continue;
+    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
+      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
+      if (folder !== undefined) folders.push(folder.replace(/\/$/u, "") + "/");
+    }
+  }
+  return folders;
+}
+
+const LIFT_SPLIT_FOLDERS = liftSplitFolders(
+  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
+);
+
 /** Whether a repo-relative path is GOAT 2 UI source this gate covers. */
 export function isHardcodedUiScope(file: string): boolean {
   if (!/\.(tsx?|mts|cts)$/.test(file) || /\.d\.ts$/.test(file)) return false;
@@ -55,6 +77,7 @@ export function isHardcodedUiScope(file: string): boolean {
   }
   if (file.startsWith("apps/web/src/")) {
     if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) return false; // lifted GOAT 1
+    if (LIFT_SPLIT_FOLDERS.some((folder) => file.startsWith(folder))) return false; // body of an adapted GOAT 1 lift
     if (file.startsWith("apps/web/src/i18n/")) return false;
     if (file.startsWith("apps/web/src/bot-home/")) return false; // bot surfaces: Part 7, out of this lane
     return true;

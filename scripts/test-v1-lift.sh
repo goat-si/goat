@@ -15,6 +15,8 @@
 #   7. a bridged workspace module (bridge: line) is listed in apps/web/src/v1/workspace-bridges.json, never gets a file
 #      inside the package, and fails both modes when its seam module is missing or, when the line pins it with a
 #      SHA-256, differs from the pin.
+#   8. the seam modules an adapted lift was split into (split: line) are scanned as part of that lift: without the line
+#      the bridges and aliases only they import fail --check, and a split: line naming no adapted lift fails.
 # Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
 # V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
 set -euo pipefail
@@ -172,6 +174,22 @@ lift || fail "write mode after restoring the workspace bridge seam"
 grep -qF "\"$bridged\": \"$seam\"" "$tree/apps/web/src/v1/workspace-bridges.json" || fail "write mode lists $bridged again"
 [ -z "$(git -C "$tree" status --porcelain --untracked-files=all -- packages/v1)" ] || fail "the lift wrote inside packages/v1"
 lift --check || fail "--check after restoring the workspace bridge seam"
+
+lists="$(grep -l '^split:' "$tree"/scripts/v1-lift.d/*.txt | head -1)"
+if [ -n "$lists" ]; then
+  cp "$lists" "$keep"
+  grep -v '^split:' "$keep" >"$lists"
+  if lift --check; then fail "--check passes without the split: line"; else
+    grep -q 'no lifted file needs\|is stale' "$out" || fail "--check names what the split modules import"; fi
+  cp "$keep" "$lists"
+  lift --check || fail "--check after restoring the split: line"
+  printf 'split:apps/web/src/components/NoSuchFile.tsx apps/web/src/v1/seam/goat2\n' >>"$lists"
+  if lift --check; then fail "--check passes with a split: line for no adapted lift"; else
+    grep -qF "split: line names no adapted: lift: apps/web/src/components/NoSuchFile.tsx" "$out" ||
+      fail "--check names the split: line without an adapted lift"; fi
+  cp "$keep" "$lists"
+  lift --check || fail "--check after removing the bad split: line"
+fi
 
 [ "$fails" -eq 0 ] || { echo "test-v1-lift: $fails failure(s)"; exit 1; }
 echo "test-v1-lift: ok"
