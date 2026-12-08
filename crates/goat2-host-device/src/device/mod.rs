@@ -228,6 +228,10 @@ pub struct DeviceService {
     host: Arc<dyn DeviceHost>,
     lifecycle_lock: AsyncMutex<()>,
     close_lock: AsyncMutex<()>,
+    /// Devices a `device.close({ shutdown: true })` is shutting down, keyed by
+    /// `(host_id, device_id)`. Session admission checks it under this lock, so no thread can
+    /// open a device between the close's "no other holder" check and the shutdown itself.
+    shutdown_gate: StdMutex<std::collections::HashSet<(String, String)>>,
     inner: Arc<StdMutex<DeviceServiceInner>>,
     events_tx: broadcast::Sender<DeviceServiceState>,
     media_stop_tx: watch::Sender<bool>,
@@ -492,6 +496,7 @@ impl DeviceService {
             ui_token,
             lifecycle_lock: AsyncMutex::new(()),
             close_lock: AsyncMutex::new(()),
+            shutdown_gate: StdMutex::new(std::collections::HashSet::new()),
             inner,
             events_tx,
             media_stop_tx,
@@ -2041,6 +2046,17 @@ impl DeviceService {
                         "Device support was turned off while the device was opening.",
                     ));
                 }
+                // Checked and published under the shutdown gate, so a close that is shutting
+                // this device down never misses a session registered meanwhile.
+                let gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
+                if gate.contains(&(session.host_id.clone(), session.device_id.clone())) {
+                    return Err(DeviceError::operation_failed(
+                        "open",
+                        "shutting_down",
+                        "This device is shutting down; open it again once it has stopped.",
+                        true,
+                    ));
+                }
                 self.publish(false, |cur, _| {
                     let mut next = cur.clone();
                     next.sessions.retain(|s| {
@@ -2051,6 +2067,7 @@ impl DeviceService {
                     next.sessions.push(session.clone());
                     next
                 });
+                drop(gate);
                 Ok(())
             })
             .await?;
@@ -2189,7 +2206,6 @@ impl DeviceService {
         F: FnOnce() -> bool,
     {
         let closing: Vec<DeviceSession>;
-        let mut to_shutdown: Vec<(DeviceSession, ShutdownPolicy)> = Vec::new();
         {
             let _close = self.close_lock.lock().await;
             if !still_applies() {
@@ -2215,18 +2231,7 @@ impl DeviceService {
                 .cloned()
                 .collect();
             if input.shutdown == Some(true) {
-                // Validate shutdown policy BEFORE dropping sessions so disallowed shutdowns
-                // (physical devices, unowned emulators) stay fail-closed.
-                for session in &closing {
-                    if Self::android_emulator_already_exited(&state.devices, session) {
-                        continue;
-                    }
-                    let policy = Self::close_shutdown_policy(&state.sessions, session);
-                    let _ = self
-                        .prepare_shutdown_device(Some(&session.host_id), &session.device_id, policy)
-                        .await?;
-                    to_shutdown.push((session.clone(), policy));
-                }
+                self.shut_down_closing_devices(&state, &closing).await?;
             }
             if !closing.is_empty() {
                 let next_state = self.publish(false, |cur, _| {
@@ -2250,8 +2255,7 @@ impl DeviceService {
         }
         // Release any scoped physical-iOS credential files; simulators/emulators require no
         // external CLI close subprocess.
-        let flush_res = self
-            .agent_releaser
+        self.agent_releaser
             .flush(
                 &input.thread_id,
                 || async { self.state().await.sessions },
@@ -2279,32 +2283,91 @@ impl DeviceService {
                     }
                 },
             )
-            .await;
-        for (session, policy) in &to_shutdown {
-            self.shutdown_device_with_policy(Some(&session.host_id), &session.device_id, *policy)
-                .await?;
-        }
-        flush_res
+            .await
     }
 
-    /// Shutdown policy for `device.close({ shutdown: true })`. The closing thread may stop an
-    /// emulator it did not boot (a person's `emulator -avd`) when no other thread still has that
-    /// device open; a device shared with another thread keeps the GOAT-booted-only rule.
-    /// Physical devices are refused by `prepare_shutdown_device` under every policy.
-    fn close_shutdown_policy(
-        sessions: &[DeviceSession],
-        closing: &DeviceSession,
-    ) -> ShutdownPolicy {
-        let shared = sessions.iter().any(|s| {
-            s.thread_id != closing.thread_id
-                && s.host_id == closing.host_id
-                && s.device_id == closing.device_id
-        });
-        if shared {
-            ShutdownPolicy::OwnedOnly
-        } else {
-            ShutdownPolicy::ExplicitUserStop
+    /// Shutdown half of `device.close({ shutdown: true })`, run under `close_lock` before the
+    /// closing sessions are dropped, so a failed shutdown leaves them open for a retry.
+    ///
+    /// The closing thread may stop an emulator a person started (`emulator -avd`) only while it
+    /// is that emulator's only holder; a device shared with another thread keeps the existing
+    /// rule (simulators and GOAT-booted emulators only), and a physical device is always refused
+    /// by `prepare_shutdown_device`. Devices being stopped sit in `shutdown_gate` until the
+    /// shutdown ends and session admission refuses them, so no thread can open one between the
+    /// holder check and the shutdown; a holder that registered before the gate closed makes the
+    /// close refuse `in_use` when the sole-holder permission was what allowed it.
+    async fn shut_down_closing_devices(
+        &self,
+        state: &DeviceServiceState,
+        closing: &[DeviceSession],
+    ) -> Result<(), DeviceError> {
+        let held_elsewhere = |sessions: &[DeviceSession], session: &DeviceSession| {
+            sessions.iter().any(|s| {
+                s.thread_id != session.thread_id
+                    && s.host_id == session.host_id
+                    && s.device_id == session.device_id
+            })
+        };
+        let mut targets: Vec<(&DeviceSession, ShutdownPolicy)> = Vec::new();
+        for session in closing {
+            if Self::android_emulator_already_exited(&state.devices, session)
+                || targets
+                    .iter()
+                    .any(|(t, _)| t.host_id == session.host_id && t.device_id == session.device_id)
+            {
+                continue;
+            }
+            let policy = if held_elsewhere(&state.sessions, session) {
+                ShutdownPolicy::OwnedOnly
+            } else {
+                ShutdownPolicy::ExplicitUserStop
+            };
+            let _ = self
+                .prepare_shutdown_device(Some(&session.host_id), &session.device_id, policy)
+                .await?;
+            targets.push((session, policy));
         }
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<(String, String)> = targets
+            .iter()
+            .map(|(s, _)| (s.host_id.clone(), s.device_id.clone()))
+            .collect();
+        {
+            let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
+            let sessions = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .sessions
+                .clone();
+            if let Some((session, _)) = targets.iter().find(|(s, policy)| {
+                *policy == ShutdownPolicy::ExplicitUserStop && held_elsewhere(&sessions, s)
+            }) {
+                return Err(DeviceError::action_unavailable(
+                    "shutdown",
+                    session.platform,
+                    "in_use",
+                ));
+            }
+            gate.extend(keys.iter().cloned());
+        }
+        let mut result = Ok(());
+        for (session, policy) in &targets {
+            result = self
+                .shutdown_device_with_policy(Some(&session.host_id), &session.device_id, *policy)
+                .await;
+            if result.is_err() {
+                break;
+            }
+        }
+        let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
+        for key in &keys {
+            gate.remove(key);
+        }
+        result
     }
 
     /// An Android emulator session whose `emulator-*` serial is no longer listed as running has

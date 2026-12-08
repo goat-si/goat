@@ -1233,3 +1233,34 @@ fn physical_ios_unconfirmed_lock_state_and_busy_are_retryable_with_hints() {
     );
     assert!(!locked.retryable, "a real lock waits for the person");
 }
+
+/// Review P1: while a close is shutting a device down, a new open of that device is refused
+/// (retryable) instead of registering a session on a device about to stop.
+#[tokio::test]
+async fn open_is_refused_while_the_device_is_being_shut_down() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+    svc.shutdown_gate
+        .lock()
+        .unwrap()
+        .insert(("local".to_owned(), "emulator-5554".to_owned()));
+    let err = svc
+        .open(DeviceOpenInput {
+            thread_id: "t-new".to_owned(),
+            host_id: None,
+            device_id: "emulator-5554".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "shutting_down");
+    assert!(err.retryable);
+    assert!(svc.sessions_for_thread("t-new").await.is_empty());
+}
