@@ -36,7 +36,6 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/secrets",
   "/settings/permissions",
   "/settings/goat-bot",
-  "/settings/security-system",
   "/settings/notifications",
 ]);
 
@@ -47,6 +46,8 @@ export const SETTINGS_SINGLE_ENVIRONMENT_PATHS: ReadonlySet<string> = new Set([
   "/settings/devices",
   // Bots and their channels live on one machine (its bot store and Slack bridge), one machine at a time.
   "/settings/bots-channels",
+  // Security & System's secrets vault lives on one machine, one machine at a time.
+  "/settings/security-system",
 ]);
 
 export interface SettingsScopeMachine {

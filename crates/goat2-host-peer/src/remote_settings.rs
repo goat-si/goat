@@ -72,6 +72,12 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "restore_bot",
     "delete_bot",
     "slack_channel",
+    // Settings > Security & System > Secrets on the target (MESH_CAP_UI_REMOTE_SECRETS): its vault's
+    // metadata, and create, rotate and revoke there (a typed value goes there once, write-only).
+    "list_secrets",
+    "create_secret",
+    "rotate_secret",
+    "revoke_secret",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -183,7 +189,11 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
-        | ClientFrame::SlackChannel { machine, .. } => machine.as_ref(),
+        | ClientFrame::SlackChannel { machine, .. }
+        | ClientFrame::ListSecrets { machine, .. }
+        | ClientFrame::CreateSecret { machine, .. }
+        | ClientFrame::RotateSecret { machine, .. }
+        | ClientFrame::RevokeSecret { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -246,7 +256,11 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
-        | ClientFrame::SlackChannel { machine, .. } => {
+        | ClientFrame::SlackChannel { machine, .. }
+        | ClientFrame::ListSecrets { machine, .. }
+        | ClientFrame::CreateSecret { machine, .. }
+        | ClientFrame::RotateSecret { machine, .. }
+        | ClientFrame::RevokeSecret { machine, .. } => {
             *machine = None;
             true
         }
@@ -355,8 +369,21 @@ pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
         ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
-        _ => is_memory_frame(frame) || is_bots_frame(frame),
+        _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
     }
+}
+
+/// True for the Settings > Security & System > Secrets frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_SECRETS] accepts (older peers decode the allowlist closed). The
+/// target's secrets reach its agents' runs: thread-control trust there.
+pub fn is_secrets_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ListSecrets { .. }
+            | ClientFrame::CreateSecret { .. }
+            | ClientFrame::RotateSecret { .. }
+            | ClientFrame::RevokeSecret { .. }
+    )
 }
 
 /// True for the Settings > Memory frames that only a peer advertising
@@ -415,6 +442,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemoryRevertRun { .. }
             | ClientFrame::MemoryRemoveFile { .. }
             | ClientFrame::MemorySemanticAction { .. }
+            | ClientFrame::CreateSecret { .. }
+            | ClientFrame::RotateSecret { .. }
+            | ClientFrame::RevokeSecret { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
             | ClientFrame::ArchiveBot { .. }

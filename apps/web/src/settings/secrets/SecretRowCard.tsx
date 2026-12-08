@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -12,6 +12,7 @@ import {
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
 import { getScopeLabel, type SecretsCopy } from "./copy.ts";
+import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
 import {
   formatSecretTimestamp,
   MASKED_SECRET_DISPLAY,
@@ -53,6 +54,7 @@ export interface SecretRowCardProps {
 }
 
 export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: SecretRowCardProps) {
+  const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const idPrefix = useId();
   const rotateInputId = `${idPrefix}-rotate`;
 
@@ -106,9 +108,11 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
         clearRotateInput();
         setRotatingOpen(false);
       } else {
+        if (forgetOnFailure) clearRotateInput();
         setRotateError(result.message || copy.genericRotateError);
       }
     } catch {
+      if (forgetOnFailure) clearRotateInput();
       setRotateError(copy.genericRotateError);
     } finally {
       inFlightRef.current = false;

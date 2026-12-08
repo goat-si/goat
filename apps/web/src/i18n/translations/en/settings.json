@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "Search settings",
   "settings.securitySystem.osPermissionsTitle": "OS Permissions",
   "settings.securitySystem.osPermissionsUnavailable": "OS permission checks are available in the desktop app.",
+  "settings.securitySystem.remoteOsPermissions": "{machine}'s OS permissions are shown in Computer use. Granting one needs a person at {machine}'s screen, where the system asks.",
+  "settings.securitySystem.remoteSecretsOn": "Secrets on {machine}, stored only there. A value you type here goes to {machine} once and is never shown again.",
+  "settings.securitySystem.remoteThisApp": "This tab describes this window and this app. {machine}'s GOAT version and updates are in Fleet.",
+  "settings.securitySystem.remoteUnavailable": "Secrets on {machine} can't be opened from here right now: {machine} is offline, or GOAT 2 on this machine needs an update.",
   "settings.subpage.backTo": "Back to {page}",
   "settings.topbar.breadcrumb": "Settings › {section}"
 }
