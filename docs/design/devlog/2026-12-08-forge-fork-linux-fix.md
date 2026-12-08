@@ -13,5 +13,8 @@ wrappers isolate HOME, XDG and Git global/system configuration, and initialize m
 identity explicitly. The fixture-only GitHub-to-local URL rewrite is hidden from the rewrite
 check by the fake wrapper; a separate real-Git test verifies rewrite rejection.
 
-Initial focused verification: 13 fork tests and the rewrite regression pass. NOT RUN:
-final host wiring, clippy and host test-target check pending.
+Verification on macOS: 13 focused fork tests, two pinned URL safety tests, four host-swap
+wiring tests and the fork-create wiring test passed. `cargo check -p goat2-host-core -p
+goat2-host --tests` and strict Clippy for host and host-forge passed before the final URL
+credential guard; host-forge strict Clippy and fork tests passed again afterward.
+NOT RUN: Git 2.43 / Linux verification; the coordinator will run it on lidge.

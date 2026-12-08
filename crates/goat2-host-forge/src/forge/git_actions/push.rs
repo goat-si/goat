@@ -375,11 +375,14 @@ async fn run_push(
     let destination = pinned.map(|(_, url)| url).unwrap_or(args[2]);
     if pinned.is_some()
         && let Ok(url) = url::Url::parse(destination)
-        && matches!(url.scheme(), "http" | "https")
-        && (!url.username().is_empty() || url.password().is_some())
+        && (url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty()))
     {
         return Err(GitActionError::Precondition(
-            "Use a credential helper instead of credentials in the fork remote URL.".into(),
+            "Use a credential helper and a fork remote URL without userinfo, query, or fragment."
+                .into(),
         ));
     }
     if pinned.is_some() {
@@ -606,6 +609,26 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod pinned_url_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refuses_urls_that_might_expose_credentials_in_process_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        for url in [
+            "https://secret@github.com/fork/project.git",
+            "https://github.com/fork/project.git?token=secret",
+            "ssh://git:secret@github.com/fork/project.git",
+        ] {
+            let result = run_push(
+                &Git::default(),
+                dir.path(),
+                &["push", "--", "origin", "HEAD:refs/heads/main"],
+                Some(("origin", url)),
+                None,
+            )
+            .await;
+            assert!(matches!(result, Err(GitActionError::Precondition(_))));
+        }
+    }
 
     #[tokio::test]
     async fn refuses_second_push_url_rewrite_before_pushing() {
