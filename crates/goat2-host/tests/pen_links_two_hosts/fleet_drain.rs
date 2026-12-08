@@ -59,22 +59,22 @@ async fn attach_hub_c(fx: &TwoHostFixture) -> HubC {
         opens: Arc::new(AtomicUsize::new(0)),
     });
     let remote_links = RemoteLinks::new();
-    let _ = host.inner.remote_links.set(remote_links.clone());
+    let _ = host.set_remote_links(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
-    let sched = host.inner.sched.clone();
+    let sched = host.scheduler().clone();
     let links = PenLinks::with_transport_and_config(
         transport,
         HUB_C_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
-        host.inner.identity_alerts.clone(),
+        host.identity_alerts().clone(),
         Some(Arc::new(move || sched.touch())),
         PenLinksConfig {
             max_work_links: 0,
             ..PenLinksConfig::default()
         },
     );
-    *host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *host.pen_links_slot().lock().unwrap() = Some(links.clone());
     links.sync(&[
         member(HUB_C_PEN_NODE, "Hub C", true),
         member(REMOTE_PEN_NODE, "Remote Box", true),
@@ -393,7 +393,7 @@ async fn older_or_unreachable_peer_keeps_hub_local_outbound_drain_and_uncordon_r
 
     // Unreachable B (real Pen dialer, link down): same fallback, named peer_unreachable.
     fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
-        fx.local.inner.pen_links.clone(),
+        fx.local.pen_links_slot().clone(),
     )));
     fx.remote_online.store(false, Ordering::SeqCst);
     let drained =
@@ -456,7 +456,7 @@ async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_excl
 
     // B answers again: the fleet-wide uncordon succeeds and drops this hub's own exclusion.
     fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
-        fx.local.inner.pen_links.clone(),
+        fx.local.pen_links_slot().clone(),
     )));
     let resumed =
         ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Uncordon).await);

@@ -221,7 +221,7 @@
         assert_eq!(resume_reply["error"]["code"], "permission_denied");
         assert_eq!(resume_reply["error"]["reason"], "not_authorized");
         assert!(
-            host.inner.computer_use_state.borrow().emergency_stopped,
+            host.computer_use_control_state().emergency_stopped,
             "rejected phone resume must not un-stop computer use"
         );
 

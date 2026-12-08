@@ -115,8 +115,8 @@ async fn fixture(hooks: &Arc<FakeHooks>, seed_run: bool) -> TwoHostFixture {
         drain_registry_for_host(&fx._remote),
         REMOTE_DEVICE_ID.into(),
     );
-    set_decommission_hooks(&fx.local.inner.opts.data_dir, hooks.clone());
-    set_decommission_hooks(&fx._remote.inner.opts.data_dir, hooks.clone());
+    set_decommission_hooks(&fx.local.options().data_dir, hooks.clone());
+    set_decommission_hooks(&fx._remote.options().data_dir, hooks.clone());
     *hooks.links.lock().unwrap() = Some(fx.pen_links.clone());
     fx
 }
@@ -241,7 +241,7 @@ async fn a_dry_run_previews_every_stage_from_the_machine_and_changes_nothing() {
             && wipe[0]["path"]
                 .as_str()
                 .unwrap()
-                .starts_with(fx._remote.inner.opts.data_dir.to_str().unwrap()),
+                .starts_with(fx._remote.options().data_dir.to_str().unwrap()),
         "B plans only its own GOAT folders: {wipe:?}"
     );
     assert_eq!(
@@ -299,8 +299,7 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
     let fx = fixture(&hooks, true).await;
     let worktree = fx
         ._remote
-        .inner
-        .opts
+        .options()
         .data_dir
         .join("worktrees/goat2_lane-1/src");
     std::fs::create_dir_all(&worktree).unwrap();
@@ -355,7 +354,7 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
         wipe["data"]["wiped"][0]["outcome"], "removed",
         "B removed its worktrees itself: {done}"
     );
-    assert!(!fx._remote.inner.opts.data_dir.join("worktrees").exists());
+    assert!(!fx._remote.options().data_dir.join("worktrees").exists());
     let plan = wait_for_finalizer(&hooks).await;
     assert!(plan.uninstall);
     assert_eq!(plan.device_id, REMOTE_DEVICE_ID);
@@ -385,8 +384,7 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
     assert_eq!(hooks.revokes.load(Ordering::SeqCst), 0);
     assert!(
         fx._remote
-            .inner
-            .opts
+            .options()
             .data_dir
             .join(goat2_host::control::decommission::FINALIZE_MARKER)
             .exists(),
@@ -617,7 +615,7 @@ async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_s
         DrainState::Active
     );
 
-    let dir = fx.local.inner.opts.data_dir.clone();
+    let dir = fx.local.options().data_dir.clone();
     let script = dir.join("stop-vm.sh");
     let out = dir.join("stop-vm.out");
     std::fs::write(
@@ -688,7 +686,7 @@ async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() 
     use std::os::unix::fs::PermissionsExt;
     let hooks = FakeHooks::new(false);
     let fx = fixture(&hooks, false).await;
-    let stuck = fx._remote.inner.opts.data_dir.join("worktrees/locked");
+    let stuck = fx._remote.options().data_dir.join("worktrees/locked");
     std::fs::create_dir_all(stuck.join("inner")).unwrap();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
     let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
@@ -715,7 +713,7 @@ async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() 
         ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
             .clone();
     assert_eq!(done["state"], "done", "{done}");
-    assert!(!fx._remote.inner.opts.data_dir.join("worktrees").exists());
+    assert!(!fx._remote.options().data_dir.join("worktrees").exists());
 }
 
 #[cfg(unix)]
@@ -725,7 +723,7 @@ async fn a_machine_that_had_to_be_revoked_is_not_powered_off_automatically() {
     use std::os::unix::fs::PermissionsExt;
     let hooks = FakeHooks::new(true);
     let fx = fixture(&hooks, false).await;
-    let dir = fx.local.inner.opts.data_dir.clone();
+    let dir = fx.local.options().data_dir.clone();
     let script = dir.join("stop-vm.sh");
     let out = dir.join("stop-vm.out");
     std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", out.display())).unwrap();

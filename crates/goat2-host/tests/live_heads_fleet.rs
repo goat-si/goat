@@ -220,9 +220,9 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
     ));
 
     let remote_links = RemoteLinks::new();
-    let _ = hub.inner.remote_links.set(remote_links.clone());
+    let _ = hub.set_remote_links(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
-    let sched = hub.inner.sched.clone();
+    let sched = hub.scheduler().clone();
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // No work-driven links, no UI interest: the worker is never linked. Probes are not gated on a client.
     let pen_links = PenLinks::with_transport_and_config(
@@ -234,7 +234,7 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
         HUB_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
-        hub.inner.identity_alerts.clone(),
+        hub.identity_alerts().clone(),
         Some(Arc::new(move || sched.touch())),
         PenLinksConfig {
             max_work_links: 0,
@@ -243,7 +243,7 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
         },
     );
     pen_links.set_unlinked_probe_interval(Duration::from_millis(80));
-    *hub.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
+    *hub.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
     pen_links.sync(&[
         member(HUB_PEN_NODE, "Hub"),
         member(WORKER_PEN_NODE, "Worker"),

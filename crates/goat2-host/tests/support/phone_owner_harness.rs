@@ -63,8 +63,8 @@
             )
             .unwrap(),
         );
-        let assets = host.inner.assets.clone();
-        let uploads = host.inner.uploads.clone();
+        let assets = host.asset_service().clone();
+        let uploads = host.attachment_uploads();
         let speech = if speech_attached {
             SpeechService::with_components(
                 data.clone(),
@@ -130,7 +130,7 @@
         h.host.set_machine(
             serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
         );
-        let relay = &h.host.inner.screen_relay;
+        let relay = h.host.tab_relay();
         let seq = relay.attach(
             ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
             Arc::new(|_, _| true),
