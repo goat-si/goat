@@ -96,7 +96,7 @@ impl FilesState {
     }
 
     /// The secret signing MCP `terminal.*` handles and cursors.
-    pub(crate) fn terminal_token_secret(&self) -> &[u8; 32] {
+    pub(super) fn terminal_token_secret(&self) -> &[u8; 32] {
         &self.terminal_token_secret
     }
 
