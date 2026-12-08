@@ -134,3 +134,4 @@ Both watcher cases passed alone, then the identical four-thread full forge rerun
 425 tests on `8d524eb7b6`.
 All-target clippy passed for contracts, host-forge, host-peer, host-ports, host-ws,
 host-core and host on `8d524eb7b6`; the refreshed host wiring suite is running.
+The refreshed host wiring suite passed all 71 tests on `8d524eb7b6`.
