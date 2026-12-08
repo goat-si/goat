@@ -329,8 +329,13 @@ describe("HostClient remote panel frame routing", () => {
 describe("Remote thread panels and local-only boundaries", () => {
   it("routes remote Files, Git actions, and PR chip to the remote machine and surfaces offline errors clearly", async () => {
     const offlineMessage = "mac-studio is offline or unreachable";
-    const { client, transport } = makeClient(remoteCards, (frame, emit) => {
-      if ("reqId" in frame && (frame.type === "workspace_list_entries" || frame.type === "git_status" || frame.type === "thread_pull_request")) {
+    // The owner host projects the thread's linked PRs onto the card it serves; the chip renders from it (RL-C2, #4592).
+    const linkedPr = {
+      host: "github.com", repository: "org/repo", number: 42, url: "https://github.com/org/repo/pull/42", state: "open" as const,
+      title: "Remote linked PR", headBranch: "feat/remote", baseBranch: "main", isDraft: false,
+    };
+    const { client, transport } = makeClient({ [remoteKey]: { ...remoteCard, pullRequests: [linkedPr] } }, (frame, emit) => {
+      if ("reqId" in frame && (frame.type === "workspace_list_entries" || frame.type === "git_status" || frame.type === "thread_pull_request" || frame.type === "pull_request_get")) {
         queueMicrotask(() =>
           emit({
             type: "command_result",
@@ -363,7 +368,14 @@ describe("Remote thread panels and local-only boundaries", () => {
       expect(transport.sent.find((f) => f.type === "workspace_git_status")).toMatchObject({ threadId: "remote-thread", machine });
       expect(transport.sent.find((f) => f.type === "subscribe_workspace")).toMatchObject({ threadId: "remote-thread", machine });
       expect(transport.sent.find((f) => f.type === "git_status")).toMatchObject({ threadId: "remote-thread", machine });
-      expect(transport.sent.find((f) => f.type === "thread_pull_request")).toMatchObject({ threadId: "remote-thread", machine });
+      // The PR chip shows the card's linked PR without a thread_pull_request poll, and its checks read goes to the owner.
+      expect(box.querySelector("[data-thread-pr-chip]")?.textContent).toContain("#42");
+      expect(transport.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(0);
+      await act(async () => {
+        box.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(transport.sent.find((f) => f.type === "pull_request_get")).toMatchObject({ threadId: "remote-thread", machine });
 
       expect(box.textContent).not.toContain("isn't available yet");
       // Offline error surfaces immediately with Retry button instead of hanging or falling back locally.
@@ -735,8 +747,6 @@ describe("Remote thread panels and local-only boundaries", () => {
 
   it("isolates ForgePort PR caches across machines and passes threadId from V1ThreadPrChip popover (R1-P2-1)", async () => {
     const localCard: ThreadCard = { ...base, id: "same-id", machine: undefined, engine: { ...base.engine, cwd: "/repo" } };
-    const remoteSameCard: ThreadCard = { ...base, id: "same-id", machine, engine: { ...base.engine, cwd: "/repo" } };
-    const remoteSameKey = threadKey(remoteSameCard.id, machine);
     const prRef = { host: "github.com", repository: "org/repo", number: 42 };
     const makeSummary = (title: string, ref = prRef) => ({
       ...ref,
@@ -750,6 +760,11 @@ describe("Remote thread panels and local-only boundaries", () => {
       author: "dev",
       updatedAt: "2026-12-03T00:00:00Z",
     });
+    // The owner host projects the linked PR onto the remote card; the chip renders from it (RL-C2, #4592).
+    const remoteSameCard: ThreadCard = {
+      ...base, id: "same-id", machine, engine: { ...base.engine, cwd: "/repo" }, pullRequests: [makeSummary("Remote PR #42")],
+    };
+    const remoteSameKey = threadKey(remoteSameCard.id, machine);
     const makeDetail = (title: string, ref = prRef) => ({
       summary: makeSummary(title, ref),
       body: "",
