@@ -30,6 +30,9 @@ pub use goat2_host_peer::hello::{HelloCheck, HelloError, PeerHello, read_hello, 
 /// `remotesTruncated`).
 pub const REMOTE_CARDS_CAP: usize = 5_000;
 
+/// The remote card cache in a host's data dir (FLEET-WIRE-2 Plane ②).
+pub const REMOTE_CARDS_FILE: &str = "remote_cards.sqlite";
+
 /// The subscription id this host uses on a remote host's socket.
 const SUB_ID: &str = "mesh-cards";
 
@@ -71,6 +74,11 @@ impl RemoteLinks {
                 Self::new()
             }
         }
+    }
+
+    /// [Self::with_cache_or_default] on this host's [REMOTE_CARDS_FILE] in `data_dir`.
+    pub fn with_data_dir(data_dir: &std::path::Path) -> Arc<Self> {
+        Self::with_cache_or_default(&data_dir.join(REMOTE_CARDS_FILE))
     }
 
     /// Open the persistent mirror and hydrate before any link can start.
