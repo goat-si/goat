@@ -181,12 +181,8 @@ pub(super) async fn handle_remote_stop(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match ask(host, &card.id, |tx| Msg::Stop {
-        hold: false,
-        reply: Some(tx),
-    })
-    .await
-    {
+    // Never queued behind a start in flight (Host::stop_thread).
+    match host.stop_thread(&card.id, false).await {
         Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
         // The actor took the stop and ended before it answered (`ask`: "the thread's actor
         // stopped"): the run may have stopped, so the caller checks before stopping again (an

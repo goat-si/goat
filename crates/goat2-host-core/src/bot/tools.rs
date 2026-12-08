@@ -19,7 +19,6 @@ use goat2_contracts::{
 };
 
 use crate::core::Host;
-use crate::core::actor::Msg;
 
 /// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
 pub const MAX_NAMES: usize = 256;
@@ -184,10 +183,10 @@ pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Resu
         if !live {
             continue;
         }
-        if let Err(refusal) = crate::core::commands::ask(host, &card.id, |reply| {
-            Msg::StopForCapabilityChange(reason.clone(), reply)
-        })
-        .await
+        // Never queued behind a start in flight (Host::stop_for_capability_change).
+        if let Err(refusal) = host
+            .stop_for_capability_change(&card.id, reason.clone())
+            .await
         {
             failed = true;
             tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after capabilities narrowed");

@@ -881,12 +881,8 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        match ask(self, &card.id, |tx| Msg::Stop {
-            hold: false,
-            reply: Some(tx),
-        })
-        .await
-        {
+        // Never queued behind a start in flight (Host::stop_thread).
+        match self.stop_thread(&card.id, false).await {
             Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
             Err(r) => internal(r.message),
         }

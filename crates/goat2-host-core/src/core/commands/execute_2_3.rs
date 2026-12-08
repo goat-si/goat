@@ -762,26 +762,9 @@ pub(super) async fn execute_3(
             .await
         }
         Command::StopThread { thread_id, .. } => {
-            if let Some(run_id) = host.stop_pending_start(&thread_id).await {
-                // Fire Msg::Stop without awaiting a reply so StopThread never deadlocks behind
-                // `begin_run -> session.start_turn` while holding `command_lock`.
-                let _ = host.send(
-                    &thread_id,
-                    Msg::Stop {
-                        hold: true,
-                        reply: None,
-                    },
-                );
-                return Ok(CommandValue {
-                    run_id: Some(run_id),
-                    ..thread_value(&thread_id)
-                });
-            }
-            let run_id = ask(host, &thread_id, |tx| Msg::Stop {
-                hold: true,
-                reply: Some(tx),
-            })
-            .await?;
+            // Never deadlocks behind `begin_run -> session.start_turn` while holding
+            // `command_lock`: a start in flight is stopped out of band (Host::stop_thread).
+            let run_id = host.stop_thread(&thread_id, true).await?;
             Ok(CommandValue {
                 run_id,
                 ..thread_value(&thread_id)

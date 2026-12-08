@@ -236,6 +236,8 @@ pub(crate) struct PendingStart {
 pub(crate) enum StartStopCause {
     /// A person's Stop: the run ends stopped by a person.
     Person,
+    /// An unmarked stop (an agent's `thread.stop`, a peer's stop): stopped, by no one recorded.
+    Stop,
     /// `task.cancel`: the run records the cancel's reason and origin, as a cancel of a running
     /// run does (`Msg::CancelTask`).
     Cancel {
@@ -249,6 +251,7 @@ impl StartStopCause {
     pub(crate) fn stopped_by(&self) -> Option<goat2_contracts::StoppedBy> {
         match self {
             Self::Person => Some(goat2_contracts::StoppedBy::Person),
+            Self::Stop => None,
             Self::Cancel { stopped_by, .. } => stopped_by.clone(),
         }
     }
@@ -256,18 +259,20 @@ impl StartStopCause {
     /// The reason a run the engine never took finishes with.
     pub(crate) fn unstarted_reason(&self) -> String {
         match self {
-            Self::Person => "stopped".to_owned(),
+            Self::Person | Self::Stop => "stopped".to_owned(),
             Self::Cancel { reason, .. } => reason.clone().unwrap_or_else(|| "cancelled".to_owned()),
         }
     }
 
-    /// The interruption (reason, stoppedBy) an accepted run records. A cancel without a reason
-    /// records none, as `Msg::CancelTask` on a running run does.
+    /// The interruption (reason, stoppedBy) an accepted run records. An unmarked stop and a
+    /// cancel without a reason record none, as `Msg::Stop` without hold and `Msg::CancelTask` on
+    /// a running run do.
     pub(crate) fn interruption(
         &self,
     ) -> Option<(Option<String>, Option<goat2_contracts::StoppedBy>)> {
         match self {
             Self::Person => Some((None, Some(goat2_contracts::StoppedBy::Person))),
+            Self::Stop => None,
             Self::Cancel {
                 reason: Some(reason),
                 stopped_by,

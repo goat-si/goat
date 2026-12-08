@@ -160,19 +160,37 @@ impl Host {
         }
     }
 
-    /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
-    /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
-    /// still preparing) or interrupted (when already dispatching), and `Msg::Stop` never
-    /// deadlocks behind it.
-    pub(crate) async fn stop_pending_start(&self, id: &ThreadId) -> Option<RunId> {
-        self.stop_pending_start_for(id, StartStopCause::Person)
-            .await
+    /// `Msg::Stop` with the same guard as [Host::cancel_task]: a start in flight inside
+    /// `begin_run` is stopped at once (a person's stop when `hold`, as the Stop button; unmarked
+    /// otherwise, as an agent's or a peer's `thread.stop`) and `Msg::Stop` follows unawaited.
+    /// A start stopped there keeps its inputs queued under a hold, as a stop of a start that has
+    /// not run yet does. Otherwise the actor answers as before.
+    pub(crate) async fn stop_thread(
+        &self,
+        id: &ThreadId,
+        hold: bool,
+    ) -> Result<Option<RunId>, actor::Refusal> {
+        let cause = if hold {
+            StartStopCause::Person
+        } else {
+            StartStopCause::Stop
+        };
+        if let Some(run_id) = self.stop_pending_start_for(id, cause).await {
+            let _ = self.send(id, Msg::Stop { hold, reply: None });
+            return Ok(Some(run_id));
+        }
+        commands::ask(self, id, |reply| Msg::Stop {
+            hold,
+            reply: Some(reply),
+        })
+        .await
     }
 
     /// `task.cancel` on a thread: a start in flight inside `begin_run` is cancelled at once, out
-    /// of band (see [Host::stop_pending_start]), with the cancel's reason and origin for its run,
-    /// and the queue held so the inputs do not start again; `Msg::CancelTask` follows unawaited
-    /// for the rest of its work once `begin_run` is done. Otherwise the actor answers as before.
+    /// of band (the guard [Host::stop_thread] uses), with the cancel's reason and origin for its
+    /// run, and the queue held so the inputs do not start again; `Msg::CancelTask` follows
+    /// unawaited for the rest of its work once `begin_run` is done. Otherwise the actor answers
+    /// as before.
     pub(crate) async fn cancel_task(
         &self,
         id: &ThreadId,
@@ -231,6 +249,10 @@ impl Host {
         .await
     }
 
+    /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
+    /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
+    /// still preparing) or interrupted (when already dispatching), and the stop or cancel message
+    /// that follows never deadlocks behind it. The first stop's `cause` is what the run records.
     async fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
         let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
         self.runtime_update(id, |rt| {
