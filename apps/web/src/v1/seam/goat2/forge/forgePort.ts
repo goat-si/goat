@@ -152,9 +152,10 @@ export interface ForgePort extends PrActionsPort {
   supportsGitPull?(): boolean;
   supportsPrBaseSelection?(): boolean;
   supportsPrTemplates?(): boolean;
-  getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string }): Promise<ReadonlyArray<PrTemplateChoice>>;
+  getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string; targetParent?: boolean }): Promise<ReadonlyArray<PrTemplateChoice>>;
   supportsRepositoryParent?(): boolean;
-  getRepositoryParent?: import("./ForkParentNotice").ForkParentReader;
+  supportsForkCreate?(): boolean;
+  getRepositoryParent?: import("./forkParentTypes").ForkParentReader;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -513,8 +514,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
     supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
     async getPrTemplates(input) {
-      if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_create_pr_templates"))) throw unavailableError();
-      const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "" };
+      const remote = resolveScopeMachineNodeId(client, input).machineNodeId;
+      if (!enabled || (!remote && (!prWriteMethods.has("git_create_pr_templates") || (input.targetParent && !prWriteMethods.has("git_create_pr_fork"))))) throw unavailableError();
+      const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "", ...(input.targetParent ? { prTemplatesTargetParent: true } : {}) };
       const result = await client.gitStatus(request);
       if (!result.ok) throw new Error(result.error?.message ?? webT("forge.templatesUnavailable"));
       const status = result.value?.gitStatus;
@@ -522,13 +524,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return status.prTemplates.map(([path, body]) => ({ path, body }));
     },
     supportsRepositoryParent: () => prWriteMethods.has("git_repository_parent"),
+    supportsForkCreate: () => prWriteMethods.has("git_create_pr_fork"),
     async getRepositoryParent(input) {
       if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_repository_parent"))) throw unavailableError();
       const result = await client.gitStatus({ ...input, includeRepositoryParent: true });
       if (!result.ok) throw new Error(result.error?.message ?? webT("forge.forkParentUnavailable"));
       const parent = result.value?.gitStatus?.repositoryParent;
       if (!parent) throw new Error(webT("forge.forkParentUnavailable"));
-      return { repository: parent[0], parent: parent[1] };
+      return { repository: parent[0], parent: parent[1], ...(result.value?.gitStatus?.repositoryParentRemote ? { parentRemote: result.value.gitStatus.repositoryParentRemote } : {}) };
     },
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();

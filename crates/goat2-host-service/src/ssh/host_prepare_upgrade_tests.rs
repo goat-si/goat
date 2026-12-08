@@ -1,0 +1,601 @@
+//! Upgrades of a host that already runs (Stage 5b of [super::prepare_host_with_config]), against a
+//! scripted transport whose activation and health steps can run the real remote shell locally, with a
+//! scratch HOME and a fake goat2-host, uname and flock (nothing connects; nothing touches this machine's
+//! own GOAT install).
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::{SshHostPrepareStage, SshHostPrepareStatus};
+
+use super::{
+    SshExecOutput, SshHostPrepareConfig, SshHostPrepareRequest, SshTransport, SshTransportError,
+    prepare_host_with_config,
+};
+
+type Responder = Box<dyn Fn(&str) -> Result<SshExecOutput, SshTransportError> + Send>;
+
+#[derive(Default)]
+struct Remote {
+    calls: Mutex<Vec<String>>,
+    queue: Mutex<VecDeque<Responder>>,
+}
+
+impl Remote {
+    fn with(&self, f: impl Fn(&str) -> Result<SshExecOutput, SshTransportError> + Send + 'static) {
+        self.queue.lock().unwrap().push_back(Box::new(f));
+    }
+    fn answer(&self, exit_code: i32, stdout: &str, stderr: &str) {
+        let (stdout, stderr) = (stdout.to_owned(), stderr.to_owned());
+        self.with(move |_| {
+            Ok(SshExecOutput {
+                exit_code,
+                stdout: stdout.clone(),
+                stderr: stderr.clone(),
+            })
+        });
+    }
+    fn ok(&self, stdout: &str) {
+        self.answer(0, stdout, "");
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl SshTransport for Arc<Remote> {
+    async fn exec(
+        &self,
+        _host: &str,
+        remote_cmd: &str,
+        _timeout: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        self.calls.lock().unwrap().push(remote_cmd.to_owned());
+        let responder = self
+            .queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected exec call: {remote_cmd}"));
+        responder(remote_cmd)
+    }
+
+    async fn upload_file(
+        &self,
+        _host: &str,
+        _local_path: &Path,
+        _remote_path: &str,
+        _timeout: Duration,
+    ) -> Result<(), SshTransportError> {
+        Ok(())
+    }
+}
+
+fn config() -> SshHostPrepareConfig {
+    SshHostPrepareConfig {
+        command_timeout: Duration::from_secs(5),
+        transfer_timeout: Duration::from_secs(5),
+        install_timeout: Duration::from_secs(5),
+        health_wait_timeout: Duration::from_secs(5),
+        health_poll_interval: Duration::from_millis(1),
+        install_script_source: Some("#!/bin/sh\nexit 0\n".into()),
+    }
+}
+
+fn request(host: &str) -> SshHostPrepareRequest {
+    SshHostPrepareRequest {
+        host: host.into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.5.0".into()),
+        force_upgrade: true,
+        ..Default::default()
+    }
+}
+
+const DIAG: &str = "PROVIDER\tcodex\t0\t\t0\tnot installed\n";
+const PEN_DROP: &str = "goat2-pen pipe: closed 1006; Connection to goat2-pen-lidge closed by remote host. client_loop: send disconnect: Broken pipe";
+
+fn probe(os: &str) -> String {
+    let arch = if os == "Darwin" { "arm64" } else { "x86_64" };
+    format!(
+        "OS={os}\nARCH={arch}\nBIN=/home/u/.local/bin/goat2-host\nVERSION={{\"version\":\"0.4.0\"}}\nHEALTHY=yes\nWRITABLE=yes\n"
+    )
+}
+
+/// Probe, staging folder and a successful installer (its files only).
+fn installed(remote: &Remote, os: &str) {
+    remote.ok(&probe(os));
+    remote.ok("/tmp/goat2-prepare.upg01\n");
+    remote.ok("Installed 0.5.0 at ~/.local/share/goat2-host/versions/0.5.0.\nService installation skipped.\n");
+    remote.ok(""); // staging cleanup
+}
+
+fn healthy(running: &str, installed: &str) -> String {
+    format!(
+        "HTTP_STATUS=200\nHEALTH_BODY={{\"ok\":true,\"version\":\"{running}\",\"owner\":\"service\"}}\nVERSION={{\"version\":\"{installed}\"}}\n"
+    )
+}
+
+/// A remote machine emulated in a scratch folder: HOME, a fake goat2-host whose `running` file is the
+/// version the service runs (absent: none runs), and a fake uname and flock on PATH.
+struct Machine {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+const FAKE_HOST: &str = r#"#!/bin/sh
+root=$FAKE_ROOT
+printf '%s\n' "$*" >> "$root/calls"
+case $1 in
+ version) printf '{"version":"%s"}\n' "$(cat "$root/installed")";;
+ status) if [ -f "$root/running" ]; then printf '{"running":true}\n'; else printf '{"running":false}\n'; exit 1; fi;;
+ stop) rm -f "$root/running"; printf '{"stopped":true}\n';;
+ service)
+  case $2 in
+   status)
+    if [ -f "$root/no-manager" ]; then printf '{"installed":null,"running":false,"problems":["user-manager-unavailable"]}\n'
+    else printf '{"installed":true,"running":true}\n'; fi;;
+   install|restart)
+    if [ -f "$root/no-manager" ]; then
+     printf 'goat2-host service: cannot reach the systemd user manager to find the folder it loads units from; log in once or run sudo loginctl enable-linger <user>, then try again\n' >&2; exit 1
+    fi
+    # A restart that ends the SSH session: wait until the session's shell was hung up.
+    if [ -f "$root/hold-until-hangup" ]; then
+     n=0; while [ ! -f "$root/hung-up" ] && [ "$n" -lt 200 ]; do n=$((n + 1)); /bin/sleep 0.05; done
+    fi
+    # install registers (and on launchd swaps in) the launcher's version; restart restarts what runs.
+    if [ "$2" = install ]; then cp "$root/installed" "$root/running"; fi
+    printf '{"running":true}\n';;
+  esac;;
+esac
+"#;
+
+impl Machine {
+    fn new(uname: &str) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let home = root.join("home");
+        let launcher = home.join(".local/bin");
+        std::fs::create_dir_all(&launcher).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        write_exe(&launcher.join("goat2-host"), FAKE_HOST);
+        write_exe(
+            &root.join("bin/uname"),
+            &format!("#!/bin/sh\nprintf '%s\\n' {uname}\n"),
+        );
+        write_exe(
+            &root.join("bin/flock"),
+            "#!/bin/sh\nif [ -f \"$FAKE_ROOT/keepalive-held\" ]; then exit 1; fi\nexit 0\n",
+        );
+        // With the hangup-on-sleep marker, the first sleep hangs up its process group: the SSH
+        // session's shell ends as when sshd tears the session down.
+        write_exe(
+            &root.join("bin/sleep"),
+            "#!/bin/sh\nif [ -f \"$FAKE_ROOT/hangup-on-sleep\" ]; then rm -f \"$FAKE_ROOT/hangup-on-sleep\"; : > \"$FAKE_ROOT/hung-up\"; kill -HUP 0; fi\nexec /bin/sleep \"$@\"\n",
+        );
+        std::fs::write(root.join("installed"), "0.5.0").unwrap();
+        std::fs::write(root.join("running"), "0.4.0").unwrap();
+        Self {
+            _tmp: tmp,
+            root,
+            home,
+        }
+    }
+    fn touch(&self, name: &str) {
+        std::fs::write(self.root.join(name), "").unwrap();
+    }
+    fn running(&self) -> Option<String> {
+        std::fs::read_to_string(self.root.join("running")).ok()
+    }
+    fn host_calls(&self) -> String {
+        std::fs::read_to_string(self.root.join("calls")).unwrap_or_default()
+    }
+    /// A keepalive (install-goat2-server.sh start_keepalive) holds its lock for this data folder.
+    fn keepalive(&self, data: &str) {
+        let prefix = self.home.join(".local/share/goat2-host");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(
+            prefix.join("keepalive.sh"),
+            format!("#!/bin/sh\nprefix='{}'\ndata='{data}'\n", prefix.display()),
+        )
+        .unwrap();
+        self.touch("keepalive-held");
+    }
+    fn run(&self, cmd: &str) -> SshExecOutput {
+        use std::os::unix::process::CommandExt;
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .process_group(0)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("FAKE_ROOT", &self.root)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
+            )
+            .output()
+            .unwrap();
+        SshExecOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+    /// The health check of this machine: the running version from /health, the launcher's from
+    /// `goat2-host version`. A keepalive starts the launcher's version when none runs.
+    fn health(&self) -> String {
+        if self.running().is_none() && self.root.join("keepalive-held").exists() {
+            std::fs::copy(self.root.join("installed"), self.root.join("running")).unwrap();
+        }
+        match self.running() {
+            Some(v) => healthy(&v, "0.5.0"),
+            None => "HTTP_STATUS=000\n".into(),
+        }
+    }
+}
+
+/// No activation receipt is left behind.
+fn no_receipts(machine: &Machine) -> bool {
+    std::fs::read_dir(machine.home.join(".local/share/goat2-host/activation"))
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(true)
+}
+
+fn write_exe(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Runs the next exec on the machine (the activation, or the read of its result).
+fn on(remote: &Remote, machine: &Arc<Machine>) {
+    let m = machine.clone();
+    remote.with(move |cmd| Ok(m.run(cmd)));
+}
+
+/// Answers the next `count` exec calls with the machine's health.
+fn health_polls(remote: &Remote, machine: &Arc<Machine>, count: usize) {
+    for _ in 0..count {
+        let m = machine.clone();
+        remote.with(move |_| {
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: m.health(),
+                stderr: String::new(),
+            })
+        });
+    }
+}
+
+/// Bug 1: every macOS upgrade of a running managed host failed. The installer's --no-start
+/// registration refuses to swap the stable copy under a loaded job, and `service restart` would only
+/// have restarted the old copy. The upgrade installs files only and activates with `service install`.
+#[tokio::test]
+async fn macos_upgrade_installs_files_only_then_switches_the_service_to_the_new_version() {
+    let machine = Arc::new(Machine::new("Darwin"));
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Darwin");
+    on(&remote, &machine);
+    health_polls(&remote, &machine, 1);
+    on(&remote, &machine); // the activation's receipt is read and removed
+    remote.ok(DIAG);
+
+    let res = prepare_host_with_config(&remote, &request("goat2-pen-mac-studio"), &config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
+    assert_eq!(res.version.as_deref(), Some("0.5.0"));
+    let calls = remote.calls();
+    assert!(calls[2].contains("--no-service"), "{}", calls[2]);
+    assert_eq!(machine.running().as_deref(), Some("0.5.0"));
+    let host_calls = machine.host_calls();
+    assert!(
+        host_calls.contains("service install --data-dir"),
+        "{host_calls}"
+    );
+    assert!(!host_calls.contains("service restart"), "{host_calls}");
+    assert!(no_receipts(&machine));
+}
+
+/// The health wait of an upgrade accepts only the installed version running: the old binary still
+/// answering /health, or a /health or launcher that names no version, is not a finished upgrade.
+#[tokio::test]
+async fn upgrade_health_waits_until_the_installed_version_runs() {
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Darwin");
+    remote.ok("{\"running\":true}\n"); // activation
+    remote.ok(&healthy("0.4.0", "0.5.0"));
+    remote.ok("HTTP_STATUS=200\nHEALTH_BODY={}\nVERSION={\"version\":\"0.5.0\"}\n");
+    remote.ok("HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\n");
+    remote.ok(&healthy("0.5.0", "0.5.0"));
+    remote.ok("ACTIVATION_CODE=0\n");
+    remote.ok(DIAG);
+    let res = prepare_host_with_config(&remote, &request("mac-studio"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
+    assert_eq!(res.version.as_deref(), Some("0.5.0"));
+    assert!(remote.queue.lock().unwrap().is_empty());
+
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Darwin");
+    remote.ok("{\"running\":true}\n");
+    for _ in 0..10_000 {
+        remote.ok(&healthy("0.4.0", "0.5.0"));
+    }
+    let mut cfg = config();
+    cfg.health_wait_timeout = Duration::from_millis(200);
+    let res = prepare_host_with_config(&remote, &request("mac-studio"), &cfg).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::HealthWait);
+    let error = res.error.unwrap();
+    assert!(error.contains("still runs 0.4.0"), "{error}");
+    assert!(!res.server_healthy);
+
+    // A legacy /health without a version never finishes an upgrade.
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Darwin");
+    remote.ok("{\"running\":true}\n");
+    for _ in 0..10_000 {
+        remote.ok("HTTP_STATUS=200\nHEALTH_BODY={}\nVERSION={\"version\":\"0.5.0\"}\n");
+    }
+    let res = prepare_host_with_config(&remote, &request("mac-studio"), &cfg).await;
+    assert_eq!(res.stage, SshHostPrepareStage::HealthWait);
+    let error = res.error.unwrap();
+    assert!(
+        error.contains("does not report the version it runs"),
+        "{error}"
+    );
+}
+
+/// Bug 2: restarting goat2-host ends the Pen 2 route the SSH session uses. Here the session's shell
+/// is hung up while the activation is mid-restart; the detached activation finishes, keeps its
+/// receipt, and the update proves success from it after the health wait.
+#[tokio::test]
+async fn pen_route_closing_during_activation_waits_for_the_new_version() {
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("hold-until-hangup");
+    machine.touch("hangup-on-sleep");
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    let m = machine.clone();
+    remote.with(move |cmd| {
+        let out = m.run(cmd);
+        assert_ne!(
+            out.exit_code, 0,
+            "the session's shell must have been hung up: {out:?}"
+        );
+        Err(SshTransportError::Unreachable(PEN_DROP.into()))
+    });
+    let m = machine.clone();
+    remote.with(move |_| {
+        // The detached activation finishes on its own after the hangup.
+        for _ in 0..200 {
+            if m.running().as_deref() == Some("0.5.0") {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (5 s) until the detached child proves it finished
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Ok(SshExecOutput {
+            exit_code: 0,
+            stdout: m.health(),
+            stderr: String::new(),
+        })
+    });
+    on(&remote, &machine); // the activation's result
+    remote.ok(DIAG);
+
+    let res = prepare_host_with_config(&remote, &request("goat2-pen-lidge"), &config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
+    assert_eq!(res.version.as_deref(), Some("0.5.0"));
+    assert_eq!(machine.running().as_deref(), Some("0.5.0"));
+    assert!(no_receipts(&machine));
+}
+
+/// After a closed session only a recorded exit code 0 proves the activation: no receipt (it never
+/// started), one still running, or one that cannot be read fails the update, even with a healthy host.
+#[tokio::test]
+async fn closed_session_without_a_proved_activation_fails() {
+    for (answer, expect) in [
+        ("ACTIVATION_CODE=gone\n", "left no result"),
+        ("ACTIVATION_CODE=running\n", "has not finished"),
+        ("garbage\n", "could not be read"),
+    ] {
+        let remote = Arc::new(Remote::default());
+        installed(&remote, "Linux");
+        remote.with(|_| Err(SshTransportError::TimedOut("ssh timed out".into())));
+        remote.ok(&healthy("0.5.0", "0.5.0"));
+        remote.ok(answer);
+        remote.ok(answer);
+        let res = prepare_host_with_config(&remote, &request("goat2-pen-lidge"), &config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed, "{answer}");
+        assert_eq!(res.stage, SshHostPrepareStage::ServiceStart, "{answer}");
+        let error = res.error.unwrap();
+        assert!(error.contains(expect), "{answer}: {error}");
+        assert!(!res.server_healthy);
+    }
+}
+
+/// A closed session never hides a failed activation: its recorded exit code fails the update.
+#[tokio::test]
+async fn activation_failure_recorded_after_the_session_closed_fails_the_update() {
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    remote.with(|_| Err(SshTransportError::Unreachable(PEN_DROP.into())));
+    remote.ok(&healthy("0.5.0", "0.5.0"));
+    remote.answer(
+        0,
+        "ACTIVATION_CODE=1\n",
+        "goat2-host service: verification failed\n",
+    );
+    let res = prepare_host_with_config(&remote, &request("goat2-pen-lidge"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+    let error = res.error.unwrap();
+    assert!(error.contains("exit 1"), "{error}");
+    assert!(error.contains("verification failed"), "{error}");
+}
+
+/// A genuine non-zero exit of the activation fails at once, with its message.
+#[tokio::test]
+async fn activation_exit_code_fails_without_waiting_for_health() {
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Darwin");
+    remote.answer(
+        1,
+        "",
+        "goat2-host service: loaded service would change; refusing --no-start replacement\n",
+    );
+    let res = prepare_host_with_config(&remote, &request("mac-studio"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+    assert!(
+        res.error
+            .unwrap()
+            .contains("refusing --no-start replacement")
+    );
+    assert_eq!(remote.calls().len(), 5);
+}
+
+/// Bug 3: Linux without a systemd user manager runs the host through the installer's keepalive.
+/// The upgrade stops the old host so the keepalive starts the new launcher.
+#[tokio::test]
+async fn linux_keepalive_upgrade_restarts_through_the_keepalive() {
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("no-manager");
+    machine.keepalive(&format!("{}/.goat2", machine.home.display()));
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    on(&remote, &machine);
+    health_polls(&remote, &machine, 1);
+    on(&remote, &machine);
+    remote.ok(DIAG);
+
+    let res = prepare_host_with_config(&remote, &request("goat2-pen-cc-03"), &config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
+    assert_eq!(machine.running().as_deref(), Some("0.5.0"));
+    assert!(machine.host_calls().contains("stop --data-dir"));
+}
+
+/// Neither a user manager nor a keepalive: the update says what to do.
+#[tokio::test]
+async fn linux_without_manager_or_keepalive_fails_with_what_to_do() {
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("no-manager");
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    on(&remote, &machine);
+    let res = prepare_host_with_config(&remote, &request("goat2-pen-cc-03"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+    let error = res.error.unwrap();
+    assert!(error.contains("no keepalive runs"), "{error}");
+    assert!(error.contains("install-goat2-server.sh"), "{error}");
+    assert_eq!(machine.running().as_deref(), Some("0.4.0"));
+}
+
+/// A keepalive kept for another data folder is not stopped behind its back.
+#[tokio::test]
+async fn linux_keepalive_for_another_data_folder_is_refused() {
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("no-manager");
+    machine.keepalive("/srv/other");
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    on(&remote, &machine);
+    let res = prepare_host_with_config(&remote, &request("cc-03"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert!(res.error.unwrap().contains("another data folder"));
+    assert!(!machine.host_calls().contains("stop"));
+}
+
+/// The health check reads the running server's version from its /health body (a real local HTTP
+/// answer through the machine's curl, wget or python3) beside the launcher's.
+#[test]
+fn health_check_reports_the_running_and_the_installed_version() {
+    use std::io::{Read, Write};
+    let machine = Machine::new("Linux");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).unwrap();
+        let body = r#"{"ok":true,"version":"0.4.0","controlPlane":{"version":"x"}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let out = machine.run(&super::build_health_check_command(port));
+    server.join().unwrap();
+    assert_eq!(out.exit_code, 0, "{out:?}");
+    let reading = super::parse_health_output(&out.stdout, None);
+    assert!(reading.healthy, "{}", out.stdout);
+    assert_eq!(reading.running.as_deref(), Some("0.4.0"), "{}", out.stdout);
+    assert_eq!(
+        reading.installed.as_deref(),
+        Some("0.5.0"),
+        "{}",
+        out.stdout
+    );
+}
+
+/// A /health body without a version (an older build) names no running version; the launcher's stands.
+#[test]
+fn health_body_without_a_version_names_no_running_version() {
+    let reading = super::parse_health_output(
+        "HTTP_STATUS=200\nHEALTH_BODY={\"ok\":true}\nVERSION={\"version\":\"0.5.0\"}\n",
+        None,
+    );
+    assert!(reading.healthy);
+    assert_eq!(reading.running, None);
+    assert_eq!(reading.installed.as_deref(), Some("0.5.0"));
+    let reading = super::parse_health_output("HTTP_STATUS=200\nHEALTH_BODY=not json\n", None);
+    assert_eq!(reading.running, None);
+}
+
+/// The result of a detached activation is read once, with its output, and its folder removed.
+#[test]
+fn activation_result_is_read_and_removed() {
+    let machine = Machine::new("Linux");
+    let id = "0123456789abcdef0123456789abcdef";
+    let cmd = super::upgrade::build_activation_result_command(id, 1).unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Gone)
+    );
+
+    let run = machine
+        .home
+        .join(".local/share/goat2-host/activation")
+        .join(id);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("out"), "goat2-host service: verification failed\n").unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Running)
+    );
+    assert!(run.exists());
+
+    std::fs::write(run.join("code"), "1\n").unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Exited(1))
+    );
+    assert!(out.stderr.contains("verification failed"), "{out:?}");
+    assert!(!run.exists());
+    assert!(super::upgrade::build_activation_result_command("../x", 1).is_err());
+    assert!(super::upgrade::build_activation_command("~/.goat2", "a b").is_err());
+}

@@ -103,6 +103,8 @@ async fn perform_push(work: &Path) -> Result<GitActionResult, GitActionFailure> 
             pr_body: None,
             pr_base_branch: None,
             pr_template_path: None,
+            pr_target_parent: false,
+            validated_fork_target: None,
             pr_draft: false,
         },
     )
@@ -415,6 +417,8 @@ async fn review_create_pr_publishes_feature_at_shared_base() {
         pr_body: None,
         pr_base_branch: None,
         pr_template_path: None,
+        pr_target_parent: false,
+        validated_fork_target: None,
         pr_draft: false,
     };
     let result = run_stacked_action(&Git::default(), &FakePr, input)
@@ -575,6 +579,8 @@ async fn create_pr_with(
             pr_body: None,
             pr_base_branch: None,
             pr_template_path: None,
+            pr_target_parent: false,
+            validated_fork_target: None,
             pr_draft: false,
         },
     )

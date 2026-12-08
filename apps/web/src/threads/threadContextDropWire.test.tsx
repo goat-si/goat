@@ -248,7 +248,7 @@ describe("ThreadColumn & BotChat thread context chip drop", () => {
     }
   });
 
-  it("wires thread chip drop in BotChat without RuntimeMode, Build/Plan control, or invalid wire keys", async () => {
+  it("wires thread chip drop in BotChat with its Runtime mode picker, no Build/Plan control, and no invalid wire keys", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const botCard = makeCard("t-bot-1", "GOAT", { kind: "bot", botId: "main", followUpMode: "followup" });
@@ -287,8 +287,8 @@ describe("ThreadColumn & BotChat thread context chip drop", () => {
     const surface = composer.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
     const textbox = composer.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
 
-    // No coding-only Runtime mode in BotChat
-    expect(composer.querySelector('[aria-label="Runtime mode"]')).toBeNull();
+    // BotChat carries the bot's Runtime mode picker (FEAT-4407-BOT-RUNTIME-MODE)
+    expect(composer.querySelector('[aria-label="Runtime mode"]')).not.toBeNull();
     // No Build/Plan interaction mode control either
     expect(hasBuildPlanControl(composer)).toBe(false);
 

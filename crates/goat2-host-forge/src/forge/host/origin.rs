@@ -170,7 +170,7 @@ pub(super) fn existing_publish_error(
 }
 
 // Adapted from v1 packages/shared/src/git.ts:157-198 @ 916b5ccc1b2.
-pub(super) fn parse_origin(remote: &str) -> Option<(String, String)> {
+pub(in crate::forge) fn parse_origin(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
     if let Some(server) = azure_server_origin(remote) {
         return Some(server);

@@ -29,7 +29,7 @@ function quotaFromHeaders(
   const remaining = Number(headers["x-ratelimit-remaining"]);
   const reset = Number(headers["x-ratelimit-reset"]);
   if (
-    !resource ||
+    !resource || !["core", "graphql", "search", "code_search"].includes(resource) ||
     !Number.isFinite(limit) ||
     limit <= 0 ||
     !Number.isFinite(remaining) ||
@@ -56,7 +56,7 @@ export class GitHubQuota extends Context.Service<
     ) => Effect.Effect<void>;
     /** Value-free state for the current credential scope; restart persistence is host-owned. */
     readonly snapshot: (host: string) => Effect.Effect<ReadonlyArray<GitHubQuotaState>>;
-    readonly restore: (host: string, until: number) => Effect.Effect<void>;
+    readonly restore: (host: string, until: number, resource?: string) => Effect.Effect<void>;
     /** GitHub's own current balance (the free rate_limit answer): it replaces what was kept. */
     readonly refresh: (host: string, resource: "core" | "graphql", balance: GitHubQuotaBalance) => Effect.Effect<void>;
   }
@@ -113,18 +113,18 @@ const make = Effect.gen(function* () {
       const resource = key.slice(prefix.length, key.length - suffix.length);
       // These are the resources this helper reads. Do not export arbitrary response
       // header text through the value-free recovery seam.
-      return resource === "core" || resource === "graphql" ? [{ resource, ...value }] : [];
+      return ["core", "graphql", "search", "code_search"].includes(resource) ? [{ resource, ...value }] : [];
     }).sort((a, b) => a.resource.localeCompare(b.resource));
   });
-  // The recovery packet deliberately does not carry provider resource/header text. A restored
-  // reserve therefore applies conservatively to both resources read by this helper.
+  // Older recovery packets lack a resource and restore core and GraphQL conservatively.
+  // New packets restore only the indicated bounded resource.
   // A balance this process observed on GitHub (still in its window) wins over a restored one.
-  const restore: GitHubQuota["Service"]["restore"] = Effect.fn("GitHubQuota.restore")(function* (host, until) {
+  const restore: GitHubQuota["Service"]["restore"] = Effect.fn("GitHubQuota.restore")(function* (host, until, selectedResource) {
     const scope = yield* SourceControlRateLimit.CredentialScope;
     const now = yield* Clock.currentTimeMillis;
     yield* Ref.update(snapshots, (current) => {
       const next = new Map(current);
-      for (const resource of ["core", "graphql"]) {
+      for (const resource of selectedResource ? [selectedResource] : ["core", "graphql"]) {
         const key = keyOf(host, resource, scope);
         const previous = current.get(key);
         if (previous === undefined || previous.restored === true || previous.resetAtMs <= now) {

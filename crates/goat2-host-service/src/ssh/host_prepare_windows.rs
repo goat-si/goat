@@ -238,6 +238,7 @@ fn install_command(
     remote_script_path: &str,
     staged_artifact: Option<&(ArtifactKind, String, String)>,
     validated: &ValidatedRequest,
+    upgrade: bool,
 ) -> Result<String, String> {
     let mut args = Vec::new();
     if let Some((kind, remote_path, sha256)) = staged_artifact {
@@ -257,6 +258,10 @@ fn install_command(
         args.push(format!("-Version {}", ps_quote(version)));
     }
     args.push(format!("-DataDir {}", ps_path(&validated.data_dir)));
+    if upgrade {
+        // Its -NoService leaves the running task alone; Stage 5b switches it (service install).
+        args.push("-NoService".into());
+    }
     if let Some(join_code) = &validated.join_code {
         args.push(format!("-Join {}", ps_quote(join_code)));
     }
@@ -277,7 +282,7 @@ fn service_command(subcommand: &str, data_dir: &str) -> Result<String, String> {
 
 fn health_command(port: u16) -> Result<String, String> {
     powershell_command(&format!(
-        "$c=0;try{{$c=[int](Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health').StatusCode}}catch{{}}\n\"HTTP_STATUS=$c\"\nif($c -eq 200){{\n{FIND_HOST}if($b){{'VERSION='+[string](@(& $b version 2>$null)|Select-Object -First 1)}}}}"
+        "$c=0;$h='';try{{$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health';$c=[int]$r.StatusCode;$h=[string]$r.Content}}catch{{}}\n\"HTTP_STATUS=$c\"\nif($c -eq 200){{\n'HEALTH_BODY='+($h -replace \"[`r`n]\",'')\n{FIND_HOST}if($b){{'VERSION='+[string](@(& $b version 2>$null)|Select-Object -First 1)}}}}"
     ))
 }
 
@@ -405,14 +410,18 @@ impl Platform {
         remote_script_path: &str,
         staged_artifact: Option<&(ArtifactKind, String, String)>,
         validated: &ValidatedRequest,
+        upgrade: bool,
     ) -> Result<String, String> {
         match self {
             Self::Posix => Ok(super::build_install_command(
                 remote_script_path,
                 staged_artifact,
                 validated,
+                upgrade,
             )),
-            Self::Windows => install_command(remote_script_path, staged_artifact, validated),
+            Self::Windows => {
+                install_command(remote_script_path, staged_artifact, validated, upgrade)
+            }
         }
     }
 
@@ -424,6 +433,29 @@ impl Platform {
         match self {
             Self::Posix => Ok(super::build_service_command(subcommand, data_dir)),
             Self::Windows => service_command(subcommand, data_dir),
+        }
+    }
+
+    /// Switches an upgraded host's service to the installed version (host_prepare_upgrade.rs). On
+    /// Windows `service install` points the task's junction at the new version and restarts it.
+    pub(super) fn activation_command(self, data_dir: &str, run_id: &str) -> Result<String, String> {
+        match self {
+            Self::Posix => super::upgrade::build_activation_command(data_dir, run_id),
+            Self::Windows => service_command("install", data_dir),
+        }
+    }
+
+    /// Reads a detached activation's result; Windows runs its activation in the session and keeps none.
+    pub(super) fn activation_result_command(
+        self,
+        run_id: &str,
+        wait_secs: u64,
+    ) -> Option<Result<String, String>> {
+        match self {
+            Self::Posix => Some(super::upgrade::build_activation_result_command(
+                run_id, wait_secs,
+            )),
+            Self::Windows => None,
         }
     }
 

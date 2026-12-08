@@ -1,4 +1,5 @@
 //! Local Git status, commit, push, and stacked PR workflow (Part 3, lane P3-G).
+//! Fork-head/base selection behavior adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
 //!
 //! Ported to Rust from GOAT v1 @ 916b5ccc1b2 using the host's async `git` CLI runner
 //! (`crate::worktree::git::Git`, never libgit2):
@@ -74,6 +75,9 @@ pub struct CreatePrInput {
     pub base_branch: String,
     /// The remote whose tracking ref was used to validate the base.
     pub base_remote: String,
+    /// Pinned target identity when a fork parent was explicitly selected.
+    pub expected_base_repository: Option<String>,
+    pub expected_head_repository: Option<String>,
     pub title: String,
     pub body: String,
     pub draft: bool,
@@ -140,10 +144,14 @@ pub trait ForgePrDriver: Send + Sync + 'static {
         &self,
         cwd: &Path,
         head_branch: &str,
+        base_branch: &str,
         _base_remote: &str,
         _head_remote: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
-        self.find_open_pr(cwd, head_branch).await
+        Ok(self
+            .find_open_pr(cwd, head_branch)
+            .await?
+            .filter(|pr| pr.base_branch == base_branch))
     }
 
     /// Discover all open pull requests whose head branch matches `head_branch` (for example,
@@ -167,6 +175,15 @@ pub trait ForgePrDriver: Send + Sync + 'static {
     ) -> Result<PullRequestSummary, GitActionError>;
 }
 
+/// Target admitted by the host using authoritative fork-parent metadata.
+#[derive(Debug, Clone)]
+pub struct ValidatedForkTarget {
+    pub remote: String,
+    pub primary_remote: String,
+    pub parent: String,
+    pub fork: String,
+}
+
 /// Input to [`run_stacked_action`] (v1 `GitRunStackedActionInput`, `git.ts:126-136`).
 #[derive(Debug, Clone)]
 pub struct StackedActionInput {
@@ -180,6 +197,8 @@ pub struct StackedActionInput {
     pub pr_body: Option<String>,
     pub pr_base_branch: Option<String>,
     pub pr_template_path: Option<String>,
+    pub pr_target_parent: bool,
+    pub validated_fork_target: Option<ValidatedForkTarget>,
     pub pr_draft: bool,
 }
 
@@ -319,6 +338,7 @@ fn non_repo_status() -> GitStatusResult {
         source_control_provider: None,
         has_primary_remote: false,
         repository_parent: None,
+        repository_parent_remote: None,
         publish_pending: None,
         is_default_ref: false,
         ref_name: None,
@@ -601,15 +621,35 @@ pub async fn read_pr_template_choices(
     cwd: &Path,
     requested_base: Option<&str>,
 ) -> Result<Vec<[String; 2]>, GitActionError> {
+    read_pr_template_choices_with_remote(git, cwd, requested_base, None).await
+}
+
+/// Read templates from a specific, already verified base remote when targeting a fork parent.
+pub async fn read_pr_template_choices_with_remote(
+    git: &Git,
+    cwd: &Path,
+    requested_base: Option<&str>,
+    selected_remote: Option<&str>,
+) -> Result<Vec<[String; 2]>, GitActionError> {
     let root = ensure_repo_root(git, cwd).await?;
+    let remote = match selected_remote {
+        Some(remote) => {
+            validate_ref_name(remote, "remote")?;
+            Some(remote.to_owned())
+        }
+        None => resolve_primary_remote(git, &root).await?,
+    };
     let base = match requested_base {
         Some(base) => base.to_owned(),
+        None if selected_remote.is_some() => {
+            let remote = remote.as_deref().expect("selected remote exists");
+            resolve_remote_default_branch(git, &root, remote).await?
+        }
         None => resolve_default_branch(git, &root)
             .await
             .unwrap_or_else(|| "main".to_owned()),
     };
     validate_ref_name(&base, "base branch")?;
-    let remote = resolve_primary_remote(git, &root).await?;
     let remote_ref = remote.map(|remote| format!("refs/remotes/{remote}/{base}"));
     let base_ref = if let Some(reference) = remote_ref {
         let output = git
@@ -628,7 +668,7 @@ pub async fn read_pr_template_choices(
             .map_err(map_git_error)?;
         if output.success() {
             reference
-        } else if requested_base.is_none() {
+        } else if requested_base.is_none() && selected_remote.is_none() {
             base
         } else {
             return Err(GitActionError::Precondition(
@@ -647,6 +687,33 @@ pub async fn read_pr_template_choices(
         .into_iter()
         .map(|(path, body)| [path, body])
         .collect())
+}
+
+async fn resolve_remote_default_branch(
+    git: &Git,
+    cwd: &Path,
+    remote: &str,
+) -> Result<String, GitActionError> {
+    let head = format!("refs/remotes/{remote}/HEAD");
+    let resolved = git
+        .stdout(
+            "fork parent default branch",
+            cwd,
+            &["symbolic-ref", "--quiet", "--short", &head],
+        )
+        .await
+        .map_err(|_| {
+            GitActionError::Precondition(
+                "Fetch the parent remote and select its default branch.".into(),
+            )
+        })?;
+    resolved
+        .strip_prefix(&format!("{remote}/"))
+        .filter(|branch| !branch.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            GitActionError::Precondition("Could not resolve the parent default branch.".into())
+        })
 }
 
 /// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
@@ -768,6 +835,117 @@ pub async fn run_stacked_action_with_text(
 ) -> Result<GitActionResult, GitActionFailure> {
     run_stacked_action_with_text_options(git, pr_driver, text, input, &GitTextOptions::default())
         .await
+}
+
+async fn fork_remote_identity_and_url(
+    git: &Git,
+    cwd: &Path,
+    remote: &str,
+    push: bool,
+) -> Result<(String, String), GitActionError> {
+    let args = if push {
+        vec!["remote", "get-url", "--push", "--all", "--", remote]
+    } else {
+        vec!["remote", "get-url", "--", remote]
+    };
+    let output = git
+        .stdout("fork remote identity", cwd, &args)
+        .await
+        .map_err(|_| {
+            GitActionError::Precondition("Could not resolve the fork or parent remote.".into())
+        })?;
+    let mut lines = output.lines();
+    let first = lines.next().unwrap_or("");
+    if lines.next().is_some() {
+        return Err(GitActionError::Precondition(
+            "The fork push remote must have exactly one push URL.".into(),
+        ));
+    }
+    let (host, repository) = super::host::parse_origin(first).ok_or_else(|| {
+        GitActionError::Precondition(
+            "The fork or parent remote is not a supported repository URL.".into(),
+        )
+    })?;
+    Ok((format!("{host}/{repository}"), first.to_owned()))
+}
+
+async fn fork_remote_identity(
+    git: &Git,
+    cwd: &Path,
+    remote: &str,
+    push: bool,
+) -> Result<String, GitActionError> {
+    fork_remote_identity_and_url(git, cwd, remote, push)
+        .await
+        .map(|(identity, _)| identity)
+}
+
+async fn validate_fork_remotes(
+    git: &Git,
+    cwd: &Path,
+    target: &ValidatedForkTarget,
+) -> Result<(), GitActionError> {
+    let primary = resolve_primary_remote(git, cwd)
+        .await?
+        .ok_or_else(|| GitActionError::Precondition("Could not resolve the fork remote.".into()))?;
+    if primary != target.primary_remote
+        || !fork_remote_identity(git, cwd, &primary, false)
+            .await?
+            .eq_ignore_ascii_case(&target.fork)
+    {
+        return Err(GitActionError::Precondition(
+            "The fork remote changed. Refresh and try again.".into(),
+        ));
+    }
+    let base = fork_remote_identity(git, cwd, &target.remote, false).await?;
+    if !base.eq_ignore_ascii_case(&target.parent) {
+        return Err(GitActionError::Precondition(
+            "The parent remote changed. Refresh and try again.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_fork_create(
+    git: &Git,
+    cwd: &Path,
+    target: &ValidatedForkTarget,
+    head_remote: &str,
+) -> Result<(), GitActionError> {
+    validate_fork_remotes(git, cwd, target).await?;
+    if !fork_remote_identity(git, cwd, head_remote, true)
+        .await?
+        .eq_ignore_ascii_case(&target.fork)
+    {
+        return Err(GitActionError::Precondition(
+            "The fork push remote changed. Refresh and try again.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_fork_destination(
+    git: &Git,
+    cwd: &Path,
+    target: &ValidatedForkTarget,
+    branch: &str,
+    has_upstream: bool,
+) -> Result<push::PinnedDestination, GitActionError> {
+    validate_fork_remotes(git, cwd, target).await?;
+    let destination = push::destination(git, cwd, branch, has_upstream)
+        .await
+        .ok_or_else(|| {
+            GitActionError::Precondition("Could not resolve the fork push destination.".into())
+        })?;
+    let (head, push_url) =
+        fork_remote_identity_and_url(git, cwd, &destination.remote, true).await?;
+    if !head.eq_ignore_ascii_case(&target.fork) {
+        return Err(GitActionError::Precondition("The push destination is not the selected fork. Configure the fork push remote and try again.".into()));
+    }
+    Ok(push::PinnedDestination {
+        destination,
+        push_url,
+    })
 }
 
 pub async fn run_stacked_action_with_text_options(
@@ -1101,28 +1279,50 @@ pub async fn run_stacked_action_with_text_options(
                     "Cannot create a pull request from detached HEAD.".to_owned(),
                 ))
             })?;
+        let target = if input.pr_target_parent {
+            Some(input.validated_fork_target.as_ref().ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::Precondition(
+                    "The fork parent was not verified.".into(),
+                ))
+            })?)
+        } else {
+            None
+        };
+        let remote = if let Some(target) = target {
+            validate_fork_destination(
+                git,
+                &repo_root,
+                target,
+                target_head,
+                !input.feature_branch && initial.has_upstream,
+            )
+            .await
+            .map_err(GitActionFailure::pre_mutation)?;
+            target.remote.clone()
+        } else {
+            resolve_primary_remote(git, &repo_root)
+                .await
+                .map_err(GitActionFailure::pre_mutation)?
+                .ok_or_else(|| {
+                    GitActionFailure::pre_mutation(GitActionError::Precondition(
+                        "Cannot create a pull request without a git remote.".into(),
+                    ))
+                })?
+        };
         let base_branch = match &input.pr_base_branch {
             Some(base) => base.clone(),
+            None if target.is_some() => resolve_remote_default_branch(git, &repo_root, &remote)
+                .await
+                .map_err(GitActionFailure::pre_mutation)?,
             None => resolve_default_branch(git, &repo_root)
                 .await
                 .unwrap_or_else(|| "main".to_owned()),
         };
         validate_ref_name(&base_branch, "base branch").map_err(GitActionFailure::pre_mutation)?;
-        if target_head == base_branch {
-            return Err(GitActionFailure::pre_mutation(GitActionError::Precondition(
-                "Cannot create a pull request when the head branch is the same as the base branch."
-                    .to_owned(),
-            )));
+        if target_head == base_branch && target.is_none() {
+            return Err(GitActionFailure::pre_mutation(GitActionError::Precondition("Cannot create a pull request when the head branch is the same as the base branch.".into())));
         }
-        let remote = resolve_primary_remote(git, &repo_root)
-            .await
-            .map_err(GitActionFailure::pre_mutation)?
-            .ok_or_else(|| {
-                GitActionFailure::pre_mutation(GitActionError::Precondition(
-                    "Cannot create a pull request without a git remote.".to_owned(),
-                ))
-            })?;
-        if input.pr_base_branch.is_some() {
+        if input.pr_base_branch.is_some() || target.is_some() {
             let remote_ref = format!("refs/remotes/{remote}/{base_branch}");
             let result = git
                 .run(
@@ -1140,9 +1340,7 @@ pub async fn run_stacked_action_with_text_options(
                 .map_err(map_git_error)
                 .map_err(GitActionFailure::pre_mutation)?;
             if !result.success() {
-                return Err(GitActionFailure::pre_mutation(GitActionError::Precondition(
-                    "The selected base branch does not exist on the remote. Fetch the remote and try again.".to_owned(),
-                )));
+                return Err(GitActionFailure::pre_mutation(GitActionError::Precondition("The selected base branch does not exist on the remote. Fetch the remote and try again.".into())));
             }
         }
         pr_driver
@@ -1162,9 +1360,15 @@ pub async fn run_stacked_action_with_text_options(
                 ),
             ));
         }
-        let choices = read_pr_template_choices(git, &repo_root, input.pr_base_branch.as_deref())
-            .await
-            .map_err(GitActionFailure::pre_mutation)?;
+        let choices = if input.pr_target_parent {
+            let (base, remote) = resolved_pr_base
+                .as_ref()
+                .expect("PR base resolved before template selection");
+            read_pr_template_choices_with_remote(git, &repo_root, Some(base), Some(remote)).await
+        } else {
+            read_pr_template_choices(git, &repo_root, input.pr_base_branch.as_deref()).await
+        }
+        .map_err(GitActionFailure::pre_mutation)?;
         Some(
             choices
                 .into_iter()
@@ -1180,6 +1384,28 @@ pub async fn run_stacked_action_with_text_options(
     } else {
         None
     };
+
+    // Template discovery and text preparation are reads, but can take long enough for another
+    // process to change a remote after the first admission check. Fence the first mutation too.
+    if wants_pr && input.pr_target_parent {
+        let target = input
+            .validated_fork_target
+            .as_ref()
+            .expect("fork target verified during PR admission");
+        let head = validated_feature_branch
+            .as_deref()
+            .or(initial.ref_name.as_deref())
+            .expect("PR head validated during admission");
+        validate_fork_destination(
+            git,
+            &repo_root,
+            target,
+            head,
+            !input.feature_branch && initial.has_upstream,
+        )
+        .await
+        .map_err(GitActionFailure::pre_mutation)?;
+    }
 
     // -------------------- Mutating steps with partial-failure tracking --------------------
     ensure_action_started();
@@ -1604,7 +1830,35 @@ pub async fn run_stacked_action_with_text_options(
         // v1 GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d.
         // Conservatively mark an attempted push as mutated: it may have reached the remote
         // or preserved base configuration before an error was returned.
-        match push::execute(git, &repo_root, &branch, &details).await {
+        let pinned_destination = if let Some(target) = input.validated_fork_target.as_ref() {
+            match validate_fork_destination(git, &repo_root, target, &branch, details.has_upstream)
+                .await
+            {
+                Ok(destination) => Some(destination),
+                Err(error) => {
+                    return Err(fail(
+                        error,
+                        mutated,
+                        &branch_step,
+                        &commit_step,
+                        &push_step,
+                        &pr_step,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        match push::execute(
+            git,
+            &repo_root,
+            &branch,
+            &details,
+            pinned_destination,
+            input.validated_fork_target.as_ref(),
+        )
+        .await
+        {
             Ok((step, remote, head)) => {
                 if step.status == GitPushStepStatus::Pushed {
                     mutated = true;
@@ -1686,8 +1940,26 @@ pub async fn run_stacked_action_with_text_options(
         let (base_branch, base_remote) =
             resolved_pr_base.expect("PR base resolved before mutation");
         let (head_remote, head_branch) = pushed_head.expect("PR head pushed before creation");
+        if let Some(target) = input.validated_fork_target.as_ref()
+            && let Err(err) = validate_fork_create(git, &repo_root, target, &head_remote).await
+        {
+            return Err(fail(
+                err,
+                mutated,
+                &branch_step,
+                &commit_step,
+                &push_step,
+                &pr_step,
+            ));
+        }
         let existing = match pr_driver
-            .find_open_pr_for_base(&repo_root, &head_branch, &base_remote, &head_remote)
+            .find_open_pr_for_base(
+                &repo_root,
+                &head_branch,
+                &base_branch,
+                &base_remote,
+                &head_remote,
+            )
             .await
         {
             Ok(v) => v,
@@ -1704,6 +1976,22 @@ pub async fn run_stacked_action_with_text_options(
             }
         };
         if let Some(existing) = existing {
+            if input.validated_fork_target.as_ref().is_some_and(|target| {
+                !format!("{}/{}", existing.host, existing.repository)
+                    .eq_ignore_ascii_case(&target.parent)
+            }) {
+                return Err(fail(
+                    GitActionError::Precondition(
+                        "The existing pull request is not in the verified parent repository."
+                            .into(),
+                    ),
+                    mutated,
+                    &branch_step,
+                    &commit_step,
+                    &push_step,
+                    &pr_step,
+                ));
+            }
             pr_step = GitPrStep {
                 status: GitPrStepStatus::OpenedExisting,
                 url: Some(existing.url.clone()),
@@ -1851,6 +2139,18 @@ pub async fn run_stacked_action_with_text_options(
             let body = generated_pr
                 .map(|(_, body)| body)
                 .unwrap_or_else(|| input.pr_body.or(selected_pr_template).unwrap_or_default());
+            if let Some(target) = input.validated_fork_target.as_ref()
+                && let Err(err) = validate_fork_create(git, &repo_root, target, &head_remote).await
+            {
+                return Err(fail(
+                    err,
+                    mutated,
+                    &branch_step,
+                    &commit_step,
+                    &push_step,
+                    &pr_step,
+                ));
+            }
             mutated = true;
             progress::emit(GitActionProgressEvent::PhaseStarted {
                 phase: GitActionProgressPhase::Pr,
@@ -1864,6 +2164,14 @@ pub async fn run_stacked_action_with_text_options(
                         head_remote: head_remote.clone(),
                         base_branch: base_branch.clone(),
                         base_remote: base_remote.clone(),
+                        expected_base_repository: input
+                            .validated_fork_target
+                            .as_ref()
+                            .map(|target| target.parent.clone()),
+                        expected_head_repository: input
+                            .validated_fork_target
+                            .as_ref()
+                            .map(|target| target.fork.clone()),
                         title: title.clone(),
                         body,
                         draft: input.pr_draft,

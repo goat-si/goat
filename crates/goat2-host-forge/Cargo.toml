@@ -46,5 +46,6 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 goat2-host-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
