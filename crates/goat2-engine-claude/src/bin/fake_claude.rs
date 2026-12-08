@@ -713,28 +713,41 @@ fn main() {
     fake.run();
 }
 
-/// `claude auth login` stand-in: needs a terminal, shows a URL and a prompt, reports the terminal
-/// width, and signs the Claude home in (a marker file) only for `good-code`.
-#[cfg(unix)]
+/// The one-click sign-in URL the fake hands `BROWSER` (Claude Code 2.1.288: the browser is sent
+/// to a `localhost` callback, so approving finishes the login).
+pub const FAKE_LOGIN_BROWSER_URL: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=fake-client&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&code_challenge=fake-challenge&code_challenge_method=S256&state=fake-state";
+/// The manual sign-in URL the fake prints (its page shows a code to paste into the terminal).
+pub const FAKE_LOGIN_PRINTED_URL: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=fake-client&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&code_challenge=fake-challenge&code_challenge_method=S256&state=fake-state";
+
+/// `claude auth login` stand-in, shaped like Claude Code 2.1.288: needs a terminal, runs
+/// `BROWSER` with the one-click URL (unless `GOAT2_FAKE_CLAUDE_NO_BROWSER` is set), prints the
+/// manual URL as an OSC 8 hyperlink and a prompt, reports the terminal width, and signs the Claude
+/// home in (a marker file) only for `good-code`.
 fn fake_login(marker: Option<std::path::PathBuf>) -> ! {
-    use std::io::{BufRead, Write};
-    // SAFETY: isatty and TIOCGWINSZ on the process's own descriptors.
-    if unsafe { libc::isatty(0) } != 1 {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
         eprintln!("not a terminal");
         exit(3);
     }
+    // Claude Code reads the terminal in raw mode: what the person types is not echoed.
+    #[cfg(windows)]
+    fake_console::no_echo();
     let mut out = std::io::stdout();
+    let _ = write!(out, "Opening browser to sign in\u{2026}\r\n");
+    let _ = out.flush();
+    if std::env::var_os("GOAT2_FAKE_CLAUDE_NO_BROWSER").is_none()
+        && let Some(browser) = std::env::var_os("BROWSER")
+    {
+        open_browser(&browser.to_string_lossy(), FAKE_LOGIN_BROWSER_URL);
+    }
     let _ = write!(
         out,
-        "Open this URL to sign in: https://claude.example.test/oauth\r\nPaste code here if prompted > "
+        "If the browser didn't open, visit: \x1b]8;;{FAKE_LOGIN_PRINTED_URL}\x07{FAKE_LOGIN_PRINTED_URL}\x1b]8;;\x07\r\nPaste code here if prompted > "
     );
     let _ = out.flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    unsafe { libc::ioctl(0, libc::TIOCGWINSZ as _, &mut size) };
-    let _ = write!(out, "\r\ncols={}\r\n", size.ws_col);
+    let _ = write!(out, "\r\ncols={}\r\n", terminal_cols());
     if line.trim() == "good-code" {
         if let Some(marker) = marker {
             let _ = std::fs::write(marker, "");
@@ -748,7 +761,107 @@ fn fake_login(marker: Option<std::path::PathBuf>) -> ! {
     exit(1);
 }
 
+/// Runs `BROWSER` the way Claude Code does: on Unix the value is the program and the URL its one
+/// argument; on Windows the value may be a quoted program followed by arguments.
+fn open_browser(browser: &str, url: &str) {
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = std::process::Command::new(browser);
+        command.arg(url);
+        command
+    };
+    #[cfg(not(unix))]
+    let mut command = {
+        let mut words = split_command(browser).into_iter();
+        let Some(program) = words.next() else {
+            return;
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(words).arg(url.replace('"', "%22"));
+        command
+    };
+    let _ = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Words of a command line: whitespace separates them, double quotes group them.
 #[cfg(not(unix))]
-fn fake_login(_marker: Option<std::path::PathBuf>) -> ! {
-    exit(3);
+fn split_command(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    words
+}
+
+#[cfg(unix)]
+fn terminal_cols() -> u16 {
+    // SAFETY: TIOCGWINSZ on the process's own standard input.
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    unsafe { libc::ioctl(0, libc::TIOCGWINSZ as _, &mut size) };
+    size.ws_col
+}
+
+#[cfg(windows)]
+fn terminal_cols() -> u16 {
+    fake_console::cols()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminal_cols() -> u16 {
+    0
+}
+
+#[cfg(windows)]
+mod fake_console {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, GetConsoleMode, GetConsoleScreenBufferInfo,
+        GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+    };
+
+    pub fn no_echo() {
+        // SAFETY: console mode calls on the process's own standard input handle.
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0u32;
+            if GetConsoleMode(input, &mut mode) != 0 {
+                SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT);
+            }
+        }
+    }
+
+    pub fn cols() -> u16 {
+        // SAFETY: an out-parameter on the stack and the process's own standard output handle.
+        unsafe {
+            let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+            if GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) == 0 {
+                return 0;
+            }
+            info.dwSize.X.max(0) as u16
+        }
+    }
 }

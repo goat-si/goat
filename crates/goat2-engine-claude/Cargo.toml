@@ -29,6 +29,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The fake CLI's console (echo, width) under the Windows pseudo console.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
 [[bin]]
 name = "goat2-fake-claude"
 path = "src/bin/fake_claude.rs"

@@ -1,0 +1,46 @@
+# Claude browser sign-in on every OS, Windows ConPTY for Claude and ACP terminal sign-in
+
+Lane FIX-WIN-PROVIDER-AUTH, branch `goat2_fix_win_provider_conpty_auth`, base `origin/goat2` @ `dde1e28818`. Class C3 (two engine crates + engine-api seam + one UI component; no wire-schema change).
+
+## Problem
+
+- Windows: Settings > Providers > Claude has no Sign-in button (`crates/goat2-engine-claude/src/engine.rs:519` `can_authenticate: cfg!(unix)`, `auth.rs` returns `Unsupported` off Unix). ACP hides `terminal` methods off Unix (`crates/goat2-engine-acp/src/sign_in.rs:547,713-718`).
+- The probe tells people to run bare `claude auth login` (`probe.rs:788`), but GOAT runs Claude with `CLAUDE_CONFIG_DIR=<dataDir>/claude-home`, so a login in the person's own terminal lands in `~/.claude` and GOAT still reads signed out.
+- On every OS the Claude sign-in looks like a raw terminal: the UI's terminal branch replaces the "Open browser / Copy link" actions (`apps/web/src/providers/ProviderDetail.tsx` terminal step).
+
+## What the real CLI does (Claude Code 2.1.288 macOS, 2.1.337 win32-x64 binary read)
+
+Measured with a scratch `CLAUDE_CONFIG_DIR` and a recording `BROWSER` stub:
+
+- It prints `Opening browser to sign in…`, then an OSC 8 hyperlink to the manual URL `https://claude.com/cai/oauth/authorize?...&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback...`, then `Paste code here if prompted >`.
+- It hands `BROWSER` (spawned with the URL as one argument, no shell, on macOS/Linux) the one-click URL whose `redirect_uri` is `http://localhost:<port>/callback`: approving in the browser finishes the login with no code to paste.
+- Windows build: `BROWSER` may be a quoted program path followed by arguments; the URL is appended as one argument with `"` rewritten to `%22`; without `BROWSER` it uses `rundll32 url,OpenURL`.
+- The sign-in host is `claude.com` (older builds: `claude.ai`, `console.anthropic.com`).
+
+## Design
+
+1. **Capture the one-click URL.** Each Claude flow makes a private scratch folder (0700 on Unix, under the OS temp dir, removed when the flow ends) holding a capture helper, and sets `BROWSER` to it:
+   - Unix: `capture.sh` (`#!/bin/sh`, writes `"$1"` to `url.tmp`, then `mv -f` to `url`); the folder path is single-quoted in the script.
+   - Windows: `capture.ps1` run as `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<dir>\capture.ps1"`. With `-File` the URL arrives as a literal `$args` string, never evaluated. The helper is skipped (no `BROWSER`) when the folder path holds a character cmd or PowerShell could read specially (`" % ^ & | < > ! '` or a control character).
+   - The flow's wait loop reads `url` (bounded 16 KiB), validates it and publishes it as `authorization_url`. The UI already opens `authorization_url` once for a flow it started.
+2. **Printed URL fallback.** The output reader strips ANSI (CSI + OSC) per line and validates the first https URL. Without a helper it is published at once; with a helper it is published only when no captured URL arrived within 5 s (the CLI could not run `BROWSER`). A captured URL later replaces a printed one.
+3. **URL validation (all OSes).** `https` only; host `claude.ai`, `claude.com`, `anthropic.com` or a subdomain of one; no user info, no explicit port; printable ASCII without space, quotes, `<>`, backslash or backtick; at most 16,384 bytes.
+4. **Terminal stays as fallback.** The terminal interaction and `respond` stay (`METHOD_ID = "claude-login"`, method type `terminal`), so the manual "paste the code" path keeps working (remote viewer whose browser cannot reach the host's localhost callback).
+5. **Windows ConPTY** (`crates/goat2-engine-api/src/conpty.rs`, `#[cfg(windows)]`, shared by both drivers): two anonymous pipes, `CreatePseudoConsole`, `STARTUPINFOEXW` with `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` and `STARTF_USESTDHANDLES` with null std handles (so the child never writes to the host's own redirected stdio), `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED`, assignment to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job before `ResumeThread`, explicit environment block and cwd, `bInheritHandles = FALSE`. Kill = `TerminateJobObject`; exit seen = `ClosePseudoConsole` so the output pipe reaches EOF; resize = `ResizePseudoConsole`. Command line built with MSVC argv quoting.
+6. **Programs on Windows.** Claude: `crate::process::resolve_program` (npm shim -> package `claude.exe`, native installer folder). ACP: `process::resolve_launch` (npm shim -> native `.exe` or `node.exe` + script). A program that is still `.cmd`/`.bat` is refused (no `cmd.exe`, no shell parsing of agent-provided arguments).
+7. **Enablement.** Claude `can_authenticate: cfg!(any(unix, windows))`; ACP keeps `terminal` methods on `any(unix, windows)`.
+8. **Probe text.** Unauthenticated: `Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude.`; when the instance sets `CLAUDE_CONFIG_DIR`, add `GOAT keeps this sign-in in <dir>, separate from the \`claude\` command in your own terminal.`
+9. **UI.** Terminal step with `authorizationUrl`: browser heading, primary "Open browser" + "Copy sign-in link", then the transcript and the masked paste field labelled "If the page shows a code, paste it here." Without a URL the terminal step renders as before.
+
+## Known limits
+
+- Windows echo: ConPTY gives the child a console in cooked mode; Claude Code reads in raw mode (no echo). An ACP login command that reads a line in cooked mode would see its typed text echoed into the transcript; Unix turns echo off on the PTY. No supported way to change another process's console mode from outside.
+- A remote viewer's browser cannot reach the host's `localhost` callback; the paste-code path covers it.
+
+## Verification plan
+
+- Red first: Claude flow test against the fake CLI (which now behaves like 2.1.288: OSC 8 manual link + `BROWSER` call with the localhost URL) asserts `authorization_url` is the captured localhost URL; fails on the base (`None`). Fallback test: fake skips `BROWSER` -> printed URL after the grace. URL validator unit tests (non-https, userinfo, foreign host, port, too long, ANSI-wrapped).
+- Probe message test with and without `CLAUDE_CONFIG_DIR`. ACP `provider_auth_methods` keeps `terminal`.
+- Windows: `#[cfg(windows)]` ConPTY tests (echo through `cmd.exe`, exit code, kill), `cargo clippy --target x86_64-pc-windows-msvc` where buildable locally, real run on a Windows x64 machine by the coordinator.
+- Gates: `cargo test -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-api`, clippy `-D warnings`, `cargo check --workspace --tests`, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`, `python3 scripts/check-layers.py --manifests`, web typecheck + the touched web tests.
+
