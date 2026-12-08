@@ -27,30 +27,46 @@ pub fn agent_device_session(thread_id: &str, host_id: &str, device_id: &str) -> 
     format!("t3-{}", sha256_prefix_24(&key))
 }
 
-/// Safely remove stale launcher shims and per-host endpoint configs left behind by retired
-/// external CLI builds, without touching unrelated files.
-pub fn cleanup_legacy_agent_device_artifacts(data_dir: &Path) {
-    let bin_dir = data_dir.join("device").join("bin");
-    for file in [
-        "agent-device",
-        "agent-device.cmd",
-        "agent-device-launcher.mjs",
-    ] {
-        let _ = std::fs::remove_file(bin_dir.join(file));
-    }
-    let _ = std::fs::remove_dir(&bin_dir);
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+}
 
-    let hosts_dir = data_dir.join("device").join("hosts");
-    if let Ok(entries) = std::fs::read_dir(&hosts_dir) {
+/// Safely remove stale launcher shims and per-host endpoint configs left behind by retired
+/// external CLI builds, without following symlinks or touching unrelated files.
+pub fn cleanup_legacy_agent_device_artifacts(data_dir: &Path) {
+    let device_dir = data_dir.join("device");
+    if !is_real_dir(&device_dir) {
+        return;
+    }
+
+    let bin_dir = device_dir.join("bin");
+    if is_real_dir(&bin_dir) {
+        for file in [
+            "agent-device",
+            "agent-device.cmd",
+            "agent-device-launcher.mjs",
+        ] {
+            let candidate = bin_dir.join(file);
+            if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_file()) {
+                let _ = std::fs::remove_file(candidate);
+            }
+        }
+        let _ = std::fs::remove_dir(&bin_dir);
+    }
+
+    let hosts_dir = device_dir.join("hosts");
+    if is_real_dir(&hosts_dir)
+        && let Ok(entries) = std::fs::read_dir(&hosts_dir)
+    {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file()
+            if entry.file_type().is_ok_and(|ft| ft.is_file())
                 && entry
                     .file_name()
                     .to_str()
                     .is_some_and(|n| n.ends_with(".json") || n.ends_with(".tmp"))
             {
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(entry.path());
             }
         }
         let _ = std::fs::remove_dir(&hosts_dir);

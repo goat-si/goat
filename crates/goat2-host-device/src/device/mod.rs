@@ -2565,6 +2565,22 @@ impl DeviceService {
                     "Device support needs an available iOS Simulator or Android toolchain on this host.",
                 ));
             }
+            let session_open = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .sessions
+                .iter()
+                .any(|s| s.thread_id == thread_id && s.host_id == host && s.device_id == device_id);
+            if !session_open {
+                return Err(DeviceError::operation_failed(
+                    "agent_target",
+                    "device_not_open",
+                    "The device session is not open for this thread.",
+                    false,
+                ));
+            }
         }
         let state = self.state().await;
         let device = state

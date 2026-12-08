@@ -113,6 +113,76 @@ fn cleanup_legacy_artifacts_removes_stale_shims_and_configs_but_preserves_unrela
     assert!(tmp.path().join("device").join("config.json").is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn cleanup_legacy_artifacts_never_follows_directory_or_file_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let external = tempfile::tempdir().unwrap();
+    let ext_shim = external.path().join("agent-device");
+    let ext_json = external.path().join("keep.json");
+    std::fs::write(&ext_shim, "external-shim").unwrap();
+    std::fs::write(&ext_json, "{}").unwrap();
+
+    // Case 1: `<dataDir>/device` itself is a symlink -> untouched.
+    let tmp1 = tempfile::tempdir().unwrap();
+    symlink(external.path(), tmp1.path().join("device")).unwrap();
+    cleanup_legacy_agent_device_artifacts(tmp1.path());
+    assert!(ext_shim.is_file());
+    assert!(ext_json.is_file());
+
+    // Case 2: `<dataDir>/device/bin` and `<dataDir>/device/hosts` are symlinks -> untouched.
+    let tmp2 = tempfile::tempdir().unwrap();
+    let dev2 = tmp2.path().join("device");
+    std::fs::create_dir_all(&dev2).unwrap();
+    symlink(external.path(), dev2.join("bin")).unwrap();
+    symlink(external.path(), dev2.join("hosts")).unwrap();
+    cleanup_legacy_agent_device_artifacts(tmp2.path());
+    assert!(ext_shim.is_file());
+    assert!(ext_json.is_file());
+    assert!(
+        dev2.join("bin")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        dev2.join("hosts")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // Case 3: file symlinks inside real `bin`/`hosts` -> external targets untouched, symlinks skipped.
+    let tmp3 = tempfile::tempdir().unwrap();
+    let bin3 = tmp3.path().join("device").join("bin");
+    let hosts3 = tmp3.path().join("device").join("hosts");
+    std::fs::create_dir_all(&bin3).unwrap();
+    std::fs::create_dir_all(&hosts3).unwrap();
+    symlink(&ext_shim, bin3.join("agent-device")).unwrap();
+    symlink(&ext_json, hosts3.join("linked.json")).unwrap();
+    cleanup_legacy_agent_device_artifacts(tmp3.path());
+    assert!(ext_shim.is_file());
+    assert!(ext_json.is_file());
+    assert!(
+        bin3.join("agent-device")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        hosts3
+            .join("linked.json")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
 #[tokio::test]
 async fn pending_releaser_retries_failures_and_skips_reopened_sessions() {
     let releaser = AgentSessionReleaser::new();

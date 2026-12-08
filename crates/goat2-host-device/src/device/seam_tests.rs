@@ -354,6 +354,13 @@ async fn releasing_a_thread_drops_session_cleanly_without_external_cli() {
     // Repeating release is idempotent and leaves zero pending entries.
     svc.release_thread("t-1").await;
     assert_eq!(svc.agent_releaser.pending_count(), 0);
+
+    // Calling agent_target after the session closed fails closed with device_not_open.
+    let err = svc
+        .agent_target("t-1", LOCAL_DEVICE_HOST_ID, SIM, DevicePlatform::Ios, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "device_not_open");
     svc.shutdown_all().await;
 }
 

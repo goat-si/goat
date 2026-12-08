@@ -94,6 +94,17 @@ impl LocalDeviceHost {
             .join("hub.json")
     }
 
+    async fn reap_legacy_hub_state(&self) {
+        let legacy_path = self.legacy_hub_state_path();
+        if let Some(parent) = legacy_path.parent()
+            && std::fs::symlink_metadata(parent)
+                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        {
+            reap_stale_hub(&legacy_path).await;
+            let _ = tokio::fs::remove_dir(parent).await;
+        }
+    }
+
     pub async fn summary(&self) -> DeviceHostSummary {
         let platforms = vec![
             platform_availability(DevicePlatform::Ios),
@@ -215,7 +226,7 @@ impl LocalDeviceHost {
         node_path: &Path,
     ) -> Result<RunningHub, DeviceError> {
         reap_stale_hub(&self.hub_state_path()).await;
-        reap_stale_hub(&self.legacy_hub_state_path()).await;
+        self.reap_legacy_hub_state().await;
         let state_dir = device_state_dir(&self.data_dir);
         let _ = tokio::fs::create_dir_all(&state_dir).await;
 
@@ -386,7 +397,9 @@ mod tests {
     #[tokio::test]
     async fn hub_state_record_roundtrip_and_stale_reap_removes_dead_pid() {
         let tmp = tempfile::tempdir().unwrap();
-        let state_path = tmp.path().join("device").join("hub.json");
+        let host = LocalDeviceHost::new(tmp.path().to_path_buf());
+        let state_path = host.hub_state_path();
+        assert_eq!(state_path, tmp.path().join("device").join("hub.json"));
         let rec = HubStateRecord {
             pid: 999_999_999,
             port: 41234,
@@ -397,6 +410,13 @@ mod tests {
         assert_eq!(read_hub_state_record(&state_path).await.unwrap(), rec);
         reap_stale_hub(&state_path).await;
         assert!(!state_path.exists());
+
+        // Legacy hub.json from retired CLI builds is reaped and its empty folder removed.
+        let legacy_path = host.legacy_hub_state_path();
+        write_hub_state_record(&legacy_path, &rec).await.unwrap();
+        host.reap_legacy_hub_state().await;
+        assert!(!legacy_path.exists());
+        assert!(!legacy_path.parent().unwrap().exists());
     }
 
     #[tokio::test]

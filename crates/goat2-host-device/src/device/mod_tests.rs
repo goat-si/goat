@@ -129,6 +129,15 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
     assert_eq!(err.code, "permission_denied");
     assert_eq!(err.reason, "device_access_disabled");
 
+    svc.open(DeviceOpenInput {
+        thread_id: "t-2".to_owned(),
+        host_id: None,
+        device_id: udid.to_owned(),
+        platform: DevicePlatform::Ios,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
     let target = svc
         .agent_target(
             "t-2",

@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Schema } from "effect";
 import {
   DeviceServiceState,
+  DeviceToolOpenResult,
   EasDeviceHostConfig,
   EasDeviceHostConfigs,
   SshDeviceHostConfigs,
@@ -77,5 +78,33 @@ describe("device state for clients from before EAS hosts", () => {
     const wire = encodeState(state);
     expect(decodeOlderState(wire).hosts.map((host) => host.id)).toEqual(["local"]);
     expect(decodeState(wire).hosts).toEqual(state.hosts);
+  });
+});
+
+describe("DeviceToolOpenResult wire compatibility", () => {
+  const decodeOpen = Schema.decodeUnknownSync(DeviceToolOpenResult);
+  const device = {
+    hostId: "local",
+    id: "SIM-1",
+    platform: "ios" as const,
+    name: "iPhone 18 Pro",
+    version: "iOS 26.0",
+    booted: true,
+    physical: false,
+  };
+
+  it("decodes both without agentDevice (screen.phone path) and with agentDevice (physical iOS / legacy)", () => {
+    const withoutAgent = decodeOpen({
+      device,
+      quickStart: "Drive with screen.phone() inside goat_screen_run.",
+    });
+    expect(withoutAgent.agentDevice).toBeUndefined();
+
+    const withAgent = decodeOpen({
+      device,
+      agentDevice: { command: "physical-ios-bridge", targetArgs: ["--physical"] },
+      quickStart: "Physical iOS bridge",
+    });
+    expect(withAgent.agentDevice?.command).toBe("physical-ios-bridge");
   });
 });

@@ -143,7 +143,7 @@ packages/contracts/src/desktopSshTarget.ts
 packages/contracts/src/desktopStopIntent.ts
 packages/contracts/src/desktopTray.ts
 packages/contracts/src/desktopWindowMaterial.ts
-packages/contracts/src/device.ts
+adapted:packages/contracts/src/device.ts 8c4fb8c2aea935f1ef06264f4030932b182f11b8b45012b94752934ba8686a4e  # make DeviceToolOpenResult.agentDevice optional after retiring external agent CLI
 packages/contracts/src/disposableMachines.ts
 packages/contracts/src/editor.ts
 packages/contracts/src/environment.ts
