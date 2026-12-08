@@ -221,8 +221,14 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(body["status"], "ok", "{body}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
     // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (#4455)
-    // = 42 keys including pullRequestWatchPolicy.
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(42), "{body}");
+    // + enableAgentBrowserAccess (#4625, person only) = 43 keys including pullRequestWatchPolicy.
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(43), "{body}");
+    assert!(
+        body["keys"].as_array().is_some_and(|keys| keys
+            .iter()
+            .any(|k| k["key"] == "enableAgentBrowserAccess" && k["scope"] == "person_only")),
+        "{body}"
+    );
 
     let res = run_goat2(&["config", "export", "--json", "--data-dir", data_dir]).await;
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);

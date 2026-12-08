@@ -4,6 +4,9 @@
 //! - `mcp_app_request` naming a thread's machine is answered by that machine (`ui_thread_control.mcp_apps/1`),
 //!   and an older machine is refused in place with nothing sent.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

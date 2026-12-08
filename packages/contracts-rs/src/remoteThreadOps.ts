@@ -137,7 +137,10 @@ export const REMOTE_THREAD_OPS = {
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
+  // #4631 relays the frame with its machine over Pen 2; the shell keeps refusing it remotely until P3-R lands.
+  "mcp_app_request",
+];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type
