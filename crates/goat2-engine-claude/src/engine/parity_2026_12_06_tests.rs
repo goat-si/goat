@@ -1,0 +1,507 @@
+use super::*;
+
+/// `#49438` parity + `track_background_commands` bugfix:
+/// - active background commands/subagents pin idle cleanup even past 4 hours because closing
+///   Claude's process would kill process-bound background work;
+/// - `task_updated` with terminal status (`completed`/`failed`/`killed`) or
+///   `is_backgrounded: false` clears `background_commands` so idle cleanup is unblocked.
+#[test]
+fn four_hour_idle_cleanup_protects_live_background_work_and_clears_on_terminal_task_update() {
+    assert_eq!(MAX_IDLE_PIN, Duration::from_secs(4 * 60 * 60));
+
+    let inner = Arc::new(tool_redaction_tests::test_inner("goat-tok-123", &[]));
+    let session = ClaudeSession {
+        inner: Arc::clone(&inner),
+    };
+    assert!(session.background_tasks_end_with_process());
+    assert!(!session.has_pending_background_work());
+    assert!(!session.should_defer_idle_cleanup(Duration::from_secs(60), MAX_IDLE_PIN));
+
+    // Background command starts -> pins idle cleanup even beyond 4 hours.
+    {
+        let mut state = inner.state.lock().unwrap();
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "cmd-bg-1",
+                "task_type": "local_bash",
+                "is_backgrounded": true
+            }),
+        );
+    }
+    assert!(session.has_pending_background_work());
+    assert!(
+        session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN),
+        "process-bound Claude background command must not be killed after 4 hours"
+    );
+
+    // Terminal `task_updated` clears the background command (bugfix: previously leaked in set).
+    {
+        let mut state = inner.state.lock().unwrap();
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": "cmd-bg-1",
+                "task_type": "local_bash",
+                "patch": { "status": "completed" }
+            }),
+        );
+    }
+    assert!(
+        !session.has_pending_background_work(),
+        "terminal task_updated must clear background_commands"
+    );
+    assert!(!session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN));
+
+    // Foreground command later backgrounded via `task_updated { is_backgrounded: true }`.
+    {
+        let mut state = inner.state.lock().unwrap();
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "cmd-bg-2",
+                "task_type": "local_bash",
+                "is_backgrounded": false
+            }),
+        );
+        assert!(!state.background_commands.contains("cmd-bg-2"));
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": "cmd-bg-2",
+                "task_type": "local_bash",
+                "patch": { "is_backgrounded": true }
+            }),
+        );
+    }
+    assert!(session.has_pending_background_work());
+}
+
+/// Claude `2.1.337` non-chat `control_request` parity: `stop_task`, `rewind_files`,
+/// `get_context_usage`, and defensively-gated `set_proactivity_level` (`#74` internal guard).
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_2_1_337_non_chat_control_requests_round_trip_redact_and_gate_unsupported() {
+    let dir = std::env::temp_dir().join(format!("goat2-claude-ctrl-{}", util::uuid()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let captured = dir.join("captured.jsonl");
+    let fake_cli = dir.join("fake-claude");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+out = open({captured:?}, "a", encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    out.write(line + "\n")
+    out.flush()
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        rid = frame["request_id"]
+        req = frame["request"]
+        sub = req.get("subtype")
+        if sub == "stop_task":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"stopped": True, "task_id": req.get("task_id")}}}}}}
+        elif sub == "rewind_files":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"canRewind": True, "dryRun": req.get("dry_run"), "token": "secret-leak"}}}}}}
+        elif sub == "get_context_usage":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"rawMaxTokens": 200000, "detail": req.get("detail"), "note": "contains goat-ctrl-tok-987654"}}}}}}
+        elif sub == "set_proactivity_level":
+            if req.get("level") == "unsupported_cli_sim":
+                resp = {{"type": "control_response", "response": {{"subtype": "error", "request_id": rid, "error": "Unsupported control request subtype: set_proactivity_level"}}}}
+            else:
+                resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"level": req.get("level"), "offer_bypass": req.get("offer_bypass")}}}}}}
+        else:
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{}}}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+        captured = captured.to_string_lossy()
+    );
+    crate::test_script::write_script(&fake_cli, &script);
+
+    let mut options = ClaudeEngineOptions::default();
+    options.launch.binary = fake_cli;
+    let factory = ClaudeEngineFactory::new(options);
+
+    let spec = SessionSpec::new(
+        ThreadId::from("thr-claude-ctrl"),
+        goat2_contracts::EngineConfig {
+            interaction_mode: None,
+            provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                model: "claude-sonnet-4-5".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+            cwd: dir.to_string_lossy().into_owned(),
+        },
+        goat2_engine_api::McpEndpoint {
+            url: "http://127.0.0.1:4242/mcp".into(),
+            bearer_token: "goat-ctrl-tok-987654".into(),
+        },
+    );
+
+    let (session, _events, _ref) = factory
+        .start_claude_session(spec)
+        .await
+        .expect("start claude session");
+
+    // Empty required ids are rejected locally without touching the wire.
+    assert!(session.stop_task("   ").await.is_err());
+    assert!(session.rewind_files("", Some(true)).await.is_err());
+    assert!(session.set_proactivity_level("", None).await.is_err());
+
+    // 1. stop_task
+    let stopped = session.stop_task("task-42").await.expect("stop_task");
+    assert_eq!(stopped["stopped"], json!(true));
+    assert_eq!(stopped["task_id"], json!("task-42"));
+
+    // 2. rewind_files (with dry_run + response redaction)
+    let rewound = session
+        .rewind_files("msg-uuid-7", Some(true))
+        .await
+        .expect("rewind_files");
+    assert_eq!(rewound["canRewind"], json!(true));
+    assert_eq!(rewound["dryRun"], json!(true));
+    assert_eq!(rewound["token"], json!("[REDACTED]"));
+
+    // 3. get_context_usage (with detail + session bearer token redaction)
+    let usage = session
+        .get_context_usage(Some(protocol::ContextUsageDetail::Full))
+        .await
+        .expect("get_context_usage");
+    assert_eq!(usage["rawMaxTokens"], json!(200000));
+    assert_eq!(usage["detail"], json!("full"));
+    assert!(
+        !usage["note"]
+            .as_str()
+            .unwrap()
+            .contains("goat-ctrl-tok-987654")
+    );
+
+    // 4. set_proactivity_level (defensively gated internal CLI extension per #74)
+    let pro = session
+        .set_proactivity_level("high", Some(false))
+        .await
+        .expect("set_proactivity_level");
+    assert_eq!(pro["level"], json!("high"));
+    assert_eq!(pro["offer_bypass"], json!(false));
+
+    // Unsupported CLI rejection maps cleanly to EngineError::Unsupported and keeps session alive!
+    let err = session
+        .set_proactivity_level("unsupported_cli_sim", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Unsupported(_)), "{err:?}");
+    assert!(
+        !session.is_exited(),
+        "unsupported internal control must not tear down the session"
+    );
+
+    // Verify exact wire frames sent (zero chat `user` frames injected!).
+    let raw = std::fs::read_to_string(&captured).unwrap();
+    let frames: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        frames.iter().all(|f| f["type"] != "user"),
+        "non-chat control requests must never inject user chat frames"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["request"] == json!({"subtype": "stop_task", "task_id": "task-42"}))
+    );
+    assert!(frames.iter().any(|f| f["request"]
+        == json!({"subtype": "rewind_files", "user_message_id": "msg-uuid-7", "dry_run": true})));
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["request"] == json!({"subtype": "get_context_usage", "detail": "full"}))
+    );
+    assert!(frames.iter().any(|f| f["request"]
+        == json!({"subtype": "set_proactivity_level", "level": "high", "offer_bypass": false})));
+
+    session.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 2 P1: `redact_control_response` must scrub secret-named objects/arrays and
+/// secret-bearing map keys (keeping colliding redacted keys apart), while preserving numeric
+/// token counts like `rawMaxTokens`.
+#[test]
+fn redact_control_response_scrubs_secret_containers_and_keys_while_preserving_token_counts() {
+    let inner = tool_redaction_tests::test_inner("goat-tok-secret-999", &[]);
+    let scrubbed = inner.redact_control_response(json!({
+        "rawMaxTokens": 200000,
+        "totalTokens": 42000,
+        "credentials": { "raw": "plain-secret-inside-object" },
+        "authToken": ["plain-secret-inside-array"],
+        "token": "plain-secret-string",
+        "note goat-tok-secret-999": "v1",
+        "note [redacted]": "v_collide",
+        "header sk-proj-ABCDEFGHIJKLMNOP1234": "v2",
+        "nested": {
+            "note": "session goat-tok-secret-999"
+        }
+    }));
+    assert_eq!(scrubbed["rawMaxTokens"], json!(200000));
+    assert_eq!(scrubbed["totalTokens"], json!(42000));
+    assert_eq!(scrubbed["credentials"], json!("[REDACTED]"));
+    assert_eq!(scrubbed["authToken"], json!("[REDACTED]"));
+    assert_eq!(scrubbed["token"], json!("[REDACTED]"));
+    let obj = scrubbed.as_object().unwrap();
+    assert!(obj.contains_key("note [redacted]"), "{scrubbed}");
+    assert!(
+        obj.contains_key("note [redacted] 2"),
+        "colliding redacted keys must be kept apart via insert_apart: {scrubbed}"
+    );
+    assert_eq!(obj.get("header [REDACTED]"), Some(&json!("v2")));
+    let serialized = scrubbed.to_string();
+    assert!(
+        !serialized.contains("plain-secret-inside-object"),
+        "{serialized}"
+    );
+    assert!(
+        !serialized.contains("plain-secret-inside-array"),
+        "{serialized}"
+    );
+    assert!(!serialized.contains("goat-tok-secret-999"), "{serialized}");
+    assert!(
+        !serialized.contains("sk-proj-ABCDEFGHIJKLMNOP1234"),
+        "{serialized}"
+    );
+}
+
+#[tokio::test]
+async fn claude_mcp_elicitation_bridges_interactively_and_cancels_on_decline() {
+    use goat2_engine_api::EngineSession as _;
+    let (inner, mut events_rx, mut writer_rx) =
+        tool_redaction_tests::setup_can_use_tool_inner(PermissionMode::Default);
+    let session = ClaudeSession {
+        inner: Arc::new(inner),
+    };
+    let written = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let written_bg = Arc::clone(&written);
+    let drain_task = tokio::spawn(async move {
+        while let Some(out) = writer_rx.recv().await {
+            written_bg
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&out.line).expect("valid json frame"));
+            if let Some(ack) = out.ack {
+                let _ = ack.send(Ok(()));
+            }
+        }
+    });
+
+    // 1. URL elicitation opens as Approval request (NOT auto-declined!).
+    session.inner.on_control_request(
+        "elicit-url-1",
+        &json!({
+            "subtype": "elicitation",
+            "mode": "url",
+            "mcp_server_name": "github",
+            "message": "Authorize GitHub access",
+            "url": "https://github.com/login/oauth/authorize"
+        }),
+    );
+    let evs = tool_redaction_tests::drain_events(&mut events_rx);
+    assert!(
+        evs.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::RequestOpened { key, kind, .. }
+                if key == "elicit-url-1" && *kind == RequestKind::Approval
+        )),
+        "expected RequestOpened Approval for URL elicitation, got {evs:?}"
+    );
+    tokio::task::yield_now().await;
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "elicitation must wait for user instead of auto-declining"
+    );
+    session
+        .answer_request(
+            "elicit-url-1",
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.lock().unwrap()[0]["response"]["response"]["action"],
+        json!("cancel")
+    );
+
+    // 2. Form elicitation opens as Question and encodes typed content on Answered.
+    session.inner.on_control_request(
+            "elicit-form-2",
+            &json!({
+                "subtype": "elicitation",
+                "mode": "form",
+                "mcp_server_name": "deploy",
+                "message": "Choose target environment",
+                "requested_schema": {
+                    "type": "object",
+                    "properties": {
+                        "env": { "type": "string", "title": "Environment", "enum": ["staging", "prod"] },
+                        "dryRun": { "type": "boolean", "title": "Dry run" }
+                    },
+                    "required": ["env"]
+                }
+            }),
+        );
+    let evs2 = tool_redaction_tests::drain_events(&mut events_rx);
+    assert!(
+        evs2.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::RequestOpened { key, kind, .. }
+                if key == "elicit-form-2" && *kind == RequestKind::Question
+        )),
+        "expected RequestOpened Question for form elicitation, got {evs2:?}"
+    );
+    let mut answers = serde_json::Map::new();
+    answers.insert("env".into(), json!("staging"));
+    answers.insert("dryRun".into(), json!("true"));
+    session
+        .answer_request(
+            "elicit-form-2",
+            RequestAnswer {
+                outcome: RequestOutcome::Answered,
+                text: None,
+                answers: Some(answers),
+            },
+        )
+        .await
+        .unwrap();
+    let frame2 = written.lock().unwrap()[1].clone();
+    assert_eq!(frame2["response"]["response"]["action"], json!("accept"));
+    assert_eq!(
+        frame2["response"]["response"]["content"],
+        json!({"env": "staging", "dryRun": true})
+    );
+    drop(session);
+    let _ = drain_task.await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_session_survives_non_utf8_stdout_line() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "goat2-claude-nonutf8-{}-{}",
+        std::process::id(),
+        util::uuid()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_cli = dir.join("fake-claude");
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        rid = frame["request_id"]
+        sub = frame["request"].get("subtype")
+        if sub == "initialize":
+            # Emit a raw non-UTF-8 byte line before the valid initialize control_response.
+            sys.stdout.buffer.write(b"noise \xff\xfe bytes\n")
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        sys.stdout.buffer.write((json.dumps(resp) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+"#;
+    std::fs::write(&fake_cli, script).unwrap();
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut opts = ClaudeEngineOptions::default();
+    opts.launch.binary = fake_cli;
+    opts.boot_timeout = Duration::from_secs(5);
+    opts.mcp_registration_timeout = Duration::from_secs(5);
+    let factory = ClaudeEngineFactory::new(opts);
+    let spec = SessionSpec::new(
+        ThreadId::from("thread-nonutf8"),
+        goat2_contracts::EngineConfig {
+            interaction_mode: None,
+            provider_instance_id: ProviderInstanceId::from("claudeAgent"),
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: ProviderInstanceId::from("claudeAgent"),
+                model: "claude-sonnet-5-5".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+            cwd: dir.display().to_string(),
+        },
+        goat2_engine_api::McpEndpoint {
+            url: "http://127.0.0.1:4555/mcp".into(),
+            bearer_token: "test-token".into(),
+        },
+    );
+    let started = factory.start(spec).await;
+    let err = match started {
+        Ok(handle) => {
+            handle.session.shutdown().await;
+            None
+        }
+        Err(err) => Some(err),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        err.is_none(),
+        "Claude session must survive a non-UTF-8 byte line on stdout: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn bounded_stdout_reader_drops_oversized_lines_and_handles_invalid_utf8() {
+    let mut payload = Vec::new();
+    // 1. Oversized line (> 64 bytes) spanning multiple chunks, terminated by \n.
+    payload.extend_from_slice(&[b'x'; 200]);
+    payload.push(b'\n');
+    // 2. Valid JSON line after oversized line (with CRLF).
+    payload.extend_from_slice(b"{\"type\":\"system\",\"ok\":1}\r\n");
+    // 3. Valid-length line containing invalid UTF-8 bytes.
+    payload.extend_from_slice(b"{\"raw\":\"hi\xff\xfethere\"}\n");
+    // 4. Trailing valid line without final newline.
+    payload.extend_from_slice(b"{\"type\":\"result\",\"ok\":2}");
+
+    let mut lines = Vec::new();
+    let mut oversized = Vec::new();
+    read_bounded_lines(
+        std::io::Cursor::new(payload),
+        64,
+        |line| lines.push(line.to_owned()),
+        |dropped| oversized.push(dropped),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(oversized, vec![200]);
+    assert_eq!(
+        lines,
+        vec![
+            "{\"type\":\"system\",\"ok\":1}",
+            "{\"raw\":\"hi\u{FFFD}\u{FFFD}there\"}",
+            "{\"type\":\"result\",\"ok\":2}",
+        ]
+    );
+}
