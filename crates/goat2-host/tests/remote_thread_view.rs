@@ -3368,9 +3368,11 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     id
 }
 
+type ObservedCardCursors = Arc<Mutex<Vec<Option<(goat2_contracts::Epoch, u64)>>>>;
+
 struct CountedCardSource {
     inner: goat2_host::remote_links::WsCardSource,
-    cursors: Arc<Mutex<Vec<Option<(goat2_contracts::Epoch, u64)>>>>,
+    cursors: ObservedCardCursors,
     resets: Arc<std::sync::atomic::AtomicUsize>,
     caught_up: Arc<std::sync::atomic::AtomicUsize>,
 }

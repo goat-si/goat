@@ -224,13 +224,20 @@ impl PenLinks {
             // `sync` is called only with a Pen member snapshot. Before the first snapshot, an
             // empty in-memory members map is not evidence that a cached machine has left.
             // Compare only known persisted bindings so test remotes and unknown devices survive.
-            for cached in self.links.hub().counters() {
-                if let Some(node) = self.bindings.node_of(&cached.node_id)
-                    && (self.machine_enabled(&cached.node_id) == Some(false)
-                        || !members.iter().any(|member| member.node_id == node))
-                {
-                    self.links.remove(&cached.node_id);
-                }
+            let member_ids: HashSet<&str> = members.iter().map(|m| m.node_id.as_str()).collect();
+            let absent: Vec<String> = self
+                .bindings
+                .lock()
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.extra.get("enabled") == Some(&serde_json::Value::Bool(false))
+                        || !member_ids.contains(b.pen_node_id.as_str())
+                })
+                .map(|b| b.device_id.clone())
+                .collect();
+            for device in absent {
+                self.links.remove(&device);
             }
             let (gone, rotated, current_nodes) = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());

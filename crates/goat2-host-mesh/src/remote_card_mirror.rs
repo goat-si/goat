@@ -196,7 +196,7 @@ mod tests {
                 .is_none()
         );
         writer.enqueue(MirrorChange::Snapshot {
-            machine,
+            machine: machine.clone(),
             epoch: Epoch::new("two"),
             seq: 8,
             cards: vec![],
@@ -210,6 +210,21 @@ mod tests {
                 .unwrap()
                 .remote_seq,
             8
+        );
+        writer.enqueue(MirrorChange::Delta {
+            machine,
+            epoch: Epoch::new("two"),
+            seq: 7,
+            cards: vec![],
+            removals: vec![],
+        });
+        writer.flush();
+        assert!(
+            RemoteCardCache::open(&path)
+                .unwrap()
+                .load_machine_cursor("node")
+                .unwrap()
+                .is_none()
         );
     }
 }

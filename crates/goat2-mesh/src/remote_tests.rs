@@ -85,6 +85,9 @@ fn mirror_only_emits_committed_source_frames_and_explicit_lifecycle() {
     assert!(sink.0.lock().unwrap().is_empty());
     feed.apply(|p| (p.caught_up(Epoch::new("source"), 6), ()));
     feed.apply(|p| (p.changed(card("x", 5)), ()));
+    let mut refresh = card("x", 5);
+    refresh.title = "refreshed".into();
+    feed.apply(|p| (p.changed(refresh), ()));
     feed.apply(|p| (p.changed(card("x", 9)), ()));
     feed.apply(|p| (p.removed(ThreadId::new("x"), 10), ()));
     feed.apply(|p| {
@@ -97,16 +100,19 @@ fn mirror_only_emits_committed_source_frames_and_explicit_lifecycle() {
     assert!(hub.detach("a"));
     hub.purge_mirror("a");
     let ops = sink.0.lock().unwrap();
-    assert_eq!(ops.len(), 5);
+    assert_eq!(ops.len(), 6);
     assert!(
         matches!(&ops[0], MirrorChange::Snapshot { seq: 6, cards, .. } if cards[0].card_seq == 5)
     );
-    assert!(matches!(&ops[1], MirrorChange::Delta { seq: 9, cards, .. } if cards[0].card_seq == 9));
     assert!(
-        matches!(&ops[2], MirrorChange::Delta { seq: 10, removals, .. } if removals[0].1 == 10)
+        matches!(&ops[1], MirrorChange::Delta { seq: 6, cards, .. } if cards[0].card_seq == 5 && cards[0].title == "refreshed")
     );
-    assert!(matches!(&ops[3], MirrorChange::Detached { .. }));
-    assert!(matches!(&ops[4], MirrorChange::Purge { .. }));
+    assert!(matches!(&ops[2], MirrorChange::Delta { seq: 9, cards, .. } if cards[0].card_seq == 9));
+    assert!(
+        matches!(&ops[3], MirrorChange::Delta { seq: 10, removals, .. } if removals[0].1 == 10)
+    );
+    assert!(matches!(&ops[4], MirrorChange::Detached { .. }));
+    assert!(matches!(&ops[5], MirrorChange::Purge { .. }));
 }
 
 #[test]

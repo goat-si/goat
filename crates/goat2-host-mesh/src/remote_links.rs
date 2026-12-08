@@ -85,7 +85,8 @@ impl RemoteLinks {
                 .unwrap_or(m.cursor.last_synced_at_ms)
         });
         let mut restored = Vec::new();
-        for machine in machines {
+        // Load the most recently detached machines first, bounding cold-start memory by the hub cap.
+        for machine in machines.into_iter().rev() {
             let cursor = &machine.cursor;
             if cursor.remote_epoch.is_empty()
                 || cursor.generation.as_deref().is_none_or(str::is_empty)
@@ -94,6 +95,9 @@ impl RemoteLinks {
                     node_id = machine.node_id,
                     "remote card cache has no usable source generation; skipping hydration"
                 );
+                continue;
+            }
+            if restored.len() == MAX_REMOTE_MACHINES {
                 continue;
             }
             match cache.load_machine_cards(&machine.node_id) {
@@ -109,6 +113,7 @@ impl RemoteLinks {
                 }
             }
         }
+        restored.reverse();
         let writer = crate::remote_card_mirror::Writer::start(cache)?;
         let hub = RemoteCards::with_mirror(
             NonZeroUsize::new(REMOTE_CARDS_CAP).expect("non-zero cap"),
