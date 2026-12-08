@@ -629,18 +629,19 @@ async fn native_live_touch_uses_daemon_input_and_unknown_lock_fails_closed() {
     assert!(fake.calls("live_input").is_empty(), "no UDS live_input");
 
     // Unlocked needs the observation AND the daemon to say so explicitly; every other
-    // combination (silent, unknown, contradictory) refuses and sends nothing.
-    for (observed, daemon) in [
-        (None, "unknown"),
-        (None, "unlocked"),
-        (Some(false), "locked"),
-        (Some(false), "unknown"),
-        (Some(true), "unlocked"),
+    // combination refuses and sends nothing. A real lock signal is device_locked; silence or
+    // "unknown" is the retryable lock_state_unknown (red before: all were device_locked).
+    for (observed, daemon, code) in [
+        (None, "unknown", "lock_state_unknown"),
+        (None, "unlocked", "lock_state_unknown"),
+        (Some(false), "locked", "device_locked"),
+        (Some(false), "unknown", "lock_state_unknown"),
+        (Some(true), "unlocked", "device_locked"),
     ] {
         fake.set_observe(move |_| observed, |_| "com.apple.springboard");
         *fake.state.lock_state.lock().unwrap() = daemon;
         let refused = touch(&mut ws, begin.clone()).await;
-        assert_eq!(refused["code"], "device_locked", "{observed:?} + {daemon}");
+        assert_eq!(refused["code"], code, "{observed:?} + {daemon}");
     }
     // Daemon does not answer (alpha.2 hardware hangs here): refused within the bound.
     fake.set_observe(|_| Some(false), |_| "com.apple.springboard");
@@ -648,7 +649,7 @@ async fn native_live_touch_uses_daemon_input_and_unknown_lock_fails_closed() {
     fake.state.lock_state_hangs.store(true, Ordering::SeqCst);
     let started = Instant::now();
     let refused = touch(&mut ws, begin.clone()).await;
-    assert_eq!(refused["code"], "device_locked");
+    assert_eq!(refused["code"], "lock_state_unknown");
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "lock query is bounded"
@@ -2076,9 +2077,10 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
     fake.state.screenshot_secure.store(false, Ordering::SeqCst);
 
     fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
+    // The privacy curtain is GOAT's own pause, not a lock signal: withheld as control_disabled.
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::DeviceLocked
+        PhysicalIosError::ControlDisabled
     );
     fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
 
@@ -2095,7 +2097,7 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
         .set_device_curtain(NATIVE_UDID, true);
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::DeviceLocked
+        PhysicalIosError::ControlDisabled
     );
     backend
         .adapter()
@@ -2290,5 +2292,97 @@ async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_reject
         PhysicalIosError::DeviceLocked,
         "top-level device_locked banner must fail closed even when detail.locked is false"
     );
+    server.abort();
+}
+
+/// Red before: a `lock_state` query that timed out, answered "unknown", or a capture without any lock
+/// field failed the screenshot as `device_locked` (the agent hint then asks the person to unlock a
+/// phone that is not locked). Now only a real lock signal is `device_locked`; doubt is the
+/// retryable `lock_state_unknown` (HTTP 503 with Retry-After), and pixels stay withheld.
+#[tokio::test]
+async fn unconfirmed_lock_state_is_retryable_never_device_locked() {
+    let fake = FakeDaemon::start().await;
+    let backend = Arc::new(fake.backend());
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+
+    fake.state.lock_state_hangs.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::LockStateUnknown,
+        "lock_state did not answer"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "bounded");
+    fake.state.lock_state_hangs.store(false, Ordering::SeqCst);
+
+    *fake.state.lock_state.lock().unwrap() = "unknown";
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::LockStateUnknown,
+        "daemon answered unknown"
+    );
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    fake.set_observe(|_| None, |_| "com.apple.springboard");
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::LockStateUnknown,
+        "capture without a lock field"
+    );
+    fake.set_observe(|_| Some(false), |_| "com.apple.springboard");
+
+    // The observe fallback (daemon without the screenshot method) classifies the same way.
+    fake.state
+        .screenshot_supported
+        .store(false, Ordering::SeqCst);
+    *fake.state.lock_state.lock().unwrap() = "unknown";
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::LockStateUnknown,
+        "observe fallback, daemon answered unknown"
+    );
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+
+    // Real lock signals are still device_locked.
+    *fake.state.lock_state.lock().unwrap() = "locked";
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    fake.set_observe(|_| Some(true), |_| "com.apple.springboard");
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    fake.set_observe(|_| Some(false), |_| "com.apple.springboard");
+    fake.state.lock_banner.store(true, Ordering::SeqCst);
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    fake.state.lock_banner.store(false, Ordering::SeqCst);
+
+    // At the host endpoint: 503, retryable, Retry-After, no pixels.
+    let (base, _port, _service, _media, _input, server) = spawn_native_app(backend).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    *fake.state.lock_state.lock().unwrap() = "unknown";
+    let res = http
+        .get(format!(
+            "{base}/api/device/physical-ios/{NATIVE_UDID}/screenshot"
+        ))
+        .header("Origin", "goat2://app")
+        .bearer_auth(NATIVE_OP_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.headers().contains_key("retry-after"));
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "lock_state_unknown");
+    assert_eq!(body["retryable"], true);
     server.abort();
 }

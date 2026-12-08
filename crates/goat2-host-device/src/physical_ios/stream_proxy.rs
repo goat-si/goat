@@ -234,7 +234,16 @@ fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError)
     if let Some(hint) = crate::device::physical_ios_recovery_hint(err.code()) {
         body["hint"] = Value::String(hint.to_owned());
     }
+    if err.retryable() {
+        body["retryable"] = Value::Bool(true);
+    }
     let mut response = (err.http_status(), Json(body)).into_response();
+    if err.retryable() {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
     attach_no_store(response.headers_mut());
     attach_origin_cors(guard, headers, &mut response);
     response

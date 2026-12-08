@@ -474,7 +474,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 .last_snapshots
                 .insert(dev_id.clone(), snap);
         }
-        Ok(self.foreground_fail_closed(&dev_id, &receipt.detail).await)
+        self.foreground_for_input(&dev_id, &receipt.detail).await
     }
 
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
@@ -502,9 +502,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 return Err(PhysicalIosError::DeviceLocked);
             }
             if cap.lock_state != LockStateReport::Unlocked {
-                return Err(PhysicalIosError::UpstreamError(
-                    "lock state unknown; screenshot withheld".into(),
-                ));
+                return Err(PhysicalIosError::LockStateUnknown);
             }
             let png = cap
                 .screenshot_png
