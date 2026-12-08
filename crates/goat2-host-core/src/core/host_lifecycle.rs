@@ -395,17 +395,7 @@ impl Host {
             groups.extend(start.group);
         }
         for group in groups {
-            tracing::warn!(
-                group,
-                "engine did not stop in time; killing its process group"
-            );
-            #[cfg(unix)]
-            if group > 1 {
-                // SAFETY: a negative pid signals that process group; errors are ignored.
-                unsafe {
-                    libc::kill(-group, libc::SIGKILL);
-                }
-            }
+            kill_engine_group(group);
         }
         self.engine_groups_changed();
         let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
@@ -458,5 +448,21 @@ impl Host {
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
+    }
+}
+
+/// Kills the process group of an engine that did not stop within its shutdown budget (host
+/// shutdown, the retirement of an unresponsive session).
+pub(crate) fn kill_engine_group(group: i32) {
+    tracing::warn!(
+        group,
+        "engine did not stop in time; killing its process group"
+    );
+    #[cfg(unix)]
+    if group > 1 {
+        // SAFETY: a negative pid signals that process group; errors are ignored.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
     }
 }

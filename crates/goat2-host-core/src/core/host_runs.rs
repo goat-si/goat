@@ -440,23 +440,100 @@ impl Host {
         })
     }
 
-    /// Whether the out-of-band interrupts sent to session process_generation of the thread were
-    /// delivered or abandoned within bound (on_permit waits for them before a turn on that
-    /// session: they name no turn, so one landing during its dispatch would cancel it).
-    pub(crate) async fn start_interrupts_settled(
+    /// Where the next turn on session process_generation of the thread stands against the
+    /// out-of-band interrupts sent to that session (they name no turn, so one landing during its
+    /// dispatch would cancel it): none outstanding, still within the stop grace (grace) of the
+    /// first time the turn met them, or past it.
+    pub(crate) fn start_interrupts_state(
         &self,
         id: &ThreadId,
         process_generation: u64,
-        bound: std::time::Duration,
-    ) -> bool {
-        let fence = {
-            let guard = self.inner.runtime.lock().expect("runtime");
-            guard.get(id).map(|rt| rt.start_interrupts.clone())
+        grace: std::time::Duration,
+    ) -> StartInterrupts {
+        let mut guard = self.inner.runtime.lock().expect("runtime");
+        let Some(rt) = guard.get_mut(id) else {
+            return StartInterrupts::Clear;
         };
-        match fence {
-            Some(fence) => fence.settled_within(process_generation, bound).await,
-            None => true,
+        if rt.start_interrupts.outstanding(process_generation) == 0 {
+            rt.start_interrupts_overdue_at = None;
+            return StartInterrupts::Clear;
         }
+        let now = tokio::time::Instant::now();
+        let overdue_at = match rt.start_interrupts_overdue_at {
+            Some((generation, at)) if generation == process_generation => at,
+            _ => {
+                let at = now + grace;
+                rt.start_interrupts_overdue_at = Some((process_generation, at));
+                at
+            }
+        };
+        let fence = rt.start_interrupts.clone();
+        if now < overdue_at {
+            StartInterrupts::Waiting {
+                fence,
+                recheck_at: overdue_at,
+            }
+        } else {
+            StartInterrupts::Overdue {
+                fence,
+                recheck_at: now + grace,
+            }
+        }
+    }
+
+    /// Arms the one waiter of the thread that wakes its actor ([actor::Msg::Tick]) once the
+    /// interrupts to session process_generation settle or at recheck_at, whichever comes first;
+    /// false when one is armed already. The waiter holds a weak mailbox sender only.
+    pub(crate) fn arm_start_interrupts_waiter(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+        mailbox: tokio::sync::mpsc::WeakUnboundedSender<Msg>,
+    ) -> bool {
+        let mut armed = false;
+        self.runtime_update(id, |rt| {
+            if !rt.start_interrupts_waiter {
+                rt.start_interrupts_waiter = true;
+                armed = true;
+            }
+        });
+        if !armed {
+            return false;
+        }
+        let host = self.clone();
+        let thread = id.clone();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = fence.settled(process_generation) => {}
+                () = tokio::time::sleep_until(recheck_at) => {}
+            }
+            host.runtime_update(&thread, |rt| rt.start_interrupts_waiter = false);
+            if let Some(mailbox) = mailbox.upgrade() {
+                let _ = mailbox.send(Msg::Tick);
+            }
+        });
+        self.track(&task);
+        true
+    }
+
+    /// Ends an engine session the host stopped waiting on, off the actor: its shutdown runs on a
+    /// tracked task within [ENGINE_SHUTDOWN_BUDGET], and a session whose shutdown does not finish
+    /// in time has its process group killed, as on host shutdown
+    /// ([crate::core::host_lifecycle::kill_engine_group]).
+    pub(crate) fn retire_engine_session(&self, session: Arc<dyn goat2_engine_api::EngineSession>) {
+        let group = session.process_group_id();
+        let task = tokio::spawn(async move {
+            if tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, session.shutdown())
+                .await
+                .is_err()
+                && let Some(group) = group
+            {
+                crate::core::host_lifecycle::kill_engine_group(group);
+            }
+        });
+        self.track(&task);
     }
 
     /// Sends a stop's own message, carrying the call's brain deadline as [commands::ask] does, and

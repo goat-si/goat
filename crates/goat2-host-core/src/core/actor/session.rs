@@ -84,7 +84,14 @@ impl Actor {
             text: None,
             answers: None,
         };
-        if session.session.answer_request(key, answer).await.is_err() {
+        // An engine that does not take the answer within the shutdown budget counts as a failed
+        // decline (retried later): the actor never waits on it longer.
+        let declined = tokio::time::timeout(
+            crate::core::ENGINE_SHUTDOWN_BUDGET,
+            session.session.answer_request(key, answer),
+        )
+        .await;
+        if !matches!(declined, Ok(Ok(_))) {
             tracing::warn!(thread = %self.id, why, "failed to decline a sign-in; will retry");
             if !self.undeclined_signin_keys.iter().any(|k| k == key) {
                 self.undeclined_signin_keys.push(key.to_owned());
@@ -294,12 +301,43 @@ impl Actor {
         if s.session.program_status() != ProgramStatus::Stale {
             return false;
         }
+        !self.session_holds_work()
+    }
+
+    /// Work only this session can still finish, which ending it would drop: an open runless
+    /// request or session-level sign-in (the person may still answer it through this session), an
+    /// engine subagent still running or delivering, a queued engine continuation. A session that
+    /// holds any is kept by the restarts that can wait ([Self::stale_session_restartable], the
+    /// retirement of an unresponsive session in on_permit).
+    pub(super) fn session_holds_work(&mut self) -> bool {
         self.prune_ended_subagents();
-        self.session_requests.is_empty()
-            && !self.session_signins.iter().any(|id| self.is_open(id))
-            && !self.preserved_signins.iter().any(|id| self.is_open(id))
-            && self.live_subagents.is_empty()
-            && self.continuations.is_empty()
+        !self.session_requests.is_empty()
+            || self.session_signins.iter().any(|id| self.is_open(id))
+            || self.preserved_signins.iter().any(|id| self.is_open(id))
+            || !self.live_subagents.is_empty()
+            || !self.continuations.is_empty()
+    }
+
+    /// Ends a session whose engine stopped answering (an out-of-band interrupt it never answered
+    /// within the stop grace) without waiting on that engine: the calls an ordinary stop makes
+    /// (sign-in declines, the memory withdrawal, shutdown) could each wait on it for good. Called
+    /// only when the session holds no work ([Self::session_holds_work]), so nothing a person or a
+    /// parent still waits on is dropped. Its shutdown runs off the actor, bounded, and its process
+    /// group is killed if that does not finish ([crate::core::Host::retire_engine_session]); the
+    /// process generation moves on, so nothing from it reaches the next session.
+    pub(super) fn retire_unresponsive_session(&mut self, why: &str) {
+        let Some(live) = self.session.as_ref() else {
+            return;
+        };
+        tracing::warn!(thread = %self.id, why, "retiring an unresponsive engine process");
+        self.host.retire_engine_session(live.session.clone());
+        self.drop_session();
+        self.pgen += 1;
+        let pgen = self.pgen;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.session_alive = false;
+            rt.process_generation = pgen;
+        });
     }
 
     #[inline(never)]
@@ -322,23 +360,35 @@ impl Actor {
                 }
                 declined.push(key);
                 if self.is_open(id)
-                    && s.session
-                        .answer_request(
-                            key,
-                            RequestAnswer {
-                                outcome: RequestOutcome::Decline,
-                                text: None,
-                                answers: None,
-                            },
+                    && !matches!(
+                        tokio::time::timeout(
+                            crate::core::ENGINE_SHUTDOWN_BUDGET,
+                            s.session.answer_request(
+                                key,
+                                RequestAnswer {
+                                    outcome: RequestOutcome::Decline,
+                                    text: None,
+                                    answers: None,
+                                },
+                            ),
                         )
-                        .await
-                        .is_err()
+                        .await,
+                        Ok(Ok(_))
+                    )
                 {
                     tracing::warn!(thread = %self.id, "failed to decline a sign-in before stopping the engine");
                 }
             }
             tracing::info!(thread = %self.id, why, "stopping engine process");
-            s.session.shutdown().await;
+            // An engine that does not stop within the shutdown budget has its process group
+            // killed, as on host shutdown: a stop, delete or restart never waits on it longer.
+            if tokio::time::timeout(crate::core::ENGINE_SHUTDOWN_BUDGET, s.session.shutdown())
+                .await
+                .is_err()
+                && let Some(group) = s.session.process_group_id()
+            {
+                crate::core::host_lifecycle::kill_engine_group(group);
+            }
         }
         self.drop_session();
         // Events from the stopped process are ignored from here on.

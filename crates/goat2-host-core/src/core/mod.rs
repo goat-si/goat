@@ -200,6 +200,11 @@ pub struct Runtime {
     /// Out-of-band interrupts of a stopped start still on their way to the engine: they name no
     /// turn, so the thread's next start does not dispatch until they were delivered or abandoned.
     pub(crate) start_interrupts: StartInterruptFence,
+    /// The session (process generation) whose next turn waits on [Runtime::start_interrupts],
+    /// and when that wait runs past the stop grace.
+    pub(crate) start_interrupts_overdue_at: Option<(u64, tokio::time::Instant)>,
+    /// A waiter is armed to wake the actor when those interrupts settle or the wait is due.
+    pub(crate) start_interrupts_waiter: bool,
     /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
     /// the thread's card as `runStop`.
     pub run_stop: Option<goat2_contracts::RunStopState>,
@@ -383,7 +388,7 @@ impl StartInterruptFence {
         }
     }
 
-    fn outstanding(&self, process_generation: u64) -> usize {
+    pub(crate) fn outstanding(&self, process_generation: u64) -> usize {
         self.0
             .outstanding
             .lock()
@@ -393,25 +398,17 @@ impl StartInterruptFence {
             .unwrap_or(0)
     }
 
-    /// Waits until no interrupt to session `process_generation` is outstanding, at most
-    /// `bound`; false when one still is.
-    pub(crate) async fn settled_within(
-        &self,
-        process_generation: u64,
-        bound: std::time::Duration,
-    ) -> bool {
-        let settled = async {
-            loop {
-                let notified = self.0.settled.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if self.outstanding(process_generation) == 0 {
-                    return;
-                }
-                notified.await;
+    /// Waits until no interrupt to session process_generation is outstanding.
+    pub(crate) async fn settled(&self, process_generation: u64) {
+        loop {
+            let notified = self.0.settled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.outstanding(process_generation) == 0 {
+                return;
             }
-        };
-        tokio::time::timeout(bound, settled).await.is_ok()
+            notified.await;
+        }
     }
 }
 
@@ -427,6 +424,21 @@ impl std::fmt::Debug for StartInterruptFence {
             .field("outstanding", &outstanding)
             .finish()
     }
+}
+
+/// [Host::start_interrupts_state].
+pub(crate) enum StartInterrupts {
+    Clear,
+    /// Within the stop grace: wait (recheck at its end).
+    Waiting {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
+    /// Past the stop grace.
+    Overdue {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
 }
 
 /// One outstanding out-of-band interrupt ([StartInterruptFence::arm]).
