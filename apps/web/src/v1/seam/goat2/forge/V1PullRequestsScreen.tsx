@@ -24,6 +24,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { summaryToRef, useForgePort } from "./forgePort.ts";
+import { usePullRequestPushRows } from "./pullRequestPushRows.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
@@ -107,7 +108,7 @@ export function V1PullRequestsScreen({
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, version } = useForgePort(client);
+  const { port, enabled, version, listVersion } = useForgePort(client);
   const workspaceProjects = dedupeWorkspaceProjects(projects);
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
@@ -138,6 +139,7 @@ export function V1PullRequestsScreen({
   const scopedFilters: PullRequestScreenFilters =
     scopedProjectId === filters.projectId ? filters : { ...filters, projectId: scopedProjectId };
   const [entries, setEntries] = useState<ReadonlyArray<ListedPullRequest>>([]);
+  usePullRequestPushRows(port, setEntries);
   const [involvementKeys, setInvolvementKeys] = useState<PullRequestInvolvementKeys | null>(null);
   const [pages, setPages] = useState<ReadonlyArray<ProjectPullRequestPageState>>([]);
   const [partitionPages, setPartitionPages] = useState<ReadonlyArray<PartitionPage>>([]);
@@ -553,7 +555,7 @@ export function V1PullRequestsScreen({
     filters.draft, filters.review, filters.checks, filters.label,
     submittedQuery,
     refreshTick,
-    version,
+    listVersion,
     port,
     search.active,
   ]);

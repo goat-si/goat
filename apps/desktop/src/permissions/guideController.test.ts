@@ -549,3 +549,34 @@ it("a data dir that is itself a symlink onto another disk still resolves its man
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("resolves a self target to the running app even when a Computer Use helper exists", () => {
+  const root = scratchRoot("desktop_permguide", `guide-self-${process.pid}`);
+  const app = join(root, "GOAT 2 (Dev).app");
+  const exe = join(app, "Contents/MacOS/GOAT 2 (Dev)");
+  const fakeHome = join(root, "home");
+  const fakeData = join(fakeHome, ".goat2-dev");
+  const managed = join(fakeData, "computer-use-helper", "GOAT Computer Use.app");
+  const opts = { homeDir: fakeHome, dataDir: fakeData };
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(managed, { recursive: true });
+  try {
+    // Without a target the helper wins (Computer Use callers); SnapShot asks for the app itself.
+    const fallback = resolveLocalGuideTarget(undefined, exe, opts);
+    assert.equal(fallback.ok ? fallback.target?.bundlePath : null, managed);
+    assert.deepEqual(resolveLocalGuideTarget({ self: true }, exe, opts), {
+      ok: true,
+      target: { bundlePath: app, name: "GOAT 2 (Dev)" },
+    });
+    assert.deepEqual(resolveLocalGuideTarget({ self: true, name: "  GOAT 2  " }, exe, opts), {
+      ok: true,
+      target: { bundlePath: app, name: "GOAT 2" },
+    });
+    assert.deepEqual(resolveLocalGuideTarget({ self: true, bundlePath: managed }, exe, opts), { ok: false, reason: "invalid_target" });
+    assert.deepEqual(resolveLocalGuideTarget({ self: false }, exe, opts), { ok: false, reason: "invalid_target" });
+    // An unbundled dev run has no own bundle: no target, so the guide controller keeps its own-app default.
+    assert.deepEqual(resolveLocalGuideTarget({ self: true }, "/usr/local/bin/electron", opts), { ok: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

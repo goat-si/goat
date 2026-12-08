@@ -847,6 +847,56 @@ async fn tabs_are_ready_only_while_a_desktop_is_attached() {
     assert!(!host.host_status().unwrap().screen_relay_ready);
 }
 
+/// #4147: the app entry of screen_run's availability carries the exact readiness code and its
+/// next step, so an agent can tell a missing driver from a disabled setting, a missing OS
+/// permission or a session without a display (the coarse v1 reason cannot).
+#[tokio::test]
+async fn screen_run_app_availability_carries_the_exact_code_and_next_step() {
+    use crate::screen::app_port::fake::FakeApp;
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    let step = "On this host, run `goat2 computer-use install-driver` to install the driver.";
+    app.set_not_ready("computer_use_driver_missing", step);
+    let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
+    let SurfaceResult::Ok { value, .. } = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "1"})).unwrap(),
+            true,
+        )
+        .await
+    else {
+        panic!("expected screen_run ok");
+    };
+    let entry = value["availability"]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["kind"] == "app").cloned())
+        .expect("app availability entry");
+    assert_eq!(
+        entry,
+        serde_json::json!({"kind": "app", "available": false, "reason": "helper_unavailable",
+            "code": "computer_use_driver_missing", "nextStep": step})
+    );
+
+    app.set_ready();
+    let SurfaceResult::Ok { value, .. } = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "2"})).unwrap(),
+            true,
+        )
+        .await
+    else {
+        panic!("expected screen_run ok");
+    };
+    let entry = value["availability"]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["kind"] == "app").cloned())
+        .expect("app availability entry");
+    assert_eq!(entry, serde_json::json!({"kind": "app", "available": true}));
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn screen_run_availability_reports_phone_readiness_when_phone_engine_configured() {
     crate::screen::test_support::ensure_helper();

@@ -295,6 +295,18 @@ impl LedgerDb {
         {
             std::fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
         }
+        // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and ordinary data dirs sit
+        // below one (macOS `/var -> /private/var`, every temp dir there): resolve the folder once,
+        // as the gateway store and the artifact store do. The database, its sidecars and the lock
+        // file stay under the no-symlink checks below.
+        let db_path = match (db_path.parent(), db_path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                std::fs::canonicalize(parent)
+                    .map_err(|e| format!("resolve data dir: {e}"))?
+                    .join(name)
+            }
+            _ => db_path,
+        };
         for path in [
             db_path.clone(),
             sidecar(&db_path, "-wal"),

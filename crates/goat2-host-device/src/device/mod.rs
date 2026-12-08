@@ -41,7 +41,7 @@ pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
@@ -203,6 +203,17 @@ pub fn shared_native_phone_daemon(
     })
 }
 
+/// Bridge between `DeviceService` and the host phone engine so emergency stops,
+/// per-device pauses, and operator resumes stay synchronized across `/api/device/state`,
+/// SSE snapshots, and phone automation sessions.
+#[async_trait::async_trait]
+pub trait PhoneEngineBridge: Send + Sync {
+    fn is_emergency_stopped(&self) -> bool;
+    fn is_device_stopped(&self, device_id: &str) -> bool;
+    async fn resume_device(&self, device_id: &str);
+    async fn resume_all(&self);
+}
+
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
     physical_ios_factory: PhysicalIosFactory,
@@ -230,6 +241,7 @@ pub struct DeviceService {
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
+    phone_bridge: StdRwLock<Option<Arc<dyn PhoneEngineBridge>>>,
 }
 
 /// Which phones are attached right now, from usbmuxd (iOS, USB and paired Wi-Fi) and the adb
@@ -510,6 +522,7 @@ impl DeviceService {
                 let probe: PresenceProbe = Arc::new(|| Box::pin(probe_device_presence()));
                 probe
             }),
+            phone_bridge: StdRwLock::new(None),
         });
         service.start_idle_sweeper();
         service.start_presence_watch();
@@ -726,12 +739,106 @@ impl DeviceService {
         self.host.diagnostics()
     }
 
+    pub fn attach_phone_bridge(&self, bridge: Arc<dyn PhoneEngineBridge>) {
+        *self.phone_bridge.write().unwrap_or_else(|p| p.into_inner()) = Some(bridge);
+    }
+
+    fn phone_bridge(&self) -> Option<Arc<dyn PhoneEngineBridge>> {
+        self.phone_bridge
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn with_phone_bridge_overlay(&self, state: &mut DeviceServiceState) {
+        let Some(bridge) = self.phone_bridge() else {
+            return;
+        };
+        let emergency = bridge.is_emergency_stopped();
+        for dev in &mut state.devices {
+            if emergency || bridge.is_device_stopped(&dev.id) {
+                dev.paused = Some(true);
+            }
+        }
+    }
+
+    fn emit_state(&self, state: &DeviceServiceState) -> DeviceServiceState {
+        let mut out = state.clone();
+        self.with_phone_bridge_overlay(&mut out);
+        let _ = self.events_tx.send(out.clone());
+        out
+    }
+
+    /// Broadcast an updated state snapshot (with any attached phone-engine overlay applied)
+    /// to `/api/device/state` consumers and SSE subscribers.
+    pub fn notify_state_changed(&self) {
+        self.publish(false, |cur, _| cur.clone());
+    }
+
+    /// Forward a single-device resume to the attached phone engine bridge, if any.
+    pub async fn resume_phone_device(&self, device_id: &str) {
+        if let Some(bridge) = self.phone_bridge() {
+            bridge.resume_device(device_id).await;
+        }
+    }
+
+    /// Resume all paused devices (physical iOS, physical Android, simulators, emulators),
+    /// clear attached phone-engine stops, and publish updated state.
+    pub async fn resume_all_devices(&self) {
+        let (phys, ios_udids) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let phys = guard.physical_ios.clone();
+            let mut ios_udids = Vec::new();
+            let mut seen_ios = std::collections::HashSet::new();
+            for d in guard
+                .physical_ios_devices
+                .iter()
+                .chain(guard.state.devices.iter().filter(|d| {
+                    d.host_id == LOCAL_DEVICE_HOST_ID
+                        && d.platform == DevicePlatform::Ios
+                        && d.physical
+                }))
+            {
+                if seen_ios.insert(d.id.to_ascii_uppercase()) {
+                    ios_udids.push(d.id.clone());
+                }
+            }
+            guard.paused_devices.clear();
+            guard.physical_ios_wait_auth.clear();
+            for d in &mut guard.physical_ios_devices {
+                d.paused = Some(false);
+                d.wait_auth = None;
+            }
+            for d in &mut guard.state.devices {
+                if d.platform == DevicePlatform::Ios && d.physical {
+                    d.paused = Some(false);
+                } else {
+                    d.paused = None;
+                }
+                d.wait_auth = None;
+            }
+            (phys, ios_udids)
+        };
+        if let Some(phys) = phys {
+            for udid in &ios_udids {
+                let _ = phys.resume(udid).await;
+            }
+        }
+        if let Some(bridge) = self.phone_bridge() {
+            bridge.resume_all().await;
+        }
+        self.publish(false, |cur, _| cur.clone());
+    }
+
     pub async fn state(&self) -> DeviceServiceState {
-        self.inner
+        let mut state = self
+            .inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .state
-            .clone()
+            .clone();
+        self.with_phone_bridge_overlay(&mut state);
+        state
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DeviceServiceState> {
@@ -812,9 +919,8 @@ impl DeviceService {
                         .any(|s| s.host_id == *h && s.device_id == *serial)
             });
         }
-        guard.state = next.clone();
-        let _ = self.events_tx.send(next.clone());
-        next
+        guard.state = next;
+        self.emit_state(&guard.state)
     }
 
     fn clear_physical_ios_host_status(&self) {
@@ -1163,8 +1269,8 @@ impl DeviceService {
         next.revision += 1;
         let next = with_boot_records(&prev, next, true);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
-        guard.state = next.clone();
-        let _ = self.events_tx.send(next);
+        guard.state = next;
+        let _ = self.emit_state(&guard.state);
     }
 
     /// Synchronize physical iOS `paused` / `allowControl` policy changes into `DeviceServiceState`
@@ -1228,7 +1334,7 @@ impl DeviceService {
         }
         if changed {
             guard.state.revision += 1;
-            let _ = self.events_tx.send(guard.state.clone());
+            let _ = self.emit_state(&guard.state);
         }
     }
 
@@ -1268,7 +1374,7 @@ impl DeviceService {
         }
         if changed {
             guard.state.revision += 1;
-            let _ = self.events_tx.send(guard.state.clone());
+            let _ = self.emit_state(&guard.state);
         }
     }
 
@@ -1318,7 +1424,7 @@ impl DeviceService {
             return;
         }
         guard.state.revision += 1;
-        let _ = self.events_tx.send(guard.state.clone());
+        let _ = self.emit_state(&guard.state);
     }
 
     /// Operator-only pause of any device session (physical iOS, physical Android, iOS Simulator,
@@ -1373,9 +1479,7 @@ impl DeviceService {
                     }
                 }
                 guard.state.revision += 1;
-                let next = guard.state.clone();
-                let _ = self.events_tx.send(next.clone());
-                return Ok(next);
+                return Ok(self.emit_state(&guard.state));
             }
         };
         let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
@@ -1407,11 +1511,11 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
-        let physical_ios_target = {
+        let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
-            let device_id = resolved_id.as_str();
-            let key = (host.clone(), device_id.to_owned());
+            let resolved_str = resolved_id.as_str();
+            let key = (host.clone(), resolved_id.clone());
             let matched_ios = if host == LOCAL_DEVICE_HOST_ID {
                 guard
                     .physical_ios_devices
@@ -1421,59 +1525,114 @@ impl DeviceService {
                         d.host_id == LOCAL_DEVICE_HOST_ID
                             && d.platform == DevicePlatform::Ios
                             && d.physical
-                            && d.id.eq_ignore_ascii_case(device_id)
+                            && d.id.eq_ignore_ascii_case(resolved_str)
                     })
                     .map(|d| d.id.clone())
             } else {
                 None
             };
             if let Some(udid) = matched_ios {
-                Some((udid, guard.physical_ios.clone()))
+                Ok((udid, guard.physical_ios.clone()))
             } else {
                 let removed = guard.paused_devices.remove(&key);
                 let known = guard
                     .state
                     .devices
                     .iter()
-                    .any(|d| d.host_id == host && d.id == device_id)
+                    .any(|d| d.host_id == host && d.id == resolved_str)
                     || guard
                         .state
                         .sessions
                         .iter()
-                        .any(|s| s.host_id == host && s.device_id == device_id);
+                        .any(|s| s.host_id == host && s.device_id == resolved_str);
                 if !removed && !known {
-                    return Err(DeviceError::not_found(&host, device_id));
+                    return Err(DeviceError::not_found(&host, resolved_str));
                 }
-                for d in &mut guard.state.devices {
-                    if d.host_id == host && d.id == device_id {
-                        d.paused = None;
-                    }
-                }
-                guard.state.revision += 1;
-                let next = guard.state.clone();
-                let _ = self.events_tx.send(next.clone());
-                return Ok(next);
+                Err(resolved_id)
             }
         };
-        let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
-        if let Some(phys) = phys {
-            let res = phys.resume(&canonical_ios_udid).await;
-            if res.is_ok() {
-                self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
+        match target {
+            Err(resolved_id) => {
+                self.resume_phone_device(&resolved_id).await;
+                let next = self.publish(false, |cur, _| {
+                    let mut next = cur.clone();
+                    for d in &mut next.devices {
+                        if d.host_id == host && d.id == resolved_id {
+                            d.paused = None;
+                        }
+                    }
+                    next
+                });
+                Ok(next)
             }
-            self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
-            res.map_err(|err| {
-                DeviceError::operation_failed(
-                    "resume device",
-                    "command_failed",
-                    err.to_string(),
-                    true,
-                )
-            })?;
-            return Ok(self.state().await);
+            Ok((canonical_ios_udid, phys)) => {
+                if let Some(phys) = phys {
+                    let res = phys.resume(&canonical_ios_udid).await;
+                    if res.is_ok() {
+                        self.resume_phone_device(&canonical_ios_udid).await;
+                        let rev_before = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .state
+                            .revision;
+                        self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
+                        self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
+                        let rev_after = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .state
+                            .revision;
+                        if rev_after == rev_before && self.phone_bridge().is_some() {
+                            self.notify_state_changed();
+                        }
+                    } else {
+                        self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
+                    }
+                    res.map_err(|err| {
+                        DeviceError::operation_failed(
+                            "resume device",
+                            "command_failed",
+                            err.to_string(),
+                            true,
+                        )
+                    })?;
+                    return Ok(self.state().await);
+                }
+                self.resume_phone_device(&canonical_ios_udid).await;
+                let rev_before = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .state
+                    .revision;
+                self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
+                let rev_after = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .state
+                    .revision;
+                if rev_after == rev_before {
+                    self.publish(false, |cur, _| {
+                        let mut next = cur.clone();
+                        for d in &mut next.devices {
+                            if d.host_id == LOCAL_DEVICE_HOST_ID
+                                && d.platform == DevicePlatform::Ios
+                                && d.physical
+                                && d.id.eq_ignore_ascii_case(&canonical_ios_udid)
+                            {
+                                d.paused = Some(false);
+                                d.wait_auth = None;
+                            }
+                        }
+                        next
+                    });
+                }
+                Ok(self.state().await)
+            }
         }
-        self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
-        Ok(self.state().await)
     }
 
     /// Operator-only resume of a physical Android device halted by emergency stop.
@@ -1484,24 +1643,28 @@ impl DeviceService {
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), serial.to_owned());
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let known = guard.state.devices.iter().any(|d| {
-            d.host_id == host
-                && d.id == serial
-                && d.platform == DevicePlatform::Android
-                && d.physical
-        });
-        if !guard.paused_devices.remove(&key) && !known {
-            return Err(DeviceError::not_found(&host, serial));
-        }
-        for d in &mut guard.state.devices {
-            if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
-                d.paused = None;
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let known = guard.state.devices.iter().any(|d| {
+                d.host_id == host
+                    && d.id == serial
+                    && d.platform == DevicePlatform::Android
+                    && d.physical
+            });
+            if !guard.paused_devices.remove(&key) && !known {
+                return Err(DeviceError::not_found(&host, serial));
             }
         }
-        guard.state.revision += 1;
-        let next = guard.state.clone();
-        let _ = self.events_tx.send(next.clone());
+        self.resume_phone_device(serial).await;
+        let next = self.publish(false, |cur, _| {
+            let mut next = cur.clone();
+            for d in &mut next.devices {
+                if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
+                    d.paused = None;
+                }
+            }
+            next
+        });
         Ok(next)
     }
 
@@ -2199,6 +2362,9 @@ impl DeviceService {
         let (ready, device) = self
             .prepare_shutdown_device(host_id, device_id, policy)
             .await?;
+        if device.platform == DevicePlatform::Android {
+            self.android_keep_awake.restore_now(&device.id).await;
+        }
         operations::shutdown_device(
             self.host.http(),
             &ready.origin,
@@ -2665,9 +2831,13 @@ impl DeviceService {
             } else {
                 None
             };
-            if !udids.is_empty() || !threads.is_empty() {
+            if !udids.is_empty()
+                || !halted_android.is_empty()
+                || !physical_ids.is_empty()
+                || !threads.is_empty()
+            {
                 guard.state.revision += 1;
-                let _ = self.events_tx.send(guard.state.clone());
+                let _ = self.emit_state(&guard.state);
             }
             (phys, udids, threads)
         };

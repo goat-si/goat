@@ -338,6 +338,15 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 );
             }
         }
+        Some(CliCommand::ComputerUseInstallDriver) => {
+            if let (Some(version), Some(source), Some(next)) = (
+                value.get("driverVersion").and_then(Value::as_str),
+                value.get("source").and_then(Value::as_str),
+                value.get("nextStep").and_then(Value::as_str),
+            ) {
+                return format!("Computer use driver {version} is ready ({source}). {next}");
+            }
+        }
         Some(CliCommand::Usage { .. }) => {
             if let Some(rendered) = render_usage_human(value) {
                 return rendered;

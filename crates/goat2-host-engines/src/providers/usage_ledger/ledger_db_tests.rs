@@ -581,6 +581,68 @@ fn a_symlinked_database_runs_read_only_and_writes_nothing() {
     );
 }
 
+/// Real folder `<tmp>/private` with the link `<tmp>/var` to it, as macOS `/var -> /private/var`.
+#[cfg(unix)]
+fn symlinked_ancestor(tmp: &Path) -> (PathBuf, PathBuf) {
+    let real = tmp.join("private");
+    fs::create_dir_all(&real).unwrap();
+    let link = tmp.join("var");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    (real, link)
+}
+
+/// macOS post-merge (2026-12-08): every temp dir sits below `/var -> /private/var`, and SQLite's
+/// no-follow open refused a ledger anywhere below it, so the ledger ran read-only. The data dir's path
+/// resolves once; the database and its sidecars stay under the no-symlink checks.
+#[cfg(unix)]
+#[test]
+fn a_ledger_below_a_symlinked_ancestor_uses_the_database() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    fixture(&home, 4, 1, 3);
+    let (real, link) = symlinked_ancestor(tmp.path());
+    let data = link.join("goat").join("data");
+
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    assert!(ledger.uses_database());
+    ledger.scan().unwrap();
+    let snap = ledger.snapshot_at(now());
+    assert!(snap.all.totals.event_count > 0);
+    let real_db = db_path_for(&legacy_path(&real.join("goat").join("data")));
+    assert!(real_db.is_file(), "the database lives in the real folder");
+    drop(ledger);
+
+    let reopened = UsageLedger::open(config(&home, Some(&data)));
+    assert!(reopened.uses_database());
+    assert_eq!(reopened.snapshot_at(now()), snap);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_database_or_sidecar_below_a_symlinked_ancestor_is_refused() {
+    for suffix in ["", "-wal", "-shm", ".lock"] {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fixture(&home, 2, 1, 3);
+        let (_real, link) = symlinked_ancestor(tmp.path());
+        let data = link.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let target = tmp.path().join("elsewhere");
+        let mut file = db_path_for(&legacy_path(&data)).into_os_string();
+        file.push(suffix);
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+
+        let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+        assert!(!ledger.uses_database(), "{suffix:?} link is refused");
+        assert!(ledger.is_read_only(), "{suffix:?}");
+        ledger.scan().unwrap();
+        assert!(
+            !target.exists(),
+            "{suffix:?}: never writes through the link"
+        );
+    }
+}
+
 #[test]
 fn concurrent_connections_append_and_query_without_double_counting() {
     let tmp = TempDir::new().unwrap();

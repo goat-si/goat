@@ -195,6 +195,9 @@ impl ClientFrame {
             | Self::DeviceSettings {
                 client_request_id, ..
             }
+            | Self::FleetRouting {
+                client_request_id, ..
+            }
             | Self::ListBots {
                 client_request_id, ..
             }

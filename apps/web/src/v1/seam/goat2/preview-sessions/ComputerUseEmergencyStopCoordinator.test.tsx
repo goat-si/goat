@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 
-const s = vi.hoisted(() => ({ desktop: false, stop: vi.fn(), pause: vi.fn(), list: vi.fn(), toast: vi.fn(), devices: [] as Array<Record<string, unknown>>, sessions: [] as Array<Record<string, unknown>> }));
+const s = vi.hoisted(() => ({ desktop: false, stop: vi.fn(), pause: vi.fn(), devicePause: vi.fn(), list: vi.fn(), toast: vi.fn(), devices: [] as Array<Record<string, unknown>>, sessions: [] as Array<Record<string, unknown>> }));
 vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ desktopActive: s.desktop, client: { stopComputerUse: s.stop } }) }));
-vi.mock("../../state/device.ts", () => ({ useDeviceState: () => ({ state: { hostStatus: "ready", devices: s.devices, sessions: s.sessions } }), devicePhysicalPause: s.pause, devicePhysicalList: s.list, readDevicePhysicalMeta: (device: any) => ({ allowControl: device.allowControl ?? null, paused: device.paused ?? null }) }));
+vi.mock("../../state/device.ts", () => ({ useDeviceState: () => ({ state: { hostStatus: "ready", devices: s.devices, sessions: s.sessions } }), devicePhysicalPause: s.pause, devicePause: s.devicePause, devicePhysicalList: s.list, readDevicePhysicalMeta: (device: any) => ({ allowControl: device.allowControl ?? null, paused: device.paused ?? null }) }));
 vi.mock("../../../components/ui/toast.tsx", () => ({ toastManager: { add: s.toast } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
@@ -46,4 +46,35 @@ it("never pauses a simulator when summaries have not loaded", async () => {
   s.sessions = [session]; s.list.mockResolvedValue([]);
   await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
   expect(s.pause).not.toHaveBeenCalled();
+});
+
+it("pauses active iOS simulator, Android emulator, and physical Android sessions on Escape", async () => {
+  const simSession = { threadId: "t1", hostId: "local", deviceId: "SIM-IOS-1", platform: "ios" };
+  const emuSession = { threadId: "t2", hostId: "local", deviceId: "emulator-5554", platform: "android" };
+  const androidPhysSession = { threadId: "t3", hostId: "local", deviceId: "R5CT1234", platform: "android" };
+  const alreadyPausedSim = { threadId: "t4", hostId: "local", deviceId: "SIM-PAUSED", platform: "ios" };
+  s.sessions = [simSession, emuSession, androidPhysSession, alreadyPausedSim];
+  s.devices = [
+    { hostId: "local", id: "SIM-IOS-1", platform: "ios", physical: false, paused: false },
+    { hostId: "local", id: "emulator-5554", platform: "android", physical: false },
+    { hostId: "local", id: "R5CT1234", platform: "android", physical: true, paused: false },
+    { hostId: "local", id: "SIM-PAUSED", platform: "ios", physical: false, paused: true },
+  ];
+  s.devicePause.mockResolvedValue({ ok: true });
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await escape();
+  expect(s.pause).not.toHaveBeenCalled();
+  expect(s.devicePause).toHaveBeenCalledTimes(3);
+  expect(s.devicePause).toHaveBeenCalledWith({ deviceId: "SIM-IOS-1", hostId: "local" }, expect.anything());
+  expect(s.devicePause).toHaveBeenCalledWith({ deviceId: "emulator-5554", hostId: "local" }, expect.anything());
+  expect(s.devicePause).toHaveBeenCalledWith({ deviceId: "R5CT1234", hostId: "local" }, expect.anything());
+});
+
+it.each(["reject", "failure"])("reports generic device pause %s", async (mode) => {
+  s.sessions = [{ threadId: "t1", hostId: "local", deviceId: "SIM-IOS-1", platform: "ios" }];
+  s.devices = [{ hostId: "local", id: "SIM-IOS-1", platform: "ios", physical: false, paused: false }];
+  if (mode === "reject") s.devicePause.mockRejectedValue(new Error("failed")); else s.devicePause.mockResolvedValue({ ok: false });
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await escape();
+  expect(s.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
 });

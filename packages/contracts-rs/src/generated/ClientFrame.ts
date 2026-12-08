@@ -24,6 +24,7 @@ import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DeviceSettingsRequest } from "./DeviceSettingsRequest.ts";
 import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
+import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
@@ -992,7 +993,7 @@ machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientReques
 /**
  * Machine that owns the thread; omitted for this host.
  */
-machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "device_settings", reqId: string, clientRequestId: string, request: DeviceSettingsRequest, machine?: MachineRef, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "fleet_routing", reqId: string, clientRequestId: string, request: FleetRoutingRequest, machine?: MachineRef, } | { "type": "device_settings", reqId: string, clientRequestId: string, request: DeviceSettingsRequest, machine?: MachineRef, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
 /**
  * Settings > Computer use for another Pen-linked machine.
  */

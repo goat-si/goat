@@ -11,6 +11,7 @@ import type {
   DesktopSnapShotOptions,
   DesktopSnapShotSettingsPatch,
   DesktopSnapShotState,
+  DesktopPermissionGuideTarget,
   Goat2DesktopBridge,
 } from "../env.d.ts";
 import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
@@ -480,6 +481,8 @@ export async function captureDesktopSnapShot(
   }
 }
 
+const SNAPSHOT_GUIDE_TARGET: DesktopPermissionGuideTarget = Object.freeze({ self: true });
+
 export async function openSnapShotPermissionSettings(
   pane: "screen-recording" | "accessibility",
   bridgeOverride?: SnapShotBridge | null,
@@ -490,8 +493,10 @@ export async function openSnapShotPermissionSettings(
     return false;
   }
   try {
-    if (typeof bridge.openPermissionGuide === "function") return await bridge.openPermissionGuide(pane);
-    if (typeof bridge.openSystemSettings === "function") return await bridge.openSystemSettings(pane);
+    // GOAT 2 itself runs screencapture, so the guide targets this app; without a target the desktop
+    // guides the Computer Use helper, which SnapShot never uses.
+    if (typeof bridge.openPermissionGuide === "function") return await bridge.openPermissionGuide(pane, SNAPSHOT_GUIDE_TARGET);
+    if (typeof bridge.openSystemSettings === "function") return await bridge.openSystemSettings(pane, SNAPSHOT_GUIDE_TARGET);
     patchUiState({ feedbackMessage: webT("settings.snapshots.feedback.openSettingsUnavailable") });
     return false;
   } catch (err: unknown) {

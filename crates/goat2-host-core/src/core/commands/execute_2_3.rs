@@ -381,6 +381,12 @@ pub(super) async fn execute_2(
         // Settings > Bots & Channels: this machine's bots (a reserved read; this arm only answers a
         // frame that reached the write path).
         Command::ListBots { .. } => Ok(list_bots_value(host)),
+        // Fleet > Routing names another machine; this machine's own Remote MCP Connect is its local
+        // /api/fleet/remote-mcp routes.
+        Command::FleetRouting { .. } => Err(Refused::passing(
+            Reason::InvalidRequest,
+            "fleet_routing names another machine",
+        )),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
         }

@@ -372,6 +372,13 @@ impl Host {
                     crate::screen::app_port::AppAvailabilityReason::Ready => "helper_unavailable",
                 };
                 app_availability["reason"] = json!(reason);
+                // #4147: the coarse v1 reason cannot tell a disabled setting from a missing
+                // driver, a missing OS permission or a session without a display; the exact code
+                // and its platform-specific next step can.
+                app_availability["code"] = json!(app_diag.code);
+                if let Some(next_step) = app_diag.next_step.as_deref() {
+                    app_availability["nextStep"] = json!(next_step);
+                }
             }
             availability.push(app_availability);
         }
