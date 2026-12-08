@@ -2,7 +2,7 @@
 // workspace) and both can show the same device; each DeviceStreamView would open its own stream and fight over the
 // device's single input connection. The visible view shown last holds the device (seam/goat2/device/deviceLiveViews);
 // the others say where it is and can take it back with Show here.
-import { useCallback, useId } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -11,7 +11,7 @@ import {
   useDeviceLiveViewOwner,
 } from "~/seam/goat2/device/deviceLiveViews";
 import { useWebT } from "~/seam/goat2/device/webI18n";
-import { DeviceStreamView, type DeviceStreamViewProps } from "./DeviceStreamView";
+import { DeviceStreamView, type DeviceStreamViewProps } from "../../../components/device/DeviceStreamView";
 
 export function DeviceLiveView(props: DeviceStreamViewProps) {
   const t = useWebT();
@@ -19,14 +19,10 @@ export function DeviceLiveView(props: DeviceStreamViewProps) {
   const viewId = props.viewId ?? ownViewId;
   const key = deviceLiveViewKey(props.environmentId, props.hostId, props.deviceId);
   const owner = useDeviceLiveViewOwner(key);
-  const claimRef = useCallback(
-    (node: HTMLSpanElement | null) => (node ? claimDeviceLiveView(key, viewId) : undefined),
-    [key, viewId],
-  );
   const elsewhere = props.visible && owner !== null && owner !== viewId;
   return (
     <>
-      {props.visible ? <span ref={claimRef} hidden data-device-live-claim="" /> : null}
+      {props.visible ? <DeviceLiveClaim key={`${key}\u0000${viewId}`} deviceKey={key} viewId={viewId} /> : null}
       {elsewhere ? (
         <div
           data-device-live-elsewhere=""
@@ -43,4 +39,12 @@ export function DeviceLiveView(props: DeviceStreamViewProps) {
       )}
     </>
   );
+}
+
+/** Holds the claim while mounted; keyed by device and view, so its ref callback never changes and never re-claims. */
+function DeviceLiveClaim(props: { readonly deviceKey: string; readonly viewId: string }) {
+  const [claimRef] = useState(
+    () => (node: HTMLSpanElement | null) => (node ? claimDeviceLiveView(props.deviceKey, props.viewId) : undefined),
+  );
+  return <span ref={claimRef} hidden data-device-live-claim="" />;
 }

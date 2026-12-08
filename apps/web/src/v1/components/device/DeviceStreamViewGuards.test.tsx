@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DeviceStreamView } from "./DeviceStreamView";
-import { DeviceLiveView } from "./DeviceLiveView";
+import { DeviceLiveView } from "../../seam/goat2/device/DeviceLiveView";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceLiveViewsForTests } from "../../seam/goat2/device/deviceLiveViews";
 

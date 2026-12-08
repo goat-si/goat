@@ -17,7 +17,7 @@ import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceControlsRail } from "./DeviceControlsRail";
-import { DeviceLiveView } from "./DeviceLiveView";
+import { DeviceLiveView } from "~/seam/goat2/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { useDeviceControls } from "./useDeviceControls";
 import { useDocumentVisible } from "./useDocumentVisible";
