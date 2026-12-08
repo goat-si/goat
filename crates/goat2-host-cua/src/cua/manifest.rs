@@ -1,49 +1,35 @@
 //! The capability manifest the host writes at each cua-driver start: port of v1
 //! packages/shared/src/cuaDriverManifest.ts at 25cd07b7ba5 (ADR-0022, v3 schema of the pinned
 //! driver's session_manifest.rs). It is a launch-time ceiling the driver enforces on every call,
-//! nested run_steps / run_script included: which tools exist for GOAT and which apps they may
-//! reach. It narrows what an agent can do; it cannot judge intent (approvals and leases do).
+//! nested run_steps steps included: which tools exist for GOAT and which apps they may reach. It
+//! narrows what an agent can do; it cannot judge intent (approvals and leases do).
 //! v1's browser claims are not ported: GOAT 2 agents use GOAT's browser.
 
-/// Observation, input, batching and session tools agents need for ordinary desktop work.
+/// The tools the host sends: observation, input, batching and the host cursor session. The host
+/// is the driver's only client, so a tool no host path sends is excluded below.
 pub const ALLOWED_TOOLS: &[&str] = &[
     "check_permissions",
-    "health_report",
-    "get_guide",
     "list_apps",
     "list_windows",
-    "get_accessibility_tree",
     "get_window_state",
-    "get_screen_size",
-    "get_cursor_position",
     // The host permits only read-only system/list operations; it never exposes nested scripts or mutating status-item operations.
     "menu_bar_extras",
     "verify_state",
     "zoom",
     "click",
-    "double_click",
     "right_click",
     "drag",
     "scroll",
     "move_cursor",
     "type_text",
     "press_key",
-    "hotkey",
     "set_value",
     "select_text",
     "invoke_menu",
     "bring_to_front",
     "launch_app",
-    "kill_app",
-    "set_window_frame",
     "run_steps",
-    "run_script",
     "start_session",
-    "end_session",
-    "get_session",
-    "list_sessions",
-    "get_agent_cursor_state",
-    "get_config",
     "set_agent_cursor_enabled",
     "set_agent_cursor_motion",
     "set_agent_cursor_theme",
@@ -93,14 +79,60 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
         "clipboard_write",
         "replaces the person's clipboard and can load local files into it",
     ),
+    (
+        "double_click",
+        "not sent: GOAT clicks with click and a count",
+    ),
+    (
+        "end_session",
+        "not sent: the host keeps its cursor session for the driver's life",
+    ),
+    (
+        "get_accessibility_tree",
+        "not sent: GOAT reads windows with get_window_state",
+    ),
+    (
+        "get_agent_cursor_state",
+        "not sent: the host owns the cursor settings it sets",
+    ),
     ("get_browser_state", "browser tools need per-origin grants"),
+    (
+        "get_config",
+        "not sent: driver configuration belongs to GOAT",
+    ),
+    (
+        "get_cursor_position",
+        "not sent: GOAT places input from get_window_state",
+    ),
     (
         "get_desktop_state",
         "screenshots the whole display, with every other app and GOAT's own windows on it (#1321); get_window_state captures one window",
     ),
+    (
+        "get_guide",
+        "not sent: agents learn the screen API from GOAT, not the driver",
+    ),
     ("get_recording_state", "recording is not offered"),
+    (
+        "get_screen_size",
+        "not sent: GOAT places input from get_window_state",
+    ),
+    (
+        "get_session",
+        "not sent: the host tracks its own cursor session",
+    ),
+    (
+        "health_report",
+        "not sent: GOAT checks readiness with check_permissions",
+    ),
+    ("hotkey", "not sent: GOAT sends key chords with press_key"),
     ("install_extension", "installs software on the host"),
     ("install_ffmpeg", "installs software on the host"),
+    ("kill_app", "not sent: GOAT never quits apps for an agent"),
+    (
+        "list_sessions",
+        "not sent: the host tracks its own cursor session",
+    ),
     ("page", "deprecated browser compatibility tool"),
     (
         "parse_visual_regions",
@@ -110,7 +142,15 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
         "replay_trajectory",
         "re-runs recorded actions read from disk",
     ),
+    (
+        "run_script",
+        "not sent: GOAT batches input with run_steps; scripts are never exposed",
+    ),
     ("set_config", "driver configuration belongs to GOAT"),
+    (
+        "set_window_frame",
+        "not sent: GOAT never moves or resizes windows",
+    ),
     (
         "start_recording",
         "writes recordings to disk; the manifest grants no file paths",
@@ -640,6 +680,44 @@ mod tests {
         );
     }
     #[test]
+    fn production_manifest_grants_only_tools_goat_sends() {
+        let text = capability_manifest(&[AdmittedApp::BundleId("org.example".into())], None);
+        // No host path sends these (the host is the driver's only client), so the driver refuses them.
+        for tool in [
+            "health_report",
+            "get_guide",
+            "get_screen_size",
+            "get_cursor_position",
+            "get_accessibility_tree",
+            "double_click",
+            "hotkey",
+            "kill_app",
+            "set_window_frame",
+            "run_script",
+            "end_session",
+            "get_session",
+            "list_sessions",
+            "get_agent_cursor_state",
+            "get_config",
+        ] {
+            assert!(!manifest_allows_tool(&text, tool), "{tool}");
+        }
+        assert!(!text.contains("terminate:"), "{text}");
+        for tool in [
+            "check_permissions",
+            "get_window_state",
+            "move_cursor",
+            "press_key",
+            "run_steps",
+            "zoom",
+            "verify_state",
+            "start_session",
+            "set_agent_cursor_badge",
+        ] {
+            assert!(manifest_allows_tool(&text, tool), "{tool}");
+        }
+    }
+    #[test]
     fn golden_and_readers() {
         let apps = [
             AdmittedApp::BundleId("org.example".into()),
@@ -743,16 +821,33 @@ mod tests {
             .collect();
         assert_eq!(ours, v1_admitted);
 
-        // v1's default tool list is ours without the tool 0.69 added.
-        let v1_tools: Vec<&str> = ALLOWED_TOOLS
-            .iter()
-            .copied()
-            .filter(|t| !matches!(*t, "set_agent_cursor_badge" | "menu_bar_extras"))
+        // v1's default tool list, read from its manifest: the port writes it byte for byte.
+        let full = v1["fullManifest"].as_str().unwrap();
+        let v1_tools: Vec<&str> = full
+            .split_once("allow:\n  tools:\n")
+            .unwrap()
+            .1
+            .lines()
+            .map(|l| {
+                l.strip_prefix("    - \"")
+                    .and_then(|l| l.strip_suffix('"'))
+                    .unwrap()
+            })
             .collect();
+        assert_eq!(capability_manifest(&admitted, Some(&v1_tools)), full);
+        // Ours adds what driver 0.69 brought and drops, as excluded, what GOAT 2 never sends.
+        let allowed: BTreeSet<&str> = ALLOWED_TOOLS.iter().copied().collect();
+        let v1_set: BTreeSet<&str> = v1_tools.iter().copied().collect();
         assert_eq!(
-            capability_manifest(&admitted, Some(&v1_tools)),
-            v1["fullManifest"].as_str().unwrap()
+            allowed.difference(&v1_set).copied().collect::<Vec<_>>(),
+            ["menu_bar_extras", "set_agent_cursor_badge"]
         );
+        for dropped in v1_set.difference(&allowed) {
+            assert!(
+                EXCLUDED_TOOLS.iter().any(|(name, _)| name == dropped),
+                "{dropped}"
+            );
+        }
 
         for (name, excluded) in v1["excluded"].as_object().unwrap() {
             assert_eq!(
