@@ -48,6 +48,13 @@ Baseline `origin/goat2` `6198134b1d` (#4502; #4497, #4495, #4493 and #4492 befor
   - P2: live rows past a section's first page dropped the open thread's row; it is now kept, as `windowRows` keeps the
     route's card row (GOAT 1 `settledLaunchShelf.ts` keeps the route root outside the page the same way).
 - Mobile Home hides live rows under a project filter, as Web does (`7a9480a72f`).
+- Review round 2 (same reviewer, request changes, 1 P1, 1 P2), red first in `12ff7a3d14`, fixed in `d5bbaaf8eb`:
+  - P1: on Mobile a shell loaded only through hub A suppressed hub B's head while the machine filter selected the peer
+    through B, and the list hid A's shell, so the thread vanished. A shell now counts as loaded only when Home lists it
+    (not archived, inside the filter by `threadMachineKey`, as threadListV2 filters), and a hub's own key lists no peer
+    rows (the list shows none there either).
+  - P2: Show more promised a row already listed (the open row past the page). It now counts the rows one more page
+    lists, as `windowRows` does.
 - Screenshots: an isolated browser render of the status view did not load the v1 sidebar's Tailwind utilities, so it
   did not show the real look; the PR carries `ui-screenshot-waived` (owner-authorized for this lane) and says the
   change adds visible rows.
@@ -58,8 +65,8 @@ Baseline `origin/goat2` `6198134b1d` (#4502; #4497, #4495, #4493 and #4492 befor
 | `goat2_fleet_wire3_live_heads_ui` | FLEET-WIRE-3 lane | TS client, Mobile and Web live head rows | see PR (2026-12-08) |
 
 ## Verification Proofs
-On `db97ef9646` (macOS, sequential runs): @goat2/client `vitest run` 180 passed; client-runtime `vp test run` 5121
-passed; Mobile `vp test run` 7872 passed, 1 skipped; Web `vitest run --project unit` 5482 passed, 1 skipped; typecheck
+On `d5bbaaf8eb` (macOS, sequential runs): @goat2/client `vitest run` 180 passed; client-runtime `vp test run` 5121
+passed; Mobile `vp test run` 7874 passed, 1 skipped; Web `vitest run --project unit` 5483 passed, 1 skipped; typecheck
 of @goat2/client, client-runtime, Mobile and Web exit 0; `pnpm run check:ratchets` exit 0;
 `node scripts/check-discipline.ts` 0 findings; `pnpm run check:i18n` 0 new hard-coded strings; `git diff --check` clean.
 
