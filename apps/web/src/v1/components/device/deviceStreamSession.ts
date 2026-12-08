@@ -190,6 +190,9 @@ function createPhysicalIosStreamClient(
     null;
   let activeWsTouch = false;
   let inputSocket: WebSocket | null = null;
+  // M13 freshness for HTTP acts: the last act sent, and the last act already sent when a secure refusal arrived.
+  let httpActSeq = 0;
+  let secureRefusalFloor = 0;
   let inputConnectGen = 0;
   let inputTicketAbort: AbortController | null = null;
   let inputConnecting = false;
@@ -314,6 +317,7 @@ function createPhysicalIosStreamClient(
             if (code === "control_disabled" || /control_disabled|control is disabled/iu.test(message)) {
               callbacks.onInputConnected(true, "control_disabled");
             } else if (PHYSICAL_TRANSIENT_WS_REFUSAL_CODES.has(code)) {
+              if (SECURE_SCREEN_INPUT_CODES.has(code)) secureRefusalFloor = httpActSeq;
               callbacks.onInputConnected(true, code || message);
             } else {
               callbacks.onInputConnected(false, message);
@@ -420,6 +424,9 @@ function createPhysicalIosStreamClient(
   ) => {
     if (stopped) return;
     if (sendInputWs(command)) return;
+    // HTTP acts run concurrently, so a success proves the screen is clear only if the request was sent after the
+    // latest secure-screen refusal (M13); an older request answering late says nothing about the screen now.
+    const seq = ++httpActSeq;
     void devicePhysicalAct({
       udid: key.deviceId,
       command,
@@ -428,7 +435,7 @@ function createPhysicalIosStreamClient(
       .then(() => {
         if (stopped) return;
         callbacks.onInputConnected(true);
-        callbacks.onInputAccepted();
+        if (seq > secureRefusalFloor) callbacks.onInputAccepted();
         if (!isInputWsOpen() && !inputConnecting) {
           clearInputReconnectTimer();
           inputReconnectAttempt = 0;
@@ -438,11 +445,15 @@ function createPhysicalIosStreamClient(
       .catch((cause: unknown) => {
         if (stopped) return;
         const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        // The HTTP layer (seam/state/device.ts deviceHttpRequest) keeps only the server's message; the host words a
+        // lock and a secure screen alike as "Device is locked" (goat2-host-device physical_ios DeviceLocked).
         const code =
           typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
             ? cause.code
-            : (/\b(device_locked|secure_screen_active)\b/u.exec(message)?.[1] ?? "");
+            : (/\b(device_locked|secure_screen_active)\b/u.exec(message)?.[1] ??
+              (/\bdevice is locked\b/iu.test(message) ? "device_locked" : ""));
         if (SECURE_SCREEN_INPUT_CODES.has(code)) {
+          secureRefusalFloor = httpActSeq;
           callbacks.onInputConnected(true, code);
           return;
         }

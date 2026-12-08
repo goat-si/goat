@@ -48,4 +48,3 @@ export function resetDeviceLiveViewsForTests(): void {
   claims.clear();
   emit();
 }
-

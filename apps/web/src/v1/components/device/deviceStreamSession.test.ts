@@ -564,11 +564,22 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       session.stream.sendTouch("cancel", 0.3, 0.3);
       expect(streamMock.physicalAct).not.toHaveBeenCalled();
 
-      // The HTTP fallback keeps the structured refusal code, and its accepted input clears the latch again.
-      streamMock.physicalAct.mockRejectedValueOnce(Object.assign(new Error("The device is locked."), { code: "device_locked" }));
+      // The HTTP fallback: deviceHttpRequest throws the server's message only ("Device is locked", the host's
+      // DeviceLocked wording). An act sent before that refusal and answered after it does not clear the latch;
+      // an act sent after it does.
+      let releaseEarly: (value: { ok: true }) => void = () => {};
+      streamMock.physicalAct.mockImplementationOnce(
+        () => new Promise<{ ok: true }>((resolve) => { releaseEarly = resolve; }),
+      );
+      streamMock.physicalAct.mockRejectedValueOnce(new Error("Device is locked"));
+      session.stream.pressButton("home");
       session.stream.pressButton("home");
       await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(true));
       expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      releaseEarly({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
       session.stream.pressButton("home");
       await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(false));
 

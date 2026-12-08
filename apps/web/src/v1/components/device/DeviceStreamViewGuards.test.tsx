@@ -235,4 +235,3 @@ describe("Escape during IME composition (PD-204)", () => {
     expect(session.stream.sendKey).not.toHaveBeenCalled();
   });
 });
-

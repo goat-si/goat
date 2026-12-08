@@ -178,4 +178,3 @@ function RemoteDeviceState(props: {
     </div>
   );
 }
-

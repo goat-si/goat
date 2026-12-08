@@ -44,4 +44,3 @@ export function DeviceLiveView(props: DeviceStreamViewProps) {
     </>
   );
 }
-
