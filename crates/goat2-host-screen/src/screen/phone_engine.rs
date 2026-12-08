@@ -126,6 +126,41 @@ impl Goat2PhoneEngine {
         let _ = self.adapter.emergency_stop_all().await;
     }
 
+    /// Propagates a host-side device resume by clearing pause/curtain state for `device_id`
+    /// without starting an unsolicited sidecar when none is active.
+    pub async fn sync_device_resumed(&self, device_id: &str) {
+        let _ = self.adapter.resume_device_best_effort(device_id).await;
+    }
+
+    /// Propagates a host-side global emergency-stop resume across all managed phone devices.
+    pub async fn sync_resume_all(&self) -> Value {
+        match self.adapter.resume_all().await {
+            Ok(resumed_devices) => json!({
+                "resumed": true,
+                "resumedDevices": resumed_devices,
+            }),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "phone resume_all completed with partial failure"
+                );
+                json!({
+                    "resumed": false,
+                })
+            }
+        }
+    }
+
+    /// Returns true while global emergency stop or global privacy curtain is active.
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.adapter.is_emergency_stopped()
+    }
+
+    /// Returns true while `device_id` is stopped/curtained by emergency stop or pause.
+    pub fn is_device_stopped(&self, device_id: &str) -> bool {
+        self.adapter.is_device_stopped(device_id)
+    }
+
     /// Returns the wrapped [`Goat2PhoneAdapter`].
     pub fn adapter(&self) -> &Arc<Goat2PhoneAdapter> {
         &self.adapter
@@ -219,17 +254,27 @@ impl Goat2PhoneEngine {
                 Err(err) => return Err(map_adapter_error(&err, Effect::NotSent)),
             },
             Some(explicit) => {
+                let alias = self.access_policy().resolve_device_alias(explicit).await;
+                let match_candidate = |devices: &[DeviceDescriptor]| -> Option<String> {
+                    find_device_match(devices, explicit)
+                        .or_else(|| {
+                            alias
+                                .as_deref()
+                                .and_then(|resolved| find_device_match(devices, resolved))
+                        })
+                        .map(|d| d.device_id.clone())
+                };
                 let current = self
                     .adapter
                     .try_list_devices()
                     .await
                     .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
-                if let Some(matched) = find_device_match(&current, explicit) {
-                    (matched.device_id.clone(), Some(current))
+                if let Some(matched_id) = match_candidate(&current) {
+                    (matched_id, Some(current))
                 } else {
                     let report = self.adapter.discover_devices().await;
-                    if let Some(matched) = find_device_match(&report.devices, explicit) {
-                        (matched.device_id.clone(), Some(report.devices))
+                    if let Some(matched_id) = match_candidate(&report.devices) {
+                        (matched_id, Some(report.devices))
                     } else if report.devices.is_empty()
                         && let Some(first_err) = report.errors.first()
                     {
@@ -258,20 +303,45 @@ impl Goat2PhoneEngine {
                 .into_iter()
                 .find(|d| d.device_id == device_id),
         };
-        let control = self.adapter.lock_state(&device_id).await;
+        let mut control = self.adapter.lock_state(&device_id).await;
+        let mutation_decision = self
+            .access_policy()
+            .check_mutation(&ctx.thread, &device_id)
+            .await;
+        let mutation_allowed = matches!(mutation_decision, PhoneAccessDecision::Allowed);
+        if let (Some(lock), PhoneAccessDecision::Denied { code, .. }) =
+            (control.as_mut(), &mutation_decision)
+        {
+            lock.allow_control = false;
+            lock.owner = None;
+            if is_paused_denial_code(code) {
+                lock.paused = true;
+            }
+        }
+        if self.is_device_stopped(&device_id)
+            && let Some(lock) = control.as_mut()
+        {
+            lock.allow_control = false;
+            lock.owner = None;
+            lock.paused = true;
+        }
         let expected_owner = format!("screen-cell:{}", ctx.thread.as_str());
         let now_ms = current_unix_epoch_ms();
-        let rehydrated_epoch = control.as_ref().and_then(|lock| {
-            let not_expired = lock
-                .expires_at_ms
-                .is_none_or(|exp| now_ms > 0 && exp > now_ms);
-            (lock.allow_control
-                && !lock.paused
-                && lock.control_epoch > 0
-                && not_expired
-                && lock.owner.as_deref() == Some(expected_owner.as_str()))
-            .then_some(lock.control_epoch)
-        });
+        let rehydrated_epoch = if mutation_allowed {
+            control.as_ref().and_then(|lock| {
+                let not_expired = lock
+                    .expires_at_ms
+                    .is_none_or(|exp| now_ms > 0 && exp > now_ms);
+                (lock.allow_control
+                    && !lock.paused
+                    && lock.control_epoch > 0
+                    && not_expired
+                    && lock.owner.as_deref() == Some(expected_owner.as_str()))
+                .then_some(lock.control_epoch)
+            })
+        } else {
+            None
+        };
         let binding = PhoneBinding {
             device_id: device_id.clone(),
             control_epoch: rehydrated_epoch,
@@ -326,6 +396,30 @@ impl Goat2PhoneEngine {
             obj.insert("snapshotId".into(), json!(snapshot_id.as_str()));
         }
 
+        // A clean, fresh post-taint observation clears session taint (fail-closed: require explicit
+        // `false` for lock/secure/curtain flags so missing/null fields never clear taint).
+        // Run BEFORE attach_observe_image so an `image_too_large` error on screenshot attachment
+        // cannot prevent a clean observation from clearing taint.
+        let flag_false = |key: &str| reply.value.get(key).and_then(Value::as_bool) == Some(false);
+        if let Some(snapshot_id) = confirmed_snapshot
+            && !curtain_before.active
+            && !curtain_after.active
+            && curtain_before == curtain_after
+            && flag_false("locked")
+            && flag_false("secureScreenDetected")
+            && flag_false("privacyCurtainActive")
+            && let Err(err) = self
+                .adapter
+                .clear_taint(&binding.device_id, &snapshot_id)
+                .await
+        {
+            tracing::warn!(
+                device_id = %binding.device_id,
+                error = %err,
+                "failed to clear phone session taint after clean observation"
+            );
+        }
+
         // Check full element list and privacy curtain before maxElements truncation can hide a
         // secure element, and always strip raw screenshotBase64 from the JSON payload.
         super::observe_image::attach_observe_image(
@@ -335,23 +429,6 @@ impl Goat2PhoneEngine {
             curtain_after,
             ctx.limits.image_bytes,
         )?;
-
-        // A clean, fresh post-taint observation clears session taint (fail-closed: require explicit
-        // `false` for lock/secure/curtain flags so missing/null fields never clear taint).
-        let flag_false = |key: &str| reply.value.get(key).and_then(Value::as_bool) == Some(false);
-        if let Some(snapshot_id) = confirmed_snapshot
-            && !curtain_before.active
-            && !curtain_after.active
-            && curtain_before == curtain_after
-            && flag_false("locked")
-            && flag_false("secureScreenDetected")
-            && flag_false("privacyCurtainActive")
-        {
-            let _ = self
-                .adapter
-                .clear_taint(&binding.device_id, &snapshot_id)
-                .await;
-        }
 
         if let Some(max_elements) = args
             .get("maxElements")
@@ -744,10 +821,21 @@ impl PhoneEngine for Goat2PhoneEngine {
             PhoneMethod::PhoneDescribe => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                let summary = self
+                let mut summary = self
                     .adapter
                     .describe_summary(Some(&binding.device_id))
                     .await;
+                let decision = self
+                    .access_policy()
+                    .check_mutation(&ctx.thread, &binding.device_id)
+                    .await;
+                reconcile_describe_summary(
+                    &mut summary,
+                    &binding.device_id,
+                    &decision,
+                    self.is_emergency_stopped(),
+                    self.is_device_stopped(&binding.device_id),
+                );
                 Ok(PhoneReply {
                     value: summary,
                     effect: Effect::NotSent,
@@ -858,6 +946,22 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     async fn pause_device(&self, device_id: &str) {
         self.sync_device_paused(device_id).await;
+    }
+
+    async fn resume_device(&self, device_id: &str) {
+        self.sync_device_resumed(device_id).await;
+    }
+
+    async fn resume_all(&self) -> Value {
+        self.sync_resume_all().await
+    }
+
+    fn is_emergency_stopped(&self) -> bool {
+        Goat2PhoneEngine::is_emergency_stopped(self)
+    }
+
+    fn is_device_stopped(&self, device_id: &str) -> bool {
+        Goat2PhoneEngine::is_device_stopped(self, device_id)
     }
 
     async fn revoke_device_control(&self, device_id: &str) {
@@ -1225,6 +1329,72 @@ impl goat2_phone::SecretProvider for HostSecretRefProvider {
     }
 }
 
+fn is_paused_denial_code(code: &str) -> bool {
+    matches!(
+        code,
+        "device_paused" | "control_paused" | "computer_use_emergency_stopped"
+    )
+}
+
+fn reconcile_describe_summary(
+    summary: &mut Value,
+    device_id: &str,
+    decision: &PhoneAccessDecision,
+    engine_emergency_stopped: bool,
+    device_stopped: bool,
+) {
+    let denied_code = match decision {
+        PhoneAccessDecision::Allowed => None,
+        PhoneAccessDecision::Denied { code, .. } => Some(*code),
+    };
+    let force_estop =
+        engine_emergency_stopped || denied_code == Some("computer_use_emergency_stopped");
+    let force_paused = device_stopped || denied_code.is_some_and(is_paused_denial_code);
+    let clamp_control = denied_code.is_some() || force_paused;
+
+    if force_estop && let Some(obj) = summary.as_object_mut() {
+        obj.insert("emergencyStopped".into(), json!(true));
+    }
+    if !clamp_control {
+        return;
+    }
+    let clamp_entry = |entry: &mut Value| {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("allowControl".into(), json!(false));
+            obj.insert("owner".into(), Value::Null);
+            if force_paused {
+                obj.insert("paused".into(), json!(true));
+            }
+        }
+    };
+    if let Some(locks) = summary.get_mut("locks") {
+        match locks {
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    let matches_device = item
+                        .get("deviceId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(device_id));
+                    if matches_device {
+                        clamp_entry(item);
+                    }
+                }
+            }
+            Value::Object(map) => {
+                for (key, entry) in map.iter_mut() {
+                    if key.eq_ignore_ascii_case(device_id) {
+                        clamp_entry(entry);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(lock) = summary.get_mut("lock") {
+        clamp_entry(lock);
+    }
+}
+
 fn find_device_match<'a>(
     devices: &'a [DeviceDescriptor],
     requested: &str,
@@ -1236,6 +1406,18 @@ fn find_device_match<'a>(
             devices
                 .iter()
                 .find(|d| d.device_id.eq_ignore_ascii_case(requested))
+        })
+        .or_else(|| {
+            let mut matches = devices.iter().filter(|d| {
+                d.platform == goat2_phone::Platform::AndroidEmulator
+                    && d.name.eq_ignore_ascii_case(requested)
+            });
+            let first = matches.next()?;
+            if matches.next().is_some() {
+                None
+            } else {
+                Some(first)
+            }
         })
 }
 

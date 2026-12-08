@@ -1744,6 +1744,19 @@ impl Supervisor {
             None => None,
         }
     }
+    /// Resumes all devices managed by the configured phone engine after an emergency stop.
+    pub async fn resume_phone(&self) -> Option<Value> {
+        match self.phone_engine.as_ref() {
+            Some(engine) => Some(engine.resume_all().await),
+            None => None,
+        }
+    }
+    /// Resumes a single device managed by the configured phone engine.
+    pub async fn resume_phone_device(&self, device_id: &str) {
+        if let Some(engine) = self.phone_engine.as_ref() {
+            engine.resume_device(device_id).await;
+        }
+    }
     /// The desktop tab relay screen cells reach tabs through.
     pub fn with_tab_port(mut self, tab_port: Option<Arc<dyn super::relay::TabPort>>) -> Self {
         self.tab_port = tab_port;

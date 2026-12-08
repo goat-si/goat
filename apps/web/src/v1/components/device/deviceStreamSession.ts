@@ -64,6 +64,26 @@ const PHYSICAL_SWIPE_MIN_MS = 80;
 const PHYSICAL_SWIPE_MAX_MS = 1200;
 const PHYSICAL_INPUT_RECONNECT_BASE_MS = 500;
 const PHYSICAL_INPUT_RECONNECT_MAX_MS = 8_000;
+export const TICKET_REFRESH_COOLDOWN_MS = 30_000;
+const physicalLastTicketRefreshAt = new Map<string, number>();
+
+function canRefreshPhysicalTicket(deviceKey: string, now = Date.now()): boolean {
+  const lastAt = physicalLastTicketRefreshAt.get(deviceKey);
+  return lastAt === undefined || now - lastAt >= TICKET_REFRESH_COOLDOWN_MS;
+}
+
+function markPhysicalTicketRefreshed(deviceKey: string, now = Date.now()): void {
+  if (physicalLastTicketRefreshAt.size > 64) {
+    for (const [entryKey, ts] of physicalLastTicketRefreshAt) {
+      if (now - ts >= TICKET_REFRESH_COOLDOWN_MS) physicalLastTicketRefreshAt.delete(entryKey);
+    }
+  }
+  physicalLastTicketRefreshAt.set(deviceKey, now);
+}
+
+function resetPhysicalTicketRefreshCooldown(deviceKey: string): void {
+  physicalLastTicketRefreshAt.delete(deviceKey);
+}
 const PHYSICAL_TRANSIENT_WS_REFUSAL_CODES = new Set([
   "control_disabled",
   "device_locked",
@@ -152,9 +172,9 @@ function createPhysicalIosStreamClient(
     readonly onStreamError: (error: { code: string; message: string }) => void;
   },
 ): DeviceStreamClient {
+  const deviceKey = deviceScreenKey(key.environmentId, key.hostId, key.deviceId);
   let stopped = true;
   let streaming = false;
-  let refreshedTicket = false;
   let lastSize: { width: number; height: number } | null = null;
   let currentOrientation: PhysicalIosOrientation = "portrait";
   let activeTouch: { startX: number; startY: number; curX: number; curY: number; startedAt: number } | null =
@@ -329,6 +349,7 @@ function createPhysicalIosStreamClient(
     present(source, width, height) {
       const ok = frameSink.present(source, width, height);
       if (ok && width > 0 && height > 0) {
+        resetPhysicalTicketRefreshCooldown(deviceKey);
         if (!lastSize || lastSize.width !== width || lastSize.height !== height) {
           lastSize = { width, height };
           currentOrientation = width > height ? "landscape_left" : "portrait";
@@ -340,7 +361,6 @@ function createPhysicalIosStreamClient(
         }
         if (!streaming) {
           streaming = true;
-          refreshedTicket = false;
           callbacks.onStatus("streaming");
         }
       }
@@ -357,8 +377,8 @@ function createPhysicalIosStreamClient(
     onReconnecting(_attempt, detail) {
       if (stopped) return;
       streaming = false;
-      if (key.access.query.wsTicket && !refreshedTicket) {
-        refreshedTicket = true;
+      if (key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
+        markPhysicalTicketRefreshed(deviceKey);
         callbacks.onUnauthorized();
       }
       const message =
@@ -370,8 +390,8 @@ function createPhysicalIosStreamClient(
     onFallback(reason, detail) {
       if (stopped) return;
       streaming = false;
-      if (reason === "decoder-error" && key.access.query.wsTicket && !refreshedTicket) {
-        refreshedTicket = true;
+      if (reason === "decoder-error" && key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
+        markPhysicalTicketRefreshed(deviceKey);
         callbacks.onUnauthorized();
       }
       const message =
@@ -422,7 +442,6 @@ function createPhysicalIosStreamClient(
     start() {
       stopped = false;
       streaming = false;
-      refreshedTicket = false;
       lastSize = null;
       currentOrientation = "portrait";
       activeTouch = null;
@@ -690,6 +709,9 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         client.stop();
         update({ phoneUnavailable: false, streamError: null });
         if (key.physical && key.platform === "ios") {
+          resetPhysicalTicketRefreshCooldown(
+            deviceScreenKey(key.environmentId, key.hostId, key.deviceId),
+          );
           refreshDeviceHubAccess(key.environmentId);
           if (key.access.query.wsTicket) {
             update({ status: "connecting", detail: "Refreshing stream ticket…" });

@@ -106,5 +106,61 @@ describe("DevicePanel auth and discovery", () => {
     const { root } = await mount({ ...value, onboardingCompleted: false, ...(kind === "empty" ? { devices: [], sessions: [] } : { hostStatus: "disabled" as const }) }, "Device support");
     await act(async () => root.unmount());
   });
+  it("renders the Paused badge for a paused physical iOS device", async () => {
+    const base = state("ios");
+    const pausedIos: DeviceServiceState = {
+      ...base,
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make("00008130-PAUSED-IOS"),
+          platform: "ios",
+          name: "Paused iPhone",
+          version: "iOS 27.0",
+          booted: true,
+          physical: true,
+          transport: "usb",
+          paused: true,
+          allowControl: true,
+        } as DeviceServiceState["devices"][number],
+      ],
+    };
+    const { container, root } = await mount(pausedIos, "Paused iPhone");
+    expect(container.textContent).toContain("Physical · USB · Paused");
+    expect(resumeButton(container)).toBeDefined();
+    await act(async () => root.unmount());
+  });
+  it.each([
+    ["ios" as const, "SIM-PAUSED-1", "iPhone 18 Sim"],
+    ["android" as const, "emulator-5554", "Pixel Emu"],
+  ])("shows Paused badge and Resume action for a paused %s simulator/emulator", async (platform, id, name) => {
+    const base = state(platform);
+    const pausedSim: DeviceServiceState = {
+      ...base,
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make(id),
+          platform,
+          name,
+          version: platform === "ios" ? "iOS 27.0" : "Android 16",
+          booted: true,
+          physical: false,
+          paused: true,
+        } as DeviceServiceState["devices"][number],
+      ],
+    };
+    const { container, root, requests } = await mount(pausedSim, name);
+    expect(container.textContent).toContain("Paused");
+    const btn = resumeButton(container);
+    expect(btn).toBeDefined();
+    await act(async () => { btn!.click(); });
+    const sent = requests.find((request) => request.url.endsWith("/api/device/resume"));
+    expect(sent?.init?.method).toBe("POST");
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({ deviceId: id, hostId: "local" });
+    await act(async () => root.unmount());
+  });
 });
 

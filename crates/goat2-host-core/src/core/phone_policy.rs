@@ -3,14 +3,17 @@
 //! Bridges Layer-4 [`crate::device::DeviceService`] and host emergency-stop state into the
 //! Layer-2 [`crate::screen::phone_port::PhoneEngine`] port without violating the Layer DAG.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use goat2_contracts::{ComputerUseControlState, ThreadId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use crate::device::{DeviceHostStatus, DeviceService, DeviceServiceState};
+use crate::device::{
+    DeviceHostStatus, DeviceService, DeviceServiceState, LOCAL_DEVICE_HOST_ID, PhoneEngineBridge,
+};
 use crate::screen::phone_port::{
     PhoneAccessDecision, PhoneAccessPolicy, PhoneEngine, PhoneReadiness,
 };
@@ -76,10 +79,15 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
             return PhoneAccessDecision::Denied { code, next_step };
         }
         let state = self.devices.state().await;
+        let resolved = self
+            .devices
+            .resolve_device_alias(LOCAL_DEVICE_HOST_ID, device_id);
         let matching: Vec<_> = state
             .devices
             .iter()
-            .filter(|d| d.id.eq_ignore_ascii_case(device_id))
+            .filter(|d| {
+                d.id.eq_ignore_ascii_case(device_id) || d.id.eq_ignore_ascii_case(&resolved)
+            })
             .collect();
         if matching.is_empty() {
             return PhoneAccessDecision::Denied {
@@ -104,16 +112,65 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
         }
         PhoneAccessDecision::Allowed
     }
+
+    async fn resolve_device_alias(&self, requested: &str) -> Option<String> {
+        let resolved = self
+            .devices
+            .resolve_device_alias(LOCAL_DEVICE_HOST_ID, requested);
+        (resolved != requested).then_some(resolved)
+    }
 }
 
-/// Spawns a background watcher propagating [`DeviceService`] disable/shutdown, pause, and
-/// read-only/control-disabled transitions to `engine`.
+struct DevicePhoneBridge {
+    engine: Weak<dyn PhoneEngine>,
+}
+
+#[async_trait]
+impl PhoneEngineBridge for DevicePhoneBridge {
+    fn is_emergency_stopped(&self) -> bool {
+        self.engine
+            .upgrade()
+            .is_some_and(|engine| engine.is_emergency_stopped())
+    }
+
+    fn is_device_stopped(&self, device_id: &str) -> bool {
+        self.engine
+            .upgrade()
+            .is_some_and(|engine| engine.is_device_stopped(device_id))
+    }
+
+    async fn resume_device(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.resume_device(device_id).await;
+        }
+    }
+
+    async fn resume_all(&self) {
+        if let Some(engine) = self.engine.upgrade() {
+            let _ = engine.resume_all().await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct WatcherSyncState {
+    disabled: bool,
+    paused_ids: HashSet<String>,
+    read_only_ids: HashSet<String>,
+}
+
+/// Spawns a background watcher propagating [`DeviceService`] disable/shutdown, pause, resume, and
+/// read-only/control-disabled transitions to `engine`, and attaches a weak [`PhoneEngineBridge`]
+/// on `devices` so `/api/device/state` and device resume stay synchronized with `engine`.
 ///
 /// Holds only weak references to `devices` and `engine` so dropping the host terminates the task.
 pub fn spawn_device_event_watcher(
     devices: &Arc<DeviceService>,
     engine: &Arc<dyn PhoneEngine>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    devices.attach_phone_bridge(Arc::new(DevicePhoneBridge {
+        engine: Arc::downgrade(engine),
+    }));
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return None;
     };
@@ -124,6 +181,7 @@ pub fn spawn_device_event_watcher(
     let weak_engine = Arc::downgrade(engine);
 
     Some(runtime.spawn(async move {
+        let mut prev = WatcherSyncState::default();
         loop {
             tokio::select! {
                 rev = revocation_rx.changed() => {
@@ -142,11 +200,11 @@ pub fn spawn_device_event_watcher(
                         break;
                     };
                     match evt {
-                        Ok(state) => sync_state_to_engine(&engine, &state).await,
+                        Ok(state) => sync_state_to_engine(&engine, &state, &mut prev).await,
                         Err(RecvError::Lagged(_)) => {
                             if let Some(devices) = weak_devices.upgrade() {
                                 let state = devices.state().await;
-                                sync_state_to_engine(&engine, &state).await;
+                                sync_state_to_engine(&engine, &state, &mut prev).await;
                             }
                         }
                         Err(RecvError::Closed) => break,
@@ -157,18 +215,44 @@ pub fn spawn_device_event_watcher(
     }))
 }
 
-async fn sync_state_to_engine(engine: &Arc<dyn PhoneEngine>, state: &DeviceServiceState) {
+async fn sync_state_to_engine(
+    engine: &Arc<dyn PhoneEngine>,
+    state: &DeviceServiceState,
+    prev: &mut WatcherSyncState,
+) {
     if state.host_status == DeviceHostStatus::Disabled {
-        let _ = engine.emergency_stop_all().await;
+        if !prev.disabled {
+            let _ = engine.emergency_stop_all().await;
+            prev.disabled = true;
+        }
         return;
     }
+    if prev.disabled {
+        prev.disabled = false;
+        let _ = engine.resume_all().await;
+    }
+    let mut next_paused = HashSet::new();
+    let mut next_read_only = HashSet::new();
     for device in &state.devices {
         if device.paused == Some(true) {
-            engine.pause_device(&device.id).await;
-        } else if device.physical && device.allow_control == Some(false) {
-            engine.revoke_device_control(&device.id).await;
+            next_paused.insert(device.id.clone());
+            if !prev.paused_ids.contains(&device.id) {
+                engine.pause_device(&device.id).await;
+            }
+        } else {
+            if prev.paused_ids.contains(&device.id) {
+                engine.resume_device(&device.id).await;
+            }
+            if device.physical && device.allow_control == Some(false) {
+                next_read_only.insert(device.id.clone());
+                if !prev.read_only_ids.contains(&device.id) {
+                    engine.revoke_device_control(&device.id).await;
+                }
+            }
         }
     }
+    prev.paused_ids = next_paused;
+    prev.read_only_ids = next_read_only;
 }
 
 #[cfg(test)]

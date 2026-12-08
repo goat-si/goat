@@ -1655,3 +1655,603 @@ async fn sim13_sidecar_emergency_stop_device_pauses_only_target_without_global_e
 
     server.abort();
 }
+
+/// AND-12: `clear_taint()` forwards `clear_taint` RPC to the sidecar daemon, stays fail-closed on
+/// `stale_snapshot`, and gracefully tolerates older daemons returning `method_not_found`.
+#[cfg(unix)]
+#[tokio::test]
+async fn and12_clear_taint_forwards_to_sidecar_and_tolerates_legacy_method_not_found() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_modern = tmp.path().join("modern.sock");
+    let sock_legacy = tmp.path().join("legacy.sock");
+
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_modern = Arc::clone(&calls);
+
+    let listener_modern = UnixListener::bind(&sock_modern).unwrap();
+    let server_modern = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener_modern.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_modern
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                "clear_taint" => {
+                    if params["snapshotId"] == "snap-stale" {
+                        json!({
+                            "id": id,
+                            "ok": false,
+                            "error": { "code": "stale_snapshot", "message": "snapshot predates taint" }
+                        })
+                    } else {
+                        json!({
+                            "id": id,
+                            "ok": true,
+                            "result": { "cleared": true, "deviceId": params["deviceId"] }
+                        })
+                    }
+                }
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let listener_legacy = UnixListener::bind(&sock_legacy).unwrap();
+    let server_legacy = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener_legacy.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let resp = json!({
+                "id": req["id"],
+                "ok": false,
+                "error": { "code": "method_not_found", "message": "unknown method clear_taint" }
+            });
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let modern = Goat2PhoneAdapter::with_sidecar_socket(&sock_modern);
+    // Stale snapshot rejected by daemon must return StaleSnapshot (fail-closed).
+    let stale_err = modern
+        .clear_taint("emulator-5554", &SnapshotId::new("snap-stale").unwrap())
+        .await
+        .expect_err("daemon stale_snapshot must fail closed");
+    assert!(
+        matches!(stale_err, PhoneError::StaleSnapshot { .. }),
+        "{stale_err:?}"
+    );
+
+    // Fresh snapshot clears daemon taint over UDS.
+    modern
+        .clear_taint("emulator-5554", &SnapshotId::new("snap-fresh-2").unwrap())
+        .await
+        .expect("fresh post-taint snapshot must clear daemon taint");
+    assert!(
+        calls.lock().unwrap().iter().any(|(m, p)| {
+            m == "clear_taint"
+                && p["deviceId"] == "emulator-5554"
+                && p["snapshotId"] == "snap-fresh-2"
+        }),
+        "clear_taint RPC must be forwarded to sidecar: {:?}",
+        calls.lock().unwrap()
+    );
+
+    // Older daemon returning method_not_found must be tolerated cleanly.
+    let legacy = Goat2PhoneAdapter::with_sidecar_socket(&sock_legacy);
+    legacy
+        .clear_taint("emulator-5554", &SnapshotId::new("snap-fresh-3").unwrap())
+        .await
+        .expect("legacy daemon method_not_found must not fail local clear_taint");
+
+    server_modern.abort();
+    server_legacy.abort();
+}
+
+/// SIM-14: `emergency_stop_all()` -> `resume_all()` clears host privacy curtain, reports stopped
+/// state accurately, and forwards daemon resume RPCs for all known/listed devices.
+#[cfg(unix)]
+#[tokio::test]
+async fn sim14_adapter_resume_all_clears_global_estop_and_daemon_pause() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("resume-all.sock");
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_srv = Arc::clone(&calls);
+
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_srv
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                "list_devices" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [
+                        {
+                            "deviceId": "sim-ios-01",
+                            "hostId": "local",
+                            "platform": "ios_simulator",
+                            "name": "iPhone 17e",
+                            "osVersion": "27.0",
+                            "transport": "simctl",
+                            "locked": false,
+                            "orientation": "portrait",
+                            "scaleFactor": 3.0
+                        },
+                        {
+                            "deviceId": "emulator-5554",
+                            "hostId": "local",
+                            "platform": "android_emulator",
+                            "name": "goat-dev",
+                            "osVersion": "16",
+                            "transport": "adb",
+                            "locked": false,
+                            "orientation": "portrait",
+                            "scaleFactor": 2.625
+                        }
+                    ]
+                }),
+                "emergency_stop_all" | "estop" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "stoppedDevices": 2,
+                        "elapsedMs": 1,
+                        "privacyCurtainActive": true,
+                        "errors": []
+                    }
+                }),
+                "control" if params["action"] == "resume" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "controlEpoch": 9 }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    assert!(!adapter.is_emergency_stopped());
+    let _ = adapter.emergency_stop_all().await;
+    assert!(adapter.is_emergency_stopped());
+    assert!(adapter.is_device_stopped("sim-ios-01"));
+    assert!(adapter.is_device_stopped("emulator-5554"));
+
+    let resumed = adapter.resume_all().await.expect("resume_all must succeed");
+    assert!(
+        resumed >= 2,
+        "expected both sidecar devices resumed, got {resumed}"
+    );
+    assert!(!adapter.is_emergency_stopped());
+    assert!(!adapter.is_device_stopped("sim-ios-01"));
+    assert!(!adapter.is_device_stopped("emulator-5554"));
+    let recorded = calls.lock().unwrap();
+    assert!(
+        recorded.iter().any(|(m, p)| m == "control"
+            && p["action"] == "resume"
+            && p["deviceId"] == "sim-ios-01"),
+        "expected daemon resume for sim-ios-01: {recorded:?}"
+    );
+    assert!(
+        recorded.iter().any(|(m, p)| m == "control"
+            && p["action"] == "resume"
+            && p["deviceId"] == "emulator-5554"),
+        "expected daemon resume for emulator-5554: {recorded:?}"
+    );
+
+    server.abort();
+}
+
+/// H2-05 + H2-07 + H2-09 + H3-06:
+/// - `claim_control` falls back to `control { action: "claim" }` (never `"grant"`!) and preserves
+///   `Paused` / `AlreadyHeld` lock errors instead of collapsing them into `ReadOnly`.
+/// - `release_control` forwards `control { action: "release", owner, controlEpoch }` and honors
+///   `owner_mismatch` instead of unconditionally revoking another owner's lease.
+/// - `act_batch` refuses mutating batches fail-closed when `privacy_curtain` is active.
+/// - `swipe_with_options` with `control_epoch: None` refuses with `control_locked` instead of
+///   borrowing another owner's active epoch.
+#[cfg(unix)]
+#[tokio::test]
+async fn h2_05_07_09_and_h3_06_claim_release_curtain_batch_and_swipe_epoch_security() {
+    use crate::{DigitizerEdge, SwipeMotion, SwipeRequest};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("security.sock");
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_srv = Arc::clone(&calls);
+
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_srv
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                "control" if params["action"] == "claim" && params["deviceId"] == "paused-dev" => {
+                    json!({
+                        "id": id,
+                        "ok": false,
+                        "error": { "code": "emergency_stopped", "message": "device is emergency stopped" }
+                    })
+                }
+                "control" if params["action"] == "claim" && params["deviceId"] == "held-dev" => {
+                    json!({
+                        "id": id,
+                        "ok": false,
+                        "error": { "code": "already_held", "message": "control lock held by other" }
+                    })
+                }
+                "control" if params["action"] == "release" => {
+                    if params["owner"] == "wrong-owner" {
+                        json!({
+                            "id": id,
+                            "ok": false,
+                            "error": { "code": "owner_mismatch", "message": "not lock owner" }
+                        })
+                    } else {
+                        json!({
+                            "id": id,
+                            "ok": true,
+                            "result": { "controlEpoch": 11 }
+                        })
+                    }
+                }
+                "control" if params["action"] == "status" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "deviceId": params["deviceId"],
+                        "allowControl": true,
+                        "paused": false,
+                        "owner": "other-thread",
+                        "controlEpoch": 5
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+
+    // H2-05: paused/estopped device preserves Paused (not ReadOnly) and never sends action:"grant".
+    let paused_err = adapter
+        .claim_control("paused-dev", "agent-1")
+        .await
+        .expect_err("paused-dev claim must fail");
+    assert_eq!(paused_err.error_code(), "control_paused", "{paused_err:?}");
+
+    let held_err = adapter
+        .claim_control("held-dev", "agent-1")
+        .await
+        .expect_err("held-dev claim must fail");
+    assert_eq!(held_err.error_code(), "control_lock_denied", "{held_err:?}");
+
+    // H2-07: release_control verifies owner/epoch instead of force-revoking.
+    let mismatch_err = adapter
+        .release_control("held-dev", Some("wrong-owner"), Some(5))
+        .await
+        .expect_err("wrong owner must not release another owner's lease");
+    assert_eq!(
+        mismatch_err.error_code(),
+        "control_lock_denied",
+        "{mismatch_err:?}"
+    );
+    let epoch = adapter
+        .release_control("held-dev", Some("other-thread"), Some(5))
+        .await
+        .expect("matching owner releases cleanly");
+    assert_eq!(epoch, 11);
+
+    // H2-09: act_batch refuses mutating batch when privacy_curtain is active without hitting wire.
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("held-dev", true);
+    let batch_before = calls.lock().unwrap().len();
+    let batch_receipt = adapter
+        .act_batch(
+            CommandTarget::with_epoch("held-dev", 5),
+            BatchActionRequest {
+                steps: vec![PhoneCommand::Button {
+                    button: "home".to_owned(),
+                }],
+                stop_on_failure: true,
+            },
+        )
+        .await;
+    assert_eq!(batch_receipt.final_verdict, CommandVerdict::Refused);
+    assert_eq!(
+        batch_receipt.receipts[0].error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        batch_before,
+        "nothing sent under curtain"
+    );
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("held-dev", false);
+
+    // H3-06: swipe_with_options(place/edge) without explicit control_epoch MUST fail closed!
+    let swipe = adapter
+        .swipe_with_options(
+            CommandTarget::new("held-dev"),
+            SwipeRequest {
+                start_x: 100.0,
+                start_y: 400.0,
+                end_x: 100.0,
+                end_y: 200.0,
+                duration_ms: 200,
+                motion: SwipeMotion::Place,
+                edge: DigitizerEdge::Bottom,
+            },
+        )
+        .await;
+    assert_eq!(swipe.verdict, CommandVerdict::Refused);
+    assert!(swipe.nothing_sent);
+    assert_eq!(swipe.error_code.as_deref(), Some("control_locked"));
+
+    let recorded = calls.lock().unwrap();
+    assert!(
+        !recorded
+            .iter()
+            .any(|(m, p)| m == "control" && p["action"] == "grant"),
+        "claim_control must NEVER fall back to action:'grant': {recorded:?}"
+    );
+    assert!(
+        !recorded.iter().any(|(m, _)| m == "live_input"),
+        "read-only swipe must never transmit live_input: {recorded:?}"
+    );
+
+    server.abort();
+}
+
+/// Review R1 regressions:
+/// - Neon P1-3: `release_control` on legacy daemon returning `invalid_argument` verifies
+///   `owner` and `expected_epoch` via `lock_state` before calling `revoke_control`.
+/// - Neon P1-2: `resume_all` fails closed (keeps `global_curtain` raised and returns `Err`)
+///   when an active sidecar fails `list_devices` / `resume_all` with transport error.
+/// - Neon P2-6: `act_batch` marks `adapter_tainted` when sidecar returns `Ok` with a tainting step.
+#[cfg(unix)]
+#[tokio::test]
+async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_taint() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("r1-regressions.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_srv = Arc::clone(&calls);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_srv
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                // Older daemon rejects unknown `control.action: "release"` with `invalid_argument`.
+                "control" if params["action"] == "release" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "invalid_argument", "message": "unknown control action" }
+                }),
+                "control" if params["action"] == "status" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "deviceId": params["deviceId"],
+                        "allowControl": true,
+                        "paused": false,
+                        "owner": "owner-a",
+                        "controlEpoch": 9
+                    }
+                }),
+                "control" if params["action"] == "revoke" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "controlEpoch": 10 }
+                }),
+                "revoke_control" | "lock_state" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+                "batch" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "completedSteps": 0,
+                        "totalSteps": 1,
+                        "halted": true,
+                        "finalVerdict": "unverifiable",
+                        "receipts": [{
+                            "verdict": "unverifiable",
+                            "effect": "unknown",
+                            "errorCode": "hid_timeout",
+                            "nothingSent": false,
+                            "detail": { "method": "phone.button" }
+                        }]
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "internal_error", "message": "simulated transport failure" }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+
+    // 1. Legacy daemon lacking atomic `control.action:"release"` refuses scoped release fail-closed
+    // without issuing an unconditional `revoke` (no TOCTOU takeover of a newer owner's lease),
+    // while unscoped release (`owner: None, expected_epoch: None`) still falls back to `revoke`.
+    let scoped_err = adapter
+        .release_control("legacy-dev", Some("owner-a"), Some(9))
+        .await
+        .expect_err("scoped release must fail closed when daemon lacks atomic release");
+    assert!(!scoped_err.error_code().is_empty());
+
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p)| m == "control" && p["action"] == "revoke"),
+        "scoped release on legacy daemon must never fall back to unconditional revoke"
+    );
+
+    let new_epoch = adapter
+        .release_control("legacy-dev", None, None)
+        .await
+        .expect("unscoped release may fall back to legacy revoke");
+    assert_eq!(new_epoch, 10);
+
+    // 2. act_batch returning Ok with ActionEffect::Unknown marks adapter_tainted.
+    let batch_res = adapter
+        .act_batch(
+            CommandTarget::with_epoch("legacy-dev", 10),
+            BatchActionRequest {
+                steps: vec![PhoneCommand::Button {
+                    button: "home".to_owned(),
+                }],
+                stop_on_failure: true,
+            },
+        )
+        .await;
+    assert_eq!(batch_res.final_verdict, CommandVerdict::Unverifiable);
+    assert!(
+        adapter.is_tainted("legacy-dev").await.unwrap(),
+        "batch with ActionEffect::Unknown must taint adapter"
+    );
+
+    // 3. resume_all fails closed when sidecar list_devices/resume_all errors on empty targets.
+    let empty_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    empty_adapter.privacy_curtain().set_global_curtain(true);
+    let err = empty_adapter
+        .resume_all()
+        .await
+        .expect_err("sidecar failure during resume_all must not silently clear global_curtain");
+    assert!(matches!(err, PhoneError::Transport(_)));
+    assert!(
+        empty_adapter.is_emergency_stopped(),
+        "global_curtain must stay raised on sidecar resume_all failure"
+    );
+
+    server.abort();
+}

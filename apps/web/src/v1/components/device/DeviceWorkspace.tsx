@@ -51,7 +51,7 @@ export function DeviceWorkspace(props: {
   const [axOverlay, setAxOverlay] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
-  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "androidResume" | "takeover" | "enable" | "disconnect" | null>(null);
+  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "androidResume" | "deviceResume" | "takeover" | "enable" | "disconnect" | null>(null);
   const [physicalError, setPhysicalError] = useState<string | null>(null);
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
   const capturing = useRef(false);
@@ -61,12 +61,14 @@ export function DeviceWorkspace(props: {
   const disconnect = useAtomCommand(deviceEnvironment.adbDisconnect, { reportFailure: false });
   const resumePhysical = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
   const resumeAndroid = useAtomCommand(deviceEnvironment.androidResume, { reportFailure: false });
+  const resumeDevice = useAtomCommand(deviceEnvironment.resume, { reportFailure: false });
   const controlModePhysical = useAtomCommand(deviceEnvironment.physicalControlMode, {
     reportFailure: false,
   });
   const documentVisible = useDocumentVisible();
   const activeVisible = props.visible && documentVisible;
-  const physicalMeta = props.device.physical ? readDevicePhysicalMeta(props.device) : null;
+  const deviceMeta = readDevicePhysicalMeta(props.device);
+  const physicalMeta = props.device.physical ? deviceMeta : null;
   const isPhysicalIos = props.device.physical === true && props.device.platform === "ios";
   // Physical iOS devices use CoreDevice endpoints rather than simulator host detail/action RPCs.
   const runsHostCommands = !props.device.physical && (props.hostKind === "local" || props.hostKind === "ssh");
@@ -76,7 +78,7 @@ export function DeviceWorkspace(props: {
     visible: activeVisible && runsHostCommands,
   });
   const hostControlsError = runsHostCommands ? controls.error : null;
-  const runPhysicalControl = async (action: "pause" | "resume" | "androidResume" | "takeover" | "enable" | "disconnect") => {
+  const runPhysicalControl = async (action: "pause" | "resume" | "androidResume" | "deviceResume" | "takeover" | "enable" | "disconnect") => {
     if (!canConfigure || physicalPending !== null) return;
     setPhysicalPending(action);
     setPhysicalError(null);
@@ -86,6 +88,8 @@ export function DeviceWorkspace(props: {
           ? await disconnect({ environmentId: props.environmentId, input: { address: props.device.id } })
           : action === "androidResume"
           ? await resumeAndroid({ environmentId: props.environmentId, input: { serial: props.device.id, hostId: props.device.hostId } })
+          : action === "deviceResume"
+          ? await resumeDevice({ environmentId: props.environmentId, input: { deviceId: props.device.id, hostId: props.device.hostId } })
           : action === "pause"
           ? await pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
           : action === "resume"
@@ -96,9 +100,10 @@ export function DeviceWorkspace(props: {
               });
       if (result._tag === "Failure") {
         const message = formatEnvironmentQueryError(result.cause);
-        if (action === "androidResume") {
+        if (action === "androidResume" || action === "deviceResume") {
           toastManager.add({ type: "error", title: t("deviceUi.resumeFailed", { device: props.device.name }), description: message });
-        } else {
+        }
+        if (action !== "androidResume") {
           setPhysicalError(message);
         }
       }
@@ -219,6 +224,25 @@ export function DeviceWorkspace(props: {
             <div className="flex shrink-0 items-center gap-1.5">
               {physicalMeta?.paused === true ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("androidResume")}>{t("deviceUi.resume")}</Button> : null}
               {physicalMeta?.wirelessAdb ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("disconnect")}>{t("deviceUi.disconnect")}</Button> : null}
+            </div>
+          </div>
+        ) : !props.device.physical && deviceMeta.paused === true ? (
+          <div
+            data-device-pause-bar=""
+            className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-3 text-xs"
+          >
+            <span className="truncate font-medium text-foreground">
+              {t("settings.deviceSettings.devicePaused")}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canConfigure || physicalPending !== null}
+                onClick={() => void runPhysicalControl("deviceResume")}
+              >
+                {t("deviceUi.resume")}
+              </Button>
             </div>
           </div>
         ) : null}
