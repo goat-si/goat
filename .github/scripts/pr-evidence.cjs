@@ -11,9 +11,9 @@ const WAIVER_LABEL = "ui-screenshot-waived";
 // Tests, fixtures, docs and the gomobile Go bridge never change what the app renders or boots.
 function isProductionUiPath(path) {
   return UI_ROOTS.some(root => path.startsWith(root)) &&
-    !/(?:^|\/)(?:e2e|__snapshots__|snapshots|__tests__|__mocks__)\//.test(path) &&
+    !/(?:^|\/)(?:e2e|__snapshots__|snapshots|__tests__)\//.test(path) &&
     !/\.go$/.test(path) && !/^apps\/mobile\/modules\/[^/]+\/go\//.test(path) &&
-    !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.snap$/.test(path) && !/\.mdx?$/i.test(path);
+    !/\.test\.[cm]?[jt]sx?$/.test(path) && !/\.snap$/.test(path) && !/\.mdx?$/i.test(path);
 }
 function uiPathsChanged(paths) {
   return paths.some(isProductionUiPath);
@@ -46,12 +46,29 @@ function hasOverride(comments, author) {
   return comments.some(c => ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.author_association) &&
     c.user?.login && c.user.login.toLowerCase() !== author?.toLowerCase() && typeof c.body === "string" && OVERRIDE.test(c.body));
 }
-function assess({ paths, listedLength = paths.length, count, headMatches, body, labels, comments, author }) {
+// Links written by scripts/pr-evidence-upload.sh: .../<repo>/<asset commit>/pr/<number>/<head12>-<name>.
+const UPLOAD_LINK = /\]\((https:\/\/raw\.githubusercontent\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/([0-9a-f]{40})\/(pr\/(\d+)\/([0-9a-f]{12})-[A-Za-z0-9._-]+))\)/g;
+// Rendered upload links for this repo, PR and exact head. The workflow checks each one exists.
+function headEvidenceAssets(body, { repo, number, headSha }) {
+  if (typeof body !== "string" || typeof headSha !== "string") return [];
+  return [...stripNonRenderedRegions(body).matchAll(UPLOAD_LINK)]
+    .filter(m => m[2].toLowerCase() === String(repo).toLowerCase() && m[5] === String(number) && m[6] === headSha.slice(0, 12))
+    .map(m => ({ commit: m[3], path: m[4] }));
+}
+// For a drag-dropped image (forks cannot push pr-assets): a visible "iOS Simulator evidence: <sha>" line
+// naming the current head (12+ hex characters) next to a rendered image.
+function hasHeadAttestation(body, headSha) {
+  if (typeof body !== "string" || typeof headSha !== "string" || !hasScreenshotEvidence(body)) return false;
+  return [...stripNonRenderedRegions(body).matchAll(/^[ \t]*iOS Simulator evidence:[ \t]*([0-9a-f]{12,40})\b/gim)]
+    .some(m => headSha.toLowerCase().startsWith(m[1].toLowerCase()));
+}
+function assess({ paths, listedLength = paths.length, count, headMatches, body, labels, comments, author, mobileEvidence = false }) {
   if (isChangedFileListTruncated(count, listedLength, headMatches)) return "incomplete_files";
-  if (!uiPathsChanged(paths) || labels.includes(WAIVER_LABEL) || hasScreenshotEvidence(body)) return null;
-  // A "no UI change" comment cannot waive mobile: runtime and startup changes crash before any UI.
-  if (mobileProductionPathsChanged(paths)) return "missing_mobile_simulator_screenshot";
-  return hasOverride(comments, author) ? null : "missing_screenshot";
+  if (!uiPathsChanged(paths) || labels.includes(WAIVER_LABEL)) return null;
+  // Mobile needs simulator evidence for this exact head (an existing upload or a head attestation);
+  // any other image or a "no UI change" comment does not count: runtime changes crash before any UI.
+  if (mobileProductionPathsChanged(paths)) return mobileEvidence === true ? null : "missing_mobile_simulator_screenshot";
+  return hasScreenshotEvidence(body) || hasOverride(comments, author) ? null : "missing_screenshot";
 }
 const MESSAGES = {
   incomplete_files: {
@@ -64,10 +81,10 @@ const MESSAGES = {
   },
   missing_mobile_simulator_screenshot: {
     heading: "iOS Simulator screenshot evidence required (mobile production change)",
-    reason: `This PR changes production code under apps/mobile/. Boot the iOS Simulator (GOAT Dev iPhone or iPhone 17e) with the Hermes build of this head, confirm the app gets past the splash screen into the live UI with no JS errors, capture a screenshot (xcrun simctl io booted screenshot shot.png), and embed it with scripts/pr-evidence-upload.sh <pr-number> shot.png. Never commit screenshots to the branch. A "no UI change" comment does not waive mobile: runtime, i18n and startup files can crash before any UI renders (#4433). The ${WAIVER_LABEL} label is only for test or refactor PRs with zero runtime change.`,
+    reason: `This PR changes production code under apps/mobile/. Boot the iOS Simulator (GOAT Dev iPhone or iPhone 17e) with the Hermes build of the current head, confirm the app gets past the splash screen into the live UI with no JS errors, capture a screenshot (xcrun simctl io booted screenshot shot.png), and run scripts/pr-evidence-upload.sh <pr-number> shot.png from that head checkout. Evidence counts only for the current head: after every push, boot and upload again. Without push access (fork), drag the screenshot into the description with a line "iOS Simulator evidence: <head sha>" (12+ characters). Never commit screenshots to the branch. A "no UI change" comment or another image does not count for mobile: runtime, i18n and startup files can crash before any UI renders (#4433). The ${WAIVER_LABEL} label is only for test or refactor PRs with zero runtime change.`,
   },
 };
 function evidenceMessage(result) {
   return MESSAGES[result];
 }
-module.exports = { uiPathsChanged, mobileProductionPathsChanged, isChangedFileListTruncated, stripNonRenderedRegions, hasRenderableReferenceImage, hasScreenshotEvidence, hasOverride, assess, evidenceMessage };
+module.exports = { uiPathsChanged, mobileProductionPathsChanged, isChangedFileListTruncated, stripNonRenderedRegions, hasRenderableReferenceImage, hasScreenshotEvidence, hasOverride, headEvidenceAssets, hasHeadAttestation, assess, evidenceMessage };

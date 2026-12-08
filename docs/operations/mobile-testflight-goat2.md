@@ -76,31 +76,56 @@ same head as an unsigned Release simulator app, boot it, and confirm it gets pas
 into the live UI with 0 JS errors. If the gate fails, do not upload.
 
 ```bash
-BUILD=<N>                                   # pin the build number so the output path is known
-node scripts/mobile-testflight.ts --simulator --build-number "$BUILD"
+(
+set -euo pipefail                           # any failed step fails the gate
+VARIANT=${VARIANT:-production}              # or VARIANT=preview
+case "$VARIANT" in
+  production) BUNDLE_ID=si.goat.goat2.mobile ;;
+  preview) BUNDLE_ID=si.goat.goat2.mobile.preview ;;
+  *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
+esac
+BUILD=${BUILD:-$(( $(date +%s) / 60 ))}     # pinned so the output path is known
 SIM="GOAT Dev iPhone"                       # or "iPhone 17e"; never create a per-task simulator
-APP=$(ls -d apps/mobile/.testflight/production-"$BUILD"/DerivedData/Build/Products/Release-iphonesimulator/*.app | head -n 1)
-xcrun simctl boot "$SIM" || true            # already booted is fine
+OUT=/tmp/goat2-sim-gate; rm -rf "$OUT"; mkdir -p "$OUT"
+node scripts/mobile-testflight.ts --simulator --variant "$VARIANT" --build-number "$BUILD"
+APP=$(find "apps/mobile/.testflight/$VARIANT-$BUILD/DerivedData/Build/Products/Release-iphonesimulator" \
+  -maxdepth 1 -name '*.app' -print -quit)
+test -n "$APP"                              # this build produced an app
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE_ID"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$BUILD"
+xcrun simctl bootstatus "$SIM" -b           # boots if needed and waits until boot finishes
+xcrun simctl uninstall "$SIM" "$BUNDLE_ID" || true   # never launch an older install
 xcrun simctl install "$SIM" "$APP"
-xcrun simctl spawn "$SIM" log stream --level error \
-  --predicate 'subsystem == "com.facebook.react.log"' > /tmp/goat2-sim-js-errors.log &
+xcrun simctl spawn "$SIM" log stream --style ndjson \
+  --predicate 'subsystem == "com.facebook.react.log" AND (messageType == error OR messageType == fault)' \
+  > "$OUT/js-errors.ndjson" &
 LOG_PID=$!
-xcrun simctl launch "$SIM" si.goat.goat2.mobile
+trap 'kill "$LOG_PID" 2>/dev/null || true; xcrun simctl shutdown "$SIM" || true' EXIT
+sleep 3; kill -0 "$LOG_PID"                 # the error stream is running
+xcrun simctl launch "$SIM" "$BUNDLE_ID"
 sleep 20                                    # cold Hermes start, then the first screen
-xcrun simctl io "$SIM" screenshot /tmp/goat2-sim-release.png
-kill "$LOG_PID"
-cat /tmp/goat2-sim-js-errors.log            # must be empty: no JS errors, no red box
-xcrun simctl shutdown all
+xcrun simctl spawn "$SIM" launchctl list > "$OUT/launchctl.txt"
+grep -q "UIKitApplication:$BUNDLE_ID" "$OUT/launchctl.txt"   # still running: no crash
+xcrun simctl io "$SIM" screenshot "$OUT/release.png"
+kill -0 "$LOG_PID"                          # the stream covered the whole run
+if grep -q '"subsystem":"com.facebook.react.log"' "$OUT/js-errors.ndjson"; then
+  echo "JS errors during boot: $OUT/js-errors.ndjson" >&2; exit 1
+fi
+echo "simulator gate passed: $OUT/release.png"
+)
 ```
 
-The gate passes only when the screenshot shows the live app UI (the splash screen gone) and the error
-log is empty. For the preview variant pass `--variant preview` and launch
-`si.goat.goat2.mobile.preview`. Attach the screenshot to the release PR or the upload report with
-`scripts/pr-evidence-upload.sh <pr-number> /tmp/goat2-sim-release.png`; never commit it.
+The gate passes only when the block prints `simulator gate passed` and the screenshot shows the live
+app UI with the splash screen gone. Any failed step (build, app identity, boot, install, launch, a
+crash, a dead log stream or a JS error) stops the block with a non-zero exit. Attach the screenshot to
+the release PR or the upload report with
+`scripts/pr-evidence-upload.sh <pr-number> /tmp/goat2-sim-gate/release.png`; never commit it.
 
 The same rule applies to every mobile PR: the PR Evidence check
 (`.github/workflows/pr-evidence.yml`) fails a PR that changes production code under `apps/mobile/`
-until its description embeds an iOS Simulator screenshot taken past the splash screen.
+until its description embeds an iOS Simulator screenshot of the current head, taken past the splash
+screen and uploaded with `scripts/pr-evidence-upload.sh` from that head (or, from a fork, drag-dropped
+with a line `iOS Simulator evidence: <head sha>`). Evidence from an older head does not count.
 
 ### Build numbers and archive verification
 
