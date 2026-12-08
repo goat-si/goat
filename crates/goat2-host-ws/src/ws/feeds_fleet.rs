@@ -82,6 +82,7 @@ pub(crate) fn project_fleet_summary(
                 cached,
                 last_seen_at: m.status.last_seen_at.clone(),
                 version: m.status.version.clone(),
+                counters: m.work.as_ref().and_then(|w| w.counters.clone()),
             }
         })
         .collect();
@@ -91,6 +92,7 @@ pub(crate) fn project_fleet_summary(
 
 /// Compare two compact machine summaries ignoring `last_seen_at` ticks alone so periodic
 /// status refreshes that only bump the heartbeat timestamp never trigger spurious deltas.
+/// The thread counters (P1) count: a new `(storeEpoch, counterSeq)` is a delta.
 pub(super) fn summary_eq_for_delta(
     a: &goat2_contracts::FleetMachineSummary,
     b: &goat2_contracts::FleetMachineSummary,
@@ -104,6 +106,7 @@ pub(super) fn summary_eq_for_delta(
         && a.agents == b.agents
         && a.cached == b.cached
         && a.version == b.version
+        && a.counters == b.counters
 }
 
 /// Pure incremental diff between two compact fleet summaries. Returns `None` when nothing in the

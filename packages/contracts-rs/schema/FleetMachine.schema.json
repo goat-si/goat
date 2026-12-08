@@ -14,6 +14,10 @@
         }
       ]
     },
+    "Epoch": {
+      "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
+      "type": "string"
+    },
     "FleetAgentWork": {
       "description": "One provider instance's share of host-maintained work counters.",
       "properties": {
@@ -44,7 +48,7 @@
       "type": "object"
     },
     "FleetMachineWork": {
-      "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
+      "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.\n`counters` (P1, absent from older hosts) is the host's authoritative per-thread tally ([ThreadCounters]).",
       "properties": {
         "agents": {
           "items": {
@@ -58,6 +62,9 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "counters": {
+          "$ref": "#/$defs/ThreadCounters"
         },
         "running": {
           "format": "uint32",
@@ -526,6 +533,67 @@
       "required": [
         "machine",
         "state"
+      ],
+      "type": "object"
+    },
+    "ThreadCounters": {
+      "description": "The host's authoritative thread counters (P1 of the 3-plane fleet sync, owner 2026-12-08): kept by the host\nthat runs the threads from every card change and removal, and rebuilt from its thread store at start, after a\nmissed card and periodically, so a UI never counts the cards it happens to hold. Only this host's own threads\ncount (a relayed remote card never does). Each thread is in at most one of `running` and `attention` (attention\nwins, as in [FleetMachineWork]); a fenced thread counts as stopped.\n\n- `completed`: not running, not needing the person, not queued, not archived, and its last run finished\n  (`latestRunOutcome` set, or status `failed`), whatever the outcome.\n- `completedUnread`: of `completed`, the ones with `unread`.\n- `failed`: of `completed`, the ones whose last run failed (outcome or status `failed`), read or not.\n- `total`: every thread the host's store holds (archived included, deleted excluded).\n\nEvery transition (a `running` -> `completed` move is one: `{running: -1, completed: +1}`) takes the next\n`counterSeq` within one `storeEpoch` (the host's card index epoch, new each time the store opens). A client\nreplaces its counters when `storeEpoch` differs from the one it holds, and within one epoch applies only a\nhigher `counterSeq` (never a max of the counts).",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completedUnread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counterSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "storeEpoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "storeEpoch",
+        "counterSeq",
+        "running",
+        "attention",
+        "completed",
+        "completedUnread",
+        "failed",
+        "total"
       ],
       "type": "object"
     },

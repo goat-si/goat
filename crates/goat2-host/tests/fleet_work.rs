@@ -70,9 +70,10 @@ async fn the_fleet_feed_counts_a_running_thread_for_its_provider_instance() {
         f["type"] == "fleet" && f["snapshot"]["machines"][0]["work"].is_object()
     })
     .await;
+    let seeded = &first["snapshot"]["machines"][0]["work"];
     assert_eq!(
-        first["snapshot"]["machines"][0]["work"],
-        json!({"running":0,"attention":0,"agents":[]}),
+        (&seeded["running"], &seeded["attention"], &seeded["agents"]),
+        (&json!(0), &json!(0), &json!([])),
         "{first}"
     );
 
@@ -94,6 +95,127 @@ async fn the_fleet_feed_counts_a_running_thread_for_its_provider_instance() {
     // The frame is lane C's strict HostFrame.
     let parsed: goat2_contracts::HostFrame = serde_json::from_value(busy.clone()).unwrap();
     assert!(matches!(parsed, goat2_contracts::HostFrame::Fleet { .. }));
+}
+
+/// P1 over the wire: this machine's fleet work carries the authoritative thread counters. A finished run moves
+/// running to completed (and unread) with a higher counterSeq in the same storeEpoch, and mark_read moves only the
+/// unread count.
+#[tokio::test]
+async fn the_fleet_feed_counts_completed_and_unread_threads_with_a_monotonic_counter_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let counters = |f: &Value| f["snapshot"]["machines"][0]["work"]["counters"].clone();
+    let first = until(&mut ws, |f| f["type"] == "fleet" && counters(f).is_object()).await;
+    let seeded = counters(&first);
+    // a new host may already hold threads of its own (e.g. a bot's): the checks below are relative to the seed
+    assert_eq!(seeded["running"], 0, "{first}");
+    let n = |c: &Value, k: &str| c[k].as_u64().unwrap();
+    let (total0, completed0, unread0) = (
+        n(&seeded, "total"),
+        n(&seeded, "completed"),
+        n(&seeded, "completedUnread"),
+    );
+    let epoch = seeded["storeEpoch"].clone();
+    assert!(epoch.is_string(), "{first}");
+
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"busy",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"work"
+    }).to_string())).await.unwrap();
+    let started = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread = started["value"]["threadId"].as_str().unwrap().to_owned();
+    let busy = until(&mut ws, |f| {
+        f["type"] == "fleet" && counters(f)["running"] == 1
+    })
+    .await;
+    let busy = counters(&busy);
+    assert_eq!(
+        (n(&busy, "completed"), n(&busy, "total")),
+        (completed0, total0 + 1)
+    );
+
+    let thread_id = goat2_contracts::ThreadId::new(thread.as_str());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !fake.finish_turn(&thread_id, "done") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the run never became active"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) until the fake engine's turn is active; no deadline is armed on it
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let done = until(&mut ws, |f| {
+        f["type"] == "fleet"
+            && counters(f)["completed"] == completed0 + 1
+            && counters(f)["completedUnread"] == unread0 + 1
+    })
+    .await;
+    let done = counters(&done);
+    assert_eq!(
+        (n(&done, "running"), n(&done, "total"), n(&done, "failed")),
+        (0, total0 + 1, n(&seeded, "failed"))
+    );
+    assert_eq!(done["storeEpoch"], epoch);
+    assert!(
+        done["counterSeq"].as_u64() > busy["counterSeq"].as_u64(),
+        "{done}"
+    );
+
+    ws.send(Message::text(json!({
+        "type":"mark_read","reqId":"r2","clientRequestId":"c2","threadId": thread, "seq": 1_000_000
+    }).to_string())).await.unwrap();
+    let read = until(&mut ws, |f| {
+        f["type"] == "fleet"
+            && counters(f)["completed"] == completed0 + 1
+            && counters(f)["completedUnread"] == unread0
+    })
+    .await;
+    let read = counters(&read);
+    assert_eq!(read["storeEpoch"], epoch);
+    assert!(
+        read["counterSeq"].as_u64() > done["counterSeq"].as_u64(),
+        "{read}"
+    );
+    let parsed: goat2_contracts::FleetMachineWork =
+        serde_json::from_value(json!({"running":0,"attention":0,"agents":[],"counters":read}))
+            .unwrap();
+    assert_eq!(
+        u64::from(parsed.counters.unwrap().completed),
+        completed0 + 1
+    );
 }
 
 /// Lane goat2_p6_fleet_usage: the host says it serves every machine's provider limits, and

@@ -111,13 +111,4 @@ impl Inner {
         }
         card
     }
-
-    /// Every stored card with its fence overlaid.
-    pub(super) fn cards_with_fence(&self) -> Vec<goat2_contracts::ThreadCard> {
-        self.store
-            .cards()
-            .into_iter()
-            .map(|card| self.with_fence(card))
-            .collect()
-    }
 }

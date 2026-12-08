@@ -420,3 +420,51 @@ async fn concurrent_add_and_remove_stay_atomic_with_hub() {
         );
     }
 }
+
+/// Review r1 P1 1 and P2: a policy detach takes ownership from the link before its task is aborted, so the aborted
+/// task's feed (dropped on whichever worker) never purges the machine; 200 rounds keep it held with no Left.
+/// stop_all then purges every machine, the detached one included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detached_link_keeps_its_machine_and_stop_all_purges_detached_machines_too() {
+    struct IdleConn;
+    impl CardConn for IdleConn {
+        async fn next(&mut self) -> Option<SourceFrame> {
+            std::future::pending().await
+        }
+    }
+    struct IdleSource;
+    impl CardSource for IdleSource {
+        type Conn = IdleConn;
+        async fn open(&mut self, _after: Option<(Epoch, u64)>) -> Result<Self::Conn, LinkError> {
+            Ok(IdleConn)
+        }
+    }
+    let links = RemoteLinks::new();
+    let mut rx = links.hub().subscribe();
+    for round in 0..200 {
+        links
+            .add(machine("m"), IdleSource, DialRank::Direct)
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        tokio::task::yield_now().await;
+        assert!(links.detach("m"), "round {round}");
+        assert!(!links.has_link("m"));
+    }
+    // let the aborted tasks finish dropping their feeds on the other workers
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    let counters = links.hub().counters();
+    assert_eq!(counters.len(), 1);
+    assert!(!counters[0].attached);
+    while let Ok(event) = rx.try_recv() {
+        assert!(
+            !matches!(event, RemoteEvent::Left { .. }),
+            "a policy detach is never a Left"
+        );
+    }
+    links.stop_all();
+    assert!(links.hub().counters().is_empty());
+    assert!(
+        matches!(rx.try_recv(), Ok(RemoteEvent::Left { machine, .. }) if machine.node_id == "m")
+    );
+}

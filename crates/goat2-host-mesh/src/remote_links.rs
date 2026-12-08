@@ -106,17 +106,34 @@ impl RemoteLinks {
         Ok(())
     }
 
-    /// Stop the machine's link and detach its feed synchronously so an immediate reattach never
-    /// races the aborted task's drop; every includeRemote subscription gets that machine's one
-    /// scoped reset. False when no such machine.
+    /// Left: stop the machine's link and forget its cards synchronously (so an immediate reattach never races the
+    /// aborted task's drop); every includeRemote subscription gets that machine's one scoped reset. Only for a
+    /// machine that is no longer a member (forget, unpair, disabled, removed from Pen, identity rotated); a link this
+    /// host's resource policy closes uses [Self::detach]. A detached machine (no link, cards kept) is forgotten too.
+    /// False when this host neither linked nor held the machine.
     pub fn remove(&self, node_id: &str) -> bool {
         let mut links = self.lock();
+        // the hub first: the aborted task's feed must not own the machine when it drops (review r1 P1 1)
+        let forgotten = self.hub.forget(node_id);
         let link = links.remove(node_id);
         let removed = link.map(|l| l.task.abort()).is_some();
-        if removed {
-            self.hub.detach(node_id);
-        }
-        removed
+        removed || forgotten
+    }
+
+    /// Detached: stop the machine's link (its live card stream and retries) and keep its cards, generation and saved
+    /// remote cursor in the hub, so a later [Self::add] resumes from that cursor with no reset and no card lost.
+    /// For the active-link cap's LRU eviction, a working machine's grace running out, a summary demotion and idle
+    /// eviction. False when no such link.
+    pub fn detach(&self, node_id: &str) -> bool {
+        let mut links = self.lock();
+        let Some(link) = links.remove(node_id) else {
+            return false;
+        };
+        // Ownership goes first, under the links lock: a feed dropped by the aborting task on another worker then owns
+        // nothing and cannot purge the machine (review r1 P1 1).
+        self.hub.detach(node_id);
+        link.task.abort();
+        true
     }
 
     /// Wake a backing-off link to dial immediately without tearing down its feed or card cursor.
@@ -168,12 +185,13 @@ impl RemoteLinks {
 }
 
 impl RemoteLinks {
-    /// Stop every link (host shutdown); each machine leaves with its link (lane E P3 on e48d507bd3).
+    /// Stop every link (host shutdown); every machine leaves, detached ones included (lane E P3 on e48d507bd3; review
+    /// r1 P2).
     pub fn stop_all(&self) {
         let mut links = self.lock();
-        for (node_id, link) in std::mem::take(&mut *links) {
+        self.hub.forget_all();
+        for (_, link) in std::mem::take(&mut *links) {
             link.task.abort();
-            self.hub.detach(&node_id);
         }
     }
 }
