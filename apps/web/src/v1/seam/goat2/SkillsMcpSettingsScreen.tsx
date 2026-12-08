@@ -10,7 +10,7 @@ import type {
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useWebLocale, useWebT } from "../../../i18n/index.ts";
 import {
   SettingsPageContainer,
@@ -320,73 +320,99 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
             const secretSummary = formatSecretCount(server.transport, secretCount);
             const sdkBadges = supportedSdkBadges(server.transport, locale);
             return (
-              <SettingsRow
-                key={name}
-                title={name}
-                description={
-                  <span className="block">
-                    <span>
-                      {server.transport} ·{" "}
-                      {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
-                      {secretSummary ? ` · ${secretSummary}` : ""}
+              <Fragment key={name}>
+                <SettingsRow
+                  title={name}
+                  description={
+                    <span className="block">
+                      <span>
+                        {server.transport} ·{" "}
+                        {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
+                        {secretSummary ? ` · ${secretSummary}` : ""}
+                      </span>
+                      <br />
+                      <span>
+                        {t("settings.skillsMcp.agentsSeeAs", {
+                          providerName: goatMcpProviderName(name),
+                        })}
+                      </span>
+                      <span
+                        data-mcp-sdk-badges={server.transport}
+                        aria-label={t("settings.skillsMcp.sdkSupportLabel")}
+                        className="mt-1.5 flex flex-wrap items-center gap-1"
+                      >
+                        <span className="sr-only">{t("settings.skillsMcp.sdkSupportLabel")}:</span>
+                        {sdkBadges.map((badge) => (
+                          <Badge key={badge.id} variant="outline" data-mcp-sdk-badge={badge.id}>
+                            {badge.label}
+                          </Badge>
+                        ))}
+                      </span>
                     </span>
-                    <br />
-                    <span>
-                      {t("settings.skillsMcp.agentsSeeAs", {
-                        providerName: goatMcpProviderName(name),
-                      })}
-                    </span>
-                    <span
-                      data-mcp-sdk-badges={server.transport}
-                      aria-label={t("settings.skillsMcp.sdkSupportLabel")}
-                      className="mt-1.5 flex flex-wrap items-center gap-1"
-                    >
-                      <span className="sr-only">{t("settings.skillsMcp.sdkSupportLabel")}:</span>
-                      {sdkBadges.map((badge) => (
-                        <Badge key={badge.id} variant="outline" data-mcp-sdk-badge={badge.id}>
-                          {badge.label}
-                        </Badge>
-                      ))}
-                    </span>
-                  </span>
-                }
-                control={
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      aria-label={t("settings.skillsMcp.enableItemAria", { name })}
-                      checked={server.enabled}
-                      disabled={pending}
-                      onCheckedChange={(enabled) =>
-                        void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))
-                      }
-                    />
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => {
-                        setError(null);
-                        setEditing({ name });
-                      }}
-                    >
-                      {t("settings.skillsMcp.action.edit")}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => {
-                        setError(null);
-                        setRemoving(name);
-                      }}
-                    >
-                      {t("settings.skillsMcp.action.remove")}
-                    </Button>
-                  </div>
-                }
-              />
+                  }
+                  control={
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        aria-label={t("settings.skillsMcp.enableItemAria", { name })}
+                        checked={server.enabled}
+                        disabled={pending}
+                        onCheckedChange={(enabled) =>
+                          void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))
+                        }
+                      />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => {
+                          setError(null);
+                          setEditing({ name });
+                        }}
+                      >
+                        {t("settings.skillsMcp.action.edit")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => {
+                          setError(null);
+                          setRemoving(name);
+                        }}
+                      >
+                        {t("settings.skillsMcp.action.remove")}
+                      </Button>
+                    </div>
+                  }
+                />
+                {server.transport === "stdio" ? (
+                  <SettingsRow
+                    title={t("settings.skillsMcp.lazyStartTitle")}
+                    description={t("settings.skillsMcp.lazyStartDescription")}
+                    control={
+                      <Switch
+                        aria-label={`${t("settings.skillsMcp.lazyStartTitle")} — ${name}`}
+                        checked={host.settings.mcpLazyStartServers.includes(name)}
+                        disabled={!isLive || host.saving.mcpLazyStartServers === true}
+                        onCheckedChange={(checked) =>
+                          void host.saveSettings("mcpLazyStartServers", {
+                            mcpLazyStartServers: checked
+                              ? [...host.settings.mcpLazyStartServers.filter((item) => item !== name), name]
+                              : host.settings.mcpLazyStartServers.filter((item) => item !== name),
+                          })
+                        }
+                      />
+                    }
+                  />
+                ) : null}
+              </Fragment>
             );
           })}
+          {host.errors.mcpLazyStartServers ? (
+            <p role="alert" className="px-4 py-1 text-sm text-destructive">
+              {host.errors.mcpLazyStartServers}
+            </p>
+          ) : null}
           {error && editing === null && removing === null ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
               <HostErrorText message={error} />

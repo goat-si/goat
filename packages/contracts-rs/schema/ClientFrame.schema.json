@@ -6506,6 +6506,13 @@
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
+        "mcpLazyStartServers": {
+          "description": "Sets [crate::HostSettings::mcp_lazy_start_servers]. Absent leaves it as it is; null is invalid.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "memoryDreamEnabled": {
           "description": "Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.",
           "type": "boolean"

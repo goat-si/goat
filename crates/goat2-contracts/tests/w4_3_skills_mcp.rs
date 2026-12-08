@@ -39,6 +39,7 @@ fn older_settings_json_decodes_with_w4_3_defaults() {
     assert!(defaults.disabled_global_skills.is_empty());
     assert!(defaults.disabled_built_in_skills.is_empty());
     assert!(defaults.mcp_servers.is_empty());
+    assert!(defaults.mcp_lazy_start_servers.is_empty());
 }
 
 #[test]
@@ -50,6 +51,7 @@ fn update_settings_new_fields_are_absent_only() {
         "disabledGlobalSkills": ["goat:code-review"],
         "agentToolListing": "core_eval",
         "enableAgentThemeWrites": true,
+        "mcpLazyStartServers": ["example"],
         "disabledBuiltInSkills": ["goat-discipline", "goat-docs"]
     });
     let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
@@ -59,6 +61,7 @@ fn update_settings_new_fields_are_absent_only() {
         "disabledGlobalSkills",
         "agentToolListing",
         "enableAgentThemeWrites",
+        "mcpLazyStartServers",
         "disabledBuiltInSkills",
     ] {
         let mut null_frame = frame.clone();

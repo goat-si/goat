@@ -60,6 +60,8 @@
   "settings.skillsMcp.hostLoading": "ホストの設定を読み込み中…",
   "settings.skillsMcp.hostUnavailable": "スキルと MCP の設定を管理するには、GOAT ホストに接続してください。",
   "settings.skillsMcp.injectionBadge": "ホストに保存済み · エンジンへの注入は利用不可",
+  "settings.skillsMcp.lazyStartDescription": "スレッドが初めて使用するときにこのサーバーを起動し、2分間使用されないと停止します。開いているページやセッションなど、状態を保持するサーバーではオフにしてください。",
+  "settings.skillsMcp.lazyStartTitle": "必要時に起動",
   "settings.skillsMcp.listing.core": "コアツール",
   "settings.skillsMcp.listing.core_eval": "コアツール + goat_eval",
   "settings.skillsMcp.listing.full": "すべてのツール",

@@ -262,6 +262,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     disabledGlobalSkills: [],
     agentToolListing: "core",
     enableAgentThemeWrites: false,
+    mcpLazyStartServers: [],
     disabledBuiltInSkills: [],
     mcpServers: {},
     storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
@@ -3197,6 +3198,7 @@ export class FakeHost implements Transport {
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
+        if (frame.mcpLazyStartServers !== undefined) this.settings = { ...this.settings, mcpLazyStartServers: frame.mcpLazyStartServers };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
         if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };

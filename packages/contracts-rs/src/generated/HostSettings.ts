@@ -65,6 +65,11 @@ agentToolListing: AgentToolListing,
  */
 enableAgentThemeWrites: boolean,
 /**
+ * Names of user-configured stdio MCP servers started on demand in new sessions.
+ * Listed servers stop after two idle minutes and restart on the next call.
+ */
+mcpLazyStartServers: Array<string>,
+/**
  * Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,
  * `packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings
  * so a future built-in skill written by a newer build decodes cleanly without freezing settings.

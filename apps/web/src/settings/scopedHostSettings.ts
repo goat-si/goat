@@ -32,6 +32,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   disabledGlobalSkills: [],
   agentToolListing: "core",
   enableAgentThemeWrites: false,
+    mcpLazyStartServers: [],
   disabledBuiltInSkills: [],
   mcpServers: {},
   storageCleanup: {

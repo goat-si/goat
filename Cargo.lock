@@ -1134,8 +1134,10 @@ dependencies = [
 name = "goat2-acp-mcp-bridge"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "reqwest",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

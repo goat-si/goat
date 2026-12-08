@@ -613,6 +613,15 @@ impl Actor {
                         has_goat_tools,
                         &spec.external_mcp_servers,
                     ));
+                    // PERF-P0-09: after telemetry took the real launches, opted-in stdio servers go
+                    // through the lazy proxy (started on the first call, stopped when idle).
+                    crate::core::mcp_lazy::apply(
+                        &host.inner.opts.data_dir,
+                        &settings,
+                        &driver,
+                        &spec.engine,
+                        &mut spec.external_mcp_servers,
+                    );
                     let current = host.inner.store.card(&spec.thread_id);
                     let refusal = if let Some(card) = current.as_ref() {
                         if card.engine.provider_instance_id != spec.engine.provider_instance_id {
@@ -751,6 +760,13 @@ impl Actor {
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
+                                        crate::core::mcp_lazy::apply(
+                                            &host.inner.opts.data_dir,
+                                            &host.inner.settings.get(),
+                                            &driver,
+                                            &spec.engine,
+                                            &mut spec.external_mcp_servers,
+                                        );
                                     }
                                     if host.new_run_pressure_held() {
                                         let _ = tx.send(Msg::OverflowDuringStart { pgen });

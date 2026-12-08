@@ -188,7 +188,7 @@ lazy or idle option (3.4), so the only place to add one is the launch itself. Pr
 
 ### 3.5 Switch and rollout (default off)
 
-- Host setting `mcpLazyStart` (default off) and a per-server lifecycle `eager` (default) | `lazy` |
+- A proposed host-wide switch (default off) and a per-server lifecycle `eager` (default) | `lazy` |
   `lazy_reclaim` with an idle window (default 10 min, the engine idle stop). Off means today's direct launch.
 - Steps: (0) slice 1 on every host for a week; the owner reads the per-server numbers. (1) Ship the proxy behind
   the switch, off, with tests: isolation (two threads with the same server get two proxies and two servers; a new
@@ -215,3 +215,11 @@ Known slice 1 limits to fix forward before relying on those numbers (review `thr
 P2): a session registered during a scan can be dropped from telemetry until its next registration; argument matching
 accepts extra leading arguments; a child matching several servers is set aside before the ambiguity check; the state
 lock is held during the process-tree walk.
+
+### 3.7 Reopened for R4 (2026-12-08): built as a per-server opt-in
+
+The owner reopened slice 2 as the R4 gate. It was built as the proxy in 3.2, as a `lazy-stdio` mode of the
+existing `goat2-acp-mcp-bridge` sidecar, with these differences from 3.5: the switch is a per-server opt-in list
+`HostSettings.mcpLazyStartServers` (empty by default, so every server stays eager), the idle window is
+2 minutes, and lazy start and idle reclaim come together. Design, tests and
+limits: [devlog 2026-12-08-perf-p0-09-mcp-lazy-spawn](../design/devlog/2026-12-08-perf-p0-09-mcp-lazy-spawn.md).

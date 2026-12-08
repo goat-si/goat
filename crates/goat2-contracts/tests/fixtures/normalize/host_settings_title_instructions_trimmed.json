@@ -23,6 +23,7 @@
       },
       "threadTitleInstructions": "Short",
       "disabledGlobalSkills": [],
+      "mcpLazyStartServers": [],
       "agentToolListing": "core",
       "enableAgentThemeWrites": false,
       "disabledBuiltInSkills": [],

@@ -33,6 +33,7 @@ pub mod instructions;
 pub mod live_residency;
 #[cfg(test)]
 mod live_residency_tests;
+pub(crate) mod mcp_lazy;
 pub mod mcp_ops;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;

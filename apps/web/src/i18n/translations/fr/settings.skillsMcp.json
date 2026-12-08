@@ -60,6 +60,8 @@
   "settings.skillsMcp.hostLoading": "Chargement des paramètres de l’hôte…",
   "settings.skillsMcp.hostUnavailable": "Connectez-vous à l’hôte GOAT pour gérer les paramètres des compétences et de MCP.",
   "settings.skillsMcp.injectionBadge": "Enregistré sur l’hôte · Injection dans le moteur indisponible",
+  "settings.skillsMcp.lazyStartDescription": "Démarre ce serveur lorsqu’un fil l’utilise pour la première fois et l’arrête après 2 minutes sans utilisation. Désactivez cette option pour les serveurs qui conservent un état, comme des pages ouvertes ou des sessions.",
+  "settings.skillsMcp.lazyStartTitle": "Démarrer à la demande",
   "settings.skillsMcp.listing.core": "Outils essentiels",
   "settings.skillsMcp.listing.core_eval": "Outils essentiels + goat_eval",
   "settings.skillsMcp.listing.full": "Tous les outils",

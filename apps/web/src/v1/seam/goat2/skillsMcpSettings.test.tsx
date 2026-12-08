@@ -471,6 +471,15 @@ describe("SkillsMcpSettingsScreen", () => {
         "ACP agents",
       ]);
 
+      const lazySwitch = container.querySelector<HTMLElement>('[aria-label="Start on demand — filesystem"]');
+      expect(lazySwitch).not.toBeNull();
+      await act(async () => {
+        lazySwitch!.click();
+        await flushMicrotasks();
+      });
+      expect(fake.received.some((f) => f.type === "update_settings" &&
+        JSON.stringify(f.mcpLazyStartServers) === JSON.stringify(["filesystem"]))).toBe(true);
+
       // 6. Edit server -> key input is disabled with sentinel "••••••", saving preserves existing secret.
       const editBtn = Array.from(container.querySelectorAll("button")).find(
         (b) => b.textContent?.trim() === "Edit",
@@ -589,6 +598,7 @@ describe("SkillsMcpSettingsScreen", () => {
         await flushMicrotasks();
       });
 
+      expect(container.querySelector('[aria-label="Start on demand — linear"]')).toBeNull();
       const httpBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());

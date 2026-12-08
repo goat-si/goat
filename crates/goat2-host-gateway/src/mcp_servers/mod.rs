@@ -47,6 +47,8 @@ use crate::secrets::{
 };
 use crate::settings::SettingsStore;
 
+pub mod lazy;
+
 /// Entry keys longer than this switch to SHA-256 hex in the secret filename so
 /// `FileSecretStore::temp_path` (`<name>.bin.<uuid>.tmp`) never hits `NAME_MAX` (255).
 const LONG_ENTRY_KEY_BYTES: usize = 64;

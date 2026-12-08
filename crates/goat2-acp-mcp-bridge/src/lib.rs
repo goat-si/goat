@@ -2,6 +2,10 @@
 //! GOAT 2 (Dev) must bundle this binary next to goat2-host.
 //! v1: packages/provider-acp/src/server/AcpSessionRuntime.ts:1475-1494 and mcpContext.ts.
 
+/// Lazy start and idle reclaim for user-configured stdio MCP servers (PERF-P0-09); Unix only.
+#[cfg(unix)]
+pub mod lazy_stdio;
+
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

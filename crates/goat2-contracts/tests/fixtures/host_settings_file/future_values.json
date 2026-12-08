@@ -11,6 +11,7 @@
     "disabledGlobalSkills": [
       "goat:my-skill"
     ],
+    "mcpLazyStartServers": [],
     "agentToolListing": "full",
     "enableAgentThemeWrites": true,
     "disabledBuiltInSkills": [
