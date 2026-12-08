@@ -4771,6 +4771,15 @@ async fn abrupt_exit_cancels_pending_steers() {
     );
 }
 
+async fn wait_for_marker(path: &std::path::Path) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !path.exists() && tokio::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded 5s poll waiting for mock agent marker file
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(path.exists(), "expected marker {}", path.display());
+}
+
 /// Regression for Terra R2 P1 on NEW-P1-STEER: when Prompt 1 is still in-flight, Steer 2 finishes
 /// out of order, Steer 3 is sent, and a stale chunk arrives from Prompt 1 before Stop, Steer 3
 /// must NEVER be falsely marked `Completed` (must track exact in-flight prompt set, not max).
@@ -4842,11 +4851,7 @@ async fn out_of_order_prompt_response_does_not_complete_newer_steer_on_stale_chu
             .await,
         SteerResult::Accepted
     );
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !s2_started.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(s2_started.exists(), "steer 2 script should start");
+    wait_for_marker(&s2_started).await;
     // Steer 3 waits without producing any output (unread) while Prompt 1 and Steer 2 are open.
     let s3_started = dir.path().join("ooo-s3-started");
     std::fs::write(
@@ -4872,21 +4877,10 @@ async fn out_of_order_prompt_response_does_not_complete_newer_steer_on_stale_chu
             .await,
         SteerResult::Accepted
     );
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !s3_started.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(s3_started.exists(), "steer 3 script should start");
+    wait_for_marker(&s3_started).await;
     // Now let Steer 2 finish out-of-order while Prompt 1 is still in flight.
     std::fs::write(&s2_finish_gate, "").unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !s2_done_marker.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        s2_done_marker.exists(),
-        "steer 2 should finish out of order"
-    );
+    wait_for_marker(&s2_done_marker).await;
     // Release Prompt 1's stale chunk while Prompt 1 is STILL in-flight!
     std::fs::write(&p1_stale_gate, "").unwrap();
     let mut all = Vec::new();
@@ -4974,16 +4968,6 @@ async fn out_of_order_settle_and_finalize_never_complete_in_flight_earlier_steer
             break;
         }
     }
-    let wait_file = |path: &std::path::Path| {
-        let p = path.to_path_buf();
-        async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while !p.exists() && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(p.exists(), "expected marker {}", p.display());
-        }
-    };
     // Steer 2 stays open/unread until after the turn finishes.
     std::fs::write(
         &script,
@@ -5008,7 +4992,7 @@ async fn out_of_order_settle_and_finalize_never_complete_in_flight_earlier_steer
             .await,
         SteerResult::Accepted
     );
-    wait_file(&s2_started).await;
+    wait_for_marker(&s2_started).await;
 
     // Steer 3 finishes out-of-order while Steer 4 is current and Prompt 1 + Steer 2 stay open.
     std::fs::write(
@@ -5035,7 +5019,7 @@ async fn out_of_order_settle_and_finalize_never_complete_in_flight_earlier_steer
             .await,
         SteerResult::Accepted
     );
-    wait_file(&s3_started).await;
+    wait_for_marker(&s3_started).await;
 
     // Steer 4 becomes current and later finalizes the turn as TurnOutcome::Done.
     std::fs::write(
@@ -5061,11 +5045,11 @@ async fn out_of_order_settle_and_finalize_never_complete_in_flight_earlier_steer
             .await,
         SteerResult::Accepted
     );
-    wait_file(&s4_started).await;
+    wait_for_marker(&s4_started).await;
 
     // Release Steer 3 out-of-order -> must complete Steer 3 ONLY, never Steer 2.
     std::fs::write(&s3_gate, "").unwrap();
-    wait_file(&s3_done).await;
+    wait_for_marker(&s3_done).await;
     let mut all = Vec::new();
     loop {
         let ev = next(&mut handle).await;
@@ -5196,16 +5180,6 @@ async fn superseded_cancelled_or_error_steer_is_cancelled_not_completed_when_new
                 break;
             }
         }
-        let wait_file = |path: &std::path::Path| {
-            let p = path.to_path_buf();
-            async move {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                while !p.exists() && tokio::time::Instant::now() < deadline {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                assert!(p.exists(), "expected marker {}", p.display());
-            }
-        };
         // Steer 2 starts and waits, then fails with `cancelled` or JSON-RPC `error`.
         std::fs::write(
             &script,
@@ -5230,7 +5204,7 @@ async fn superseded_cancelled_or_error_steer_is_cancelled_not_completed_when_new
                 .await,
             SteerResult::Accepted
         );
-        wait_file(&s2_started).await;
+        wait_for_marker(&s2_started).await;
 
         // Steer 3 becomes current, later streams assistant text and finishes Done.
         std::fs::write(
@@ -5257,12 +5231,12 @@ async fn superseded_cancelled_or_error_steer_is_cancelled_not_completed_when_new
                 .await,
             SteerResult::Accepted
         );
-        wait_file(&s3_started).await;
+        wait_for_marker(&s3_started).await;
 
         // Finish Prompt 1 and fail/cancel Steer 2 first, wait for Steer 2's Cancelled event so
         // response order is deterministic, then let Steer 3 reply and finish Done.
         std::fs::write(&p1_gate, "").unwrap();
-        wait_file(&p1_done).await;
+        wait_for_marker(&p1_done).await;
         std::fs::write(&s2_gate, "").unwrap();
         let mut events = Vec::new();
         loop {
