@@ -41,3 +41,8 @@ the W1 seam entries (#4638). Observed now with `python3 docs/lanes/PART_HOT_W4_m
 - The W4 table targets 0 for `web-v1-inward-imports`, but slices W2-W6 change production call sites only; of the 52 files
   counted, 33 are production and 19 are tests (3 of them stylesheet imports in browser tests), which need their own slice
   or an allow-list decision.
+- 2026-12-09, after merging `origin/goat2` `a7fdfe167a` (A1 #4650, W2-W6 #4649, F1 #4646): ceilings re-measured at
+  143 fields, 54 locks, 172,923 production lines (A1 added 106) and 4 inward files. The 4 left are
+  `host/client/forge.ts` (slice W5's forge port types) and the three browser tests that import the v1 stylesheets
+  (`bot-home/BotChatGrokRhythm.browser.test.tsx`, `bot-home/BotReadReceipt.browser.test.tsx`,
+  `shell/overlayScrollbars.browser.test.ts`): they need an allow-list decision like `main.tsx` or a shared stylesheet entry.
