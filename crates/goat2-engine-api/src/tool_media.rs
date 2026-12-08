@@ -478,6 +478,7 @@ pub mod anchored {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
 
     #[test]
