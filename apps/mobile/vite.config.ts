@@ -190,6 +190,8 @@ const reactTests = [
   "src/features/goat-bot/useMobileGoatBotSession.test.tsx",
   "src/features/goat-bot/useMobileGoatBotEnvironments.test.tsx",
   "src/features/goat-bot/useMobileGoatBotSession.offline.test.tsx",
+  "src/features/goat-bot/useMobileGoatBotSession.chatTabs.test.tsx",
+  "src/features/goat-bot/MobileBotChatSwitcher.test.tsx",
   "src/features/goat-bot/useReplying.test.tsx",
   "src/features/settings/MemorySyncDiagnostics.test.tsx",
   "src/features/settings/MemoryV2Screen.test.tsx",

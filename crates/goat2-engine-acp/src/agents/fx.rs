@@ -240,6 +240,34 @@ impl AcpFlavor for Fx {
             .unwrap_or_else(|| "fx".to_owned());
         Ok(LaunchCommand::new(program, ["acp"]))
     }
+    /// v1 `discoverFxSkills` per workspace ([crate::agents::fx_skills::discover_fx_skills]),
+    /// under the HOME fx itself gets: the instance's launch environment when it sets HOME (a
+    /// blank value included: fx then reads no skills), else the host's. fx has no private home.
+    fn workspace_skills(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &std::path::Path,
+    ) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+        let home = match target.launch.as_ref().and_then(|l| l.env.get("HOME")) {
+            Some(home) => Some(home.clone()),
+            None => std::env::var("HOME").ok(),
+        };
+        let skills = crate::agents::fx_skills::discover_fx_skills(cwd, home.as_deref())
+            .into_iter()
+            .map(|skill| goat2_contracts::ServerProviderSkill {
+                name: skill.name,
+                description: skill.description,
+                path: skill.path.to_string_lossy().into_owned(),
+                scope: Some(skill.scope.to_owned()),
+                enabled: skill.enabled,
+                display_name: None,
+                short_description: None,
+                user_invocation_only: None,
+                user_invocable: None,
+            })
+            .collect();
+        Some(skills)
+    }
     fn session_mode_for(&self, mode: RuntimeMode, modes: Option<&ModeState>) -> Option<String> {
         let requested = fx_session_mode_for_policy(mode);
         let advertised: Vec<String> = modes

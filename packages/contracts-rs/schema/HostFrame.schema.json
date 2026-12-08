@@ -984,6 +984,25 @@
       ],
       "type": "object"
     },
+    "BotChatTab": {
+      "description": "[BotProfile::chat_tabs]: one more chat of a bot. Closing keeps the thread (`closedAt` set);\nreopening clears it, most recently closed first.",
+      "properties": {
+        "closedAt": {
+          "description": "RFC 3339 time a person closed the tab; absent while it is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face`.",
       "properties": {
@@ -1038,6 +1057,13 @@
               "type": "null"
             }
           ]
+        },
+        "chatTabs": {
+          "description": "More chats of this bot (#4246): `bot` threads of the same bot beside\n[Self::session_thread_id], in tab order. Each shares the bot's identity, instructions,\nmemory, tools and capabilities and has its own provider and model (its card's engine).\nThe session thread is always the first tab and is never listed here. Absent (the\ndefault) = the bot has its one session thread only, as before.",
+          "items": {
+            "$ref": "#/$defs/BotChatTab"
+          },
+          "type": "array"
         },
         "defaultModelSelection": {
           "$ref": "#/$defs/ModelSelection",
@@ -28926,6 +28952,10 @@
         },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
+          "type": "boolean"
+        },
+        "botChatTabs": {
+          "description": "This host runs bot chat tabs (#4246): `bot_chat_tab` and [crate::BotProfile::chat_tabs].\nClients show a bot's tab bar only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "botModelPolicy": {

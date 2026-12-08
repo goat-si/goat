@@ -614,6 +614,30 @@ pub(super) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// The provider of `base_remote` (its fetch URL, as [GhCliPrDriver::create_pr] resolves the base)
+/// when the recognizer names a forge other than GitHub; GitHub and unrecognized hosts answer None and
+/// keep the gh path. A remote git cannot read fails here, before anything is committed or pushed.
+pub(super) async fn non_github_base_provider(
+    cwd: &Path,
+    base_remote: &str,
+) -> Result<Option<goat2_contracts::SourceControlProviderInfo>, GitActionError> {
+    let url = Git::default()
+        .stdout(
+            "forge.pr_base_provider",
+            cwd,
+            &["remote", "get-url", "--", base_remote],
+        )
+        .await
+        .map_err(|_| {
+            GitActionError::Precondition("Could not resolve the PR base remote.".into())
+        })?;
+    Ok(url
+        .lines()
+        .next()
+        .and_then(crate::forge::git_actions::provider::recognize_remote_url)
+        .filter(|provider| !matches!(provider.kind.as_str(), "github" | "unknown")))
+}
+
 #[async_trait]
 impl ForgePrDriver for GhCliPrDriver {
     async fn lookup_published_repository(
@@ -701,6 +725,24 @@ impl ForgePrDriver for GhCliPrDriver {
         self.run_gh(cwd, &["auth", "status"], None)
             .await
             .map(|_| ())
+    }
+
+    /// The GitHub CLI creates pull requests on GitHub hosts only. A base remote the provider
+    /// recognizer names as another forge (the rule the git actions menu uses to call it a merge or
+    /// pull request there) is refused before anything is committed or pushed; GitHub and hosts it
+    /// does not recognize (GitHub Enterprise on a custom domain) keep the gh path.
+    async fn check_ready_for_base(
+        &self,
+        cwd: &Path,
+        base_remote: &str,
+    ) -> Result<(), GitActionError> {
+        if let Some(provider) = non_github_base_provider(cwd, base_remote).await? {
+            return Err(GitActionError::Precondition(format!(
+                "GOAT cannot create pull requests on {} yet, so nothing was committed or pushed. Push the branch and open the request on {} instead.",
+                provider.name, provider.name
+            )));
+        }
+        self.check_ready(cwd).await
     }
 
     async fn find_open_pr(

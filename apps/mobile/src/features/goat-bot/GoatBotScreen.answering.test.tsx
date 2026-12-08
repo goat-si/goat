@@ -1,4 +1,6 @@
 import "./goatBotScreenTestHarness";
+// The chat switcher (#4246) reads chat titles from the thread store.
+vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 import { act } from "react";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";

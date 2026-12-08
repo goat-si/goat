@@ -209,12 +209,20 @@ pub fn software_gpu_flag_for_emulator_version(version: Option<(u32, u32, u32)>) 
         "-gpu swiftshader_indirect"
     }
 }
+/// Most guest cores GOAT gives an emulator it starts. QEMU runs one host thread per guest core, so
+/// an AVD set to 8 cores kept 8 host cores busy (803% CPU) while it sat idle.
+pub const MAX_EMULATOR_CORES: usize = 4;
+
+/// Builds `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS`: the operator's own arguments first, then a GPU
+/// default, camera overrides, a `-cores` cap (`MAX_EMULATOR_CORES`, never above `host_cores`) and
+/// `-no-snapshot-save`. A `-gpu` or `-cores` the operator already set is kept as written.
 pub fn build_emulator_extra_args(
     existing: Option<&str>,
     is_macos_or_windows: bool,
     linux_headless_no_gpu: bool,
     version: Option<(u32, u32, u32)>,
     camera_overrides: &[&str],
+    host_cores: Option<usize>,
 ) -> String {
     let mut tokens = Vec::new();
     let mut input = quoted_tokens(existing.unwrap_or_default())
@@ -232,6 +240,7 @@ pub fn build_emulator_extra_args(
         }
         tokens.push(token.to_owned());
     }
+    let cores_set = tokens.iter().any(|v| unquoted(v) == "-cores");
     if !tokens.iter().any(|v| v == "-gpu") {
         if is_macos_or_windows {
             tokens.extend(["-gpu".into(), "host".into()]);
@@ -252,8 +261,40 @@ pub fn build_emulator_extra_args(
             tokens.extend(parts.map(str::to_owned));
         }
     }
+    if !cores_set {
+        let cores = host_cores
+            .unwrap_or(MAX_EMULATOR_CORES)
+            .clamp(1, MAX_EMULATOR_CORES);
+        tokens.extend(["-cores".to_owned(), cores.to_string()]);
+    }
     tokens.push("-no-snapshot-save".into());
     tokens.join(" ")
+}
+
+/// A token as the downstream shell-style parser reads it: quotes removed, escapes resolved.
+fn unquoted(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    let mut quote = None;
+    let mut escaped = false;
+    for c in token.chars() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                out.push(c);
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 // Preserve the original spelling, including quotes and escapes, for the downstream parser.
@@ -300,9 +341,10 @@ mod tests {
                 false,
                 false,
                 None,
-                &[]
+                &[],
+                Some(16)
             ),
-            "-verbose -name 'hello world' -no-snapshot-save"
+            "-verbose -name 'hello world' -cores 4 -no-snapshot-save"
         );
         assert_eq!(
             parse_emulator_version("INFO | Android emulator version 36.4.9.0"),
@@ -317,8 +359,42 @@ mod tests {
             "-gpu software"
         );
         assert_eq!(
-            build_emulator_extra_args(Some("-snapshot foo -verbose"), true, false, None, &[]),
-            "-verbose -gpu host -no-snapshot-save"
+            build_emulator_extra_args(
+                Some("-snapshot foo -verbose"),
+                true,
+                false,
+                None,
+                &[],
+                Some(16)
+            ),
+            "-verbose -gpu host -cores 4 -no-snapshot-save"
+        );
+    }
+    /// QEMU runs one host thread per guest core; an AVD with `hw.cpu.ncore=8` measured 803% CPU.
+    #[test]
+    fn emulator_args_cap_cores_at_four_and_at_host_cores_unless_operator_set_them() {
+        let args =
+            |existing, cores| build_emulator_extra_args(existing, true, false, None, &[], cores);
+        assert_eq!(args(None, Some(16)), "-gpu host -cores 4 -no-snapshot-save");
+        assert_eq!(args(None, Some(2)), "-gpu host -cores 2 -no-snapshot-save");
+        assert_eq!(args(None, Some(0)), "-gpu host -cores 1 -no-snapshot-save");
+        assert_eq!(args(None, None), "-gpu host -cores 4 -no-snapshot-save");
+        // The operator's own value wins, even above the cap and however it is quoted.
+        assert_eq!(
+            args(Some("-cores 8 -gpu swangle"), Some(16)),
+            "-cores 8 -gpu swangle -no-snapshot-save"
+        );
+        assert_eq!(
+            args(Some("\"-cores\" 6"), Some(16)),
+            "\"-cores\" 6 -gpu host -no-snapshot-save"
+        );
+        assert_eq!(
+            args(Some("'-cores' 6"), Some(16)),
+            "'-cores' 6 -gpu host -no-snapshot-save"
+        );
+        assert_eq!(
+            args(Some("\\-cores 6"), Some(16)),
+            "\\-cores 6 -gpu host -no-snapshot-save"
         );
     }
     #[test]
@@ -360,9 +436,10 @@ mod tests {
                 false,
                 true,
                 None,
-                &["-camera-front emulated", "-camera-back emulated"]
+                &["-camera-front emulated", "-camera-back emulated"],
+                Some(4)
             ),
-            "-gpu guest -camera-front webcam0 -camera-back emulated -no-snapshot-save"
+            "-gpu guest -camera-front webcam0 -camera-back emulated -cores 4 -no-snapshot-save"
         );
     }
 }

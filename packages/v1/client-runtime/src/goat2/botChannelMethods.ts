@@ -115,10 +115,12 @@ function botWorkCards(
   bots: ReadonlyArray<Goat2BotProfile>,
   hostNodeId: string | undefined,
 ): ReadonlyArray<BotWorkCard> {
-  const sessionThreads = new Set(bots.map((bot) => bot.sessionThreadId));
+  // A bot's chats: its session thread and its chat tabs (#4246), each starting its own work.
+  const chatsOf = (bot: Goat2BotProfile) => [bot.sessionThreadId, ...(bot.chatTabs ?? []).map((tab) => tab.threadId)];
+  const sessionThreads = new Set(bots.flatMap(chatsOf));
   const work: Array<BotWorkCard> = [];
   for (const bot of bots) {
-    for (const card of selectGoat2ChildCards(cards, bot.sessionThreadId, hostNodeId)) {
+    for (const card of chatsOf(bot).flatMap((chat) => selectGoat2ChildCards(cards, chat, hostNodeId))) {
       if (card.archivedAt !== null || card.sideChatOf !== undefined) continue;
       if (!card.machine && sessionThreads.has(card.id)) continue;
       const updatedAt = iso(card.updatedAt) ?? new Date(0).toISOString();
@@ -327,7 +329,8 @@ export function ingestGoat2BotMessage(
     }
     yield* ensureGoat2BotsSnapshot(wire);
     const bot = getGoat2CachedBots(wire).find(
-      (candidate) => candidate.sessionThreadId === address.threadId && isLiveBot(candidate),
+      (candidate) => isLiveBot(candidate) && (candidate.sessionThreadId === address.threadId ||
+        candidate.chatTabs?.some((tab) => tab.threadId === address.threadId && !tab.closedAt)),
     );
     if (bot === undefined) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
@@ -339,7 +342,7 @@ export function ingestGoat2BotMessage(
     const value = yield* wire.command(
       {
         type: "send_input",
-        threadId: bot.sessionThreadId,
+        threadId: address.threadId,
         text: input.text,
         mode: "followup",
         ...(attachments !== undefined ? { attachments } : {}),
@@ -348,7 +351,7 @@ export function ingestGoat2BotMessage(
     );
     if (attachments !== undefined) {
       for (const att of attachments) {
-        recordGoat2AttachmentThread(wire, att.id, bot.sessionThreadId);
+        recordGoat2AttachmentThread(wire, att.id, address.threadId);
       }
     }
     const inputId = value?.inputId;
@@ -360,7 +363,7 @@ export function ingestGoat2BotMessage(
     }
     return Schema.decodeUnknownSync(ChannelIngestResult)({
       inputId,
-      conversationId: bot.sessionThreadId,
+      conversationId: address.threadId,
       bindingId: `goat2-bot:${bot.botId}`,
       duplicate: false,
       state: "accepted",

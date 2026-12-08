@@ -2,7 +2,7 @@
 
 > **Status:** Canonical UI Single Source of Truth (Phase 1 Desktop/Web shipped specification; Phase 2 Mobile parity baseline)
 > **Applies to:** `apps/web/`, `apps/desktop/`, `packages/provider-icons/`, `packages/bot-face/`, Inline Visualize Runtime (`crates/goat2-host-assets/`), and `apps/mobile/` (Phase 2)
-> **Related:** [Motion specification](docs/MOTION.md) · [Architecture & product decisions](docs/DECISIONS.md) · [Design skill reference](goat2-skill/references/08_design_system.md)
+> **Related:** [Motion specification](docs/MOTION.md) · [Architecture & product decisions](docs/DECISIONS.md) · [Design skill reference](.agents/skills/goat2/references/design-system.md)
 
 Every coding agent, designer, and reviewer touching GOAT 2 UI reads this document before modifying screens, chrome, styles, or navigation. New surfaces and components must derive deterministically from this specification rather than inventing local colors, radii, layouts, or interaction patterns.
 

@@ -32,6 +32,12 @@ export interface DeviceStreamState {
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
   readonly streamError?: { readonly code: string; readonly message: string } | null;
+  /**
+   * The device refused input because it is locked or shows protected content (M13, Android FLAG_SECURE /
+   * iOS lock screen). The canvas was cleared when the refusal arrived and frames stay undrawn until input is
+   * accepted again; a dropped input connection keeps it set.
+   */
+  readonly secureScreen: boolean;
 }
 
 export interface DeviceStreamSession {
@@ -87,6 +93,7 @@ function resetPhysicalTicketRefreshCooldown(deviceKey: string): void {
 const PHYSICAL_TRANSIENT_WS_REFUSAL_CODES = new Set([
   "control_disabled",
   "device_locked",
+  "secure_screen_active",
   "incoming_call_active",
   "blocked_bundle",
   "device_paused",
@@ -169,6 +176,8 @@ function createPhysicalIosStreamClient(
     readonly onScreen: (screen: DeviceScreenSize) => void;
     readonly onUnauthorized: () => void;
     readonly onInputConnected: (connected: boolean, detail?: string) => void;
+    /** The device accepted an input (WS `ok: true` or a successful HTTP act): the only signal that ends M13's latch. */
+    readonly onInputAccepted: () => void;
     readonly onStreamError: (error: { code: string; message: string }) => void;
   },
 ): DeviceStreamClient {
@@ -181,6 +190,9 @@ function createPhysicalIosStreamClient(
     null;
   let activeWsTouch = false;
   let inputSocket: WebSocket | null = null;
+  // M13 freshness for HTTP acts: the last act sent, and the last act already sent when a secure refusal arrived.
+  let httpActSeq = 0;
+  let secureRefusalFloor = 0;
   let inputConnectGen = 0;
   let inputTicketAbort: AbortController | null = null;
   let inputConnecting = false;
@@ -291,6 +303,7 @@ function createPhysicalIosStreamClient(
           const record = parsed as Record<string, unknown>;
           if (record.ok === true) {
             callbacks.onInputConnected(true);
+            callbacks.onInputAccepted();
             return;
           }
           if (record.ok === false) {
@@ -304,6 +317,7 @@ function createPhysicalIosStreamClient(
             if (code === "control_disabled" || /control_disabled|control is disabled/iu.test(message)) {
               callbacks.onInputConnected(true, "control_disabled");
             } else if (PHYSICAL_TRANSIENT_WS_REFUSAL_CODES.has(code)) {
+              if (SECURE_SCREEN_INPUT_CODES.has(code)) secureRefusalFloor = httpActSeq;
               callbacks.onInputConnected(true, code || message);
             } else {
               callbacks.onInputConnected(false, message);
@@ -410,6 +424,9 @@ function createPhysicalIosStreamClient(
   ) => {
     if (stopped) return;
     if (sendInputWs(command)) return;
+    // HTTP acts run concurrently, so a success proves the screen is clear only if the request was sent after the
+    // latest secure-screen refusal (M13); an older request answering late says nothing about the screen now.
+    const seq = ++httpActSeq;
     void devicePhysicalAct({
       udid: key.deviceId,
       command,
@@ -418,6 +435,7 @@ function createPhysicalIosStreamClient(
       .then(() => {
         if (stopped) return;
         callbacks.onInputConnected(true);
+        if (seq > secureRefusalFloor) callbacks.onInputAccepted();
         if (!isInputWsOpen() && !inputConnecting) {
           clearInputReconnectTimer();
           inputReconnectAttempt = 0;
@@ -427,6 +445,18 @@ function createPhysicalIosStreamClient(
       .catch((cause: unknown) => {
         if (stopped) return;
         const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        // The HTTP layer (seam/state/device.ts deviceHttpRequest) keeps only the server's message; the host words a
+        // lock and a secure screen alike as "Device is locked" (goat2-host-device physical_ios DeviceLocked).
+        const code =
+          typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
+            ? cause.code
+            : (/\b(device_locked|secure_screen_active)\b/u.exec(message)?.[1] ??
+              (/\bdevice is locked\b/iu.test(message) ? "device_locked" : ""));
+        if (SECURE_SCREEN_INPUT_CODES.has(code)) {
+          secureRefusalFloor = httpActSeq;
+          callbacks.onInputConnected(true, code);
+          return;
+        }
         if (/control_disabled|control is disabled/iu.test(message) || (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "control_disabled")) {
           callbacks.onInputConnected(true, "control_disabled");
           return;
@@ -603,6 +633,9 @@ function createPhysicalIosStreamClient(
   };
 }
 
+/** Input refusals that mean the screen itself must not be shown (goat2-phone and physical iOS refusal codes). */
+export const SECURE_SCREEN_INPUT_CODES: ReadonlySet<string> = new Set(["device_locked", "secure_screen_active"]);
+
 export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   status: "connecting",
   detail: undefined,
@@ -613,6 +646,7 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   input: { connected: false },
   duoControl: { pending: false, requested: null, error: null },
   phoneUnavailable: false,
+  secureScreen: false,
 };
 
 export const deviceScreenKey = (environmentId: EnvironmentId, hostId: string, deviceId: string) =>
@@ -644,6 +678,8 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     const canvasSink = createCanvasFrameSink(canvas, () => frameListener?.());
     const frameSink: DeviceFrameSink = {
       present(source, width, height) {
+        // Consumed but never drawn while the device shows a locked or protected screen.
+        if (state.secureScreen) return true;
         if (directFrameSink?.present(source, width, height)) return true;
         return canvasSink.present(source, width, height);
       },
@@ -652,6 +688,21 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       state = { ...state, ...patch };
       session = { ...session, state };
       get.setSelf(session);
+    };
+    // Setting a canvas dimension, even to its current value, resets its bitmap for 2D and WebGL alike.
+    const clearFrame = () => {
+      const width = canvas.width;
+      canvas.width = width;
+    };
+    // A secure-screen refusal latches; only an accepted input ends it (a reconnect, a drop or another refusal says
+    // nothing about the screen).
+    const applyInput = (connected: boolean, detail?: string) => {
+      const secureScreen = state.secureScreen || (detail !== undefined && SECURE_SCREEN_INPUT_CODES.has(detail));
+      if (secureScreen && !state.secureScreen) clearFrame();
+      update({ input: { connected, ...(detail ? { detail } : {}) }, secureScreen });
+    };
+    const acceptInput = () => {
+      if (state.secureScreen) update({ secureScreen: false });
     };
     const client =
       key.physical && key.platform === "ios"
@@ -664,8 +715,8 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
             onStreamError: (streamError) => update({ streamError, status: "error" }),
-            onInputConnected: (connected, detail) =>
-              update({ input: { connected, ...(detail ? { detail } : {}) } }),
+            onInputConnected: applyInput,
+            onInputAccepted: acceptInput,
           })
         : createDeviceStreamClient(
             { platform: key.platform, deviceId: key.deviceId, access: key.access },
@@ -687,8 +738,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               onMjpegFallback: (mjpegUrl) =>
                 update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
               onCanvasVideo: () => update({ mjpegUrl: null }),
-              onInputConnected: (connected, detail) =>
-                update({ input: { connected, ...(detail ? { detail } : {}) } }),
+              onInputConnected: applyInput,
             },
           );
     session = {

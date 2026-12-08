@@ -47,15 +47,15 @@ const ICONS: Record<string, IconComponent> = {
   trash: TrashIcon,
 };
 
-// The palette has its own rows for these, and no inline title editor for rename.
+// The palette has its own rows for these.
 const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
-  "rename",
   "project-settings",
   "bot-follow",
   "bot-stop-following",
 ]);
 
 const SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
+  rename: "thread.rename",
   settle: "thread.settle",
   unsettle: "thread.settle",
   pin: "thread.pin",

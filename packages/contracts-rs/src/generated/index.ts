@@ -52,6 +52,8 @@ export type * from "./AttachmentUploadRequest.ts";
 export type * from "./AttachmentUploadUrl.ts";
 export type * from "./AttentionGap.ts";
 export type * from "./BlobRef.ts";
+export type * from "./BotChatTab.ts";
+export type * from "./BotChatTabAction.ts";
 export type * from "./BotFace.ts";
 export type * from "./BotId.ts";
 export type * from "./BotNoteSearchHit.ts";

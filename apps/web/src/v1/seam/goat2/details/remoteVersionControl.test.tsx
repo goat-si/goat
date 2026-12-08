@@ -45,7 +45,13 @@ class ScriptedTransport implements Transport {
 
 const machine = { nodeId: "remote-node", name: "mac-studio" };
 const base = Object.values(demoWorld().threads)[0]!.card;
-const remoteCard: ThreadCard = { ...base, id: "remote-thread", machine, engine: { ...base.engine, cwd: "/repo" } };
+// The owner host projects the thread's linked PRs onto the card it serves, and the relayed card keeps them
+// (crates/goat2-host-core/src/core/card_overlay.rs); the thread PR chip renders from the card (RL-C2, #4592).
+const linkedPr = {
+  host: "github.com", repository: "org/repo", number: 4242, url: "https://github.com/org/repo/pull/4242", state: "open" as const,
+  title: "Remote linked PR", headBranch: "feat/remote", baseBranch: "main", isDraft: false, updatedAt: "2026-12-08T00:00:00Z",
+};
+const remoteCard: ThreadCard = { ...base, id: "remote-thread", machine, engine: { ...base.engine, cwd: "/repo" }, pullRequests: [linkedPr] };
 const remoteCards = { [threadKey(remoteCard.id, machine)]: remoteCard };
 
 function makeClient(cards: Record<string, ThreadCard>, handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
@@ -95,7 +101,7 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
     return { box, transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
   }
 
-  it("shows GOAT 1's Version Control and sends every git, diff and PR read to the owner machine", async () => {
+  it("shows GOAT 1's Version Control, sends every git, diff and PR read to the owner machine, and shows card PRs without polling", async () => {
     const { transport, cleanup } = await renderDetails((frame, emit) => {
       if (!("reqId" in frame)) return;
       if (frame.type === "git_status") {
@@ -106,6 +112,8 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
           files: [{ path: "src/a.ts", previousPath: null, additions: 7, deletions: 1 }], totals: { count: 1, additions: 7, deletions: 1 } } } as HostFrame));
       } else if (frame.type === "thread_pull_request") {
         queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
+      } else if (frame.type === "pull_request_get") {
+        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequest: linkedPr } } as HostFrame));
       }
     });
     try {
@@ -114,7 +122,14 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
       expect(document.body.querySelector("[data-changes-action]")?.textContent).toContain("Changes (vs origin/main)");
       expect(document.body.querySelector('[aria-label="Git action options"]')).not.toBeNull();
       expect(document.body.querySelector("[data-thread-details-branch]")?.textContent).toContain("feat/remote");
-      for (const type of ["git_status", "vcs_diff", "thread_pull_request"] as const) {
+      // The linked PR comes from the owner's card: no thread_pull_request poll leaves this client.
+      expect(document.body.textContent).toContain("#4242");
+      expect(transport.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(0);
+      // Opening the PR's checks reads it on demand, on the owner machine.
+      const trigger = document.body.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
+      expect(trigger).not.toBeNull();
+      await act(async () => { trigger!.click(); await new Promise((r) => setTimeout(r, 30)); });
+      for (const type of ["git_status", "vcs_diff", "pull_request_get"] as const) {
         const frames = transport.sent.filter((f) => f.type === type);
         expect(frames.length, type).toBeGreaterThan(0);
         for (const frame of frames) expect(frame, type).toMatchObject({ threadId: "remote-thread", machine });

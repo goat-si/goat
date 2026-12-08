@@ -110,6 +110,8 @@ pub fn phone_mesh_hello_for_live_view(
         "computer_use_stop".to_owned(),
         "host_memory".to_owned(),
         "usage_ledger".to_owned(),
+        // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
+        "bot_chat_tabs".to_owned(),
         crate::ws::peer::MESH_CAP_EFFECTIVE_CWD.to_owned(),
     ];
     if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
@@ -1217,6 +1219,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UpdateBot { .. }
         | ClientFrame::ArchiveBot { .. }
         | ClientFrame::RestoreBot { .. }
+        | ClientFrame::BotChatTab { .. }
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::AnswerSecretRequest { .. }

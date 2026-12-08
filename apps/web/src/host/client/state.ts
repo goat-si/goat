@@ -217,6 +217,8 @@ export abstract class HostClientState {
   protected remoteDeleteArchiveSupported: boolean | null = null;
   /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
   protected softDeleteReceiptsValue: boolean | null = null;
+  /** host_status.botChatTabs (#4246): the host opens, closes and reopens bot chat tabs (bot_chat_tab). */
+  protected botChatTabsValue = false;
   /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
   protected remoteSecretAnswersSupported: boolean | null = null;
   /** The host serves images and files of another machine's thread (host_status remoteAssets). */

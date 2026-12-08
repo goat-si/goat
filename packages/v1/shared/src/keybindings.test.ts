@@ -6,6 +6,7 @@ import {
   matchesKeybindingShortcut,
   mergeWithDefaultKeybindings,
   parseKeybindingShortcut,
+  resolveEventKeys,
 } from "./keybindings.js";
 
 describe("sidebar activity keybinding", () => {
@@ -50,5 +51,20 @@ describe("sidebar activity keybinding", () => {
         .filter((binding) => binding.command === "sidebar.toggleActivity")
         .map((binding) => binding.shortcut),
     ).toEqual([parseKeybindingShortcut("mod+shift+u")]);
+  });
+});
+
+describe("#4246 Option+letter on macOS", () => {
+  it("matches alt+r from the physical key when Option composes a character", () => {
+    const rename = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS).filter(
+      (binding) => binding.command === "thread.rename",
+    );
+    expect(rename).toHaveLength(1);
+    const event = { key: "®", code: "KeyR", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false };
+    expect(matchesKeybindingShortcut(event, rename[0]!.shortcut, "MacIntel")).toBe(true);
+    // The Option glyph resolves to its letter key (no extra layout rule: a layout whose KeyR types
+    // another letter keeps that letter, as before).
+    expect(resolveEventKeys(event).has("r")).toBe(true);
+    expect(resolveEventKeys({ ...event, key: "p", altKey: false }, new Map([["KeyR", "p"]]))).toEqual(new Set(["p"]));
   });
 });

@@ -309,7 +309,7 @@ jobs:
         goat2-engine-claude
         goat2-engine-codex
     steps:
-      # Same as goat2-release-cache.yml: Defender scanning every build file roughly doubles a cold Windows build.
+      # Defender scanning every build file roughly doubles a cold Windows build.
       - name: Exclude build paths from Windows Defender
         shell: pwsh
         run: |

@@ -4063,6 +4063,140 @@ async fn work_rows_follow_the_ledger_and_the_workers_card() {
     host.shutdown().await;
 }
 
+fn usage_limit_wait(
+    class: goat2_contracts::ProviderFailureClass,
+    reset_at: Option<&str>,
+) -> goat2_contracts::ProviderWait {
+    goat2_contracts::ProviderWait {
+        state: goat2_contracts::ProviderWaitState::Retrying,
+        run_id: RunId::new("run-1"),
+        failure: Some(goat2_contracts::ProviderFailure {
+            class,
+            message: "Claude API rate limit error.".into(),
+            code: Some("api_error_429".into()),
+            retryable: Some(true),
+            reset_at: reset_at.map(|at| Some(at.to_owned())),
+            log: None,
+        }),
+        retry: Some(goat2_contracts::ProviderRetry {
+            attempt: 1,
+            max_attempts: None,
+            retry_delay_ms: None,
+        }),
+        since: goat2_contracts::IsoDateTime("2027-01-15T08:30:00.000Z".into()),
+        next_retry_at: None,
+        gives_up_at: None,
+    }
+}
+
+/// Domain 3 unwired audit: no producer opens a `usage_limit` request, but both engines report a
+/// provider usage limit (HTTP 429, `usageLimitExceeded`) as a retry the run waits on
+/// (`ThreadCard::provider_wait`). A worker held by that wait is "Waiting reset" on the bot's Work
+/// list, from when the wait began, with `resumeAt` when the provider named a reset time; any
+/// other retry leaves it Working.
+#[tokio::test]
+async fn a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset() {
+    use goat2_contracts::{BotWorkState, ProviderFailureClass};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (b, _, card) = worker(&host, "Ship Docs");
+    watchdog::observe(&host, &running(&card), T0);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    host.runtime_update(&card.id, |rt| {
+        rt.provider_wait = Some(usage_limit_wait(
+            ProviderFailureClass::UsageLimit,
+            Some("2027-01-15T09:00:00.000Z"),
+        ));
+    });
+    let row = watchdog::work_rows(&host, &b).remove(0);
+    assert_eq!(row.state, BotWorkState::WaitingReset, "{row:?}");
+    assert_eq!(row.resume_at.as_deref(), Some("2027-01-15T09:00:00.000Z"));
+    assert_eq!(row.since, "2027-01-15T08:30:00.000Z");
+
+    host.runtime_update(&card.id, |rt| {
+        rt.provider_wait = Some(usage_limit_wait(ProviderFailureClass::UsageLimit, None));
+    });
+    let row = watchdog::work_rows(&host, &b).remove(0);
+    assert_eq!(row.state, BotWorkState::WaitingReset, "{row:?}");
+    assert_eq!(row.resume_at, None);
+
+    host.runtime_update(&card.id, |rt| {
+        rt.provider_wait = Some(usage_limit_wait(ProviderFailureClass::TransportError, None));
+    });
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    host.runtime_update(&card.id, |rt| rt.provider_wait = None);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+    host.shutdown().await;
+}
+
+/// The actor serves a provider wait by republishing the worker's card as `Refreshed` (same
+/// cardSeq): the supervisor sends the bot's changed rows then, not on its next tick.
+#[tokio::test]
+async fn a_refreshed_worker_card_sends_the_changed_rows() {
+    use goat2_contracts::{BotWorkState, ProviderFailureClass};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let mut rx = host.inner.cards_tx.subscribe();
+    let (b, _, card) = worker(&host, "Ship Docs");
+    // As the supervisor test: the worker's newest stored card passes first (bounded wait).
+    let newest = host.store().card(&card.id).unwrap().card_seq;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let update = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("the worker's card is relayed")
+            .expect("cards channel open");
+        if let crate::api::CardUpdate::Changed(c) = update
+            && c.id == card.id
+            && c.card_seq >= newest
+        {
+            break;
+        }
+    }
+    watchdog::start_supervisor(&host);
+    let _ = host
+        .inner
+        .cards_tx
+        .send(crate::api::CardUpdate::Changed(Arc::new(running(&card))));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while work_ledger::with(&host, |l| l.entry_for_thread(&card.id).map(|e| e.state))
+        != Some(WorkState::Running)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a running worker is tracked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    host.runtime_update(&card.id, |rt| {
+        rt.provider_wait = Some(usage_limit_wait(ProviderFailureClass::UsageLimit, None));
+    });
+    let _ = host
+        .inner
+        .cards_tx
+        .send(crate::api::CardUpdate::Refreshed(Arc::new(running(&card))));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let update = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("the bot's rows are sent before the next tick")
+            .expect("cards channel open");
+        if let crate::api::CardUpdate::BotWorkChanged { bot_id, rows } = update
+            && bot_id == b
+            && rows.iter().any(|r| {
+                r.thread_id.as_ref() == Some(&card.id) && r.state == BotWorkState::WaitingReset
+            })
+        {
+            break;
+        }
+    }
+    host.shutdown().await;
+}
+
 /// `bot_work_changed` goes out when a bot's rows change, not on every card of its worker.
 #[tokio::test]
 async fn bot_work_changed_is_sent_only_when_the_rows_change() {

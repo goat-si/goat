@@ -303,6 +303,7 @@ impl LocalDeviceHost {
                     headless,
                     version,
                     &cameras,
+                    std::thread::available_parallelism().ok().map(usize::from),
                 ),
             );
         }

@@ -869,6 +869,18 @@ pub trait AcpFlavor: Send + Sync + 'static {
             None => Ok(None),
         }
     }
+    /// The `$` skills this agent offers in `cwd` when `target` runs it, for the host's
+    /// per-workspace refresh ([goat2_engine_api::EngineFactory::probe_workspace]). Reads files
+    /// only (the factory calls it off the runtime) and never starts the agent. None: the agent has
+    /// no workspace discovery here, so the host keeps the machine inventory; `Some(vec![])` is an
+    /// authoritative "no skills in this workspace".
+    fn workspace_skills(
+        &self,
+        _target: &goat2_engine_api::ProviderTarget,
+        _cwd: &std::path::Path,
+    ) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+        None
+    }
     /// v1 `extractSubagentEndNotice`: a subagent end announced in injected user text.
     fn subagent_end_notice(&self, _text: &str) -> Option<SubagentEndNotice> {
         None

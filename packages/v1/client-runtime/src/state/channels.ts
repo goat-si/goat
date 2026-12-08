@@ -503,6 +503,11 @@ export function createChannelEnvironmentAtoms<R, E>(
       tag: CHANNEL_GATEWAY_WS_METHODS.restoreBot,
       onSuccess: refreshBots,
     }),
+    botChatTab: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:channel:bot-chat-tab",
+      tag: CHANNEL_GATEWAY_WS_METHODS.botChatTab,
+      onSuccess: refreshBots,
+    }),
     /** One bot's waiting count; member rows read it, main keeps its own observer. */
     botStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:channel:bot-status",

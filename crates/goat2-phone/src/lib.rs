@@ -7,6 +7,7 @@
 
 mod adapter;
 mod adapter_helpers;
+mod batch;
 mod engine;
 mod guards;
 pub mod pin;
@@ -18,6 +19,11 @@ mod sidecar_tests;
 mod swipe;
 #[cfg(test)]
 mod tests;
+mod wait;
+#[cfg(all(test, unix))]
+mod wait_sidecar_tests;
+#[cfg(test)]
+mod wait_tests;
 
 pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,

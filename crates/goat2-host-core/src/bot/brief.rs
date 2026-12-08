@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
-    BotId, BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
+    BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
     ThreadStatus, ThreadTokenUsageSnapshot,
 };
 use serde::{Deserialize, Serialize};
@@ -313,7 +313,20 @@ impl UsageMark {
 }
 
 fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
-    bot_dir(&host.options().data_dir, &bot.bot_id).join("session.json")
+    let dir = bot_dir(&host.options().data_dir, &bot.bot_id);
+    // A chat tab (#4246) has its own engine session and so its own brief record; the session
+    // thread keeps `session.json` (the profile here is the bot as seen from that chat).
+    let primary = host
+        .bot(&bot.bot_id)
+        .is_none_or(|stored| stored.session_thread_id == bot.session_thread_id);
+    if primary {
+        dir.join("session.json")
+    } else {
+        dir.join("tabs").join(format!(
+            "{}.json",
+            goat2_memory::paths::sanitize_slug(bot.session_thread_id.as_str())
+        ))
+    }
 }
 
 /// Briefs the engine accepted while this host runs. A record whose file could not be written
@@ -321,7 +334,9 @@ fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
 /// a restart the file decides, and a stale file rotates once, the safe side).
 #[derive(Debug, Default)]
 pub struct Briefed {
-    bots: HashMap<BotId, SessionRecord>,
+    /// Keyed by the chat's thread: a bot's session thread, or one of its chat tabs (#4246), each
+    /// with its own engine session.
+    bots: HashMap<ThreadId, SessionRecord>,
     workers: HashMap<ThreadId, EngineRef>,
     /// When each bot session thread's last run ended (this host run only).
     last_active: HashMap<ThreadId, DateTime<Utc>>,
@@ -635,7 +650,7 @@ pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {
         .lock()
         .expect("briefed")
         .bots
-        .get(&bot.bot_id)
+        .get(&bot.session_thread_id)
     {
         return Some(record.clone());
     }
@@ -651,7 +666,7 @@ pub fn write_record(host: &Host, bot: &BotProfile, record: &SessionRecord) -> st
         .lock()
         .expect("briefed")
         .bots
-        .insert(bot.bot_id.clone(), record.clone());
+        .insert(bot.session_thread_id.clone(), record.clone());
     write_json(&record_path(host, bot), record)
 }
 

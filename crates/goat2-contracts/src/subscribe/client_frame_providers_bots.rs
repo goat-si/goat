@@ -407,6 +407,22 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Open, close or reopen one of a bot's chat tabs (#4246, [crate::BotProfile::chat_tabs];
+            /// host status `botChatTabs`). Answered with `botId`, `threadId` (the tab's thread) and
+            /// the updated `bot`, which the cards feed also sends as `bot_changed`. Refused for an
+            /// archived bot, for the session thread on close, and past [crate::BOT_CHAT_TABS_MAX].
+            #[serde(deserialize_with = "closed_bot_chat_tab")]
+            #[schemars(extend("additionalProperties" = false))]
+            BotChatTab {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                bot_id: BotId,
+                action: crate::BotChatTabAction,
+            },
             /// Permanently delete an archived member bot, its notes, its bound scheduled tasks, and its
             /// session thread. Requires the bot to be archived first; the main bot cannot be deleted.
             #[serde(deserialize_with = "closed_delete_bot")]

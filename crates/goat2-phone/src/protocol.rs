@@ -156,7 +156,9 @@ impl Observation {
 
 /// Clears `value` on every `isSecure` element of an observation-shaped JSON `detail`
 /// (`{"elements": [...]}`), the wire form the sidecar and the in-process engine both return.
-/// Elements without a boolean `isSecure` are left alone; a non-array `elements` is dropped.
+/// Elements without a boolean `isSecure` are left alone; a non-array `elements` is replaced by an
+/// empty array and marked `elementsMalformed: true`, so a reader can tell it from a screen that
+/// really shows nothing (a wait never treats it as proof that text is gone).
 pub fn redact_secure_element_values(detail: &mut serde_json::Value) {
     let Some(obj) = detail.as_object_mut() else {
         return;
@@ -176,6 +178,10 @@ pub fn redact_secure_element_values(detail: &mut serde_json::Value) {
         }
         Some(_) => {
             obj.insert("elements".to_owned(), serde_json::Value::Array(Vec::new()));
+            obj.insert(
+                "elementsMalformed".to_owned(),
+                serde_json::Value::Bool(true),
+            );
         }
         None => {}
     }

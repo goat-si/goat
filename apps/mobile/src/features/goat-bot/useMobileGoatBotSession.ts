@@ -23,6 +23,7 @@ import {
   startGoatBotEnsure,
   syncGoatBotEnsure,
   memberBotRef,
+  botManageFailure,
   type GoatBotEnsureMachine,
   type GoatBotAvailability,
   type GoatBotPendingInput,
@@ -42,6 +43,7 @@ import type {
   ChannelTaskId,
   EnvironmentId,
   ScopedThreadRef,
+  ThreadId,
 } from "@goat/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
@@ -73,6 +75,7 @@ import { useReplying } from "./useReplying";
 import { deriveSessionLiveStatus, mobileBotActiveWork } from "./mobileBotLiveStatus";
 import { goatBotWorkRevision } from "./goatBotWorkRevision";
 import { markMobileGoatBotMember, mobileGoatBotMemberActive } from "./mobileGoatBotMembers";
+import type { MobileBotChatTabAction } from "./mobileBotChatTabs";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileTaskChips } from "./useMobileTaskChips";
@@ -448,6 +451,8 @@ export function useMobileGoatBotSession(
   visible: boolean,
   requestedTaskId?: ChannelTaskId | null,
   member: BotProfile | null = null,
+  /** One of the bot's chat tabs (#4246) the screen shows instead of its session thread; null = the session thread. */
+  chatThreadId: ThreadId | null = null,
 ) {
   const home = useMobileGoatBotHomeMode();
   const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
@@ -719,7 +724,18 @@ export function useMobileGoatBotSession(
     if (environmentId !== null && memberThreadId !== null)
       markMobileGoatBotMember(environmentId, memberThreadId, memberActive);
   }, [environmentId, memberThreadId, memberActive]);
-  const target = member === null ? bot : memberBotTarget(member, bot);
+  // A chat tab (#4246) is the same bot on another thread: it shows, visits and sends there.
+  const chatActive = member === null || memberActive;
+  // oxlint-disable-next-line goat/react-effect-budget -- Publish the open chat tab to the environment's send queue, as the member's thread above.
+  useEffect(() => {
+    if (environmentId !== null && chatThreadId !== null)
+      markMobileGoatBotMember(environmentId, chatThreadId, chatActive);
+  }, [environmentId, chatThreadId, chatActive]);
+  const sessionTarget = member === null ? bot : memberBotTarget(member, bot);
+  const target =
+    sessionTarget === null || chatThreadId === null
+      ? sessionTarget
+      : { ...sessionTarget, threadId: chatThreadId };
   const visibleTurnItems = useThreadVisibleTurnItems({
     environmentId: visible ? (target?.environmentId ?? null) : null,
     threadId: visible ? (target?.threadId ?? null) : null,
@@ -878,8 +894,12 @@ export function useMobileGoatBotSession(
     canSendToGoatBot(resolved, canOperate) &&
     confirmedBot !== null &&
     (member === null || memberActive);
-  const sendBot =
+  const sessionSendBot =
     confirmedBot === null || member === null ? confirmedBot : memberBotRef(member, confirmedBot);
+  const sendBot =
+    sessionSendBot === null || chatThreadId === null
+      ? sessionSendBot
+      : { ...sessionSendBot, threadId: chatThreadId };
   const attachmentSupport =
     capabilities?.goatBotAttachments === true && capabilities.attachmentUploads === true
       ? { maxUploadBytes: capabilities.fileAttachments?.maxUploadBytes ?? null }
@@ -893,6 +913,22 @@ export function useMobileGoatBotSession(
       return true;
     },
     [canSend, sendBot, queue, session, taskId],
+  );
+  // Bot chat tabs (#4246): open, close or reopen one of a bot's chats on the bot's own computer.
+  const onChatTab = useCallback(
+    async (
+      bot: Pick<BotProfile, "botId" | "environmentId">,
+      action: MobileBotChatTabAction,
+    ): Promise<{ readonly threadId: ThreadId } | { readonly error: string }> => {
+      const result = await runAtomCommand(appAtomRegistry, channelEnvironment.botChatTab, {
+        environmentId: bot.environmentId,
+        input: { botId: bot.botId, clientRequestId: uuidv4(), action },
+      });
+      return result._tag === "Success"
+        ? { threadId: (result.value as { readonly threadId: ThreadId }).threadId }
+        : { error: botManageFailure(squashAtomCommandFailure(result)) };
+    },
+    [],
   );
   const onAnswer = useCallback(
     (answer: string, answerTask?: ChannelTaskId, questionId?: ChannelQuestionId) => {
@@ -937,6 +973,9 @@ export function useMobileGoatBotSession(
       (target ? configs.get(target.environmentId) : undefined)?.environment.capabilities
         .goatBotOpenAsks === true,
     supportsTaskThreads,
+    /** The host opens, closes and reopens bot chat tabs (#4246). */
+    chatTabsSupported: capabilities?.goatBotChatTabs === true,
+    onChatTab,
     /**
      * Home can list this chat's work now: connected, or offline with the list last read here for
      * this computer and bot. Opened offline before any read, Home has nothing to list it from.

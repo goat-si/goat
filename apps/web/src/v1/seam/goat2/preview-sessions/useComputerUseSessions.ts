@@ -4,7 +4,7 @@ import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTa
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { deriveThread, emptyState, type HostState } from "../../../../host/store.ts";
 import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRevisions.ts";
-import { threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
@@ -70,8 +70,13 @@ type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?:
 type Card = HostState["cards"][string];
 type SessionState = Pick<HostState, "cards" | "threads">;
 
+/**
+ * Active cards of every machine. A thread on another machine counts too: its machine captures the live picture and this
+ * host relays it (subscribe_preview_frames with machine, host status remotePreview), so a remote screen.app() gets a
+ * card like a local one. Its views and preview cards use the store key (threadKey), which names the machine.
+ */
 function eligible(card: Card | undefined): card is Card {
-  return !!card?.activeRunId && card.archivedAt === null && !card.fenced && !card.machine;
+  return !!card?.activeRunId && card.archivedAt === null && !card.fenced;
 }
 
 interface ActiveProjection {
@@ -85,7 +90,9 @@ const NO_ACTIVE: ActiveProjection = { cards: [], state: { cards: {}, threads: {}
 const readNoActive = () => NO_ACTIVE;
 
 /**
- * A mounted session consumer indexes local keys in store order. Its results hold only active local cards and views.
+ * A mounted session consumer indexes card keys in store order. Its results hold active cards (local and remote) and
+ * their views; `ids` lists only local ones, the threads this hook subscribes itself (a remote card shows once its view
+ * is loaded by the thread that shows it).
  * PERF-P0-05: a result changes only with what its readers use from a card (id, title, run, archive, fence, machine)
  * or with a view, so a running thread's routine frame (updatedAt, seqs, latest answer, context usage) keeps the result
  * and its cards as they were when it was made.
@@ -104,7 +111,7 @@ export function createActiveProjection() {
     activeOrder.clear();
     for (const key of Object.keys(cards)) {
       const card = cards[key];
-      if (!card || card.machine) continue;
+      if (!card) continue;
       const order = localOrder.size;
       localOrder.set(key, order);
       if (eligible(card)) activeOrder.set(key, order);
@@ -117,9 +124,7 @@ export function createActiveProjection() {
     for (const key of changes) {
       const card = cards[key];
       const order = localOrder.get(key);
-      const wasLocal = order !== undefined;
-      const isLocal = card?.machine == null;
-      if (!card || wasLocal !== isLocal) {
+      if (!card || order === undefined) {
         rebuild(cards);
         return;
       }
@@ -153,7 +158,7 @@ export function createActiveProjection() {
     for (const key of keys) {
       const card = cards[key];
       if (!card) continue;
-      const view = snapshot.state.threads[card.id];
+      const view = snapshot.state.threads[key];
       nextInputs.push(key, card.id, card.activeRunId, card.title, card.archivedAt, card.fenced ?? null, card.machine ?? null, view, view?.running, view?.lines);
     }
     if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
@@ -165,12 +170,13 @@ export function createActiveProjection() {
       if (!card) continue;
       active.push(card);
       state.cards[key] = card;
-      const view = snapshot.state.threads[card.id];
-      if (view) state.threads[card.id] = view;
+      const view = snapshot.state.threads[key];
+      if (view) state.threads[key] = view;
     }
+    const local = active.filter((card) => !card.machine);
     result = {
       cards: active, state,
-      ids: active.map((card) => card.id).sort().join("\0"),
+      ids: local.map((card) => card.id).sort().join("\0"),
       runs: active.map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"),
     };
     return result;
@@ -220,9 +226,9 @@ function stableCardOrderKey(card: PreviewCard): string {
 function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
   const firstSeen = new Map<string, number>();
   let seq = 0;
-  for (const card of Object.values(state.cards)) {
-    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    const view = state.threads[card.id];
+  for (const [key, card] of Object.entries(state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced) continue;
+    const view = state.threads[key];
     if (!view) continue;
     for (const line of view.lines) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
@@ -234,9 +240,9 @@ function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
         const pos = seq++;
         if (target.kind === "tab") {
           const normTab = target.tabId ? (extractRuntimeTabId(target.tabId) ?? target.tabId) : undefined;
-          const domainKey = `browser-domain:${card.id}:${normalizeBrowserDomain(target.label) ?? target.label}`;
+          const domainKey = `browser-domain:${key}:${normalizeBrowserDomain(target.label) ?? target.label}`;
           if (normTab) {
-            const tabKey = `browser-tab:${card.id}:${normTab}`;
+            const tabKey = `browser-tab:${key}:${normTab}`;
             if (!firstSeen.has(tabKey)) {
               const inherited = firstSeen.get(domainKey);
               firstSeen.set(tabKey, inherited ?? pos);
@@ -244,9 +250,9 @@ function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
           }
           if (!firstSeen.has(domainKey)) firstSeen.set(domainKey, pos);
         } else {
-          const labelKey = `desktop:${card.id}:${target.label}`;
+          const labelKey = `desktop:${key}:${target.label}`;
           if (target.bundleId) {
-            const bundleKey = `desktop:${card.id}:${target.bundleId}`;
+            const bundleKey = `desktop:${key}:${target.bundleId}`;
             if (!firstSeen.has(bundleKey)) {
               const inherited = firstSeen.get(labelKey);
               firstSeen.set(bundleKey, inherited ?? pos);
@@ -263,10 +269,13 @@ function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
 /** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
-  for (const card of Object.values(state.cards)) {
-    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+  for (const [key, card] of Object.entries(state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced) continue;
     const runId = card.activeRunId;
-    const view = state.threads[card.id];
+    // A thread on another machine: only its app targets get a card here (desktop live view relayed from that machine);
+    // its browser tabs belong to the browser panel's remote path. machine names where Stop and the picture go.
+    const machine = card.machine ?? undefined;
+    const view = state.threads[key];
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
@@ -281,6 +290,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       status: PreviewCard["status"] = "working",
     ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
+      if (machine && target.kind !== "app") return;
       let resolvedBundleId = target.bundleId;
       const rawTabId = tabId ?? target.tabId;
       let resolvedTabId =
@@ -290,7 +300,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       let mergedPrevious: PreviewCard | undefined;
       let replacedId: string | undefined;
       if (target.kind === "app") {
-        const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, ""]);
+        const labelOnlyId = JSON.stringify([key, card.activeRunId, "app", target.label, ""]);
         if (resolvedBundleId) {
           const withoutBundle = result.get(labelOnlyId);
           if (withoutBundle && !withoutBundle.bundleId) {
@@ -300,7 +310,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         } else {
           const existingWithBundle = [...result.values()].find(
             (entry) =>
-              entry.threadId === card.id &&
+              entry.threadId === key &&
               entry.runId === runId &&
               entry.kind === "desktop" &&
               entry.target === target.label &&
@@ -316,7 +326,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         if (resolvedTabId) {
           const domainOnlyMatches = [...result.values()].filter(
             (entry) =>
-              entry.threadId === card.id &&
+              entry.threadId === key &&
               entry.runId === runId &&
               entry.kind === "browser" &&
               !entry.tabId &&
@@ -330,7 +340,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         } else if (normalizedDomain !== null) {
           const existingWithTabId = [...result.values()].filter(
             (entry) =>
-              entry.threadId === card.id &&
+              entry.threadId === key &&
               entry.runId === runId &&
               entry.kind === "browser" &&
               entry.tabId !== undefined &&
@@ -344,8 +354,8 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       }
       const id =
         target.kind === "tab" && resolvedTabId
-          ? JSON.stringify([card.id, card.activeRunId, "tab", resolvedTabId])
-          : JSON.stringify([card.id, card.activeRunId, target.kind, resolvedBundleId ?? target.label, resolvedTabId ?? ""]);
+          ? JSON.stringify([key, card.activeRunId, "tab", resolvedTabId])
+          : JSON.stringify([key, card.activeRunId, target.kind, resolvedBundleId ?? target.label, resolvedTabId ?? ""]);
       const previous = result.get(id) ?? mergedPrevious;
       const fallbackImage =
         image ??
@@ -366,7 +376,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           : effectiveStatus !== "stopped" || (Boolean(finalTabId) && !isPopupTab);
       setCardPreservingOrder(result, replacedId, id, {
         id,
-        threadId: card.id,
+        threadId: key,
         target: target.label,
         thread: card.title,
         status: effectiveStatus,
@@ -377,6 +387,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         ...(fallbackImage ? { imageRef: fallbackImage } : {}),
         ...(finalTabId ? { tabId: finalTabId } : {}),
         ...(handoffReason ? { handoffReason } : {}),
+        ...(machine ? { machine } : {}),
       });
     };
     for (const line of view.lines) {
@@ -455,16 +466,16 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     // desktop or browser card, and emit at most one unresolved placeholder when no target is known yet.
     const hasResolvedForRun = [...result.values()].some(
       (entry) =>
-        entry.threadId === card.id &&
+        entry.threadId === key &&
         entry.runId === runId &&
         (entry.kind === "desktop" || entry.kind === "browser"),
     );
     const firstUnresolvedId = unresolvedRunningIds[0];
-    if (!hasResolvedForRun && firstUnresolvedId !== undefined) {
-      const id = JSON.stringify([card.id, card.activeRunId, "unresolved", firstUnresolvedId]);
+    if (!hasResolvedForRun && firstUnresolvedId !== undefined && !machine) {
+      const id = JSON.stringify([key, card.activeRunId, "unresolved", firstUnresolvedId]);
       result.set(id, {
         id,
-        threadId: card.id,
+        threadId: key,
         target: "",
         thread: card.title,
         status: openHandoff ? "waiting" : "working",
@@ -476,12 +487,12 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     // Cursor target IDs do not carry an authoritative kind or call identity. Only
     // enrich an already identified browser card or update live status; never resolve a running call from it.
     for (const cursor of cursors) {
-      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
+      if (cursor.threadId !== key || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
       if (!isBrowserTabCursorTargetId(cursor.targetId)) {
         const nextStatus: PreviewCard["status"] =
           openHandoff || cursor.needsYou ? "waiting" : "working";
         for (const entry of result.values()) {
-          if (entry.threadId === card.id && entry.runId === runId && entry.kind === "desktop") {
+          if (entry.threadId === key && entry.runId === runId && entry.kind === "desktop") {
             result.set(entry.id, { ...entry, status: nextStatus });
           }
         }
@@ -492,7 +503,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
       const label = parts && parts.length > 1 ? parts[0] : undefined;
       const normalizedCursorLabel = normalizeBrowserDomain(label);
-      const browserCards = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser");
+      const browserCards = [...result.values()].filter((entry) => entry.threadId === key && entry.kind === "browser");
       const byTabId = browserCards.filter((entry) => entry.tabId === tabId);
       const byLabel = normalizedCursorLabel
         ? browserCards.filter((entry) => !entry.tabId && normalizeBrowserDomain(entry.target) === normalizedCursorLabel)
@@ -578,8 +589,8 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const now = Date.now();
   let expiry = Infinity;
   if (trackPreviewExpiry) for (const card of active.cards) {
-    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    for (const line of active.state.threads[card.id]?.lines ?? []) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced) continue;
+    for (const line of active.state.threads[threadKey(card.id, card.machine)]?.lines ?? []) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
       const item = line.item;
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;

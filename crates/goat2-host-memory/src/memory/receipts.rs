@@ -1178,6 +1178,15 @@ fn push_entry_to_receipt(
     let entry = normalize_entry(entry, now);
     receipt.updated_at = now.to_owned();
 
+    if let Some(existing) = find_same_memory(receipt, &entry) {
+        let ref_id = entry_reference_id(&entry);
+        merge_same_memory(&mut receipt.entries[existing], entry);
+        if !receipt.recalled_ids.contains(&ref_id) {
+            receipt.recalled_ids.push(ref_id);
+        }
+        return;
+    }
+
     if receipt.entries.len() >= MAX_RECEIPT_ENTRIES_PER_TURN {
         receipt.truncated = true;
         return;
@@ -1202,6 +1211,51 @@ fn push_entry_to_receipt(
     receipt.entries.push(entry);
 }
 
+/// The memory file a `Recalled` or `Provided` entry points at: its path (else source) without
+/// the `#L<line>` chunk anchor. Paths are memory-root relative (`bots/<id>/...` for bot memory),
+/// so scope labels, which differ by producer, are not part of the identity.
+fn shown_memory_identity(entry: &TurnMemoryReceiptEntry) -> Option<&str> {
+    if !matches!(
+        entry.kind,
+        TurnMemoryEntryKind::Recalled | TurnMemoryEntryKind::Provided
+    ) {
+        return None;
+    }
+    let raw = entry.path.as_deref().or(entry.source.as_deref())?;
+    let base = match raw.rsplit_once("#L") {
+        Some((base, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => raw,
+    };
+    (!base.is_empty()).then_some(base)
+}
+
+/// Index of the entry already showing the same memory file this turn, if any. Repeated
+/// `memory.search` hits, several hits or recall chunks in one file, and a recall of a file that
+/// was already provided as context all count as one memory.
+fn find_same_memory(receipt: &TurnMemoryReceipt, entry: &TurnMemoryReceiptEntry) -> Option<usize> {
+    let identity = shown_memory_identity(entry)?;
+    receipt
+        .entries
+        .iter()
+        .position(|existing| shown_memory_identity(existing) == Some(identity))
+}
+
+/// Fills gaps in the first entry for a memory from a repeat. The excerpt moves only between
+/// entries with the same `memory_id` (both absent counts as the same) and the id itself never
+/// moves, so an entry never holds text under an id that text does not belong to and forget
+/// scrubbing by `memory_id` stays exact (the repeat's id still lands in `recalled_ids`).
+fn merge_same_memory(existing: &mut TurnMemoryReceiptEntry, repeat: TurnMemoryReceiptEntry) {
+    if existing.excerpt.is_none() && existing.memory_id == repeat.memory_id {
+        existing.excerpt = repeat.excerpt;
+    }
+    if existing.revision_id.is_none() {
+        existing.revision_id = repeat.revision_id;
+    }
+    if existing.query.is_none() {
+        existing.query = repeat.query;
+    }
+}
+
 fn normalize_loaded_receipt(receipt: TurnMemoryReceipt, thread_id: &ThreadId) -> TurnMemoryReceipt {
     let now = if receipt.updated_at.trim().is_empty() {
         crate::util::now_rfc3339()
@@ -1220,6 +1274,18 @@ fn normalize_loaded_receipt(receipt: TurnMemoryReceipt, thread_id: &ThreadId) ->
     };
     for entry in receipt.entries {
         push_entry_to_receipt(&mut out, entry, &now);
+    }
+    // Merged entries keep their other chunk ids only in the id lists; carry them over so
+    // forget scrubbing by id keeps finding them after a restart.
+    for id in receipt.recalled_ids {
+        if !out.recalled_ids.contains(&id) {
+            out.recalled_ids.push(id);
+        }
+    }
+    for id in receipt.written_ids {
+        if !out.written_ids.contains(&id) {
+            out.written_ids.push(id);
+        }
     }
     out.updated_at = now;
     out
@@ -1319,13 +1385,13 @@ mod tests {
         let receipt = store
             .receipt_for_turn(&tid, "turn-1")
             .expect("receipt recorded");
-        assert_eq!(receipt.entries.len(), 7);
+        // Two hits in projects/alpha.md are one recalled memory.
+        assert_eq!(receipt.entries.len(), 6);
         assert_eq!(
             receipt.entries.iter().map(|e| e.kind).collect::<Vec<_>>(),
             vec![
                 TurnMemoryEntryKind::Provided,
                 TurnMemoryEntryKind::Provided,
-                TurnMemoryEntryKind::Recalled,
                 TurnMemoryEntryKind::Recalled,
                 TurnMemoryEntryKind::Read,
                 TurnMemoryEntryKind::Write,
@@ -1695,5 +1761,239 @@ mod tests {
         fourth.clear_thread(&tid);
         let fifth = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
         assert!(fifth.receipts_for_thread(&tid).is_empty());
+    }
+
+    fn recalled_or_provided(receipt: &TurnMemoryReceipt) -> Vec<&TurnMemoryReceiptEntry> {
+        receipt
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    TurnMemoryEntryKind::Recalled | TurnMemoryEntryKind::Provided
+                )
+            })
+            .collect()
+    }
+
+    /// A turn that ran `memory.search` 5 times (10 hits each, overlapping files) on top of the
+    /// provided L1 context and automatic recall must show one entry per memory file, not one per hit.
+    #[test]
+    fn repeated_searches_and_recall_collapse_to_unique_memories() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-recall-dedup");
+        store.begin_turn(&tid, "turn-dedup");
+
+        store.record_provided(
+            &tid,
+            None,
+            &["MEMORY.md".to_owned(), "USER.md".to_owned()],
+            Some("Injected baseline memory"),
+        );
+        store.record_recalled_items(
+            &tid,
+            None,
+            "deploy",
+            &[
+                RecalledReceiptItem {
+                    memory_id: Some("projects/p0.md:aaaa".to_owned()),
+                    path: "projects/p0.md#L3".to_owned(),
+                    scope: "shared".to_owned(),
+                    excerpt: "p0 chunk".to_owned(),
+                    revision_id: None,
+                },
+                RecalledReceiptItem {
+                    memory_id: Some("MEMORY.md:bbbb".to_owned()),
+                    path: "MEMORY.md#L5".to_owned(),
+                    scope: "shared".to_owned(),
+                    excerpt: "memory chunk".to_owned(),
+                    revision_id: None,
+                },
+            ],
+            false,
+        );
+        for search in 0..5 {
+            let mut hits: Vec<MemorySearchHit> = (0..9)
+                .map(|j| {
+                    let file = (search * 3 + j) % 12;
+                    sample_hit(&format!("projects/p{file}.md"), "hit", "rev-1")
+                })
+                .collect();
+            hits.push(sample_hit("MEMORY.md", "baseline hit", "rev-1"));
+            store.record_search(&tid, None, &format!("query {search}"), None, &hits, false);
+        }
+
+        let receipt = store
+            .receipt_for_turn(&tid, "turn-dedup")
+            .expect("receipt recorded");
+        let shown = recalled_or_provided(&receipt);
+        // MEMORY.md, USER.md and projects/p0.md..p11.md.
+        assert_eq!(shown.len(), 14, "one entry per memory file: {shown:#?}");
+        assert!(!receipt.truncated);
+        let mut sources: Vec<&str> = shown.iter().filter_map(|e| e.path.as_deref()).collect();
+        sources.sort_unstable();
+        sources.dedup();
+        assert_eq!(sources.len(), 14);
+        // The provided L1 entries keep their kind; recall/search repeats merge into them.
+        assert_eq!(shown[0].kind, TurnMemoryEntryKind::Provided);
+        assert_eq!(shown[0].path.as_deref(), Some("MEMORY.md"));
+        // Chunk ids stay addressable for forget scrubbing.
+        assert!(receipt.recalled_ids.contains(&"MEMORY.md:bbbb".to_owned()));
+        assert!(
+            receipt
+                .recalled_ids
+                .contains(&"projects/p0.md:aaaa".to_owned())
+        );
+
+        // Reads and writes are separate calls and stay one entry each.
+        let doc = sample_doc("MEMORY.md", "# Memory\nfact", "rev-2");
+        store.record_read(&tid, None, &doc);
+        store.record_read(&tid, None, &doc);
+        let receipt = store.receipt_for_turn(&tid, "turn-dedup").unwrap();
+        let reads = receipt
+            .entries
+            .iter()
+            .filter(|e| e.kind == TurnMemoryEntryKind::Read)
+            .count();
+        assert_eq!(reads, 2);
+    }
+
+    /// Receipts persisted before the dedup fix collapse when they are loaded again.
+    #[test]
+    fn reload_collapses_inflated_persisted_receipts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tid = ThreadId::new("thread-legacy-inflated");
+        let entry = |id: &str, path: &str| TurnMemoryReceiptEntry {
+            id: id.to_owned(),
+            kind: TurnMemoryEntryKind::Recalled,
+            memory_id: None,
+            path: Some(path.to_owned()),
+            scope: Some("project".to_owned()),
+            source: Some(path.to_owned()),
+            query: Some("q".to_owned()),
+            excerpt: Some("hit".to_owned()),
+            revision_id: None,
+            recorded_at: "2026-12-01T00:00:00.000Z".to_owned(),
+        };
+        let legacy = TurnMemoryReceipt {
+            thread_id: tid.as_str().to_owned(),
+            turn_id: "turn-legacy".to_owned(),
+            entries: (0..40)
+                .map(|i| entry(&format!("tmr_{i}"), &format!("projects/p{}.md", i % 8)))
+                .collect(),
+            recalled_ids: Vec::new(),
+            written_ids: Vec::new(),
+            truncated: false,
+            incomplete: false,
+            updated_at: "2026-12-01T00:00:00.000Z".to_owned(),
+        };
+        let abs = dir.path().join(receipt_rel_path(&tid));
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(&abs, serde_json::to_vec(&vec![legacy]).unwrap()).unwrap();
+
+        let store = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        let receipt = store
+            .receipt_for_turn(&tid, "turn-legacy")
+            .expect("legacy receipt loads");
+        assert_eq!(receipt.entries.len(), 8);
+        assert_eq!(receipt.entries[0].id, "tmr_0");
+        assert_eq!(receipt.recalled_ids.len(), 8);
+    }
+
+    /// Two recall chunks of one file share an entry; the second chunk's id survives a restart in
+    /// `recalled_ids`, and forgetting either chunk leaves none of its text behind.
+    #[test]
+    fn merged_chunk_ids_survive_reload_and_scrub_exactly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tid = ThreadId::new("thread-merged-chunks");
+        let store = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        let chunk = |id: &str, line: u32, excerpt: &str| RecalledReceiptItem {
+            memory_id: Some(id.to_owned()),
+            path: format!("projects/x.md#L{line}"),
+            scope: "shared".to_owned(),
+            excerpt: excerpt.to_owned(),
+            revision_id: None,
+        };
+        store.record_recalled_items(
+            &tid,
+            Some("turn-x"),
+            "x",
+            &[chunk("x:a", 1, "alpha fact"), chunk("x:b", 9, "beta fact")],
+            false,
+        );
+        store
+            .save_thread_receipts(dir.path(), &tid)
+            .expect("persist");
+
+        let reloaded = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        let receipt = reloaded.receipt_for_turn(&tid, "turn-x").expect("reloaded");
+        assert_eq!(receipt.entries.len(), 1);
+        assert_eq!(receipt.entries[0].memory_id.as_deref(), Some("x:a"));
+        assert_eq!(receipt.entries[0].excerpt.as_deref(), Some("alpha fact"));
+        assert_eq!(
+            receipt.recalled_ids,
+            vec!["x:a".to_owned(), "x:b".to_owned()]
+        );
+
+        reloaded.scrub_forgotten(&tid, Some("x:b"), &[], &[]);
+        let receipt = reloaded.receipt_for_turn(&tid, "turn-x").unwrap();
+        assert_eq!(receipt.recalled_ids, vec!["x:a".to_owned()]);
+        assert!(
+            !serde_json::to_string(&receipt).unwrap().contains("beta"),
+            "forgotten chunk text must not be stored"
+        );
+
+        reloaded.scrub_forgotten(&tid, Some("x:a"), &[], &[]);
+        let receipt = reloaded.receipt_for_turn(&tid, "turn-x").unwrap();
+        assert!(receipt.entries[0].excerpt.is_none());
+        assert!(receipt.recalled_ids.is_empty());
+
+        // A later id-less search hit in the same file must not refill text under the scrubbed id.
+        reloaded.record_search(
+            &tid,
+            Some("turn-x"),
+            "x",
+            None,
+            &[sample_hit("projects/x.md", "gamma fact", "rev-1")],
+            false,
+        );
+        let receipt = reloaded.receipt_for_turn(&tid, "turn-x").unwrap();
+        assert_eq!(receipt.entries.len(), 1);
+        assert_eq!(receipt.entries[0].memory_id.as_deref(), Some("x:a"));
+        assert!(receipt.entries[0].excerpt.is_none());
+    }
+
+    /// An id-less search excerpt that comes first never takes a recall chunk's id.
+    #[test]
+    fn search_text_never_takes_a_later_chunk_id() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-search-then-recall");
+        store.record_search(
+            &tid,
+            Some("turn-y"),
+            "y",
+            None,
+            &[sample_hit("projects/y.md", "beta fact", "rev-1")],
+            false,
+        );
+        store.record_recalled_items(
+            &tid,
+            Some("turn-y"),
+            "y",
+            &[RecalledReceiptItem {
+                memory_id: Some("y:a".to_owned()),
+                path: "projects/y.md#L2".to_owned(),
+                scope: "shared".to_owned(),
+                excerpt: "alpha fact".to_owned(),
+                revision_id: None,
+            }],
+            false,
+        );
+        let receipt = store.receipt_for_turn(&tid, "turn-y").unwrap();
+        assert_eq!(receipt.entries.len(), 1);
+        assert!(receipt.entries[0].memory_id.is_none());
+        assert_eq!(receipt.entries[0].excerpt.as_deref(), Some("beta fact"));
+        assert!(receipt.recalled_ids.contains(&"y:a".to_owned()));
+        assert!(!serde_json::to_string(&receipt).unwrap().contains("alpha"));
     }
 }

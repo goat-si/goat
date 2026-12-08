@@ -11,6 +11,9 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "..
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
+import { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
+import { activeBotChat, rememberBotChat, useRememberedBotChat } from "../bot-home/botChatTabs.ts";
+import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
 import { hiddenProps } from "../planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
@@ -144,7 +147,18 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     }
   }, [settingsPath, settingsSearch, settingsHash]);
   const main = rows.find((r) => r.role === "main") ?? null;
-  const bot = rows.find((r) => r.botId === ui.botId) ?? main;
+  const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
+  // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.
+  const selectedProfile = selectedBot ? hostBots[selectedBot.botId] : undefined;
+  const rememberedChat = useRememberedBotChat(selectedBot?.botId ?? "");
+  const activeChat = selectedProfile ? activeBotChat(selectedProfile, rememberedChat) : null;
+  const tabCard = useHostSelector(
+    (s) => (activeChat && selectedProfile && activeChat !== selectedProfile.sessionThreadId ? s.state.cards[activeChat] ?? null : null),
+    Object.is,
+  );
+  const bot: BotRowData | null =
+    selectedBot && tabCard ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id } : selectedBot;
+  const showBotChatTabs = Boolean(selectedProfile && !selectedBot?.card?.machine && !selectedProfile.archivedAt && (client.botChatTabs() || (selectedProfile.chatTabs?.length ?? 0) > 0));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
@@ -555,8 +569,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useLatestRef(projectsUnavailable);
@@ -596,6 +610,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}
       openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
+      stepBot={(direction) => {
+        const cur = shortcutStateRef.current();
+        const target = stepBotId(botNavigationIds(cur.rows, cur.ui.pinned), cur.ui.mode === "bots" ? cur.ui.botId : null, direction);
+        if (target) setUi({ mode: "bots", botId: target, panelThreadId: null });
+      }}
       projectsUnavailable={() => projectsUnavailableRef.current}
       searcher={hostSearcher}
       connected={connection === "open"}
@@ -700,7 +719,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
         onOpenThread={(threadId) => {
           const bot = rows.find((r) => r.threadId === threadId);
-          setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+          // A bot's chat tab (#4246) opens in its bot, on that tab.
+          const tabOwner = bot ? undefined : Object.values(hostBots).find((b) => b.chatTabs?.some((t) => t.threadId === threadId));
+          if (tabOwner) rememberBotChat(tabOwner.botId, threadId);
+          const botId = bot?.botId ?? tabOwner?.botId;
+          setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
         }}
         onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
       /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>

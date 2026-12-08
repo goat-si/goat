@@ -204,9 +204,11 @@ export const view = {
   session: undefined as unknown as ReturnType<typeof useMobileGoatBotSession>,
   taskId: undefined as ChannelTaskId | null | undefined,
   member: null as BotProfile | null,
+  /** A chat tab (#4246) the screen shows instead of the bot's session thread. */
+  chatThreadId: null as ThreadId | null,
 };
 function Consumer() {
-  const value = useMobileGoatBotSession(true, view.taskId, view.member);
+  const value = useMobileGoatBotSession(true, view.taskId, view.member, view.chatThreadId);
   // oxlint-disable-next-line goat/react-effect-budget -- Hands the committed session to the test.
   useLayoutEffect(() => {
     view.session = value;
@@ -235,6 +237,7 @@ export function bot(environmentId: EnvironmentId): ChannelBotRef {
 export function setupSession() {
   view.taskId = undefined;
   view.member = null;
+  view.chatThreadId = null;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   threadsAtoms.clear();
   threadsByScope.clear();

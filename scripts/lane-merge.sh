@@ -257,7 +257,7 @@ NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/
 # The TS packages, the desktop app (src, Electron scripts, the Swift helpers it builds), the bundled skill, the
 # workflows and the root *.md files were checked the same way (owner 2026-12-05: TS-only and docs-only goat2 moves must
 # not restart Rust tests); crates mention some of them only in comments.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|goat2-skill/|\.github/|[^/]+\.md$|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 # Resumable desk rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed). With
 # --batch, every stage that passes is recorded on this machine under GOAT2_MERGE_CACHE_DIR, keyed by what it read:

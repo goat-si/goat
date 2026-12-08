@@ -44,6 +44,7 @@ import {
 import { ChannelDeliverableView } from "./channelDeliverables.ts";
 import { ChannelTaskNeedsYou, ChannelTaskPullRequest } from "./channelWorkerObservation.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { GoatBotHomeClaim } from "./settings.ts";
 
 /**
@@ -458,6 +459,18 @@ export const ChannelDeleteBotInput = Schema.Struct({ botId: BotId });
 export type ChannelDeleteBotInput = typeof ChannelDeleteBotInput.Type;
 export const ChannelRestoreBotInput = Schema.Struct({ botId: BotId });
 export type ChannelRestoreBotInput = typeof ChannelRestoreBotInput.Type;
+export const ChannelBotChatTabInput = Schema.Struct({
+  botId: BotId,
+  clientRequestId: TrimmedNonEmptyString,
+  action: Schema.Union([
+    Schema.Struct({ op: Schema.Literal("open"), title: Schema.optionalKey(Schema.String), modelSelection: Schema.optionalKey(ModelSelection) }),
+    Schema.Struct({ op: Schema.Literal("close"), threadId: ThreadId }),
+    Schema.Struct({ op: Schema.Literal("reopen"), threadId: Schema.optionalKey(ThreadId) }),
+  ]),
+});
+export type ChannelBotChatTabInput = typeof ChannelBotChatTabInput.Type;
+export const ChannelBotChatTabResult = Schema.Struct({ botId: BotId, threadId: ThreadId, bot: BotProfile });
+export type ChannelBotChatTabResult = typeof ChannelBotChatTabResult.Type;
 export type ChannelUpdateBotInput = typeof ChannelUpdateBotInput.Type;
 export type ChannelUpdateBotResult = typeof ChannelUpdateBotResult.Type;
 
@@ -949,6 +962,7 @@ export const CHANNEL_GATEWAY_WS_METHODS = {
   setBotHidden: "channel.setBotHidden",
   deleteBot: "channel.deleteBot",
   restoreBot: "channel.restoreBot",
+  botChatTab: "channel.botChatTab",
   followThread: "channel.followThread",
   stopFollowingThread: "channel.stopFollowingThread",
   listFollowedThreads: "channel.listFollowedThreads",

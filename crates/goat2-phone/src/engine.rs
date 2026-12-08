@@ -35,6 +35,7 @@ pub struct MockPhoneDriver {
     inject_unknown_next: AtomicBool,
     snapshot_seq: AtomicU64,
     release_hid_count: AtomicU64,
+    release_hid_transport_fault: AtomicBool,
     stop_streams_count: AtomicU64,
     keep_awake_active: AtomicBool,
     stop_keep_awake_count: AtomicU64,
@@ -62,6 +63,7 @@ impl MockPhoneDriver {
             inject_unknown_next: AtomicBool::new(false),
             snapshot_seq: AtomicU64::new(0),
             release_hid_count: AtomicU64::new(0),
+            release_hid_transport_fault: AtomicBool::new(false),
             stop_streams_count: AtomicU64::new(0),
             keep_awake_active: AtomicBool::new(false),
             stop_keep_awake_count: AtomicU64::new(0),
@@ -78,6 +80,12 @@ impl MockPhoneDriver {
 
     pub fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    /// Makes the next HID release fail with a transport error after it was dispatched.
+    pub fn arm_release_hid_transport_fault(&self) {
+        self.release_hid_transport_fault
+            .store(true, Ordering::SeqCst);
     }
 
     pub fn arm_unknown_fault(&self) {
@@ -388,6 +396,14 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
         self.release_hid_count.fetch_add(1, Ordering::SeqCst);
+        if self
+            .release_hid_transport_fault
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(PhoneError::Transport(
+                "connection reset after release".to_owned(),
+            ));
+        }
         if self.keep_awake_active.swap(false, Ordering::SeqCst) {
             self.stop_keep_awake_count.fetch_add(1, Ordering::SeqCst);
         }
@@ -898,6 +914,17 @@ impl CommandEngine {
             .sessions
             .get_mut(device_id)
             .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
+        // Only the session's latest observation can clear taint: an older snapshot may predate the
+        // action whose outcome is unknown.
+        if session.taint.is_tainted()
+            && session.last_observation.as_ref().map(|o| &o.snapshot_id)
+                != Some(observed_snapshot_id)
+        {
+            return Err(PhoneError::StaleSnapshot {
+                expected: "the latest post-taint observation".to_owned(),
+                got: observed_snapshot_id.as_str().to_owned(),
+            });
+        }
         session.taint.clear_taint(observed_snapshot_id)
     }
 
@@ -1265,6 +1292,60 @@ impl CommandEngine {
         outcome
     }
 
+    /// One observation through the engine: the receipt the `Observe` command returns, with the
+    /// session's last observation, orientation and lock state updated. Waits poll through this so a
+    /// snapshot they return is the engine's current one.
+    async fn observe_receipt(&self, device_id: &str, method: &'static str) -> CommandReceipt {
+        let driver = {
+            let state = self.state.lock().await;
+            let Some(session) = state.sessions.get(device_id) else {
+                return refused(
+                    None,
+                    "device_not_found",
+                    json!({ "method": method, "deviceId": device_id }),
+                );
+            };
+            Arc::clone(&session.driver)
+        };
+        match driver.observe(device_id).await {
+            Ok(obs) => {
+                let curtain_active = self.privacy_curtain.is_active(device_id);
+                let snap = obs.snapshot_id.clone();
+                let detail = json!({
+                    "method": method,
+                    "deviceId": obs.device_id,
+                    "snapshotId": obs.snapshot_id,
+                    "platform": obs.platform,
+                    "orientation": obs.orientation,
+                    "foregroundBundle": obs.foreground_bundle,
+                    "locked": obs.locked,
+                    "secureScreenDetected": obs.secure_screen_detected,
+                    "privacyCurtainActive": curtain_active,
+                    "elements": obs.elements,
+                });
+                let mut state = self.state.lock().await;
+                if let Some(session) = state.sessions.get_mut(device_id) {
+                    session.descriptor.orientation = obs.orientation;
+                    session.descriptor.locked = obs.locked;
+                    session.last_observation = Some(obs);
+                }
+                CommandReceipt {
+                    verdict: CommandVerdict::Confirmed,
+                    effect: ActionEffect::Done,
+                    snapshot_id: Some(snap),
+                    error_code: None,
+                    nothing_sent: false,
+                    detail,
+                }
+            }
+            Err(err) => refused(
+                None,
+                error_code_for(&err),
+                json!({ "method": method, "reason": err.to_string() }),
+            ),
+        }
+    }
+
     pub async fn execute_one(
         &self,
         target: impl Into<CommandTarget>,
@@ -1288,56 +1369,7 @@ impl CommandEngine {
         let method = command.method_name();
 
         if let PhoneCommand::Observe = &command {
-            let driver = {
-                let state = self.state.lock().await;
-                let Some(session) = state.sessions.get(device_id) else {
-                    return refused(
-                        None,
-                        "device_not_found",
-                        json!({ "method": method, "deviceId": device_id }),
-                    );
-                };
-                Arc::clone(&session.driver)
-            };
-            match driver.observe(device_id).await {
-                Ok(obs) => {
-                    let curtain_active = self.privacy_curtain.is_active(device_id);
-                    let snap = obs.snapshot_id.clone();
-                    let detail = json!({
-                        "method": method,
-                        "deviceId": obs.device_id,
-                        "snapshotId": obs.snapshot_id,
-                        "platform": obs.platform,
-                        "orientation": obs.orientation,
-                        "foregroundBundle": obs.foreground_bundle,
-                        "locked": obs.locked,
-                        "secureScreenDetected": obs.secure_screen_detected,
-                        "privacyCurtainActive": curtain_active,
-                        "elements": obs.elements,
-                    });
-                    let mut state = self.state.lock().await;
-                    if let Some(session) = state.sessions.get_mut(device_id) {
-                        session.descriptor.orientation = obs.orientation;
-                        session.descriptor.locked = obs.locked;
-                        session.last_observation = Some(obs);
-                    }
-                    return CommandReceipt {
-                        verdict: CommandVerdict::Confirmed,
-                        effect: ActionEffect::Done,
-                        snapshot_id: Some(snap),
-                        error_code: None,
-                        nothing_sent: false,
-                        detail,
-                    };
-                }
-                Err(err) => {
-                    return refused(
-                        None,
-                        error_code_for(&err),
-                        json!({ "method": method, "reason": err.to_string() }),
-                    );
-                }
-            }
+            return self.observe_receipt(device_id, method).await;
         }
 
         if let PhoneCommand::ReleaseHid = &command {
@@ -1357,11 +1389,27 @@ impl CommandEngine {
                     nothing_sent: false,
                     detail: json!({ "method": method }),
                 },
-                Err(err) => refused(
+                // Errors raised before anything reached the device are refusals; any other
+                // failure (transport, driver) leaves the release's effect unknown.
+                Err(
+                    err @ (PhoneError::DeviceNotFound(_)
+                    | PhoneError::InvalidArgument(_)
+                    | PhoneError::Unimplemented(_)
+                    | PhoneError::ControlLocked(_)
+                    | PhoneError::StaleControlEpoch { .. }
+                    | PhoneError::PolicyDenied { .. }),
+                ) => refused(
                     None,
                     error_code_for(&err),
                     json!({ "method": method, "reason": err.to_string() }),
                 ),
+                Err(err) => {
+                    // The release may have reached the device: taint the session so later input is
+                    // refused until an observation taken after the release clears it.
+                    self.record_release_taint(device_id, target.control_epoch.unwrap_or(0))
+                        .await;
+                    unverifiable(None, error_code_for(&err), method)
+                }
             };
         }
 
@@ -1432,15 +1480,24 @@ impl CommandEngine {
             };
         }
 
-        if let PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. } = &command {
-            return CommandReceipt {
-                verdict: CommandVerdict::Confirmed,
-                effect: ActionEffect::Done,
-                snapshot_id: None,
-                error_code: None,
-                nothing_sent: false,
-                detail: json!({ "method": method }),
+        if let PhoneCommand::WaitFor { text, timeout_ms }
+        | PhoneCommand::WaitGone { text, timeout_ms } = &command
+        {
+            let mode = if matches!(command, PhoneCommand::WaitFor { .. }) {
+                crate::wait::WaitMode::Appear
+            } else {
+                crate::wait::WaitMode::Gone
             };
+            let curtain = Arc::clone(&self.privacy_curtain);
+            return crate::wait::wait_for_text(
+                method,
+                text,
+                mode,
+                *timeout_ms,
+                || self.observe_receipt(device_id, "phone.observe"),
+                || curtain.snapshot(device_id),
+            )
+            .await;
         }
 
         // Mutating commands below: enforce every safety fence fail-closed.
@@ -1887,46 +1944,37 @@ impl CommandEngine {
         }
     }
 
+    /// Taints the session after a HID release whose outcome is unknown. The recovery boundary moves
+    /// to the session's latest observation even when the session was already tainted, so only an
+    /// observation taken after the release clears it.
+    async fn record_release_taint(&self, device_id: &str, control_epoch: u64) {
+        let mut state = self.state.lock().await;
+        let call_id = state.alloc_call_id();
+        if let Some(session) = state.sessions.get_mut(device_id) {
+            let snapshot_id = session
+                .last_observation
+                .as_ref()
+                .map(|o| o.snapshot_id.clone());
+            session.taint.record_effect(
+                call_id,
+                control_epoch,
+                snapshot_id,
+                ActionEffect::Unknown,
+                "HID release outcome unknown",
+            );
+        }
+    }
+
     pub async fn execute_batch(
         &self,
         target: impl Into<CommandTarget>,
         request: BatchActionRequest,
     ) -> BatchActionReceipt {
         let target = target.into();
-        let total_steps = request.steps.len();
-        let mut receipts = Vec::with_capacity(total_steps);
-        let mut completed_steps = 0usize;
-        let mut halted = false;
-        let mut final_verdict = CommandVerdict::Confirmed;
-
-        for step in request.steps {
-            let receipt = self.execute_one(target.clone(), step).await;
-            let verdict = receipt.verdict;
-            receipts.push(receipt);
-            match verdict {
-                CommandVerdict::Confirmed => completed_steps += 1,
-                CommandVerdict::Refused => {
-                    final_verdict = CommandVerdict::Refused;
-                    if request.stop_on_failure {
-                        halted = true;
-                        break;
-                    }
-                }
-                CommandVerdict::Unverifiable => {
-                    final_verdict = CommandVerdict::Unverifiable;
-                    halted = true;
-                    break;
-                }
-            }
-        }
-
-        BatchActionReceipt {
-            completed_steps,
-            total_steps,
-            halted,
-            final_verdict,
-            receipts,
-        }
+        crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+            self.execute_one(target.clone(), step)
+        })
+        .await
     }
 }
 

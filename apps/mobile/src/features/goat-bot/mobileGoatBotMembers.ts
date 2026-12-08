@@ -1,5 +1,6 @@
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
 import { goatBotPicture } from "./goatBotAvatarPicture";
+import { mobileBotOpenChats } from "./mobileBotChatTabs";
 
 /**
  * A member's picture: its emoji, else its name's first letter, so members are told apart from
@@ -17,7 +18,10 @@ export function mobileGoatBotMemberPicture(
 // time; the roster and an open member screen write it. Kept apart so the roster needs no session code.
 const active = new Map<EnvironmentId, ReadonlySet<string>>();
 
-/** The roster's active members become the only ones whose messages may send. */
+/**
+ * The roster's active members become the only ones whose messages may send: each member's open
+ * chats, and the main bot's open chat tabs (#4246; its session thread sends as before).
+ */
 export function syncMobileGoatBotMembers(
   environmentId: EnvironmentId,
   bots: ReadonlyArray<BotProfile>,
@@ -26,11 +30,10 @@ export function syncMobileGoatBotMembers(
     environmentId,
     new Set(
       bots
-        .filter(
-          (bot) =>
-            bot.role === "member" && bot.state !== "deleted" && bot.environmentId === environmentId,
-        )
-        .map((bot) => bot.sessionThreadId),
+        .filter((bot) => bot.state !== "deleted" && bot.environmentId === environmentId)
+        .flatMap((bot) =>
+          bot.role === "member" ? mobileBotOpenChats(bot) : mobileBotOpenChats(bot).slice(1),
+        ),
     ),
   );
 }

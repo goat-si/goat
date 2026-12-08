@@ -196,3 +196,52 @@ it("syncs aria-pressed with narrow-viewport auto-hide and opens on a single clic
   expect(usePreviewSessionStack.getState().shown.one).toBe(true);
   expect(host.querySelector("[data-agent-screen-toggle]")?.getAttribute("aria-pressed")).toBe("true");
 });
+
+it("Stop all in a remote thread stops that machine's desktop and never this host's", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const key = ':remote:["mac-studio","rt"]';
+  state.cards = [{ ...card, id: "remote-app", threadId: key, keepLive: true, runId: "r", machine } as never];
+  state.desktopActive = false;
+  await act(async () => root.render(<AgentScreenCardsToggle threadId={key} />));
+  await click('[aria-label="Stop desktop computer use"]');
+  expect(state.stop).not.toHaveBeenCalled();
+  expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+});
+
+it("Stop all in a remote thread leaves this host's active desktop to the global Esc and stops only that machine", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const key = ':remote:["mac-studio","rt"]';
+  state.cards = [{ ...card, id: "local-app", threadId: "local" } as never, { ...card, id: "remote-app", threadId: key, keepLive: true, runId: "r", machine } as never];
+  state.desktopActive = true;
+  await act(async () => root.render(<AgentScreenCardsToggle threadId={key} />));
+  await click('[aria-label="Stop desktop computer use"]');
+  expect(state.stop).not.toHaveBeenCalled();
+  expect(state.command).toHaveBeenCalledTimes(1);
+  expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+});
+
+it("Stop all in a remote thread leaves this host's browser cards and devices alone", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const key = ':remote:["mac-studio","rt"]';
+  const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
+  const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+  (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = { preview: { setExplicitHumanTakeover } };
+  try {
+    state.cards = [
+      { ...card, id: "local-tab", threadId: "local", kind: "browser", tabId: "tab-1" } as never,
+      { ...card, id: "remote-app", threadId: key, keepLive: true, runId: "r", machine } as never,
+    ];
+    state.sessions = [{ threadId: "local", hostId: "local", deviceId: "sim-1", platform: "ios" }];
+    state.desktopActive = false;
+    await act(async () => root.render(<AgentScreenCardsToggle threadId={key} />));
+    await click("[data-agent-screen-stop-all]");
+    expect(setExplicitHumanTakeover).not.toHaveBeenCalled();
+    expect(state.pauseDevice).not.toHaveBeenCalled();
+    expect(state.pausePhysicalIos).not.toHaveBeenCalled();
+    expect(state.stop).not.toHaveBeenCalled();
+    expect(state.command).toHaveBeenCalledTimes(1);
+    expect(state.command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+  } finally {
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+  }
+});

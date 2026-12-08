@@ -81,7 +81,7 @@ packages/contracts/src/backgroundActivitySettings.ts
 packages/contracts/src/baseSchemas.ts
 packages/contracts/src/blockedBrowserHosts.ts
 packages/contracts/src/botPackage.ts
-adapted:packages/contracts/src/botProfile.ts e9dedab40b6de9f9e84c14982cb9ec33465c08fd9d55bd241971077e2f8de826  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory; #4407: optional runtimeMode; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/botProfile.ts 587f2b39fbc28e66dca16100c32efc5c6b025fad624e128094887fa8514881ba  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory; #4407: optional runtimeMode; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/browserClaims.ts
 packages/contracts/src/browserClaimsRpc.ts
 packages/contracts/src/browserImport.ts
@@ -97,16 +97,16 @@ packages/contracts/src/channelChildWork.ts
 packages/contracts/src/channelCommon.ts
 packages/contracts/src/channelDeliverableRetry.ts
 packages/contracts/src/channelDeliverables.ts
-adapted:packages/contracts/src/channelGateway.ts 540e8181e829dcd6061937d64481184dea4069277115e4f7d09bf5fab5c1d6eb  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/channelGateway.ts a63be4ba51a6e9691385defc249c867f8d721501ee7226e8848724e74f2a04b6  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/channelLedger.ts
 packages/contracts/src/channelReception.ts
-packages/contracts/src/channelRpc.ts
+adapted:packages/contracts/src/channelRpc.ts 111e069ee5140584cdc991af63f4a6230116327bf819fe7f0a5a6c7d1648a0ee  # channel.botChatTab RPC (#4246)
 packages/contracts/src/channelSkillProposal.ts
 packages/contracts/src/channelTaskReport.ts
 packages/contracts/src/channelWorkerObservation.ts
 packages/contracts/src/chatAttachment.ts
 packages/contracts/src/checkpointDiff.ts
-packages/contracts/src/clientRpcPermissions.ts
+adapted:packages/contracts/src/clientRpcPermissions.ts a57561ec256d21492a058fdd55fd2bf209db9c44699db8a6e3e4e615eb3ff46f  # channel.botChatTab permission (#4246)
 packages/contracts/src/cloudAgents.ts
 packages/contracts/src/cloudMachines.ts
 packages/contracts/src/cloudTask.ts
@@ -146,7 +146,7 @@ packages/contracts/src/desktopWindowMaterial.ts
 adapted:packages/contracts/src/device.ts 8c4fb8c2aea935f1ef06264f4030932b182f11b8b45012b94752934ba8686a4e  # make DeviceToolOpenResult.agentDevice optional after retiring external agent CLI
 packages/contracts/src/disposableMachines.ts
 packages/contracts/src/editor.ts
-adapted:packages/contracts/src/environment.ts 6abc6120d8f3666cff5f9c9b2e2138a7375ddac21a43fcfb0ff40331798674b3  # GOAT 2 ab50b64a3e + 967deac896: optional goatBotMemoryIsolation and hostProviderEnablement capabilities; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/environment.ts 631e7721cb8a5857195fc51dc5158de3a923f10330c770a5495097ddd397e1b3  # GOAT 2 ab50b64a3e + 967deac896: optional goatBotMemoryIsolation and hostProviderEnablement capabilities; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/environmentHttp.ts
 packages/contracts/src/environmentSpeechHttp.ts
 packages/contracts/src/filesystem.ts
@@ -180,7 +180,7 @@ packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
 packages/contracts/src/index.ts
 adapted:packages/contracts/src/ipc.ts 4c712f2cb449e963e332131fc0c706fd6f41575451db4385421ef424d20fb901  # GOAT 2 browser2150 + perf1800 + verdict92: idle close IPC, responsiveness, downloading and slow-loading states
-adapted:packages/contracts/src/keybindings.ts 24419e2b2a781e47684d388d5c31544046fb1737feb4696a07b6de6e364880c3  # GOAT 2 shortcut commands and labels
+adapted:packages/contracts/src/keybindings.ts e2262138227e7d0669191357e9a6b1cca84c3c2a732b527a51719664e926281a  # GOAT 2 shortcut commands and labels
 packages/contracts/src/legacyT3Names.ts
 packages/contracts/src/mcpApps.ts
 packages/contracts/src/mcpClampedInt.ts

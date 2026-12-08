@@ -172,6 +172,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_model_policy: bool,
+                /// This host runs bot chat tabs (#4246): `bot_chat_tab` and [crate::BotProfile::chat_tabs].
+                /// Clients show a bot's tab bar only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_chat_tabs: bool,
                 /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
                 /// machine (a host before this field refuses the `machine` field). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

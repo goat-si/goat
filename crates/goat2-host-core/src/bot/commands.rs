@@ -20,7 +20,7 @@ static BOT_LIFECYCLE_LOCKS: LazyLock<
     std::sync::Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
 > = LazyLock::new(Default::default);
 
-async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
+pub(crate) async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
     let lock = {
         let mut map = BOT_LIFECYCLE_LOCKS
             .lock()
@@ -56,6 +56,9 @@ struct ArchivedRoutines {
     /// True when `archive_bot` itself placed a stop-hold on the bot's session thread queue.
     #[serde(default, skip_serializing_if = "is_false")]
     held_queue_by_archive: bool,
+    /// The bot's chat tabs (#4246) whose queues `archive_bot` itself held; restore releases them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held_tab_queues: Vec<ThreadId>,
 }
 
 fn archived_routines_path(host: &Host, bot_id: &BotId) -> Option<std::path::PathBuf> {
@@ -730,6 +733,35 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         }
     }
 
+    // 2b. The bot's chat tabs (#4246) stop the same way: their runs end, their queues are held
+    //    and emptied, and restore releases only the holds archiving placed. Sends to them are
+    //    refused while the bot is archived (bot_of_thread finds the bot through every tab).
+    for tab in &bot.chat_tabs {
+        let tab_id = &tab.thread_id;
+        if host.inner.store.card(tab_id).is_none() {
+            continue;
+        }
+        let was_held = host.is_queue_held(tab_id);
+        let _ = crate::core::commands::ask(host, tab_id, |tx| Msg::Stop {
+            hold: true,
+            reply: Some(tx),
+        })
+        .await;
+        if !was_held && host.is_queue_held(tab_id) && !stored.held_tab_queues.contains(tab_id) {
+            stored.held_tab_queues.push(tab_id.clone());
+            stored_dirty = true;
+        }
+        if let Some(fold) = host.inner.store.fold(tab_id) {
+            for queued in fold.queued_inputs {
+                let input_id = queued.input_id;
+                let _ = crate::core::commands::ask(host, tab_id, |tx| {
+                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                })
+                .await;
+            }
+        }
+    }
+
     // 3. Record enabled bound scheduled tasks BEFORE pausing them so a write failure or crash
     //    can never lose the list of routines paused by archiving; merge any late arrivals too.
     let enabled_before = host
@@ -822,6 +854,7 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             let partial = ArchivedRoutines {
                 paused_task_ids: remaining,
                 held_queue_by_archive: stored.held_queue_by_archive,
+                held_tab_queues: stored.held_tab_queues.clone(),
             };
             let _ = save_archived_routines(host, bot_id, &partial);
             return Err(command_error(Reason::Internal, err.to_string()));
@@ -831,6 +864,11 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     // 3. Release queue hold only if archive_bot itself placed it.
     if stored.held_queue_by_archive && host.inner.store.card(&thread_id).is_some() {
         let _ = crate::core::commands::ask(host, &thread_id, Msg::ResumeQueue).await;
+    }
+    for tab_id in &stored.held_tab_queues {
+        if host.inner.store.card(tab_id).is_some() {
+            let _ = crate::core::commands::ask(host, tab_id, Msg::ResumeQueue).await;
+        }
     }
     remove_archived_routines(host, bot_id);
 
@@ -888,16 +926,21 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 
     let thread_id = bot.session_thread_id.clone();
 
-    // Defensive check: never delete while a run is still active on the bot's session thread.
-    let active_in_fold = host
-        .inner
-        .store
-        .fold(&thread_id)
-        .is_some_and(|f| f.active_run_id.is_some());
-    let active_in_runtime = host
-        .runtime_of(&thread_id)
-        .is_some_and(|rt| rt.active_run.is_some());
-    if active_in_fold || active_in_runtime {
+    // Defensive check: never delete while a run is still active on the bot's session thread
+    // or one of its chat tabs (#4246).
+    let chats: Vec<ThreadId> = std::iter::once(thread_id.clone())
+        .chain(bot.chat_tabs.iter().map(|t| t.thread_id.clone()))
+        .collect();
+    let running = chats.iter().any(|chat| {
+        host.inner
+            .store
+            .fold(chat)
+            .is_some_and(|f| f.active_run_id.is_some())
+            || host
+                .runtime_of(chat)
+                .is_some_and(|rt| rt.active_run.is_some())
+    });
+    if running {
         return Err(command_error(
             Reason::ThreadRunning,
             "stop the bot's active run before deleting it",
@@ -909,12 +952,14 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         .delete_tasks_for_thread(thread_id.as_str())
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
 
-    // Delete the bot's session thread cleanly if it still exists.
-    if host.inner.store.card(&thread_id).is_some()
-        && let Err(refusal) = host.delete_thread(&thread_id).await
-        && refusal.code != Reason::ThreadNotFound
-    {
-        return Err(command_error(refusal.code, refusal.message));
+    // Delete the bot's chat tabs (#4246), then its session thread, cleanly if they still exist.
+    for chat in chats.iter().rev() {
+        if host.inner.store.card(chat).is_some()
+            && let Err(refusal) = host.delete_thread(chat).await
+            && refusal.code != Reason::ThreadNotFound
+        {
+            return Err(command_error(refusal.code, refusal.message));
+        }
     }
 
     // Permanently purge the bot's canonical Memory v2 files (`bots/<botId>/*`) via MemoryService

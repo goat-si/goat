@@ -2,7 +2,7 @@
 
 The GOAT 2 React renderer wired to `goat2-host` over the WebSocket API using generated types from `packages/contracts-rs` (`docs/structure/30_wire.md`).
 
-All visual design, tokens, layout geometry, Settings IA, Memory editor, motion, and rendering stability contracts are governed by root [`DESIGN.md`](../../DESIGN.md) and [`goat2-skill/references/08_design_system.md`](../../goat2-skill/references/08_design_system.md). Read them before modifying any UI surface.
+All visual design, tokens, layout geometry, Settings IA, Memory editor, motion, and rendering stability contracts are governed by root [`DESIGN.md`](../../DESIGN.md) and [`.agents/skills/goat2/references/design-system.md`](../../.agents/skills/goat2/references/design-system.md). Read them before modifying any UI surface.
 
 ## Run
 

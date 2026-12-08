@@ -1,4 +1,9 @@
 {
+  "app.botChatTabs.close": "チャットを閉じる",
+  "app.botChatTabs.newChat": "新しいチャット",
+  "app.botChatTabs.rename": "チャット名を変更",
+  "app.botChatTabs.reopen": "閉じたチャットを再度開く",
+  "app.botChatTabs.tabs": "ボットのチャット",
   "app.buildStampTitle": "{branch} · ビルド {builtAt}",
   "app.chunkLoadFailed": "このビューを読み込めませんでした。再読み込みしてやり直してください。",
   "app.demo": "デモ",

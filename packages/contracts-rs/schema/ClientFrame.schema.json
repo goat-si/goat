@@ -208,6 +208,84 @@
       ],
       "type": "object"
     },
+    "BotChatTabAction": {
+      "description": "`bot_chat_tab` (#4246): what to do with one of a bot's chat tabs.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Start a new chat of the bot. `title` names the tab (else the bot's name);\n`modelSelection` picks its provider and model (else the bot's default model).",
+          "properties": {
+            "modelSelection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ModelSelection"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "const": "open",
+              "type": "string"
+            },
+            "title": {
+              "maxLength": 200,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Close a chat tab (its thread is kept). The session thread cannot be closed.",
+          "properties": {
+            "op": {
+              "const": "close",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "op",
+            "threadId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reopen a closed chat tab: the one named, else the most recently closed.",
+          "properties": {
+            "op": {
+              "const": "reopen",
+              "type": "string"
+            },
+            "threadId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ThreadId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face`.",
       "properties": {
@@ -7916,6 +7994,40 @@
         "reqId",
         "clientRequestId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open, close or reopen one of a bot's chat tabs (#4246, [crate::BotProfile::chat_tabs];\nhost status `botChatTabs`). Answered with `botId`, `threadId` (the tab's thread) and\nthe updated `bot`, which the cards feed also sends as `bot_changed`. Refused for an\narchived bot, for the session thread on close, and past [crate::BOT_CHAT_TABS_MAX].",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BotChatTabAction"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_chat_tab",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "botId",
+        "action"
       ],
       "type": "object"
     },

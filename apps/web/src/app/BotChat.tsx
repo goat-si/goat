@@ -42,7 +42,7 @@ import { useManualCompaction } from "../threads/useManualCompaction.ts";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useMachineProviders } from "../providers/machineProviders.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
@@ -55,11 +55,14 @@ import { btn } from "./rail.tsx";
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
-  const { change, error, selection, applying } = useBotModelChange(
-    bot.botId,
+  const botModel = useBotModelChange(
+    bot.tabThreadId ? null : bot.botId,
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
+  // A chat tab (#4246) has its own model: change_thread on the tab, never the bot's default (update_bot).
+  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, bot.card?.engine.modelSelection ?? profileSelection);
+  const { change, error, selection, applying } = bot.tabThreadId ? tabModel : botModel;
   // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
   // would reach this host, not the bot's machine).
   // update_bot is not thread-scoped and no host forwards it, so this stays read-only even with remoteThreadCommands.
@@ -143,9 +146,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     }
     return out;
   }, [view]);
+  // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
+  const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
-    draftKey: `bot:${bot.botId}`,
+    draftKey: botDraftKey,
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
@@ -156,12 +161,12 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     () =>
       snap.outbox.filter(
         (e) =>
-          (e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)) &&
+          (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId) &&
           !thread.acceptedClientRequestIds.has(e.clientRequestId),
       ),
-    [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
+    [snap.outbox, bot.botId, bot.threadId, bot.tabThreadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: `bot:${bot.botId}` });
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
   const latestDraftSignature = useStableCallback(draftSignature);
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.

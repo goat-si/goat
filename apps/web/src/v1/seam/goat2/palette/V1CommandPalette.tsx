@@ -30,6 +30,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     openThread: (threadId) => latestRef.current.openThread(threadId),
     openNewThread: () => latestRef.current.openNewThread(),
     openBot: (botId) => latestRef.current.openBot(botId),
+    ...(props.stepBot ? { stepBot: (direction) => latestRef.current.stepBot?.(direction) } : {}),
     projectsUnavailable: () => latestRef.current.projectsUnavailable(),
     searcher: props.searcher,
     connected: props.connected,
@@ -42,7 +43,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
 
   useLayoutEffect(() => {
     installPalettePort(nextSnapshot);
-  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.isNewChatOpen)]);
+  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.isNewChatOpen), Boolean(props.stepBot)]);
 
   useEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,

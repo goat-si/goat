@@ -11,7 +11,7 @@ apps/web/src/components/CommandPaletteThreadItems.tsx
 apps/web/src/components/CommandPaletteProjectItems.tsx
 apps/web/src/components/CommandPaletteProjectSummaries.tsx
 adapted:apps/web/src/components/CommandPaletteThemeItems.tsx de43196dba37f1a765f965fa264c9efc9ebe2488b6b6bf24b30970162bfc07ac
-apps/web/src/components/CommandPaletteThreadActions.tsx
+adapted:apps/web/src/components/CommandPaletteThreadActions.tsx 8745e44c92036fea9a56680263eadc34b2770acdc5ce2526473e8d3589a8a420  # Rename row with the thread.rename shortcut (#4246)
 apps/web/src/components/CommandPaletteFooter.tsx
 apps/web/src/components/CommandPaletteContent.tsx
 apps/web/src/components/CommandPaletteDialog.tsx

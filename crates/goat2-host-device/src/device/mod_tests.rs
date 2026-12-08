@@ -1388,3 +1388,60 @@ async fn cancelled_close_shutdown_does_not_leave_the_device_gated() {
         "the cancelled close kept its session for a retry"
     );
 }
+
+/// A physical iPhone is listed in `state.devices` next to simulators; typed actions (appearance,
+/// text size, location, push, launch) are `xcrun simctl` commands that cannot drive it, so they
+/// are refused as unsupported instead of reaching `simctl` with a device UDID.
+#[tokio::test]
+async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const LISTED: &str = "00008110-001A2B3C4D5E801E";
+    const CACHED: &str = "00008140-001A2B3C4D5E6F7A";
+
+    let fake = FakeDeviceHost::new(vec![
+        FakeHubDevice::ios(LISTED, "iPhone").booted().physical(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        let phone = DeviceSummary {
+            host_id: LOCAL_DEVICE_HOST_ID.into(),
+            id: CACHED.into(),
+            platform: DevicePlatform::Ios,
+            name: "iPhone".into(),
+            version: "27.1".into(),
+            booted: true,
+            physical: true,
+            transport: Some("usb".into()),
+            paused: Some(false),
+            allow_control: Some(true),
+            locked: None,
+            wait_auth: None,
+        };
+        guard.physical_ios_devices.push(phone.clone());
+        guard.state.devices.push(phone);
+    }
+    let state = svc.state().await;
+    for id in [LISTED, CACHED] {
+        assert!(
+            state.devices.iter().any(|d| d.id == id && d.physical),
+            "{id} is listed as a physical iPhone"
+        );
+        let err = svc
+            .run_action(DeviceActionInput::SetAppearance {
+                host_id: None,
+                device_id: id.to_owned(),
+                value: DeviceAppearance::Dark,
+            })
+            .await
+            .expect_err("a physical iPhone has no simctl actions");
+        assert_eq!(
+            (err.code, err.reason.as_str()),
+            ("device_action_unavailable", "unsupported"),
+            "{id}: {}",
+            err.message
+        );
+    }
+}
