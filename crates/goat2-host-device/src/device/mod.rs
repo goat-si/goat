@@ -1099,9 +1099,8 @@ impl DeviceService {
             PhysicalIosError::SidecarUnavailable(_) => {
                 DeviceError::host_unavailable(host, err.public_message())
             }
-            PhysicalIosError::Timeout => {
-                DeviceError::operation_failed(op, err.code(), message, true)
-            }
+            // Timeout, device_busy and lock_state_unknown: retry shortly.
+            e if e.retryable() => DeviceError::operation_failed(op, e.code(), message, true),
             _ => DeviceError::operation_failed(op, err.code(), message, false),
         }
     }

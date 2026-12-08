@@ -1207,3 +1207,29 @@ async fn and19_close_by_avd_name_after_external_kill_prunes_stale_serial_session
         );
     }
 }
+
+/// An iPhone lock state that could not be confirmed, or a capture already in flight, reaches the
+/// agent as a retryable error with a next step, never as a hard failure that reads like a lock.
+#[test]
+fn physical_ios_unconfirmed_lock_state_and_busy_are_retryable_with_hints() {
+    use crate::physical_ios::PhysicalIosError;
+    for (err, reason) in [
+        (PhysicalIosError::LockStateUnknown, "lock_state_unknown"),
+        (PhysicalIosError::DeviceBusy, "device_busy"),
+    ] {
+        let mapped = DeviceService::map_physical_ios_error("screenshot", "local", "UDID-1", err);
+        assert_eq!(mapped.reason, reason);
+        assert!(mapped.retryable, "{reason} must be retryable");
+        assert!(
+            super::agent::physical_ios_recovery_hint(reason).is_some(),
+            "{reason} needs a next step for the agent"
+        );
+    }
+    let locked = DeviceService::map_physical_ios_error(
+        "screenshot",
+        "local",
+        "UDID-1",
+        PhysicalIosError::DeviceLocked,
+    );
+    assert!(!locked.retryable, "a real lock waits for the person");
+}
