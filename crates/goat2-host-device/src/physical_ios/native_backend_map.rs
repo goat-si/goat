@@ -320,6 +320,9 @@ pub(crate) fn map_phone_error(err: PhoneError) -> PhysicalIosError {
                 PhysicalIosError::ControlDisabled
             }
         }
+        PhoneError::PolicyDenied { code, .. } if code == "launch_rejected" => {
+            PhysicalIosError::LaunchRejected
+        }
         PhoneError::PolicyDenied { code, .. } if code.contains("blocked") => {
             PhysicalIosError::BlockedBundle
         }
@@ -347,6 +350,7 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         Some("control_locked" | "privacy_curtain_active") => Err(PhysicalIosError::ControlDisabled),
         Some("device_locked" | "secure_screen_active") => Err(PhysicalIosError::DeviceLocked),
         Some("incoming_call_active") => Err(PhysicalIosError::IncomingCallActive),
+        Some("launch_rejected") => Err(PhysicalIosError::LaunchRejected),
         Some("blocked_bundle" | "policy_denied") => Err(PhysicalIosError::BlockedBundle),
         other => Err(PhysicalIosError::UpstreamError(
             other.unwrap_or("command_failed").to_owned(),

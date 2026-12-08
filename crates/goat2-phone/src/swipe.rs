@@ -183,6 +183,7 @@ pub(crate) fn apply_cached_observation_to_describe(
 
 pub(crate) fn swipe_error_code(err: &PhoneError) -> &'static str {
     match err {
+        PhoneError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
         PhoneError::PolicyDenied { .. } => "policy_denied",
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
@@ -216,7 +217,7 @@ pub(crate) fn build_paced_swipe_events(
         events.push((
             duration.mul_f64(t),
             LiveInputEvent::TouchMove {
-                contact_id: 0,
+                contact_id: 1,
                 x,
                 y,
             },
@@ -228,7 +229,7 @@ pub(crate) fn build_paced_swipe_events(
             events.push((
                 due,
                 LiveInputEvent::TouchMove {
-                    contact_id: 0,
+                    contact_id: 1,
                     x: request.end_x,
                     y: request.end_y,
                 },
@@ -243,7 +244,7 @@ pub(crate) fn build_paced_swipe_events(
     events.push((
         end_due,
         LiveInputEvent::TouchEnd {
-            contact_id: 0,
+            contact_id: 1,
             x: request.end_x,
             y: request.end_y,
         },

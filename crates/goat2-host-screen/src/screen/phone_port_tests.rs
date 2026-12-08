@@ -2610,4 +2610,96 @@ async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_con
         "{}",
         result.frame
     );
+    let sent = driver.live_input_events();
+    assert_eq!(sent.len(), 2);
+    assert!(matches!(
+        sent[0],
+        goat2_phone::LiveInputEvent::TouchBegin { contact_id: 1, .. }
+    ));
+    assert!(matches!(
+        sent[1],
+        goat2_phone::LiveInputEvent::TouchEnd { contact_id: 1, .. }
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tainting() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("open-app-launch-rejected.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "act" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {
+                        "code": "launch_rejected",
+                        "message": "INTERNAL_RAW_BUNDLE_TRACE_DO_NOT_ECHO"
+                    }
+                }),
+                _ => json!({ "id": id, "ok": true, "result": {} }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    let ctx = PhoneCallCtx {
+        thread: ThreadId::new("t-launch-rej"),
+        run_id: RunId::new("run-launch-rej"),
+        turn_id: "turn-1".to_owned(),
+        cell_id: "cell-1".to_owned(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: "sim-launch-rej".to_owned(),
+            control_epoch: Some(4),
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
+    };
+    let err = engine
+        .call(
+            ctx,
+            PhoneMethod::PhoneOpenApp,
+            json!({ "bundleId": "com.nonexistent.test" }),
+        )
+        .await
+        .expect_err("launch_rejected must refuse");
+    assert_eq!(err.code, "launch_rejected");
+    assert_eq!(err.effect, Effect::NotSent);
+    assert!(
+        !err.message.contains("INTERNAL_RAW_BUNDLE_TRACE"),
+        "raw sidecar message must not leak into PhoneError.message: {}",
+        err.message
+    );
+    assert!(
+        !adapter.is_tainted("sim-launch-rej").await.unwrap_or(true),
+        "launch_rejected must not taint session"
+    );
+
+    server.abort();
 }

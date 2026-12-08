@@ -2257,3 +2257,94 @@ async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_t
 
     server.abort();
 }
+
+/// P0 parity: UDS `launch_rejected` maps to `PhoneError::PolicyDenied` with a static reason (never
+/// echoing raw sidecar text), preserves `error_code = "launch_rejected"` without tainting, and
+/// paced swipe events use `contact_id: 1`.
+#[cfg(unix)]
+#[tokio::test]
+async fn launch_rejected_stays_untainted_with_static_reason_and_swipe_uses_contact_id_1() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("launch-rejected.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "act" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {
+                        "code": "launch_rejected",
+                        "message": "SECRET_RAW_DIAGNOSTIC_SHOULD_NOT_LEAK"
+                    }
+                }),
+                _ => json!({ "id": id, "ok": true, "result": {} }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let receipt = adapter
+        .act(
+            CommandTarget::with_epoch("sim-01", 3),
+            PhoneCommand::OpenApp {
+                bundle_id: "com.nonexistent.app".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.effect, ActionEffect::NotSent);
+    assert!(receipt.nothing_sent);
+    assert_eq!(receipt.error_code.as_deref(), Some("launch_rejected"));
+    assert!(
+        !receipt.detail.to_string().contains("SECRET_RAW_DIAGNOSTIC"),
+        "raw sidecar error message must not leak into receipt detail: {}",
+        receipt.detail
+    );
+    assert!(
+        !adapter.is_tainted("sim-01").await.unwrap_or(true),
+        "launch_rejected must not taint session"
+    );
+
+    let events = crate::swipe::build_paced_swipe_events(
+        &crate::SwipeRequest {
+            start_x: 100.0,
+            start_y: 400.0,
+            end_x: 100.0,
+            end_y: 120.0,
+            duration_ms: 160,
+            motion: crate::SwipeMotion::Place,
+            edge: crate::DigitizerEdge::None,
+        },
+        160,
+    );
+    assert!(!events.is_empty());
+    for (_, ev) in events {
+        match ev {
+            crate::LiveInputEvent::TouchMove { contact_id, .. }
+            | crate::LiveInputEvent::TouchEnd { contact_id, .. } => assert_eq!(contact_id, 1),
+            other => panic!("unexpected swipe event: {other:?}"),
+        }
+    }
+
+    server.abort();
+}
