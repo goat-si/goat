@@ -76,7 +76,7 @@ impl Host {
                 .devices()
                 .set_local_host_base_url(base_url);
         }
-        let _ = self.inner.mcp_url.set(url);
+        let _ = self.inner.mcp.mcp_url().set(url);
     }
 
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
@@ -412,7 +412,7 @@ impl Host {
                 })
                 .collect()
         };
-        let telemetry = self.inner.mcp_telemetry.clone();
+        let telemetry = self.inner.mcp.mcp_telemetry().clone();
         let scan = {
             let (telemetry, live) = (telemetry.clone(), live.clone());
             tokio::task::spawn_blocking(move || {

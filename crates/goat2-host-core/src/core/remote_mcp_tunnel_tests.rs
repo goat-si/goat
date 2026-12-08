@@ -139,7 +139,8 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_test_01".to_owned()),
@@ -171,7 +172,7 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
     // Wait briefly for state to register Connected.
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(
-        host.inner.remote_mcp.tunnel_state(),
+        host.inner.mcp.remote_mcp().tunnel_state(),
         RemoteMcpTunnelState::Connected
     );
 
@@ -510,7 +511,8 @@ async fn grant_crud_proxy_enforces_confirm_autonomous_and_revoke_all_tears_down_
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some(format!("http://{auth_addr}")),
             node_id: Some("node_proxy".to_owned()),
@@ -549,7 +551,7 @@ async fn grant_crud_proxy_enforces_confirm_autonomous_and_revoke_all_tears_down_
     assert_eq!(mock_state.create_calls.load(Ordering::SeqCst), 1);
 
     // Ensure token was NOT written to remote_mcp.json
-    if let Ok(raw) = std::fs::read_to_string(host.inner.remote_mcp.config_path()) {
+    if let Ok(raw) = std::fs::read_to_string(host.inner.mcp.remote_mcp().config_path()) {
         assert!(!raw.contains("g2mcp_"));
         assert!(!raw.contains(jwt));
     }
@@ -572,7 +574,7 @@ async fn grant_crud_proxy_enforces_confirm_autonomous_and_revoke_all_tears_down_
     assert_eq!(rev_all["enabled"], false);
     assert_eq!(rev_all["state"], "off");
     assert_eq!(
-        host.inner.remote_mcp.tunnel_state(),
+        host.inner.mcp.remote_mcp().tunnel_state(),
         RemoteMcpTunnelState::Off
     );
     assert_eq!(mock_state.revoke_all_calls.load(Ordering::SeqCst), 1);
@@ -585,7 +587,8 @@ async fn settings_rejects_untrusted_gateway_url_and_allows_official_and_loopback
     let dir = tempfile::tempdir().expect("tempdir");
     let host = test_host_with_dir(dir.path());
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_gw_check".to_owned()),
@@ -641,7 +644,8 @@ async fn settings_rejects_untrusted_gateway_url_and_allows_official_and_loopback
 
     // Host-configured custom gateway override permits only that exact origin.
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_gw_check".to_owned()),
@@ -675,7 +679,8 @@ async fn concurrent_update_settings_and_revoke_all_stays_consistent() {
     let dir = tempfile::tempdir().expect("tempdir");
     let host = test_host_with_dir(dir.path());
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: None,
@@ -694,8 +699,8 @@ async fn concurrent_update_settings_and_revoke_all_stays_consistent() {
         res_update.expect("update_settings succeeds");
         res_revoke.expect("revoke_all succeeds");
 
-        let mem_cfg = host.inner.remote_mcp.config();
-        let raw = std::fs::read_to_string(host.inner.remote_mcp.config_path())
+        let mem_cfg = host.inner.mcp.remote_mcp().config();
+        let raw = std::fs::read_to_string(host.inner.mcp.remote_mcp().config_path())
             .expect("read persisted config");
         let disk_cfg: RemoteMcpConfig = serde_json::from_str(&raw).expect("parse config");
         assert_eq!(
@@ -704,14 +709,14 @@ async fn concurrent_update_settings_and_revoke_all_stays_consistent() {
         );
         if !mem_cfg.enabled {
             assert_eq!(
-                host.inner.remote_mcp.tunnel_state(),
+                host.inner.mcp.remote_mcp().tunnel_state(),
                 RemoteMcpTunnelState::Off,
                 "tunnel must remain Off when final state is disabled"
             );
         }
     }
 
-    host.inner.remote_mcp.stop_tunnel();
+    host.inner.mcp.remote_mcp().stop_tunnel();
 }
 
 #[tokio::test]
@@ -730,7 +735,8 @@ async fn ws_connect_timeout_transitions_to_error_without_hanging() {
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_timeout".to_owned()),
@@ -767,7 +773,7 @@ async fn ws_connect_timeout_transitions_to_error_without_hanging() {
         "unresponsive WS TCP handshake must hit connect timeout and report error"
     );
 
-    host.inner.remote_mcp.stop_tunnel();
+    host.inner.mcp.remote_mcp().stop_tunnel();
     hold_srv.abort();
 }
 
@@ -812,7 +818,8 @@ async fn ws_pong_timeout_disconnects_half_open_and_reconnects() {
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_pong".to_owned()),
@@ -840,7 +847,7 @@ async fn ws_pong_timeout_disconnects_half_open_and_reconnects() {
         .expect("client must disconnect silent peer after Pong timeout and reconnect")
         .expect("reconnect tx");
 
-    host.inner.remote_mcp.stop_tunnel();
+    host.inner.mcp.remote_mcp().stop_tunnel();
     gw.abort();
 }
 
@@ -881,7 +888,8 @@ async fn read_json_bounded_aborts_streaming_payload_over_1mib() {
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some(format!("http://{addr}")),
             node_id: Some("node_stream".to_owned()),
@@ -986,7 +994,8 @@ async fn rejected_envelope_burst_does_not_drop_valid_responses_or_pong() {
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_burst".to_owned()),
@@ -1014,7 +1023,7 @@ async fn rejected_envelope_burst_does_not_drop_valid_responses_or_pong() {
         "valid mcp_response must not be dropped under rejected-envelope burst"
     );
 
-    host.inner.remote_mcp.stop_tunnel();
+    host.inner.mcp.remote_mcp().stop_tunnel();
     gw.abort();
 }
 
@@ -1168,7 +1177,8 @@ async fn stop_tunnel_cancels_inflight_task_and_sends_close_frame_gracefully() {
     });
 
     host.inner
-        .remote_mcp
+        .mcp
+        .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
             auth_url: Some("http://127.0.0.1:9".to_owned()),
             node_id: Some("node_close".to_owned()),
@@ -1190,7 +1200,7 @@ async fn stop_tunnel_cancels_inflight_task_and_sends_close_frame_gracefully() {
         .expect("in-flight task started");
     assert_eq!(hook.dropped.load(Ordering::SeqCst), 0);
 
-    host.inner.remote_mcp.stop_tunnel();
+    host.inner.mcp.remote_mcp().stop_tunnel();
 
     let saw_close = tokio::time::timeout(Duration::from_secs(2), close_frame_rx)
         .await
@@ -1277,7 +1287,7 @@ async fn disk_reads_refuse_symlinks_and_oversized_files() {
 
         let host = test_host_with_dir(sym_dir.path());
         assert!(
-            !host.inner.remote_mcp.config().enabled,
+            !host.inner.mcp.remote_mcp().config().enabled,
             "symlink remote_mcp.json must be refused"
         );
         let err = host

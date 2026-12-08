@@ -89,17 +89,14 @@ impl Host {
             );
         }
         let now = self.inbox_now();
-        let read = self
-            .inner
-            .reply_inbox
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .read(
+        let read = self.inner.mcp.with_reply_inbox(|inbox| {
+            inbox.read(
                 caller.thread_id.as_str(),
                 args.after_delivery_id.as_deref(),
                 args.limit.map_or(50, |n| n as usize),
                 now,
-            );
+            )
+        });
         let read = match read {
             Ok(read) => read,
             Err(crate::api::BadCursor) => {
@@ -132,7 +129,8 @@ impl Host {
         let now_ms = crate::core::external_mailbox::now_unix_ms();
         match self
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .register_async(
                 client.token_id.clone(),
                 args.label,
@@ -175,7 +173,8 @@ impl Host {
         let now_ms = crate::core::external_mailbox::now_unix_ms();
         match self
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .send_async(
                 args.peer_id,
                 caller.thread_id.as_str().to_owned(),
@@ -215,7 +214,8 @@ impl Host {
         let now_ms = crate::core::external_mailbox::now_unix_ms();
         match self
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .read_async(
                 client.token_id.clone(),
                 args.peer_id,
@@ -252,7 +252,8 @@ impl Host {
         };
         match self
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .wait(
                 &client.token_id,
                 &args.peer_id,
@@ -302,7 +303,8 @@ impl Host {
             let now_ms = crate::core::external_mailbox::now_unix_ms();
             if self
                 .inner
-                .external_mailboxes
+                .mcp
+                .external_mailboxes()
                 .verify_peer_for_token_async(
                     outside_client.token_id.clone(),
                     peer_id.to_owned(),
@@ -326,7 +328,8 @@ impl Host {
                     Ok(None) if self.readable_local_thread(thread_ref).is_ok() => {
                         let _ = self
                             .inner
-                            .external_mailboxes
+                            .mcp
+                            .external_mailboxes()
                             .grant_reply_async(
                                 thread_ref.as_str().to_owned(),
                                 peer_id.to_owned(),

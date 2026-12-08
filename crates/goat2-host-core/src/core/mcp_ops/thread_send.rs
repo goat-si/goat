@@ -95,7 +95,8 @@ impl Host {
             };
             match self
                 .inner
-                .external_mailboxes
+                .mcp
+                .external_mailboxes()
                 .verify_peer_for_token_async(
                     client.token_id.clone(),
                     peer_id.clone(),
@@ -391,7 +392,8 @@ impl Host {
                 if let Some(ref meta) = verified_reply_to {
                     let _ = self
                         .inner
-                        .external_mailboxes
+                        .mcp
+                        .external_mailboxes()
                         .grant_reply_async(
                             child.id.as_str().to_owned(),
                             meta.peer_id.clone(),
@@ -658,7 +660,8 @@ impl Host {
                     if let Some(ref meta) = verified_reply_to {
                         let _ = self
                             .inner
-                            .external_mailboxes
+                            .mcp
+                            .external_mailboxes()
                             .grant_reply_async(
                                 child.id.as_str().to_owned(),
                                 meta.peer_id.clone(),

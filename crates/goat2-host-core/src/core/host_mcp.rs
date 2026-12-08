@@ -1,0 +1,217 @@
+//! MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers and
+//! telemetry, and the keyed-record store, held once as `Inner.mcp` (PART_HOT W4 A4).
+
+use super::*;
+
+/// MCP state, held once as `Inner.mcp` (PART_HOT W4 A4). The fields and their five locks
+/// (`tokens`, `turn_code_task_counts`, `reply_inbox`, `keys`, `keys_refusal`) are private to
+/// this module: only the grant, turn counter and reply inbox methods below and [Host::keys] take
+/// them. The rest of the crate goes through the accessors.
+pub(crate) struct McpState {
+    mcp_url: OnceLock<String>,
+    tokens: Mutex<HashMap<String, McpGrant>>,
+    /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
+    remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
+    /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
+    code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
+    /// Per-turn shared `goat.task` counters enforcing `CODE_TASKS_PER_TURN_MAX` (8).
+    turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
+    /// Outside MCP clients' reply inboxes (lane goat2_mcp_reply_delivery S3), on the clock started at
+    /// [Self::reply_inbox_clock]; its delivery ids carry an epoch chosen at each start.
+    reply_inbox: Mutex<crate::api::ReplyInbox>,
+    reply_inbox_clock: Instant,
+    /// Durable per-session external MCP bidirectional mailboxes (`<data_dir>/external_mailboxes.sqlite`).
+    external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
+    /// Live hydration and FIFO recovery for `goat_run` and `goat_screen_run` timeline rows.
+    cell_recovery: crate::mcp::cell_recover::CellRecovery,
+    /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
+    mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+    /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
+    /// servers' processes. Read-only; shown in the diagnostics snapshot.
+    mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
+    /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
+    /// MCP router and the host's commands.
+    keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+    /// The last reason the keys store was refused, so the host reports each reason once.
+    keys_refusal: Mutex<Option<String>>,
+}
+
+impl McpState {
+    pub(super) fn new(
+        remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
+        external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
+        mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+    ) -> Self {
+        Self {
+            mcp_url: OnceLock::new(),
+            tokens: Mutex::new(HashMap::new()),
+            remote_mcp,
+            code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
+            turn_code_task_counts: Mutex::new(HashMap::new()),
+            reply_inbox: Mutex::new(crate::api::ReplyInbox::new(
+                uuid::Uuid::new_v4().simple().to_string()[..16].to_owned(),
+            )),
+            reply_inbox_clock: Instant::now(),
+            external_mailboxes,
+            cell_recovery: Default::default(),
+            mcp_servers,
+            mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
+            keys: Mutex::new(None),
+            keys_refusal: Mutex::new(None),
+        }
+    }
+
+    /// This host's MCP endpoint URL, set once when the server starts.
+    pub(super) fn mcp_url(&self) -> &OnceLock<String> {
+        &self.mcp_url
+    }
+
+    /// Replaces the thread's MCP grants with `grant`, filed under `token`.
+    pub(super) fn register_grant(&self, id: &ThreadId, token: String, grant: McpGrant) {
+        let mut tokens = self.tokens.lock().expect("tokens");
+        tokens.retain(|_, g| &g.thread_id != id);
+        tokens.insert(token, grant);
+    }
+
+    /// Drops every MCP grant of the thread.
+    pub(super) fn revoke_grants(&self, id: &ThreadId) {
+        self.tokens
+            .lock()
+            .expect("tokens")
+            .retain(|_, g| &g.thread_id != id);
+    }
+
+    /// The grant filed under `token`, if any.
+    pub(super) fn grant(&self, token: &str) -> Option<McpGrant> {
+        let tokens = self.tokens.lock().expect("tokens");
+        // Scan all registered tokens without short-circuiting so map position does not leak via timing.
+        let mut matched: Option<McpGrant> = None;
+        for (expected, grant) in tokens.iter() {
+            if crate::util::token_eq(token, expected) {
+                matched = Some(grant.clone());
+            }
+        }
+        matched
+    }
+
+    /// The Remote MCP Connect controller.
+    pub(super) fn remote_mcp(&self) -> &Arc<remote_mcp_tunnel::RemoteMcpController> {
+        &self.remote_mcp
+    }
+
+    /// Code Mode capability probes and frozen `tools/list` decisions.
+    pub(super) fn code_mode_probes(&self) -> &Arc<crate::mcp::code_mode::CodeModeProbeStore> {
+        &self.code_mode_probes
+    }
+
+    /// The thread's shared `goat.task` counter for its current turn.
+    pub(super) fn turn_code_task_count(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Arc<std::sync::atomic::AtomicU32> {
+        self.turn_code_task_counts
+            .lock()
+            .expect("turn_code_task_counts")
+            .entry(thread_id.clone())
+            .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)))
+            .clone()
+    }
+
+    /// Forgets the thread's `goat.task` counter (its run finished).
+    pub(super) fn end_turn_code_tasks(&self, id: &ThreadId) {
+        self.turn_code_task_counts
+            .lock()
+            .expect("turn_code_task_counts")
+            .remove(id);
+    }
+
+    /// Runs `f` on the outside MCP clients' reply inboxes while holding their lock (a poisoned
+    /// lock is taken over, as every caller did).
+    pub(super) fn with_reply_inbox<R>(
+        &self,
+        f: impl FnOnce(&mut crate::api::ReplyInbox) -> R,
+    ) -> R {
+        let mut inbox = self.reply_inbox.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut inbox)
+    }
+
+    /// The clock the reply inboxes run on.
+    pub(super) fn reply_inbox_clock(&self) -> &Instant {
+        &self.reply_inbox_clock
+    }
+
+    /// Durable external MCP mailboxes.
+    pub(crate) fn external_mailboxes(&self) -> &Arc<external_mailbox::ExternalMailboxStore> {
+        &self.external_mailboxes
+    }
+
+    /// Live hydration and recovery of code and screen cell rows.
+    pub(super) fn cell_recovery(&self) -> &crate::mcp::cell_recover::CellRecovery {
+        &self.cell_recovery
+    }
+
+    /// The external MCP server store, or why it could not be opened.
+    pub(crate) fn mcp_servers(&self) -> &Result<Arc<crate::mcp_servers::McpServerStore>, String> {
+        &self.mcp_servers
+    }
+
+    /// Per-server MCP telemetry.
+    pub(super) fn mcp_telemetry(&self) -> &Arc<crate::diagnostics::McpTelemetry> {
+        &self.mcp_telemetry
+    }
+}
+
+impl Host {
+    /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
+    /// (one file, one privacy check, one prune), opened on first use and kept for this host
+    /// start; an open that failed is tried again on the next use.
+    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
+        use crate::mcp::keys::{Keys, KeysHandle, open_handle_explained};
+        let mut cached = self.inner.mcp.keys.lock().expect("keys");
+        // A store that could not be opened (no data dir yet, a passing filesystem error) is
+        // tried again on the next use; until then keyed calls are refused (review P2).
+        if let Some(handle) = cached
+            .as_ref()
+            .filter(|h| !matches!(h.0, Keys::Unavailable))
+        {
+            if let Some(store) = handle.durable() {
+                store.ensure_pruning();
+            }
+            return handle.clone();
+        }
+        let (handle, refusal): (KeysHandle, _) =
+            open_handle_explained(Some(self.inner.opts.data_dir.clone()));
+        self.report_keys_refusal(refusal);
+        *cached = Some(handle.clone());
+        handle
+    }
+
+    /// Reports a refused keys store in the host's diagnostics log, once per reason (the store
+    /// is tried again on every keyed call): keyed calls are refused until the person acts.
+    fn report_keys_refusal(&self, refusal: Option<String>) {
+        let mut last = self.inner.mcp.keys_refusal.lock().expect("keys refusal");
+        let Some(reason) = refusal else {
+            *last = None;
+            return;
+        };
+        if last.as_deref() == Some(reason.as_str()) {
+            return;
+        }
+        if let Some(diag) = self.diagnostics() {
+            diag.host_log().record(
+                crate::diagnostics::HostLogLevel::Warn,
+                "mcp_keys",
+                "keyed MCP calls are refused: the keyed-outcome store could not be opened privately",
+                Some(serde_json::json!({ "reason": reason })),
+            );
+        }
+        *last = Some(reason);
+    }
+}
+
+/// R2 P1: a keys store that is no longer private is refused, and the host says so once in its
+/// diagnostics log with what the person can do (Windows: the permissions are what is checked).
+/// Mounted here (file not moved) so it can close the private `keys` cache.
+#[cfg(all(test, windows))]
+#[path = "keys_status_tests.rs"]
+mod keys_status_tests;

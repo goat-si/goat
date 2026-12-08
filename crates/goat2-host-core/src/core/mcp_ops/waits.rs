@@ -448,6 +448,6 @@ impl Host {
 
     /// The reply inbox's clock: milliseconds since this host started.
     pub(super) fn inbox_now(&self) -> u64 {
-        self.inner.reply_inbox_clock.elapsed().as_millis() as u64
+        self.inner.mcp.reply_inbox_clock().elapsed().as_millis() as u64
     }
 }

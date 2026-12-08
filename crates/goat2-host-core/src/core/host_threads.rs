@@ -1,4 +1,4 @@
-//! Per-thread plumbing on [Host]: fences, interrupts, keys, tracked tasks, actors, PR sync, published
+//! Per-thread plumbing on [Host]: fences, interrupts, tracked tasks, actors, PR sync, published
 //! deletes, held queues and provider readiness; moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
@@ -153,52 +153,6 @@ impl Host {
             actor::Msg::OrganizeWithCeiling(op, ceiling, tx)
         })
         .await
-    }
-
-    /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
-    /// (one file, one privacy check, one prune), opened on first use and kept for this host
-    /// start; an open that failed is tried again on the next use.
-    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
-        use crate::mcp::keys::{Keys, KeysHandle, open_handle_explained};
-        let mut cached = self.inner.keys.lock().expect("keys");
-        // A store that could not be opened (no data dir yet, a passing filesystem error) is
-        // tried again on the next use; until then keyed calls are refused (review P2).
-        if let Some(handle) = cached
-            .as_ref()
-            .filter(|h| !matches!(h.0, Keys::Unavailable))
-        {
-            if let Some(store) = handle.durable() {
-                store.ensure_pruning();
-            }
-            return handle.clone();
-        }
-        let (handle, refusal): (KeysHandle, _) =
-            open_handle_explained(Some(self.inner.opts.data_dir.clone()));
-        self.report_keys_refusal(refusal);
-        *cached = Some(handle.clone());
-        handle
-    }
-
-    /// Reports a refused keys store in the host's diagnostics log, once per reason (the store
-    /// is tried again on every keyed call): keyed calls are refused until the person acts.
-    fn report_keys_refusal(&self, refusal: Option<String>) {
-        let mut last = self.inner.keys_refusal.lock().expect("keys refusal");
-        let Some(reason) = refusal else {
-            *last = None;
-            return;
-        };
-        if last.as_deref() == Some(reason.as_str()) {
-            return;
-        }
-        if let Some(diag) = self.diagnostics() {
-            diag.host_log().record(
-                crate::diagnostics::HostLogLevel::Warn,
-                "mcp_keys",
-                "keyed MCP calls are refused: the keyed-outcome store could not be opened privately",
-                Some(serde_json::json!({ "reason": reason })),
-            );
-        }
-        *last = Some(reason);
     }
 
     pub(crate) fn track(&self, task: &tokio::task::JoinHandle<()>) {

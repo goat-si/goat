@@ -212,7 +212,8 @@ impl Host {
                     break;
                 };
                 if let Err(err) = inner
-                    .external_mailboxes
+                    .mcp
+                    .external_mailboxes()
                     .sweep_expired(external_mailbox::now_unix_ms())
                 {
                     tracing::warn!(target: "goat2_host_core::core", error = ?err, "periodic external mailbox TTL sweep failed");

@@ -45,7 +45,7 @@ impl Host {
         // Held through the commit: the actor ends the run under the same lock.
         let guard = self.fence_lock(&caller.thread_id).lock_owned().await;
         if let Some(remote) = crate::auth::active_remote_mcp() {
-            if !self.inner.remote_mcp.config().enabled
+            if !self.inner.mcp.remote_mcp().config().enabled
                 || caller.thread_id.as_str() != format!("client:remote:{}", remote.grant_id)
             {
                 return Err(Box::new(err(

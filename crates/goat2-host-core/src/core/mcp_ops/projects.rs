@@ -325,7 +325,7 @@ impl Host {
         }
         if let Some(remote) = crate::auth::active_remote_mcp() {
             let expected_id = format!("remote:{}", remote.grant_id);
-            if !self.inner.remote_mcp.config().enabled
+            if !self.inner.mcp.remote_mcp().config().enabled
                 || grant
                     .client
                     .as_ref()

@@ -397,7 +397,7 @@ impl Host {
                 extra: std::collections::BTreeMap::new(),
             });
         if let Some(ref meta) = screen_run_meta {
-            self.inner.cell_recovery.record_completed_screen(
+            self.inner.mcp.cell_recovery().record_completed_screen(
                 &caller.thread_id,
                 &caller.run_id,
                 meta.clone(),

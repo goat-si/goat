@@ -84,7 +84,8 @@ impl Host {
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.secrets.memory().start_background();
         self.inner
-            .remote_mcp
+            .mcp
+            .remote_mcp()
             .start_if_enabled(Arc::new(self.clone()));
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
@@ -274,7 +275,7 @@ impl Host {
         }
         self.inner.screen.devices().shutdown_all().await;
         self.inner.screen.tab_port().shutdown().await;
-        self.inner.remote_mcp.stop_tunnel();
+        self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();

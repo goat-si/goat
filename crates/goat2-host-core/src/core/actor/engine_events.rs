@@ -58,7 +58,7 @@ impl Actor {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
                     item.redact_screen_tool();
-                    self.host.inner.cell_recovery.hydrate_started_code(
+                    self.host.inner.mcp.cell_recovery().hydrate_started_code(
                         &self.id,
                         &run.run_id,
                         &mut item,
@@ -130,7 +130,7 @@ impl Actor {
                     ..
                 } = &item.body
                 {
-                    self.host.inner.mcp_telemetry.record_tool_call(
+                    self.host.inner.mcp.mcp_telemetry().record_tool_call(
                         self.id.as_str(),
                         self.session.as_ref().map(|s| s.pgen),
                         item.id.as_str(),
@@ -150,11 +150,13 @@ impl Actor {
                     .recover(&self.id, &run_id, &mut item);
                 self.host
                     .inner
-                    .cell_recovery
+                    .mcp
+                    .cell_recovery()
                     .recover_code_run(&self.id, &run_id, &mut item);
                 self.host
                     .inner
-                    .cell_recovery
+                    .mcp
+                    .cell_recovery()
                     .recover_screen_run(&self.id, &run_id, &mut item);
                 item.redact_screen_tool();
                 redact_approval_item(&self.host, &mut item);
@@ -635,7 +637,7 @@ impl Actor {
                 has_native_code_mode,
                 source,
             } => {
-                self.host.inner.code_mode_probes.record_engine_probe(
+                self.host.inner.mcp.code_mode_probes().record_engine_probe(
                     &self.id,
                     self.pgen,
                     has_native_code_mode,
