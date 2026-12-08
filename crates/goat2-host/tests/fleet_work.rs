@@ -211,7 +211,10 @@ async fn the_fleet_feed_counts_completed_and_unread_threads_with_a_monotonic_cou
     let parsed: goat2_contracts::FleetMachineWork =
         serde_json::from_value(json!({"running":0,"attention":0,"agents":[],"counters":read}))
             .unwrap();
-    assert_eq!(u64::from(parsed.counters.unwrap().completed), completed0 + 1);
+    assert_eq!(
+        u64::from(parsed.counters.unwrap().completed),
+        completed0 + 1
+    );
 }
 
 /// Lane goat2_p6_fleet_usage: the host says it serves every machine's provider limits, and

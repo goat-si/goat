@@ -246,7 +246,6 @@ fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
     assert!(!validator.is_valid(&bad_delta));
 }
 
-
 /// P1: authoritative thread counters ride on FleetMachineWork and FleetMachineSummary as one optional object
 /// (absent from older hosts, never null), with a JSON-safe counterSeq.
 #[test]
@@ -288,7 +287,9 @@ fn thread_counters_are_optional_absent_only_and_json_safe() {
 
     let old = json!({"running":1,"attention":0,"agents":[]});
     assert_eq!(
-        serde_json::from_value::<FleetMachineWork>(old).unwrap().counters,
+        serde_json::from_value::<FleetMachineWork>(old)
+            .unwrap()
+            .counters,
         None,
         "a host before P1 sends no counters"
     );
