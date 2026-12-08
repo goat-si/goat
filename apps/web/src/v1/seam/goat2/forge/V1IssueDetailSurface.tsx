@@ -4,44 +4,59 @@ import { useWebT } from "../../../../i18n/index.ts";
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Button } from "../../../components/ui/button";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 
-function IssueComments({ port, cwd, issue, threadId, machine, count }: { port: ForgePort; cwd: string; issue: IssueRef; threadId: string | null; machine?: MachineRef | undefined; count: number }) {
+// Twenty bounded comments per page; only three pages are retained.
+const MAX_COMMENT_PAGES = 3;
+function IssueComments({ port, cwd, issue, threadId, machine }: { port: ForgePort; cwd: string; issue: IssueRef; threadId: string | null; machine?: MachineRef | undefined }) {
   const t = useWebT();
-  const [items, setItems] = useState<IssueComment[]>([]);
-  const [next, setNext] = useState<number | null>(null);
+  const [pages, setPages] = useState<Array<{ page: number; items: IssueComment[] }>>([]);
+  const [latest, setLatest] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<{ page: number; direction: "initial" | "older" | "newer" } | null>(null);
   const sequence = useRef(0);
-  const load = (page: number) => {
+  const load = (page: number, direction: "initial" | "older" | "newer") => {
     const getComments = port.getIssueComments;
     if (!getComments) return;
     const id = ++sequence.current;
-    setLoading(true); setError(false);
+    setLoading(true); setFailure(null);
     void getComments({ cwd, issue, page, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }).then((result) => {
       if (sequence.current !== id) return;
-      setItems((current) => [...result.items, ...current.filter((item) => !result.items.some((older) => older.id === item.id))]);
-      setNext(result.hasOlder ? page - 1 : null);
-    }).catch(() => { if (sequence.current === id) { setNext(page); setError(true); } }).finally(() => { if (sequence.current === id) setLoading(false); });
+      const actual = result.page ?? (page === 0 ? null : page);
+      if (actual === null || !Number.isSafeInteger(actual) || actual < 1 || actual > 15000 || result.items.length > 20) throw new Error("invalid comment page");
+      if (direction === "initial") { setPages([{ page: actual, items: result.items }]); setLatest(actual); return; }
+      setPages((current) => {
+        const merged = [...current.filter((item) => item.page !== actual), { page: actual, items: result.items }].sort((a, b) => a.page - b.page);
+        return direction === "older" ? merged.slice(0, MAX_COMMENT_PAGES) : merged.slice(-MAX_COMMENT_PAGES);
+      });
+    }).catch(() => { if (sequence.current === id) setFailure({ page, direction }); }).finally(() => { if (sequence.current === id) setLoading(false); });
   };
-  // ratchet-allow react-effect-hooks -- loads the newest bounded page and discards reads after unmount
+  // ratchet-allow react-effect-hooks -- asks the server for its latest page, ignoring stale detail counts
   useEffect(() => {
-    if (count > 0 && count <= 30000 && port.supportsIssueComments?.() && port.getIssueComments) load(Math.ceil(count / 30));
+    if (port.supportsIssueComments?.() && port.getIssueComments) load(0, "initial");
     return () => { sequence.current++; };
-  }, [port, cwd, issue.host, issue.repository, issue.number, threadId, machine, count, attempt]);
-  if (count === 0) return null;
-  const unavailable = count > 30000 || !port.supportsIssueComments?.() || !port.getIssueComments;
+  }, [port, cwd, issue.host, issue.repository, issue.number, threadId, machine]);
+  const unavailable = !port.supportsIssueComments?.() || !port.getIssueComments;
+  const first = pages[0]?.page, last = pages.at(-1)?.page;
+  const items = pages.flatMap((entry) => entry.items).filter((item, index, all) => all.findIndex((candidate) => candidate.id === item.id) === index);
   return <section className="space-y-2"><h3 className="text-xs text-muted-foreground">{t("pullRequestPanel.issueComments")}</h3>
     {unavailable ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueCommentsUnavailable")}</p> : <>
-      {next !== null ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(next)}>{error ? t("status.action.retry") : t("pullRequestPanel.issueOlderComments")}</Button> : null}
-      {error && next === null ? <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>{t("status.action.retry")}</Button> : null}
-      {error ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueCommentsUnavailable")}</p> : null}
+      {failure ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueCommentsUnavailable")} <Button size="xs" variant="outline" disabled={loading} onClick={() => load(failure.page, failure.direction)}>{t("status.action.retry")}</Button></p> : null}
+      {first !== undefined && first > 1 ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(first - 1, "older")}>{t("pullRequestPanel.issueOlderComments")}</Button> : null}
       {loading ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p> : null}
-      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString()}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} /></article>)}
+      {!loading && !failure && pages.length > 0 && items.length === 0 ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueNoComments")}</p> : null}
+      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString()}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} />{comment.truncated ? <TruncatedNotice url={comment.url} /> : null}</article>)}
+      {last !== undefined && latest !== null && last < latest ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(last + 1, "newer")}>{t("pullRequestPanel.issueNewerComments")}</Button> : null}
     </>}
   </section>;
+}
+
+function TruncatedNotice({ url }: { url: string }) {
+  const t = useWebT();
+  const safe = safeHttpUrl(url);
+  return <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueTextTruncated")} {safe ? <a className="underline" href={safe} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenOnGithub")}</a> : null}</p>;
 }
 
 export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBack, backLabel }: {
@@ -70,8 +85,8 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
         <div><h2 className="text-base font-medium">{detail.title}</h2><p className="text-xs text-muted-foreground">{detail.repository} #{detail.number} · {t(detail.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}{detail.author ? ` · @${detail.author.login}` : ""}</p></div>
         <div className="space-y-1"><h3 className="text-xs text-muted-foreground">{t("pullRequestPanel.labels")}</h3><div className="flex flex-wrap gap-1">{detail.labels.map((label) => <PullRequestLabelChip key={label.name} label={label} />)}</div></div>
         <div className="space-y-1"><h3 className="text-xs text-muted-foreground">{t("pullRequestPanel.assignees")}</h3><p className="text-xs">{detail.assignees.map((actor) => `@${actor.login}`).join(", ")}</p></div>
-        <section className="space-y-2"><h3 className="text-xs text-muted-foreground">{t("pullRequest.description")}</h3>{detail.body.trim() ? <ChatMarkdown text={detail.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue:${issue.host}/${issue.repository}#${issue.number}`} /> : <p className="text-xs text-muted-foreground">{t("pullRequest.noDescription")}</p>}</section>
-        <IssueComments port={port} cwd={cwd} issue={issue} threadId={threadId} machine={machine} count={detail.commentCount} />
+        <section className="space-y-2"><h3 className="text-xs text-muted-foreground">{t("pullRequest.description")}</h3>{detail.body.trim() ? <ChatMarkdown text={detail.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue:${issue.host}/${issue.repository}#${issue.number}`} /> : <p className="text-xs text-muted-foreground">{t("pullRequest.noDescription")}</p>}{detail.bodyTruncated ? <TruncatedNotice url={detail.url} /> : null}</section>
+        <IssueComments port={port} cwd={cwd} issue={issue} threadId={threadId} machine={machine} />
       </div>}
   </div>;
 }

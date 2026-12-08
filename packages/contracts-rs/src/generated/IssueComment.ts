@@ -4,4 +4,4 @@ import type { IssueActor } from "./IssueActor.ts";
 /**
  * One bounded, repository-scoped issue comment.
  */
-export type IssueComment = { id: number, url: string, body: string, createdAt: string, author: IssueActor | null, };
+export type IssueComment = { id: number, url: string, body: string, createdAt: string, author: IssueActor | null, truncated?: boolean, };

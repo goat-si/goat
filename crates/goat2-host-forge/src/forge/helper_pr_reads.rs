@@ -178,6 +178,9 @@ fn input_for(
         }
         PrReadParams::IssueSearch { input: search } => {
             input["page"] = json!(search.page);
+            if let Some(offset) = search.offset {
+                input["offset"] = json!(offset);
+            }
             input["state"] = json!(search.state);
             input["query"] = json!(search.query);
             input["labels"] = json!(search.labels);

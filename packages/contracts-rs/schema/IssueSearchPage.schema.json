@@ -28,9 +28,28 @@
       ],
       "type": "object"
     },
-    "IssueDetail": {
+    "IssueLabel": {
       "additionalProperties": false,
-      "description": "Bounded issue detail returned by the forge issue read.",
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
+    },
+    "IssueListItem": {
+      "additionalProperties": false,
+      "description": "Search row intentionally omits the issue body; opening it performs a detail read.",
       "properties": {
         "assignees": {
           "items": {
@@ -48,10 +67,6 @@
               "type": "null"
             }
           ]
-        },
-        "body": {
-          "maxLength": 65536,
-          "type": "string"
         },
         "commentCount": {
           "format": "uint32",
@@ -96,6 +111,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "updatedAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
         "url": {
           "maxLength": 2048,
           "minLength": 1,
@@ -110,30 +129,11 @@
         "title",
         "state",
         "stateReason",
-        "body",
         "commentCount",
         "author",
         "labels",
-        "assignees"
-      ],
-      "type": "object"
-    },
-    "IssueLabel": {
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "pattern": "^[0-9a-fA-F]{6}$",
-          "type": "string"
-        },
-        "name": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "color"
+        "assignees",
+        "updatedAt"
       ],
       "type": "object"
     },
@@ -156,10 +156,22 @@
     },
     "items": {
       "items": {
-        "$ref": "#/$defs/IssueDetail"
+        "$ref": "#/$defs/IssueListItem"
       },
       "maxItems": 30,
       "type": "array"
+    },
+    "nextOffset": {
+      "format": "uint8",
+      "maximum": 29,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nextPage": {
+      "format": "uint16",
+      "maximum": 34,
+      "minimum": 1,
+      "type": "integer"
     }
   },
   "required": [

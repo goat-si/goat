@@ -365,6 +365,7 @@ export type * from "./IssueComment.ts";
 export type * from "./IssueCommentPage.ts";
 export type * from "./IssueDetail.ts";
 export type * from "./IssueLabel.ts";
+export type * from "./IssueListItem.ts";
 export type * from "./IssueRef.ts";
 export type * from "./IssueSearchInput.ts";
 export type * from "./IssueSearchPage.ts";

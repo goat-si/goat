@@ -76,8 +76,8 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
 | `issue.get` | `{cwd, host, repository, number, credential?, pauses?}` | Bounded issue detail, restricted to the requested host and repository |
-| `issue.comments` | Issue identity and `page` (1–1000) | `{items, hasOlder}`; GitHub comments in pages of at most 30, with response identities checked |
-| `issue.search` | Repository identity, `number`, `page` (1–33), `state`, `query`, `labels`, `assignedToMe`, credential | `{items, hasMore, incomplete}`; GitHub search scoped to this repository and excluding pull requests |
+| `issue.comments` | Issue identity and `page` (0–15000; 0 requests the current last page) | `{items, hasOlder, page}`; GitHub comments in pages of at most 2, with bounded pagination and response identities checked |
+| `issue.search` | Repository identity, `number`, `page` (1–1000), `state`, `query`, `labels`, `assignedToMe`, credential | `{items, hasMore, incomplete}`; GitHub search scoped to this repository and excluding pull requests, one item per page |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
 
 GitHub detail may include `closingIssues`: a bounded list (at most ten) and its total count. It is omitted if the separate GraphQL read is unsupported or fails; the core detail remains available.

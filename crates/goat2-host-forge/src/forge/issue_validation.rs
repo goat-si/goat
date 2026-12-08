@@ -5,12 +5,15 @@ pub(super) fn valid_comments(
     reference: &PullRequestRef,
     page_number: u16,
 ) -> bool {
-    page.items.len() <= 30
-        && page.has_older == (page_number > 1)
+    let actual_page = page.page.unwrap_or(page_number);
+    page.items.len() <= 20
+        && (1..=15000).contains(&actual_page)
+        && (page_number == 0 || actual_page == page_number)
+        && page.has_older == (actual_page > 1)
         && page.items.iter().all(|comment| {
             comment.id > 0
                 && comment.id <= 9_007_199_254_740_991
-                && comment.body.encode_utf16().count() <= 65536
+                && comment.body.len() <= 4096
                 && comment.created_at.len() <= 64
                 && chrono::DateTime::parse_from_rfc3339(&comment.created_at).is_ok()
                 && comment.author.as_ref().is_none_or(valid_actor)
@@ -47,7 +50,7 @@ pub(super) fn valid_issue(issue: &IssueDetail, reference: &PullRequestRef) -> bo
         || issue.number != reference.number
         || issue.title.trim().is_empty()
         || issue.title.encode_utf16().count() > 1024
-        || issue.body.encode_utf16().count() > 65536
+        || issue.body.len() > 4096
         || issue
             .state_reason
             .as_ref()
@@ -90,6 +93,30 @@ pub(super) fn valid_issue(issue: &IssueDetail, reference: &PullRequestRef) -> bo
     }
     let path = format!("/{}/issues/{}", reference.repository, reference.number);
     url.path().eq_ignore_ascii_case(&path)
+}
+
+pub(super) fn valid_issue_list_item(
+    item: &goat2_contracts::IssueListItem,
+    reference: &PullRequestRef,
+) -> bool {
+    let detail = IssueDetail {
+        host: item.host.clone(),
+        repository: item.repository.clone(),
+        number: item.number,
+        url: item.url.clone(),
+        title: item.title.clone(),
+        state: item.state.clone(),
+        state_reason: item.state_reason.clone(),
+        body: String::new(),
+        comment_count: item.comment_count,
+        author: item.author.clone(),
+        labels: item.labels.clone(),
+        assignees: item.assignees.clone(),
+        body_truncated: None,
+    };
+    item.updated_at.len() <= 64
+        && chrono::DateTime::parse_from_rfc3339(&item.updated_at).is_ok()
+        && valid_issue(&detail, reference)
 }
 
 #[cfg(test)]

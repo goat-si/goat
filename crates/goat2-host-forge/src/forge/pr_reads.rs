@@ -84,7 +84,7 @@ impl ForgeHost {
         reference: goat2_contracts::PullRequestRef,
         page: u16,
     ) -> Result<goat2_contracts::IssueCommentPage, ForgeHostError> {
-        if !(1..=1000).contains(&page) {
+        if page > 15000 {
             return Err(ForgeHostError::InvalidRequest(
                 "invalid issue comment page".into(),
             ));
@@ -109,7 +109,8 @@ impl ForgeHost {
         input: goat2_contracts::IssueSearchInput,
     ) -> Result<goat2_contracts::IssueSearchPage, ForgeHostError> {
         if !cwd.is_absolute()
-            || !(1..=33).contains(&input.page)
+            || !(1..=34).contains(&input.page)
+            || input.offset.is_some_and(|offset| offset > 29)
             || input.query.encode_utf16().count() > 256
             || input.query.chars().any(char::is_control)
             || input.labels.len() > 10
@@ -152,7 +153,19 @@ impl ForgeHost {
         {
             ForgeRead::IssueSearch(value)
                 if value.items.len() <= 30
-                    && (input.page < 33 || !value.has_more)
+                    && serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 901_000)
+                    && value.has_more == value.next_page.is_some()
+                    && match (value.next_page, value.next_offset) {
+                        (None, None) => true,
+                        (Some(page), Some(offset)) => {
+                            page == input.page
+                                && usize::from(offset)
+                                    == usize::from(input.offset.unwrap_or(0)) + value.items.len()
+                                && offset <= 29
+                        }
+                        (Some(page), None) => page == input.page + 1 && page <= 34,
+                        _ => false,
+                    }
                     && value.items.iter().all(|item| {
                         let target = goat2_contracts::PullRequestRef {
                             host: reference.host.clone(),
@@ -160,7 +173,7 @@ impl ForgeHost {
                             number: item.number,
                         };
                         item.state == input.state
-                            && super::issue_validation::valid_issue(item, &target)
+                            && super::issue_validation::valid_issue_list_item(item, &target)
                     }) =>
             {
                 Ok(*value)

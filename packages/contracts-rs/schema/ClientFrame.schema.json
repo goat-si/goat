@@ -1229,9 +1229,16 @@
           "maxItems": 10,
           "type": "array"
         },
-        "page": {
+        "offset": {
+          "description": "Offset inside a search page when its response exceeded the frame budget.",
           "format": "uint8",
-          "maximum": 33,
+          "maximum": 29,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint16",
+          "maximum": 34,
           "minimum": 1,
           "type": "integer"
         },
@@ -15797,8 +15804,8 @@
         },
         "page": {
           "format": "uint16",
-          "maximum": 1000,
-          "minimum": 1,
+          "maximum": 15000,
+          "minimum": 0,
           "type": "integer"
         },
         "reqId": {

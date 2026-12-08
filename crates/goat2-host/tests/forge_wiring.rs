@@ -160,8 +160,8 @@ impl ForgeBackend for MockForgeBackend {
         }
         Ok(match params {
             PrReadParams::Issue => ForgeRead::Issue(Box::new(serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0})).unwrap())),
-            PrReadParams::IssueComments { .. } => ForgeRead::IssueComments(Box::new(serde_json::from_value(json!({"items":[{"id":1,"url":"https://github.com/owner/repo/issues/42#issuecomment-1","body":"Fixture comment","createdAt":"2026-12-01T00:00:00Z","author":null}],"hasOlder":true})).unwrap())),
-            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); ForgeRead::IssueSearch(Box::new(serde_json::from_value(json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0}],"hasMore":input.page == 33,"incomplete":false})).unwrap())) },
+            PrReadParams::IssueComments { page } => ForgeRead::IssueComments(Box::new(serde_json::from_value(json!({"items":[{"id":1,"url":"https://github.com/owner/repo/issues/42#issuecomment-1","body":"Fixture comment","createdAt":"2026-12-01T00:00:00Z","author":null}],"hasOlder":true,"page":if *page == 0 { 2 } else { *page }})).unwrap())),
+            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); let mut response = json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"commentCount":0,"updatedAt":"2026-12-01T00:00:00Z"}],"hasMore":input.page == 34,"incomplete":false}); if input.page == 34 { response["nextPage"] = 35.into(); } ForgeRead::IssueSearch(Box::new(serde_json::from_value(response).unwrap())) },
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { include_workflows, .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false, workflows: include_workflows.then(|| vec![serde_json::from_value(json!({"id":9,"name":"Deploy","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]})).unwrap()]) }),
@@ -2791,7 +2791,7 @@ async fn issue_search_is_scoped_to_workspace_repository() {
     let mut over_bound = frame.clone();
     over_bound["reqId"] = "over-bound".into();
     over_bound["clientRequestId"] = "over-bound".into();
-    over_bound["input"]["page"] = 33.into();
+    over_bound["input"]["page"] = 34.into();
     send_json(&mut ws, over_bound).await;
     let response = recv_until(&mut ws, |v| v["reqId"] == "over-bound").await;
     assert_eq!(response["ok"], false, "{response}");
@@ -2862,6 +2862,13 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
                 response["value"][field]["items"][0]["body"],
                 "Fixture comment"
             );
+            let mut latest = frame.clone();
+            latest["reqId"] = "latest-comments".into();
+            latest["clientRequestId"] = "latest-comments".into();
+            latest["page"] = 0.into();
+            send_json(&mut ws, latest).await;
+            let reply = recv_until(&mut ws, |v| v["reqId"] == "latest-comments").await;
+            assert_eq!(reply["value"]["issueComments"]["page"], 2, "{reply}");
         }
         if kind == "issue_get" {
             assert_eq!(response["value"][field]["number"], 42);

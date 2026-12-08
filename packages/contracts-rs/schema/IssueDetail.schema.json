@@ -77,8 +77,12 @@
       ]
     },
     "body": {
-      "maxLength": 65536,
+      "maxLength": 4096,
       "type": "string"
+    },
+    "bodyTruncated": {
+      "description": "The body is a bounded prefix; open the issue on its forge for the full text.",
+      "type": "boolean"
     },
     "commentCount": {
       "format": "uint32",

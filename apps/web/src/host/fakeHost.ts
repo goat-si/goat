@@ -2270,7 +2270,7 @@ export class FakeHost implements Transport {
         const scene = this.world.forgePullRequests;
         const issue = scene?.issues?.find((item) => item.number === frame.issue.number && item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase());
         const comments = scene?.issueComments?.[frame.issue.number];
-        if (!issue || !comments || frame.page !== 1) return this.fail("not_available", "Issue comments are not available in this demo.");
+        if (!issue || !comments || (frame.page !== 0 && frame.page !== 1)) return this.fail("not_available", "Issue comments are not available in this demo.");
         return this.ok({ issueComments: comments });
       }
       case "issue_search": {
@@ -2278,7 +2278,10 @@ export class FakeHost implements Transport {
         if (!scene?.issues || (scene.cwd && scene.cwd !== frame.cwd)) return this.fail("not_available", "Issue search is not available in this demo.");
         const input = frame.input;
         const items = scene.issues.filter((issue) => issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
-        return this.ok({ issueSearch: { items: items.slice((input.page - 1) * 30, input.page * 30), hasMore: items.length > input.page * 30, incomplete: false } });
+        const start = (input.page - 1) * 30 + (input.offset ?? 0);
+        const rows = items.slice(start, input.page * 30).map(({ body: _body, bodyTruncated: _truncated, ...item }) => ({ ...item, updatedAt: this.opts.now() }));
+        const hasMore = items.length > input.page * 30;
+        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: false, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
       }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");

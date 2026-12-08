@@ -43,7 +43,7 @@
           ]
         },
         "body": {
-          "maxLength": 65536,
+          "maxLength": 4096,
           "type": "string"
         },
         "createdAt": {
@@ -55,6 +55,9 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
         },
         "url": {
           "maxLength": 2048,
@@ -81,8 +84,15 @@
       "items": {
         "$ref": "#/$defs/IssueComment"
       },
-      "maxItems": 30,
+      "maxItems": 20,
       "type": "array"
+    },
+    "page": {
+      "description": "Actual server page; required for a request for the current last page (`page: 0`).",
+      "format": "uint16",
+      "maximum": 15000,
+      "minimum": 1,
+      "type": "integer"
     }
   },
   "required": [

@@ -880,7 +880,7 @@ macro_rules! client_frame_pull_request_writes {
                 client_request_id: String,
                 cwd: crate::ProjectText,
                 issue: crate::IssueRef,
-                #[schemars(range(min = 1, max = 1000))]
+                #[schemars(range(min = 0, max = 15000))]
                 page: u16,
                 #[serde(
                     default,

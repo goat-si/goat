@@ -4,4 +4,8 @@ import type { IssueState } from "./IssueState.ts";
 /**
  * Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.
  */
-export type IssueSearchInput = { state: IssueState, query: string, labels: Array<string>, assignedToMe: boolean, page: number, };
+export type IssueSearchInput = { state: IssueState, query: string, labels: Array<string>, assignedToMe: boolean, page: number,
+/**
+ * Offset inside a search page when its response exceeded the frame budget.
+ */
+offset?: number, };
