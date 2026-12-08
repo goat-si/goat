@@ -1,0 +1,326 @@
+//! The open turn ([ActiveTurn]), held wake frames and the session state's token usage.
+
+use super::*;
+
+impl ExecuteGrants {
+    pub(super) fn allows(&self, turn: Option<&str>) -> bool {
+        self.session || (turn.is_some() && self.turn.as_deref() == turn)
+    }
+}
+
+pub(super) fn respond_terminal(
+    responder: ValueResponder,
+    result: Result<Value, crate::client_terminals::TerminalError>,
+) {
+    let _ = match result {
+        Ok(value) => responder.respond(value),
+        Err((code, message)) => {
+            responder.respond_with_error(agent_client_protocol::Error::new(code, message))
+        }
+    };
+}
+
+impl ActiveTurn {
+    pub(super) fn abort_prompts(&mut self) {
+        for (_, abort) in self.prompt_aborts.drain(..) {
+            abort.abort();
+        }
+    }
+
+    pub(super) fn register_prompt_rpc_id(&mut self, rpc_id: String, prompt_seq: u64) {
+        if !rpc_id.is_empty() {
+            self.prompt_rpc_ids.insert(rpc_id, prompt_seq);
+        }
+    }
+
+    pub(super) fn note_prompt_response_by_rpc_id(&mut self, rpc_id: &str, succeeded: bool) {
+        if let Some(prompt_seq) = self.prompt_rpc_ids.remove(rpc_id) {
+            self.in_flight_prompts.remove(&prompt_seq);
+            if succeeded {
+                self.succeeded_prompts.insert(prompt_seq);
+            }
+        }
+    }
+
+    pub(super) fn note_prompt_finished(&mut self, prompt_seq: u64, succeeded: bool) {
+        self.in_flight_prompts.remove(&prompt_seq);
+        if succeeded {
+            self.succeeded_prompts.insert(prompt_seq);
+        } else {
+            self.succeeded_prompts.remove(&prompt_seq);
+        }
+        self.prompt_rpc_ids.retain(|_, seq| *seq != prompt_seq);
+        self.prompt_aborts.retain(|(seq, _)| *seq != prompt_seq);
+    }
+
+    pub(super) fn add_pending_steer(&mut self, prompt_seq: u64, input_ids: Vec<InputId>) {
+        self.in_flight_prompts.insert(prompt_seq);
+        if !input_ids.is_empty() {
+            self.steered_inputs.push(PendingSteer {
+                prompt_seq,
+                input_ids,
+                sent: false,
+                had_unresolved_decline: false,
+            });
+        }
+    }
+
+    pub(super) fn mark_steer_sent(&mut self, prompt_seq: u64) {
+        for steer in &mut self.steered_inputs {
+            if steer.prompt_seq == prompt_seq {
+                steer.sent = true;
+            }
+        }
+    }
+
+    pub(super) fn remove_pending_steer(&mut self, prompt_seq: u64) {
+        self.in_flight_prompts.remove(&prompt_seq);
+        self.prompt_rpc_ids.retain(|_, seq| *seq != prompt_seq);
+        self.steered_inputs
+            .retain(|steer| steer.prompt_seq != prompt_seq);
+    }
+
+    /// Drains unsettled steers proven to have been answered by an assistant reply: no earlier
+    /// prompt (`< steer.prompt_seq`) remains in flight, the steer was sent, its own prompt has
+    /// not already failed/cancelled, and any steer tainted by an unresolved permission decline is
+    /// cleared only if that steer's own prompt is still open (never cleared retroactively by a
+    /// later steer's reply).
+    pub(super) fn take_steers_consumed_by_reply(&mut self) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        let earliest_in_flight = self.in_flight_prompts.first().copied();
+        let current_seq = self.prompt_seq;
+        self.steered_inputs.retain_mut(|steer| {
+            let no_earlier_in_flight = earliest_in_flight.is_none_or(|seq| seq >= steer.prompt_seq);
+            let prompt_open = self.in_flight_prompts.contains(&steer.prompt_seq);
+            let prompt_not_failed =
+                prompt_open || self.succeeded_prompts.contains(&steer.prompt_seq);
+            let still_open_if_tainted = !steer.had_unresolved_decline || prompt_open;
+            let ready = steer.sent
+                && steer.prompt_seq <= current_seq
+                && no_earlier_in_flight
+                && prompt_not_failed
+                && still_open_if_tainted;
+            if ready {
+                steer.had_unresolved_decline = false;
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    /// Drains unsettled steers belonging to a specific `prompt_seq` that finished cleanly,
+    /// skipping any steer that suffered an unresolved permission decline (`STEER-01`). Never
+    /// completes an earlier steer whose own prompt RPC is still in flight.
+    pub(super) fn take_clean_steers_for_finished_prompt(
+        &mut self,
+        prompt_seq: u64,
+    ) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        self.steered_inputs.retain_mut(|steer| {
+            let ready =
+                steer.sent && steer.prompt_seq == prompt_seq && !steer.had_unresolved_decline;
+            if ready {
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    /// Drains unsettled steers belonging to a specific `prompt_seq` whose RPC errored, was
+    /// cancelled, or stopped unfinished so they settle immediately as `SteerStatus::Cancelled`.
+    pub(super) fn take_steers_for_failed_prompt(&mut self, prompt_seq: u64) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        self.steered_inputs.retain_mut(|steer| {
+            if steer.prompt_seq == prompt_seq {
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+    /// Reset prompt-echo tracking for a newly sent prompt (initial turn or steer).
+    pub(super) fn set_outgoing_prompt(&mut self, outgoing_prompt: Option<Vec<Value>>) {
+        self.outgoing_prompt = outgoing_prompt;
+        self.consumed_prompt_message_id = None;
+        self.consumed_prompt_without_id = false;
+    }
+
+    pub(super) fn record_permission_decline(&mut self, refusal_reason: Option<String>) {
+        self.permission_decline = Some(PermissionDeclineState {
+            assistant_seq_at_decline: self.projector.assistant_text_seq(),
+            refusal_reason,
+        });
+        let current_seq = self.prompt_seq;
+        for steer in &mut self.steered_inputs {
+            if steer.prompt_seq == current_seq {
+                steer.had_unresolved_decline = true;
+            }
+        }
+    }
+
+    pub(super) fn permission_decline_without_reply(&self) -> Option<&PermissionDeclineState> {
+        self.permission_decline.as_ref().filter(|decline| {
+            self.projector.assistant_text_seq() <= decline.assistant_seq_at_decline
+        })
+    }
+
+    pub(super) fn resolve_done_outcome(&self) -> (TurnOutcome, TurnItemStatus) {
+        match self.permission_decline_without_reply() {
+            Some(PermissionDeclineState {
+                refusal_reason: Some(reason),
+                ..
+            }) => (
+                TurnOutcome::Failed {
+                    reason: format!(
+                        "Turn ended after tool permission was refused without a final response: {reason}."
+                    ),
+                },
+                TurnItemStatus::Failed,
+            ),
+            Some(PermissionDeclineState {
+                refusal_reason: None,
+                ..
+            }) => (TurnOutcome::Interrupted, TurnItemStatus::Interrupted),
+            None => (TurnOutcome::Done, TurnItemStatus::Completed),
+        }
+    }
+
+    /// v1 adapter.ts:3911-3929: on negotiated ACP v2, correlate one echoed user prompt by content
+    /// and drop its `user_message` / `user_message_chunk` updates so they never feed
+    /// injected-user-text handlers.
+    pub(super) fn consumes_echoed_prompt(&mut self, kind: &str, update: &Value) -> bool {
+        let Some(outgoing) = self.outgoing_prompt.as_deref() else {
+            return false;
+        };
+        if !matches!(kind, "user_message" | "user_message_chunk") {
+            return false;
+        }
+        let message_id = str_field(update, "messageId").filter(|id| !id.is_empty());
+        if let Some(consumed) = self.consumed_prompt_message_id.as_deref() {
+            return message_id == Some(consumed);
+        }
+        if self.consumed_prompt_without_id {
+            return false;
+        }
+        let matches_prompt = match kind {
+            "user_message" => update
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|content| content.as_slice() == outgoing),
+            "user_message_chunk" => {
+                outgoing.len() == 1 && update.get("content") == Some(&outgoing[0])
+            }
+            _ => false,
+        };
+        if matches_prompt {
+            if let Some(id) = message_id {
+                self.consumed_prompt_message_id = Some(id.to_owned());
+            } else {
+                self.consumed_prompt_without_id = true;
+            }
+            return true;
+        }
+        false
+    }
+}
+
+pub(super) fn outgoing_v2_prompt(
+    init: Option<&InitializeInfo>,
+    blocks: &[ContentBlock],
+) -> Option<Vec<Value>> {
+    if init.is_none_or(|i| i.protocol_version != 2) {
+        return None;
+    }
+    blocks
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+}
+
+// A slow response can pause for seconds between chunks; require a longer silence before
+// treating subsequent registry output as another wake. Explicit provider wakes have their own ID.
+pub(super) const GENERIC_WAKE_QUIET: Duration = Duration::from_secs(30);
+pub(super) const MAX_GENERIC_WAKE_REPLACEMENTS: u8 = 2;
+
+impl HeldWake {
+    pub(super) fn note_generic_frame(&mut self, now: std::time::Instant, quiet: Duration) {
+        if self
+            .last_generic_frame
+            .is_some_and(|last| now.duration_since(last) >= quiet)
+        {
+            self.new_generic_cycle = true;
+        }
+        self.last_generic_frame = Some(now);
+    }
+}
+
+pub(super) fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
+    match (prev, curr) {
+        (Some(p), Some(c)) => Some(p.max(c)),
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
+/// Enforce a monotonic non-decreasing floor for cumulative token usage fields across turns in the
+/// same session while keeping `used_tokens` (the live context-fill gauge, which can drop after a
+/// compaction) and `last_*` fields at the latest step's actual values.
+pub(super) fn merge_monotonic_token_usage(
+    prev: Option<&ThreadTokenUsageSnapshot>,
+    mut curr: ThreadTokenUsageSnapshot,
+) -> ThreadTokenUsageSnapshot {
+    if let Some(prev) = prev {
+        curr.total_processed_tokens =
+            monotonic_opt_u64(prev.total_processed_tokens, curr.total_processed_tokens);
+        curr.input_tokens = monotonic_opt_u64(prev.input_tokens, curr.input_tokens);
+        curr.cached_input_tokens =
+            monotonic_opt_u64(prev.cached_input_tokens, curr.cached_input_tokens);
+        curr.output_tokens = monotonic_opt_u64(prev.output_tokens, curr.output_tokens);
+        curr.reasoning_output_tokens =
+            monotonic_opt_u64(prev.reasoning_output_tokens, curr.reasoning_output_tokens);
+    }
+    curr
+}
+
+impl State {
+    /// Emit `EngineEvent::TokenUsage` at most once for the active turn, clamping cumulative
+    /// counters against `self.last_token_usage` so tail truncation can never make totals regress.
+    pub(super) fn emit_turn_token_usage(
+        &mut self,
+        turn_id: &str,
+        override_usage: Option<ThreadTokenUsageSnapshot>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.token_usage_emitted {
+            return;
+        }
+        let Some(usage) = override_usage.or_else(|| turn.pending_token_usage.take()) else {
+            return;
+        };
+        turn.token_usage_emitted = true;
+        let mut usage = merge_monotonic_token_usage(self.last_token_usage.as_ref(), usage);
+        crate::context_limits::apply(
+            &mut usage,
+            self.context_size,
+            self.model_selection.as_ref().map(|s| s.model.as_str()),
+        );
+        self.last_token_usage = Some(usage.clone());
+        out.push(EngineEvent::TokenUsage {
+            turn_id: Some(turn_id.to_owned()),
+            usage,
+        });
+    }
+}

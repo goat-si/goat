@@ -1,0 +1,663 @@
+//! The [EngineSession] impl of [AcpSession].
+
+use super::*;
+
+#[async_trait]
+impl EngineSession for AcpSession {
+    fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        self.shared.init.get()?;
+        Some(self.negotiated_capabilities())
+    }
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, None).await
+    }
+
+    /// P0-01.8: the session's instructions (session/new, load, resume, or the first prompt's
+    /// preamble) and turn prompts go through their gates ([AcpSession::start_turn_with]).
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, gate).await
+    }
+
+    /// P0-01.8: an ACP continuation writes nothing to the agent (it replays a wake the agent
+    /// already ran on its own, [EngineSession::start_continuation] below), and the host appends
+    /// no recall to one, so there is no write to gate.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _ = gate;
+        self.start_continuation(key, inputs, settings).await
+    }
+
+    async fn start_continuation(
+        &self,
+        key: &str,
+        _inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        let shared = &self.shared;
+        let _gate = shared.wake_gate.lock().expect("wake gate");
+        let (turn_id, wake) = {
+            let mut state = shared.state.lock().expect("state");
+            if shared.exited.load(Ordering::SeqCst)
+                || shared.closing.load(Ordering::SeqCst)
+                || state.turn.is_some()
+                || state
+                    .wake
+                    .as_ref()
+                    .is_none_or(|w| w.key != key || !w.offered)
+            {
+                return TurnStartResult::Declined {
+                    reason: "continuation no longer available".into(),
+                };
+            }
+            let wake = state.wake.take().expect("wake");
+            state.turn_counter += 1;
+            state.prompt_counter += 1;
+            let turn_id = turn_id_of(
+                &shared.session_id(),
+                &shared.launch_nonce,
+                state.turn_counter,
+            );
+            let (settled_tx, _) = watch::channel(false);
+            let projector = TurnProjector::new(
+                shared.thread_id.clone(),
+                shared.flavor.driver(),
+                shared.session_id(),
+                turn_id.clone(),
+                state.ordinal,
+            )
+            .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
+            let projector = projector
+                .with_redaction(Arc::clone(&shared.tool_redaction))
+                .with_workspace(shared.cwd.as_str(), shared.workspace_root.clone());
+            let outgoing_prompt = None;
+            state.turn = Some(ActiveTurn {
+                turn_id: turn_id.clone(),
+                continuation: true,
+                projector,
+                prompt_seq: state.prompt_counter,
+                interrupted: false,
+                settled_tx,
+                work_accepted: false,
+                prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
+                finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
+                preserve_runtime: false,
+                outgoing_prompt,
+                consumed_prompt_message_id: None,
+                consumed_prompt_without_id: false,
+                schedule_tool_calls: HashSet::new(),
+                schedule_settle_ready: false,
+                background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
+                processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
+                idle_generation: 0,
+                idle_timer: None,
+                transcript_baseline: None,
+                transcript_settle_armed: false,
+                transcript_generation: 0,
+                transcript_timer: None,
+                token_usage_emitted: false,
+                pending_token_usage: None,
+                prompt_aborts: Vec::new(),
+                in_flight_prompts: BTreeSet::new(),
+                succeeded_prompts: HashSet::new(),
+                prompt_rpc_ids: HashMap::new(),
+                steered_inputs: Vec::new(),
+                permission_decline: None,
+            });
+            (turn_id, wake)
+        };
+        if let Some(run_id) = settings.run_id.clone() {
+            emit(
+                shared,
+                EngineEvent::TurnStarted {
+                    run_id,
+                    turn: goat2_contracts::EngineTurnRef {
+                        driver: shared.flavor.engine_driver(),
+                        id: turn_id.clone(),
+                    },
+                },
+            );
+        }
+        for frame in wake.buffer.into_frames() {
+            shared.on_session_update_inner(&frame, true);
+        }
+        shared.rearm_deferred_finalize();
+        TurnStartResult::Accepted { turn_id }
+    }
+
+    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+        let shared = &self.shared;
+        let init = shared.init.get().cloned().unwrap_or_default();
+        if !shared.flavor.steers_with_prompt(&init) {
+            // ACP steers by interrupt and restart (capabilities.ts:39); the host does that.
+            return SteerResult::Declined {
+                reason: "this agent takes a new message only between turns".into(),
+            };
+        }
+        let blocks = match shared.prompt_blocks(&inputs, None) {
+            Ok((blocks, _)) => blocks,
+            Err(reason) => return SteerResult::Declined { reason },
+        };
+        let transcript_baseline = if shared.transcript_settlement.is_some() {
+            let flavor = Arc::clone(&shared.flavor);
+            let session_id = shared.session_id();
+            tokio::task::spawn_blocking(move || flavor.session_transcript_baseline(&session_id))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
+        let prompt_seq = {
+            let mut state = shared.state.lock().expect("state");
+            state.prompt_counter += 1;
+            let next = state.prompt_counter;
+            match state.turn.as_mut() {
+                // A prompt already answered and waiting to finish (deferred finalize) takes no steer:
+                // its next prompt's answer would be ignored (final review 7-1 finding 4).
+                Some(turn) if turn.turn_id == turn_id && turn.prompt_settled.is_some() => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} is finishing"),
+                    };
+                }
+                Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
+                    turn.prompt_seq = next;
+                    turn.add_pending_steer(next, steer_ids.clone());
+                    turn.permission_decline = None;
+                    turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
+                    turn.schedule_settle_ready = false;
+                    turn.idle_generation += 1;
+                    if let Some(timer) = turn.idle_timer.take() {
+                        timer.abort();
+                    }
+                    turn.transcript_baseline = transcript_baseline;
+                    turn.transcript_settle_armed = false;
+                    turn.transcript_generation += 1;
+                    if let Some(timer) = turn.transcript_timer.take() {
+                        timer.abort();
+                    }
+                    next
+                }
+                Some(_) => {
+                    return SteerResult::RefusedUnowned {
+                        reason: format!("turn {turn_id} is not the running turn"),
+                    };
+                }
+                None => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} ended before it could be steered"),
+                    };
+                }
+            }
+        };
+        // P0-01.8: a steer carries no GOAT memory (no preamble, and the host appends recall
+        // only to a turn start's input), so it is written ungated.
+        match shared
+            .send_prompt(turn_id.to_owned(), prompt_seq, blocks, None)
+            .await
+        {
+            Ok(()) => {
+                shared.rearm_idle_settlement();
+                shared.rearm_transcript_settlement();
+                SteerResult::Accepted
+            }
+            Err(not_sent) => {
+                let mut state = shared.state.lock().expect("state");
+                if let Some(turn) = state.turn.as_mut()
+                    && turn.turn_id == turn_id
+                {
+                    turn.remove_pending_steer(prompt_seq);
+                }
+                SteerResult::Unknown {
+                    reason: not_sent.to_string(),
+                }
+            }
+        }
+    }
+
+    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        let shared = &self.shared;
+        {
+            let mut state = shared.state.lock().expect("state");
+            if state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.turn_id == turn_id)
+            {
+                state.stopped_wake_quarantine = true;
+                if let Some(wake) = state.wake.take().filter(|wake| wake.offered) {
+                    emit(shared, EngineEvent::ContinuationWithdrawn { key: wake.key });
+                }
+            }
+        }
+        // v1 adapter.ts:7874-8082: the prompt already answered and the turn waits for background
+        // work. There is no prompt to cancel, so the turn ends here; with
+        // `preserveRuntimeOnSettledInterrupt` the agent is neither cancelled nor restarted and its
+        // MCP calls keep running (`stopMcpCalls: !settledSoftInterrupt`), so its background work
+        // goes on.
+        let settled = {
+            let mut out = Vec::new();
+            let settled = {
+                let mut state = shared.state.lock().expect("state");
+                let settled = match state.turn.as_mut() {
+                    Some(turn) if turn.turn_id == turn_id && turn.prompt_settled.is_some() => {
+                        turn.interrupted = true;
+                        turn.idle_generation += 1;
+                        if let Some(timer) = turn.idle_timer.take() {
+                            timer.abort();
+                        }
+                        turn.transcript_generation += 1;
+                        if let Some(timer) = turn.transcript_timer.take() {
+                            timer.abort();
+                        }
+                        turn.preserve_runtime =
+                            shared.flavor.preserve_runtime_on_settled_interrupt();
+                        let preserve = turn.preserve_runtime;
+                        if !preserve {
+                            turn.background_command_tasks.clear();
+                            turn.unnamed_background_command_tasks.clear();
+                            turn.schedule_tool_calls.clear();
+                            turn.processed_task_kills.clear();
+                            turn.projector.clear_background_tracking();
+                        }
+                        Some((turn.prompt_seq, turn.prompt_settled.clone(), preserve))
+                    }
+                    _ => None,
+                };
+                if let Some((_, _, preserve)) = &settled {
+                    shared.cancel_pending(&mut state, &mut out);
+                    if !*preserve {
+                        // T3Code #49409: settled-turn Stop clears carryover subagents and
+                        // in-flight MCP calls when the runtime is not preserved.
+                        state.subagents.interrupt_all(&mut out);
+                        if let Some(bridge) = shared.mcp_over_acp.get() {
+                            bridge.stop_calls();
+                        }
+                    }
+                }
+                settled
+            };
+            for event in out {
+                emit(shared, event);
+            }
+            settled
+        };
+        if let Some((prompt_seq, Some(result), preserve)) = settled {
+            if !preserve {
+                let mut cancel = CancelNotification::new(shared.session_id());
+                if let Some(meta) = meta_of(shared.flavor.cancel_meta()) {
+                    cancel = cancel.meta(meta);
+                }
+                let _ = shared.notify("session/cancel", json_or_null(&cancel));
+            }
+            shared.finalize(turn_id, prompt_seq, result);
+            if !preserve
+                && shared.flavor.restart_after_interrupt()
+                && !shared.exited.load(Ordering::SeqCst)
+            {
+                shared.force_stop("restart after interrupt".into()).await;
+            }
+            return Ok(());
+        }
+        let mut settled_rx = {
+            let mut out = Vec::new();
+            let rx = {
+                let mut state = shared.state.lock().expect("state");
+                let Some(turn) = state.turn.as_mut() else {
+                    return Ok(());
+                };
+                if turn.turn_id != turn_id {
+                    return Ok(());
+                }
+                turn.interrupted = true;
+                turn.idle_generation += 1;
+                if let Some(timer) = turn.idle_timer.take() {
+                    timer.abort();
+                }
+                turn.transcript_generation += 1;
+                if let Some(timer) = turn.transcript_timer.take() {
+                    timer.abort();
+                }
+                let rx = turn.settled_tx.subscribe();
+                shared.cancel_pending(&mut state, &mut out);
+                // v1 cancelPendingRuntimeRequests: MCP calls the agent made over ACP stop too.
+                if let Some(bridge) = shared.mcp_over_acp.get() {
+                    bridge.stop_calls();
+                }
+                rx
+            };
+            for event in out {
+                emit(shared, event);
+            }
+            rx
+        };
+        let mut cancel = CancelNotification::new(shared.session_id());
+        if let Some(meta) = meta_of(shared.flavor.cancel_meta()) {
+            cancel = cancel.meta(meta);
+        }
+        let notify_ok = shared
+            .notify("session/cancel", json_or_null(&cancel))
+            .is_ok();
+        if shared.flavor.settles_prompt_on_cancel() {
+            let prompt_seq = shared
+                .state
+                .lock()
+                .expect("state")
+                .turn
+                .as_ref()
+                .filter(|t| t.turn_id == turn_id)
+                .map(|t| t.prompt_seq);
+            if let Some(seq) = prompt_seq {
+                shared.settle(turn_id, seq, Ok(json!({"stopReason": "cancelled"})));
+            }
+        }
+        let cancel_timeout = match shared.flavor.cancel_grace() {
+            Some(grace) => shared.timeouts.cancel.min(grace),
+            None => shared.timeouts.cancel,
+        };
+        let settled_within_grace = if notify_ok {
+            tokio::time::timeout(cancel_timeout, async {
+                while !*settled_rx.borrow() {
+                    if settled_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .is_ok()
+        } else {
+            false
+        };
+        if !settled_within_grace {
+            // The agent did not settle its prompt within the bounded cancel grace (or its
+            // transport is already broken): abort the local prompt task immediately, finalize
+            // the turn deterministically as Interrupted, and hard-terminate + reap the wedged
+            // process group before returning so the next turn respawns a clean session.
+            let prompt_seq = {
+                let mut state = shared.state.lock().expect("state");
+                if let Some(turn) = state.turn.as_mut().filter(|t| t.turn_id == turn_id) {
+                    turn.abort_prompts();
+                    Some(turn.prompt_seq)
+                } else {
+                    None
+                }
+            };
+            if let Some(seq) = prompt_seq {
+                shared.settle(turn_id, seq, Err("cancel timed out".into()));
+            }
+            shared
+                .force_stop("the agent did not stop after session/cancel".into())
+                .await;
+        } else if shared.flavor.restart_after_interrupt() && !shared.exited.load(Ordering::SeqCst) {
+            shared.force_stop("restart after interrupt".into()).await;
+        }
+        Ok(())
+    }
+
+    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
+        let pending = self
+            .shared
+            .state
+            .lock()
+            .expect("state")
+            .pending
+            .remove(key)
+            .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
+        match pending {
+            Pending::Permission {
+                responder,
+                options,
+                identity,
+                suppress_session,
+                execute_turn,
+            } => {
+                let choice = match answer.outcome {
+                    RequestOutcome::Accept => Some(PermissionChoice::Accept),
+                    RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
+                        if suppress_session {
+                            Some(PermissionChoice::Accept)
+                        } else {
+                            Some(PermissionChoice::AcceptForSession)
+                        }
+                    }
+                    RequestOutcome::Decline => Some(PermissionChoice::Decline),
+                    _ => None,
+                };
+                // P2-B: updates that arrived while the approval waited may name another tool; the
+                // person approved the tool shown, so an accept then becomes a refusal.
+                // A record that existed when the approval was raised and is gone now cannot be
+                // checked, so it counts as changed (review P3).
+                let changed = identity.as_ref().is_some_and(|shown| {
+                    match self
+                        .shared
+                        .state
+                        .lock()
+                        .expect("state")
+                        .call_records
+                        .view(&shown.session, &shown.identity.call_id)
+                    {
+                        Some(record) => record.contradicts(&shown.identity),
+                        None => shown.recorded,
+                    }
+                });
+                if changed
+                    && matches!(
+                        choice,
+                        Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
+                    )
+                {
+                    self.shared.refuse_permission(
+                        "the tool call changed after the approval was shown",
+                        &options,
+                        responder,
+                    );
+                    self.shared.rearm_idle_settlement();
+                    self.shared.rearm_transcript_settlement();
+                    return Ok(());
+                }
+                let option =
+                    choice.and_then(|c| self.shared.flavor.permission_option_id(&options, c));
+                if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none()
+                {
+                    self.shared.refuse_permission(
+                        "this tool cannot be allowed for the session and the agent offered no allow-once option",
+                        &options,
+                        responder,
+                    );
+                    self.shared.rearm_idle_settlement();
+                    self.shared.rearm_transcript_settlement();
+                    return Ok(());
+                }
+                // v1 makeAcpClientPolicyGrants (clientPolicy.ts:357-373): an accepted execute
+                // approval opens client terminals for its turn, or for the session.
+                if let (Some(turn), Some(_)) = (&execute_turn, &option) {
+                    let mut grants = self.shared.execute_grants.lock().expect("grants");
+                    match choice {
+                        Some(PermissionChoice::AcceptForSession) => grants.session = true,
+                        Some(PermissionChoice::Accept) => grants.turn = Some(turn.clone()),
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    answer.outcome,
+                    RequestOutcome::Decline | RequestOutcome::Cancel
+                ) {
+                    if let Some(turn) = self.shared.state.lock().expect("state").turn.as_mut() {
+                        turn.record_permission_decline(None);
+                    }
+                } else if matches!(
+                    answer.outcome,
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::AcceptAlways
+                ) && let Some(turn) =
+                    self.shared.state.lock().expect("state").turn.as_mut()
+                {
+                    turn.permission_decline = None;
+                }
+                let response = option.map(|id| selected(&id)).unwrap_or_else(cancelled);
+                responder
+                    .respond(response)
+                    .map_err(|e| EngineError::Transport(e.to_string()))?;
+            }
+            Pending::Elicitation {
+                responder,
+                form,
+                nested,
+            } => {
+                let response = match (answer.outcome, form) {
+                    (
+                        RequestOutcome::Answered | RequestOutcome::Accept,
+                        Some(QuestionForm::Parsed(form)),
+                    ) => {
+                        let answers = answer.answers.unwrap_or_default();
+                        match form.content(&answers) {
+                            Some(content) => json!({"action": "accept", "content": content}),
+                            None => json!({"action": "cancel"}),
+                        }
+                    }
+                    (
+                        RequestOutcome::Answered | RequestOutcome::Accept,
+                        Some(QuestionForm::Native(form, required)),
+                    ) => {
+                        let answers = answer.answers.unwrap_or_default();
+                        // v1 withOptionalChoices: a required question left unanswered cancels.
+                        if form
+                            .questions
+                            .iter()
+                            .any(|q| required.contains(&q.id) && !answers.contains_key(&q.id))
+                        {
+                            json!({"action": "cancel"})
+                        } else {
+                            (form.respond)(&answers)
+                        }
+                    }
+                    (RequestOutcome::Answered | RequestOutcome::Accept, None) => {
+                        json!({"action": "accept"})
+                    }
+                    (RequestOutcome::Decline, _) => json!({"action": "decline"}),
+                    _ => json!({"action": "cancel"}),
+                };
+                responder
+                    .respond(if nested {
+                        json!({ "action": response })
+                    } else {
+                        response
+                    })
+                    .map_err(|e| EngineError::Transport(e.to_string()))?;
+            }
+            Pending::ExtQuestion {
+                responder,
+                answer: build,
+            } => {
+                let reply = match answer.outcome {
+                    RequestOutcome::Answered | RequestOutcome::Accept => {
+                        build(Some(&answer.answers.unwrap_or_default()))
+                    }
+                    _ => build(None),
+                };
+                responder
+                    .respond(reply)
+                    .map_err(|e| EngineError::Transport(e.to_string()))?;
+            }
+        }
+        self.shared.rearm_idle_settlement();
+        self.shared.rearm_transcript_settlement();
+        Ok(())
+    }
+
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        self.shared
+            .apply_settings(settings)
+            .await
+            .map_err(EngineError::Unavailable)
+    }
+
+    fn group_rss_bytes(&self) -> Option<u64> {
+        let pgid = self.shared.pgid.get().copied()?;
+        crate::process::group_rss_bytes_of(pgid as u32).ok()
+    }
+
+    fn uses_os_group_rss(&self) -> bool {
+        cfg!(unix)
+    }
+
+    fn process_group_id(&self) -> Option<i32> {
+        self.shared.pgid.get().copied()
+    }
+
+    /// G25 2C: the child session comes from this session's own subagent state (never from a
+    /// stored item); the flavor reads its transcript off the runtime, outside the state lock.
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        let redaction = Arc::clone(&self.shared.tool_redaction);
+        let (child, live_fallback) = {
+            let state = self.shared.state.lock().expect("state");
+            let child = state.subagents.child_session_of_item(item_id);
+            let fallback = state
+                .subagents
+                .detail_for_item(item_id, &|text| redaction.replace_all(text));
+            (child, fallback)
+        };
+        if let Some(child) = child {
+            let flavor = Arc::clone(&self.shared.flavor);
+            let scrub_redaction = Arc::clone(&redaction);
+            // The session's own GOAT MCP token and home, as on the parent's tool rows, replaced in
+            // every text before it is cut (review P1: the shared ruleset alone misses a bare token).
+            let transcript = tokio::task::spawn_blocking(move || {
+                flavor.subagent_transcript(&child, &|text| scrub_redaction.replace_all(text))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(transcript) = transcript {
+                return Ok(Some(goat2_engine_api::SubagentDetail {
+                    activity: transcript.activity(),
+                    result: transcript.final_response.clone(),
+                    model: transcript.model.clone(),
+                    duration_ms: transcript.duration_ms,
+                }));
+            }
+        }
+        Ok(live_fallback)
+    }
+
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.shared
+            .program_status_check
+            .as_ref()
+            .map_or(goat2_engine_api::ProgramStatus::Unknown, |check| check())
+    }
+
+    fn is_exited(&self) -> bool {
+        self.shared.exited.load(Ordering::SeqCst) || self.shared.closing.load(Ordering::SeqCst)
+    }
+
+    async fn shutdown(&self) {
+        self.shared.stop("shutdown".into()).await;
+    }
+}

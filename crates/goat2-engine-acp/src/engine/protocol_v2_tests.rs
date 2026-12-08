@@ -1,0 +1,959 @@
+use super::test_support::*;
+use super::*;
+
+#[test]
+fn provider_catalog_event_preserves_session_instance_epoch_and_empty_updates() {
+    let instance = goat2_contracts::ProviderInstanceId::new("acp-one");
+    let event = provider_catalog_event(
+        &instance,
+        "session-one",
+        7,
+        &[json!({"name":"$review"}), json!({"name":"compact"})],
+    );
+    let EngineEvent::ProviderCatalog {
+        instance_id,
+        session_id,
+        config_epoch,
+        slash_commands,
+        skills,
+    } = event
+    else {
+        panic!("wrong event")
+    };
+    assert_eq!(instance_id, instance);
+    assert_eq!(session_id, "session-one");
+    assert_eq!(config_epoch, 7);
+    assert_eq!(slash_commands[0].name, "compact");
+    assert_eq!(skills[0].path, "acp://skill/review");
+    let EngineEvent::ProviderCatalog {
+        slash_commands,
+        skills,
+        ..
+    } = provider_catalog_event(&instance, "session-two", 7, &[])
+    else {
+        panic!("wrong event")
+    };
+    assert!(slash_commands.is_empty() && skills.is_empty());
+}
+
+/// Review R1 P3: an answer that fails before the writer's verdict leaves the prompt unknown
+/// unless the writer already said it was never written. With no verdict yet the writer may be
+/// mid-write (the agent may read the prompt), and a write that failed part way may have
+/// reached it: both are Unknown (`Failed`), never a decline that resends.
+#[test]
+fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_written() {
+    use crate::send_gate::Sent;
+    use tokio::sync::oneshot::error::TryRecvError;
+    assert!(failed_before_verdict(Ok(Sent::Written)).is_none());
+    assert!(matches!(
+        failed_before_verdict(Ok(Sent::Refused)),
+        Some(PromptNotSent::Refused)
+    ));
+    assert!(matches!(
+        failed_before_verdict(Err(TryRecvError::Closed)),
+        Some(PromptNotSent::NotWritten)
+    ));
+    assert!(
+        matches!(
+            failed_before_verdict(Err(TryRecvError::Empty)),
+            Some(PromptNotSent::Failed(_))
+        ),
+        "no verdict yet: the writer may be mid-write, so the turn is Unknown"
+    );
+    assert!(
+        matches!(
+            failed_before_verdict(Ok(Sent::WriteFailed)),
+            Some(PromptNotSent::Failed(_))
+        ),
+        "a write that failed part way may have reached the agent"
+    );
+}
+
+#[test]
+fn live_capabilities_are_unknown_until_initialize_answers() {
+    let (shared, _rx) = test_shared();
+    let session = AcpSession {
+        shared: shared.clone(),
+    };
+    assert!(session.live_capabilities().is_none());
+    shared.init.set(InitializeInfo::default()).unwrap();
+    assert!(session.live_capabilities().is_some());
+}
+
+#[tokio::test]
+async fn registry_agents_settle_and_offer_post_settle_output() {
+    for agy in [false, true] {
+        let (mut shared, mut events) = if agy {
+            test_shared()
+        } else {
+            registry_shared()
+        };
+        if agy {
+            Arc::get_mut(&mut shared).unwrap().flavor =
+                Arc::new(crate::registry::RegistryAgentFlavor::new(
+                    "mock",
+                    crate::LaunchCommand::new("agy", Vec::<String>::new()),
+                    true,
+                ));
+            shared
+                .init
+                .set(InitializeInfo {
+                    agent_name: Some("mock".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let mut turn = active_turn(1, "");
+        turn.projector =
+            TurnProjector::new("thread-1".into(), "acpRegistry", "sess-1", "turn-1", 0)
+                .with_flavor(Arc::clone(&shared.flavor), Vec::new());
+        shared.state.lock().unwrap().turn = Some(turn);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"Terminal","kind":"execute","status":"pending","rawInput":{"command":"build"}}}));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskStarted","task_id":"call-1-0"}}}));
+        {
+            let state = shared.state.lock().unwrap();
+            assert!(
+                !deferred_work(&state, state.turn.as_ref().unwrap()),
+                "registry does not track this background payload"
+            );
+        }
+        while events.try_recv().is_ok() {}
+        assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason":"end_turn"}))));
+        assert!(shared.state.lock().unwrap().turn.is_none());
+        let finished: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            finished
+                .iter()
+                .any(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+        );
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"background result"}}}));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(EngineEvent::ContinuationRequested { .. })
+        ));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" more"}}}));
+        assert!(events.try_recv().is_err(), "one offer for streamed result");
+    }
+}
+
+/// ACP `usage_update.size` is the session's context window: the next usage snapshot carries
+/// it as `max_tokens`, ahead of the model table; without one the selected model's documented
+/// window fills it in.
+#[test]
+fn usage_update_size_becomes_the_snapshots_max_tokens() {
+    let usage = |used: u64| -> ThreadTokenUsageSnapshot {
+        serde_json::from_value(json!({ "usedTokens": used })).unwrap()
+    };
+    let (shared, _events) = test_shared();
+    shared.state.lock().unwrap().model_selection = Some(ModelSelection {
+        instance_id: "antigravity".into(),
+        model: "gemini-4-hydrogen".into(),
+        options: None,
+    });
+    shared.state.lock().unwrap().turn = Some(active_turn(1, "go"));
+    let mut out = Vec::new();
+    shared
+        .state
+        .lock()
+        .unwrap()
+        .emit_turn_token_usage("turn-1", Some(usage(150_000)), &mut out);
+    let Some(EngineEvent::TokenUsage { usage: first, .. }) = out.pop() else {
+        panic!("expected TokenUsage");
+    };
+    assert_eq!(first.max_tokens, Some(1_048_576), "the model's window");
+
+    let mut turn = active_turn(1, "again");
+    turn.turn_id = "turn-2".into();
+    shared.state.lock().unwrap().turn = Some(turn);
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":150_000,"size":400_000}}));
+    let mut out = Vec::new();
+    shared
+        .state
+        .lock()
+        .unwrap()
+        .emit_turn_token_usage("turn-2", Some(usage(160_000)), &mut out);
+    let Some(EngineEvent::TokenUsage { usage: second, .. }) = out.pop() else {
+        panic!("expected TokenUsage");
+    };
+    assert_eq!(
+        second.max_tokens,
+        Some(400_000),
+        "the agent's own size wins"
+    );
+}
+
+#[tokio::test]
+async fn registry_quiet_window_ignores_non_wake_for_finalization() {
+    let (shared, mut events) = registry_shared();
+    let mut turn = active_turn(1, "");
+    turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
+    shared.state.lock().unwrap().turn = Some(turn);
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":1,"size":100}}));
+    assert!(
+        shared.state.lock().unwrap().turn.is_some(),
+        "usage must not finalize"
+    );
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+    let collected: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        collected
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+    );
+    assert!(
+        !collected
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
+    );
+}
+
+#[test]
+fn registry_wake_reoffers_only_after_long_quiet_and_is_capped() {
+    let (shared, mut events) = registry_shared();
+    let frame = |text| json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+    let age = |seconds| {
+        shared
+            .state
+            .lock()
+            .unwrap()
+            .wake
+            .as_mut()
+            .unwrap()
+            .last_generic_frame = Some(std::time::Instant::now() - Duration::from_secs(seconds));
+    };
+    shared.on_session_update(&frame("first"));
+    let EngineEvent::ContinuationRequested { key: mut last, .. } = events.try_recv().unwrap()
+    else {
+        panic!("first offer")
+    };
+    for seconds in [3, 10, 3, 10] {
+        age(seconds);
+        shared.on_session_update(&frame("slow chunk"));
+        assert!(
+            events.try_recv().is_err(),
+            "slow chunk must not replace offer"
+        );
+    }
+    for _ in 0..2 {
+        age(31);
+        shared.on_session_update(&frame("new cycle"));
+        let EngineEvent::ContinuationRequested { key, .. } =
+            events.try_recv().expect("replacement")
+        else {
+            panic!("replacement")
+        };
+        assert_ne!(key, last);
+        last = key;
+    }
+    age(31);
+    shared.on_session_update(&frame("after cap"));
+    assert!(events.try_recv().is_err(), "replacement cap");
+    let frames = shared
+        .state
+        .lock()
+        .unwrap()
+        .wake
+        .take()
+        .unwrap()
+        .buffer
+        .into_frames();
+    assert_eq!(frames.len(), 8, "all admitted results remain buffered");
+}
+
+#[test]
+fn unrelated_flavor_does_not_offer_generic_wake() {
+    let (mut shared, mut events) = test_shared();
+    Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::fx::Fx::default());
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn copilot_does_not_offer_generic_wake() {
+    let (mut shared, mut events) = registry_shared();
+    Arc::get_mut(&mut shared).unwrap().flavor =
+        Arc::new(crate::registry::RegistryAgentFlavor::new(
+            "github-copilot-cli",
+            crate::LaunchCommand::new("mock", Vec::<String>::new()),
+            false,
+        ));
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn stale_debounce_does_not_finalize_after_a_live_frame() {
+    let (shared, mut events) = test_shared();
+    let mut turn = active_turn(1, "");
+    turn.continuation = true;
+    turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
+    turn.finalize_generation = 1;
+    shared.state.lock().unwrap().turn = Some(turn);
+    // The timer already validated generation 1. A live frame wins before it finalizes.
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+    shared.rearm_deferred_finalize();
+    assert!(!shared.finalize_deferred("turn-1", 1, 1, Ok(json!({"stopReason":"end_turn"}))));
+    assert!(shared.state.lock().unwrap().turn.is_some());
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+    );
+}
+
+#[test]
+fn quarantine_keeps_child_session_progress() {
+    let (shared, mut events) = test_shared();
+    shared.state.lock().unwrap().turn = Some(active_turn(1, ""));
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"spawn-1","title":"Task","status":"pending","rawInput":{"prompt":"count","description":"Counter"}}}));
+    shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"spawn-1","status":"completed","rawOutput":{"text":"Subagent started in background.\nsubagent_id: 11111111-2222-3333-4444-555555555555"}}}));
+    while events.try_recv().is_ok() {}
+    shared.state.lock().unwrap().stopped_wake_quarantine = true;
+    shared.on_session_update(&json!({"sessionId":"11111111-2222-3333-4444-555555555555","_meta":{"promptId":"task-completed-child"},"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child progress"}}}));
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, EngineEvent::SubagentUpdate { progress: Some(text), .. } if text.contains("child progress"))));
+}
+
+#[test]
+fn streamed_wake_chunks_do_not_replace_offer_until_a_new_wake() {
+    let (shared, mut events) = test_shared();
+    let frame = |text: &str, wake: bool| {
+        let mut value = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+        if wake {
+            value["_meta"] = json!({"promptId":"task-completed-task"});
+        }
+        value
+    };
+    shared.on_session_update(&frame("first", true));
+    let EngineEvent::ContinuationRequested { key: old, .. } = events.try_recv().unwrap() else {
+        panic!("first offer")
+    };
+    for text in [" second", " third", " fourth"] {
+        shared.on_session_update(&frame(text, false));
+    }
+    assert!(
+        events.try_recv().is_err(),
+        "streamed chunks must not re-offer"
+    );
+    shared.on_session_update(&frame("next wake", true));
+    let EngineEvent::ContinuationRequested { key: new, .. } = events.try_recv().unwrap() else {
+        panic!("replacement offer")
+    };
+    assert_ne!(old, new);
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn new_wake_reoffers_when_result_buffer_is_full() {
+    let (shared, mut events) = test_shared();
+    let frame = |text: &str, wake: bool| {
+        let mut value = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+        if wake {
+            value["_meta"] = json!({"promptId":"task-completed-task"});
+        }
+        value
+    };
+    shared.on_session_update(&frame("first", true));
+    let EngineEvent::ContinuationRequested { key: old, .. } = events.try_recv().unwrap() else {
+        panic!("first offer")
+    };
+    for _ in 0..127 {
+        shared.on_session_update(&frame("chunk", false));
+    }
+    assert!(events.try_recv().is_err());
+    shared.on_session_update(&frame("new wake", true));
+    let EngineEvent::ContinuationRequested { key: new, .. } = events
+        .try_recv()
+        .expect("full buffer must not suppress the replacement offer")
+    else {
+        panic!("replacement offer")
+    };
+    assert_ne!(old, new);
+    let wake = shared.state.lock().unwrap().wake.take().unwrap();
+    let frames = wake.buffer.into_frames();
+    assert_eq!(frames.len(), 128);
+    assert_eq!(
+        frames[0]
+            .pointer("/update/content/text")
+            .and_then(Value::as_str),
+        Some("first")
+    );
+}
+
+#[test]
+fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_completion() {
+    // Notification with top-level "method" is ignored.
+    assert_eq!(
+        factory_start::probe_prompt_rpc_response(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"result":{"stopReason":"end_turn"}}}"#
+        ),
+        None
+    );
+    // Error response whose nested `data` carries `"method"` must still be parsed as failed.
+    let err_line = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed","data":{"method":"session/prompt"}}}"#;
+    assert_eq!(
+        factory_start::probe_prompt_rpc_response(err_line),
+        Some(("2".to_owned(), false))
+    );
+    assert_eq!(
+        factory_start::probe_prompt_rpc_response(
+            r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#
+        ),
+        Some(("3".to_owned(), false))
+    );
+    assert_eq!(
+        factory_start::probe_prompt_rpc_response(
+            r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#
+        ),
+        Some(("4".to_owned(), true))
+    );
+
+    // Deterministic wire-order test: error response for Steer 2 arrives before async settle(),
+    // followed immediately by an assistant update from Steer 3 -> Steer 2 must NOT complete,
+    // while Steer 3 completes cleanly.
+    let mut turn = active_turn(1, "go");
+    turn.prompt_seq = 3;
+    turn.add_pending_steer(2, vec![InputId::from("in-s2")]);
+    turn.mark_steer_sent(2);
+    turn.register_prompt_rpc_id("2".into(), 2);
+    turn.add_pending_steer(3, vec![InputId::from("in-s3")]);
+    turn.mark_steer_sent(3);
+    turn.register_prompt_rpc_id("3".into(), 3);
+
+    let (rpc_id, succeeded) =
+        factory_start::probe_prompt_rpc_response(err_line).expect("parsed error");
+    turn.note_prompt_response_by_rpc_id(&rpc_id, succeeded);
+
+    let completed = turn.take_steers_consumed_by_reply();
+    assert_eq!(completed, vec![InputId::from("in-s3")]);
+    assert_eq!(turn.steered_inputs.len(), 1);
+    assert_eq!(turn.steered_inputs[0].prompt_seq, 2);
+}
+
+#[test]
+fn protocol_version_above_offered_is_rejected() {
+    for ok in [1, 2] {
+        let init = InitializeInfo {
+            protocol_version: ok,
+            ..Default::default()
+        };
+        assert!(
+            unsupported_protocol_version(&init).is_none(),
+            "version {ok}"
+        );
+    }
+    for bad in [3, 99] {
+        let init = InitializeInfo {
+            protocol_version: bad,
+            ..Default::default()
+        };
+        let msg = unsupported_protocol_version(&init).expect("must reject");
+        assert!(
+            msg.contains(&format!("unsupported ACP protocol version {bad}")),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
+    // v1 never tracks or drops echoed prompts.
+    let mut v1 = active_turn(1, "hello");
+    assert!(!v1.consumes_echoed_prompt(
+        "user_message",
+        &json!({"sessionUpdate": "user_message", "messageId": "m1", "content": [{"type": "text", "text": "hello"}]}),
+    ));
+    assert!(!v1.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+    ));
+
+    // v2 correlates full `user_message` echo by content and drops matching `messageId` chunks,
+    // while keeping chunks with other messageIds or no messageId.
+    let mut v2 = active_turn(2, "hello");
+    assert!(v2.consumes_echoed_prompt(
+        "user_message",
+        &json!({"sessionUpdate": "user_message", "messageId": "m1", "content": [{"type": "text", "text": "hello"}]}),
+    ));
+    assert!(v2.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+    ));
+    assert!(!v2.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "hello"}}),
+    ));
+    assert!(!v2.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "injected"}}),
+    ));
+
+    // Single-block echo without messageId is dropped once, never swallowing later updates.
+    let mut no_id = active_turn(2, "ping");
+    assert!(no_id.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "ping"}}),
+    ));
+    assert!(!no_id.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "ping"}}),
+    ));
+
+    // Steering resets tracking for the new prompt.
+    let init = InitializeInfo {
+        protocol_version: 2,
+        ..Default::default()
+    };
+    v2.set_outgoing_prompt(outgoing_v2_prompt(
+        Some(&init),
+        &[ContentBlock::Text(TextContent::new("steer text"))],
+    ));
+    assert!(!v2.consumes_echoed_prompt(
+        "user_message_chunk",
+        &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+    ));
+    assert!(v2.consumes_echoed_prompt(
+        "user_message",
+        &json!({"sessionUpdate": "user_message", "messageId": "m3", "content": [{"type": "text", "text": "steer text"}]}),
+    ));
+}
+
+#[test]
+fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
+    let orchestration = "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`.";
+    let (append, preamble) = with_acp_tool_fallback(Some(orchestration.into()), None, true, true);
+    let text = append.expect("append");
+    assert!(
+        text.contains(
+            "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`."
+        )
+    );
+    assert!(text.contains("acp-mcp-call"));
+    assert!(preamble.is_none());
+
+    // When `$GOAT_ACP_MCP_CALL` is unavailable (no standalone bridge), include only the Grok
+    // `search_tool` hint so agents are never told to run an unset env var.
+    let (search_only, _) = with_acp_tool_fallback(Some(orchestration.into()), None, true, false);
+    let search_only = search_only.expect("search_only");
+    assert!(search_only.contains(GOAT_ACP_SEARCH_TOOL_HINT));
+    assert!(!search_only.contains("acp-mcp-call"));
+
+    // Omitted when MCP is inactive.
+    assert_eq!(
+        with_acp_tool_fallback(Some(orchestration.into()), None, false, true),
+        (Some(orchestration.into()), None)
+    );
+
+    // Deduplicated when already present in append or preamble.
+    assert_eq!(
+        with_acp_tool_fallback(Some(text.clone()), None, true, true),
+        (Some(text.clone()), None)
+    );
+    assert_eq!(
+        with_acp_tool_fallback(
+            Some(orchestration.into()),
+            Some("Already uses search_tool".into()),
+            true,
+            true
+        ),
+        (
+            Some(orchestration.into()),
+            Some("Already uses search_tool".into())
+        )
+    );
+
+    // Custom / empty instructions without GOAT orchestration stay untouched.
+    assert_eq!(
+        with_acp_tool_fallback(Some("Custom rules".into()), None, true, true),
+        (Some("Custom rules".into()), None)
+    );
+    assert_eq!(with_acp_tool_fallback(None, None, true, true), (None, None));
+}
+
+#[test]
+fn startup_metadata_updates_allow_usage_and_session_info_during_session_load() {
+    let allowed = [
+        "current_mode_update",
+        "config_option_update",
+        "available_commands_update",
+        "usage_update",
+        "session_info_update",
+    ];
+    for kind in allowed {
+        let params = json!({
+            "sessionId": "s-1",
+            "update": { "sessionUpdate": kind },
+        });
+        assert!(
+            is_startup_metadata_update(&params),
+            "{kind} must be classified as a startup metadata update"
+        );
+        assert!(
+            !should_drop_session_update(&params, true),
+            "{kind} must pass through during session/load (pre_turn = true)"
+        );
+        assert!(
+            !should_drop_session_update(&params, false),
+            "{kind} must pass through during active turns"
+        );
+    }
+
+    // Explicit replay flags still suppress updates even for metadata kinds.
+    for replay in [
+        json!({
+            "sessionId": "s-1",
+            "_meta": { "isReplay": true },
+            "update": { "sessionUpdate": "usage_update" },
+        }),
+        json!({
+            "sessionId": "s-1",
+            "update": { "sessionUpdate": "session_info_update", "isReplay": true },
+        }),
+        json!({
+            "sessionId": "s-1",
+            "update": { "sessionUpdate": "usage_update", "_meta": { "isReplay": true } },
+        }),
+    ] {
+        assert!(
+            should_drop_session_update(&replay, true),
+            "explicit replay metadata frame must be dropped during session/load: {replay}"
+        );
+        assert!(
+            should_drop_session_update(&replay, false),
+            "explicit replay metadata frame must be dropped mid-turn: {replay}"
+        );
+    }
+
+    // Non-metadata replay frames remain dropped during session/load and allowed during active turns.
+    let non_metadata = [
+        "agent_message_chunk",
+        "agent_message",
+        "agent_thought_chunk",
+        "user_message_chunk",
+        "tool_call",
+        "tool_call_update",
+        "plan",
+        "notice",
+    ];
+    for kind in non_metadata {
+        let params = json!({
+            "sessionId": "s-1",
+            "update": { "sessionUpdate": kind },
+        });
+        assert!(
+            !is_startup_metadata_update(&params),
+            "{kind} must not be classified as startup metadata"
+        );
+        assert!(
+            should_drop_session_update(&params, true),
+            "{kind} must be dropped during session/load (pre_turn = true)"
+        );
+        assert!(
+            !should_drop_session_update(&params, false),
+            "{kind} must be allowed once a live turn starts"
+        );
+    }
+
+    // Malformed frames without update/sessionUpdate are not startup metadata.
+    for malformed in [
+        json!({}),
+        json!({ "sessionId": "s-1" }),
+        json!({ "sessionId": "s-1", "update": {} }),
+        json!({ "sessionId": "s-1", "update": { "sessionUpdate": 123 } }),
+    ] {
+        assert!(!is_startup_metadata_update(&malformed));
+        assert!(should_drop_session_update(&malformed, true));
+    }
+}
+
+#[test]
+fn fast_done_is_blocked_while_native_schedule_tool_is_active() {
+    let policy = TranscriptSettlementPolicy {
+        settle_delay: Duration::from_millis(20),
+        poll_interval: Duration::from_millis(20),
+        ceiling: Duration::from_millis(80),
+    };
+    let state = State::default();
+    let mut turn = active_turn(1, "remind me");
+    turn.transcript_baseline = Some(Default::default());
+    turn.transcript_settle_armed = true;
+
+    assert_eq!(
+        can_fast_settle_from_transcript(Some(policy), &state, &turn),
+        Some(policy)
+    );
+
+    turn.schedule_tool_calls.insert("sched-1".into());
+    assert_eq!(
+        can_fast_settle_from_transcript(Some(policy), &state, &turn),
+        None,
+        "fast DONE must not preempt a turn holding a native schedule tool"
+    );
+
+    turn.schedule_tool_calls.remove("sched-1");
+    assert_eq!(
+        can_fast_settle_from_transcript(Some(policy), &state, &turn),
+        Some(policy)
+    );
+}
+
+#[test]
+fn token_usage_cumulative_fields_never_regress_on_truncated_tail() {
+    let mut state = State::default();
+
+    // Turn 1: full transcript totals before hitting the 8 MiB tail window.
+    let mut turn1 = active_turn(1, "turn 1");
+    turn1.pending_token_usage = Some(ThreadTokenUsageSnapshot {
+        used_tokens: 1_200,
+        total_processed_tokens: Some(12_000),
+        max_tokens: None,
+        input_tokens: Some(9_000),
+        cached_input_tokens: Some(4_000),
+        output_tokens: Some(3_000),
+        reasoning_output_tokens: Some(600),
+        last_used_tokens: Some(1_200),
+        last_input_tokens: Some(1_000),
+        last_cached_input_tokens: Some(500),
+        last_output_tokens: Some(200),
+        last_reasoning_output_tokens: Some(80),
+        tool_uses: None,
+        duration_ms: None,
+        auto_compact_threshold: None,
+        compacts_automatically: None,
+        cost: None,
+    });
+    state.turn = Some(turn1);
+    let mut out1 = Vec::new();
+    state.emit_turn_token_usage("turn-1", None, &mut out1);
+    assert_eq!(out1.len(), 1);
+
+    // Turn 2: transcript exceeded 8 MiB so older steps fell out of the tail window, yielding
+    // smaller cumulative totals and omitting reasoning_output_tokens altogether.
+    let mut turn2 = active_turn(1, "turn 2");
+    turn2.turn_id = "turn-2".into();
+    turn2.pending_token_usage = Some(ThreadTokenUsageSnapshot {
+        used_tokens: 450,
+        total_processed_tokens: Some(5_000),
+        max_tokens: None,
+        input_tokens: Some(3_800),
+        cached_input_tokens: Some(1_200),
+        output_tokens: Some(1_200),
+        reasoning_output_tokens: None,
+        last_used_tokens: Some(450),
+        last_input_tokens: Some(350),
+        last_cached_input_tokens: Some(150),
+        last_output_tokens: Some(100),
+        last_reasoning_output_tokens: None,
+        tool_uses: None,
+        duration_ms: None,
+        auto_compact_threshold: None,
+        compacts_automatically: None,
+        cost: None,
+    });
+    state.turn = Some(turn2);
+    let mut out2 = Vec::new();
+    state.emit_turn_token_usage("turn-2", None, &mut out2);
+    let EngineEvent::TokenUsage { usage, .. } = out2.pop().expect("token usage emitted") else {
+        panic!("expected TokenUsage event");
+    };
+    // Context-fill gauge (`used_tokens`) reflects the latest step (can drop after compaction),
+    // while cumulative fields stay at their monotonic high-water marks.
+    assert_eq!(usage.used_tokens, 450);
+    assert_eq!(usage.total_processed_tokens, Some(12_000));
+    assert_eq!(usage.input_tokens, Some(9_000));
+    assert_eq!(usage.cached_input_tokens, Some(4_000));
+    assert_eq!(usage.output_tokens, Some(3_000));
+    assert_eq!(usage.reasoning_output_tokens, Some(600));
+    // `last_*` fields preserve the latest step's actual values.
+    assert_eq!(usage.last_used_tokens, Some(450));
+    assert_eq!(usage.last_input_tokens, Some(350));
+    assert_eq!(usage.last_cached_input_tokens, Some(150));
+    assert_eq!(usage.last_output_tokens, Some(100));
+    assert_eq!(usage.last_reasoning_output_tokens, None);
+
+    // Turn 3: cumulative totals exceed the previous floor and advance cleanly.
+    let mut turn3 = active_turn(1, "turn 3");
+    turn3.turn_id = "turn-3".into();
+    let override_usage = ThreadTokenUsageSnapshot {
+        used_tokens: 1_500,
+        total_processed_tokens: Some(15_000),
+        max_tokens: None,
+        input_tokens: Some(11_000),
+        cached_input_tokens: Some(5_000),
+        output_tokens: Some(4_000),
+        reasoning_output_tokens: Some(900),
+        last_used_tokens: Some(1_500),
+        last_input_tokens: Some(1_200),
+        last_cached_input_tokens: Some(700),
+        last_output_tokens: Some(300),
+        last_reasoning_output_tokens: Some(90),
+        tool_uses: None,
+        duration_ms: None,
+        auto_compact_threshold: None,
+        compacts_automatically: None,
+        cost: None,
+    };
+    state.turn = Some(turn3);
+    let mut out3 = Vec::new();
+    state.emit_turn_token_usage("turn-3", Some(override_usage), &mut out3);
+    let EngineEvent::TokenUsage { usage, .. } = out3.pop().expect("token usage emitted") else {
+        panic!("expected TokenUsage event");
+    };
+    assert_eq!(usage.used_tokens, 1_500);
+    assert_eq!(usage.total_processed_tokens, Some(15_000));
+    assert_eq!(usage.input_tokens, Some(11_000));
+    assert_eq!(usage.cached_input_tokens, Some(5_000));
+    assert_eq!(usage.output_tokens, Some(4_000));
+    assert_eq!(usage.reasoning_output_tokens, Some(900));
+    assert_eq!(usage.last_used_tokens, Some(1_500));
+    assert_eq!(usage.last_reasoning_output_tokens, Some(90));
+}
+
+/// T3Code #49409: unexpected runtime exit releases held tools, clears background command
+/// trackers, and interrupts carryover subagents cleanly before TurnFinished and Exited.
+#[test]
+fn on_exit_clears_background_trackers_and_releases_held_tools() {
+    let (shared, mut rx) = registry_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state
+            .subagents
+            .configure(ThreadId::new("thread-1"), "acpRegistry", "test");
+        state.subagents.set_session("sess-1");
+        let mut turn = active_turn(1, "run work");
+        turn.background_command_tasks.insert("sess-1/task-1".into());
+        turn.unnamed_background_command_tasks
+            .insert("tool-unnamed".into());
+        turn.schedule_tool_calls.insert("sched-1".into());
+        turn.projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "bg-1",
+                "kind": "execute",
+                "status": "in_progress",
+                "title": "cargo test"
+            }),
+            &mut Vec::new(),
+        );
+        state.turn = Some(turn);
+    }
+    shared.on_exit("the agent exited (exit status: 9)".into());
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        EngineEvent::ItemCompleted { item, .. }
+            if item.status == TurnItemStatus::Failed
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Failed { reason },
+            ..
+        } if reason.contains("exit status: 9")
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        EngineEvent::Exited { reason } if reason.contains("exit status: 9")
+    )));
+    assert!(shared.state.lock().expect("state").turn.is_none());
+}
+
+/// T3Code #49409: settled-turn Stop (`!preserve`) clears background trackers and interrupts
+/// carryover subagents from earlier turns.
+#[tokio::test]
+async fn settled_turn_interrupt_clears_background_work_and_carryover_subagents() {
+    let (shared, mut rx) = registry_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state
+            .subagents
+            .configure(ThreadId::new("thread-1"), "acpRegistry", "test");
+        state.subagents.set_session("sess-1");
+        // Create a carryover subagent owned by an earlier completed turn-0.
+        let mut prev_projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "acpRegistry",
+            "sess-1",
+            "turn-0",
+            0,
+        );
+        let mut prev_out = Vec::new();
+        let flavor = crate::registry::RegistryAgentFlavor::new(
+            "claude-acp",
+            crate::LaunchCommand::new("claude-acp", Vec::<String>::new()),
+            false,
+        );
+        {
+            let mut turn0 = Some(crate::subagents::TurnRef {
+                turn_id: "turn-0",
+                projector: &mut prev_projector,
+            });
+            let spawn = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "task-carry",
+                "name": "Agent",
+                "title": "Agent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"prompt": "background worker", "description": "Worker", "run_in_background": true}
+            });
+            state
+                .subagents
+                .root_tool(&flavor, true, &spawn, &mut turn0, &mut prev_out);
+        }
+        state
+            .subagents
+            .turn_settled(&flavor, "turn-0", true, false, &mut prev_out);
+        assert!(
+            state.subagents.blocks_turn("turn-0"),
+            "carryover subagent should still be running"
+        );
+
+        // Now install turn-1 whose prompt already settled and is held open for background work.
+        let mut turn1 = active_turn(1, "wait");
+        turn1.turn_id = "turn-1".into();
+        turn1.prompt_settled = Some(Ok(json!({"stopReason": "end_turn"})));
+        turn1
+            .background_command_tasks
+            .insert("sess-1/task-2".into());
+        turn1.schedule_tool_calls.insert("sched-2".into());
+        state.turn = Some(turn1);
+    }
+
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    session
+        .interrupt("turn-1")
+        .await
+        .expect("interrupt succeeds");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::ItemCompleted { turn_id, item, .. }
+                if turn_id == "turn-0"
+                    && item.status == TurnItemStatus::Interrupted
+                    && matches!(item.body, TurnItemBody::Subagent { .. })
+        )),
+        "carryover subagent must be interrupted on settled-turn Stop: {events:?}"
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::TurnFinished {
+                turn_id,
+                outcome: TurnOutcome::Interrupted
+            } if turn_id == "turn-1"
+        )),
+        "settled turn must finish as Interrupted: {events:?}"
+    );
+    let state = shared.state.lock().expect("state");
+    assert!(state.turn.is_none());
+    assert!(!state.subagents.blocks_turn("turn-0"));
+}
