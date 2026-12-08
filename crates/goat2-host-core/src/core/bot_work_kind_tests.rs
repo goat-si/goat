@@ -39,9 +39,26 @@ pub(crate) fn selection() -> ModelSelection {
 }
 
 pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
+    let (host, dir, _) = make_host_with(
+        |_| {},
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+    )
+    .await;
+    (host, dir)
+}
+
+/// [make_host] with its options adjusted and the fake engine's script, keeping the engine's
+/// control handle.
+pub(crate) async fn make_host_with(
+    configure: impl FnOnce(&mut HostOptions),
+    script: FakeScript,
+) -> (Host, tempfile::TempDir, FakeEngine) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let opts = HostOptions {
+    let mut opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
         ..HostOptions::new(
@@ -53,10 +70,8 @@ pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
     };
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    configure(&mut opts);
+    let codex = FakeEngine::new(script);
     codex.set_probe(Ok(ProviderProbeResult {
         slash_commands: None,
         skills: None,
@@ -90,7 +105,7 @@ pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
     }));
     let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
         "codex".to_owned(),
-        Arc::new(codex) as Arc<dyn crate::engine::EngineFactory>,
+        Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
     )]
     .into();
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
@@ -110,7 +125,7 @@ pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
     })
     .await
     .unwrap();
-    (host, dir)
+    (host, dir, codex)
 }
 
 /// Makes `thread` an MCP caller with an active run.

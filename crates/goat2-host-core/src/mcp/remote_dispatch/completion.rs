@@ -674,6 +674,10 @@ pub(super) async fn deliver_local_wake(
     if admitted.is_some() && host.inner.remote_dispatch.local_launch_unwatched(thread_id) {
         return true;
     }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("local-complete-enqueue:{correlation_id}"))
+        .await;
     match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(_) => true,
         Err(refusal) => {

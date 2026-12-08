@@ -3539,6 +3539,10 @@ async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("origin-report-enqueue:{correlation_id}"))
+        .await;
     match crate::mcp::agent_attachments::deliver(
         host,
         &dispatched.origin_thread_id,

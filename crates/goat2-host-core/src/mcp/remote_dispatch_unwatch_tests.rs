@@ -652,3 +652,409 @@ async fn an_unwatched_mark_does_not_outlive_its_dispatch() {
     );
     host.shutdown().await;
 }
+
+// ---- Round 3: a lost-response launch retry after unwatch, and a launcher actor that is held.
+
+/// A peer that starts one thread for a keyed launch and answers a retry of it with the first
+/// launch's correlation (an idempotent replay), as GOAT 2 on another machine does.
+#[derive(Default)]
+struct ReplayPeer {
+    correlations: Arc<Mutex<Vec<String>>>,
+}
+
+const REPLAYED: &str = "thr_remote_replayed";
+
+#[async_trait]
+impl PeerDialer for ReplayPeer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let correlations = self.correlations.clone();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = goat2_contracts::HostFrame::MeshHello {
+                hello: goat2_contracts::MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![MESH_CAP_REMOTE_DISPATCH.to_owned()],
+                    host_version: "test".into(),
+                },
+                machine: goat2_contracts::MachineRef {
+                    node_id: PEER.into(),
+                    name: PEER_NAME.into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let request: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                let PeerRpcBody::LaunchThread { correlation_id, .. } = request.body else {
+                    panic!("unexpected peer call");
+                };
+                let original = {
+                    let mut seen = correlations.lock().unwrap();
+                    seen.push(correlation_id.clone());
+                    seen[0].clone()
+                };
+                let answer = PeerRpcResponse::ok(
+                    request.req_id,
+                    json!({
+                        "threadId": REPLAYED,
+                        "deduplicated": original != correlation_id,
+                        "report": { "correlationId": original },
+                    }),
+                );
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&answer).unwrap().into(),
+                    ))
+                    .await;
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: PEER.into(),
+            peer_name: PEER_NAME.into(),
+            expect_device: Some(PEER.into()),
+        })
+    }
+}
+
+fn waits(host: &Host) -> HashMap<String, Option<u64>> {
+    host.inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .awaited_results
+        .iter()
+        .map(|(correlation, wait)| (correlation.clone(), wait.settled_seq))
+        .collect()
+}
+
+/// Launches on the replaying peer, unwatches when asked, then retries the keyed launch after its
+/// first answer was lost before the receipt was final. The peer answers the retry with the first
+/// correlation.
+async fn launch_unwatch_and_retry(unwatched: bool) -> (Host, tempfile::TempDir, Caller, String) {
+    let (host, dir) = make_host().await;
+    let launcher = caller_thread(&host, dir.path(), "thr_unwatch_retry", None);
+    let peer = ReplayPeer::default();
+    let correlations = peer.correlations.clone();
+    host.set_peer_dialer(Arc::new(peer));
+    let mut args = crate::core::bot_work_kind_tests::launch("Remote", dir.path(), None);
+    args.host = Some(PEER_NAME.into());
+    args.notify_on_completion = Some(true);
+    args.client_request_id = Some("k-retry".into());
+    let first = ok(host.thread_launch(&launcher, args.clone()).await);
+    assert_eq!(first["threadId"], REPLAYED);
+    let original = correlations.lock().unwrap()[0].clone();
+    if unwatched {
+        let answer = ok(host
+            .thread_unwatch(
+                &launcher,
+                unwatch(&ThreadId::new(REPLAYED), Some(PEER_NAME)),
+            )
+            .await);
+        assert_eq!(answer["removed"], true);
+    }
+    {
+        // The first answer was lost before its receipt was final.
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state
+            .persisted
+            .launch_receipts
+            .get_mut(&format!("sent:{}:k-retry", launcher.thread_id))
+            .expect("receipt")
+            .response = json!({ "pending": true });
+    }
+    let retry = ok(host.thread_launch(&launcher, args).await);
+    assert_eq!(retry["threadId"], REPLAYED);
+    let seen = correlations.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "the retry reached the peer");
+    assert_ne!(seen[1], original, "under a correlation of its own");
+    (host, dir, launcher, original)
+}
+
+/// P1 (round 3): a retry the peer answers with the first launch's correlation does not bring
+/// back the wait an unwatch ended, and its completed run end still wakes nothing.
+#[tokio::test]
+async fn a_lost_response_retry_of_an_unwatched_remote_launch_brings_no_wait_back() {
+    let (host, _dir, launcher, original) = launch_unwatch_and_retry(true).await;
+    let waits = waits(&host);
+    assert!(
+        waits.values().all(Option::is_some),
+        "no unsettled wait remains: {waits:?}"
+    );
+    assert!(!completion_gate::thread_busy(&host, &launcher.thread_id));
+    let done = run_end_report(
+        &host,
+        &original,
+        &ThreadId::new(REPLAYED),
+        "run-replayed",
+        OriginReportStatus::Completed,
+    )
+    .await;
+    assert_eq!(done["suppressed"], true);
+    assert!(wakes(&host, &launcher.thread_id, "remote-complete:").is_empty());
+    host.shutdown().await;
+}
+
+/// The control: a retry of a launch its launcher still watches keeps the launcher waiting on it.
+#[tokio::test]
+async fn a_lost_response_retry_of_a_watched_remote_launch_keeps_its_wait() {
+    let (host, _dir, launcher, original) = launch_unwatch_and_retry(false).await;
+    assert_eq!(waits(&host).get(&original), Some(&None));
+    assert!(completion_gate::thread_busy(&host, &launcher.thread_id));
+    host.shutdown().await;
+}
+
+type ActorHold = Arc<Mutex<Option<(ThreadId, oneshot::Sender<RunId>, oneshot::Receiver<()>)>>>;
+
+/// A host whose actors wait, right before their engine start, for the hold set in the returned
+/// slot (one thread, once): the hook signals the run and waits for the release.
+async fn host_with_actor_hold() -> (Host, tempfile::TempDir, ActorHold) {
+    let hold: ActorHold = Arc::new(Mutex::new(None));
+    let slot = hold.clone();
+    let hook: crate::core::StartDispatchHook = Arc::new(move |thread: &ThreadId, run: &RunId| {
+        let held = {
+            let mut slot = slot.lock().unwrap();
+            if slot.as_ref().is_some_and(|(held, ..)| held == thread) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        let run = run.clone();
+        Box::pin(async move {
+            if let Some((_, reached, release)) = held {
+                let _ = reached.send(run);
+                let _ = release.await;
+            }
+        })
+    });
+    let (host, dir, _engine) = crate::core::bot_work_kind_tests::make_host_with(
+        |opts| opts.before_start_dispatch_hook = Some(hook),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            reports_turn_started: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    (host, dir, hold)
+}
+
+/// Starts a run on `thread` and holds its actor right before the engine start: the launcher's
+/// agent is in its run, and its actor answers nothing until the returned sender is used.
+async fn hold_in_a_run(
+    host: &Host,
+    hold: &ActorHold,
+    thread: &ThreadId,
+) -> (Caller, oneshot::Sender<()>) {
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    *hold.lock().unwrap() = Some((thread.clone(), reached_tx, release_rx));
+    let input = crate::core::actor::NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::User,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text: "work".into(),
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: format!("held-start:{thread}"),
+        model_override: None,
+    };
+    crate::core::commands::ask(host, thread, |tx| Msg::Input(input, tx))
+        .await
+        .unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(30), reached_rx)
+        .await
+        .expect("the run never reached its engine start")
+        .unwrap();
+    let process_generation = host.runtime_of(thread).unwrap().process_generation;
+    (
+        Caller {
+            thread_id: thread.clone(),
+            run_id: run,
+            process_generation,
+            kind: ThreadKind::User,
+        },
+        release_tx,
+    )
+}
+
+fn plain_thread(host: &Host, dir: &Path, name: &str) -> ThreadId {
+    create_thread(
+        host,
+        Some(ThreadId::new(name)),
+        NewThread {
+            kind: ThreadKind::User,
+            title: name.into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine_config(
+                &selection(),
+                RuntimeMode::FullAccess,
+                dir.display().to_string(),
+            ),
+            project_id: None,
+        },
+    )
+    .unwrap()
+    .id
+}
+
+/// Unwatch answers within the bound only if it does not wait for the held actor.
+async fn unwatch_while_held(
+    host: &Host,
+    caller: &Caller,
+    target: &ThreadId,
+    on: Option<&str>,
+) -> Value {
+    let answer = tokio::time::timeout(
+        Duration::from_secs(30),
+        host.thread_unwatch(caller, unwatch(target, on)),
+    )
+    .await
+    .expect("unwatch waited for the launcher's held actor");
+    ok(answer)
+}
+
+/// P2 (round 3), local: a completed wake waiting for the launcher's held actor does not hold up
+/// the launcher's unwatch. The wake was admitted before the unwatch, so it reaches the launcher
+/// once the actor goes on; a completed run end after the unwatch does not.
+#[tokio::test]
+async fn a_held_launcher_actor_does_not_hold_up_a_local_unwatch() {
+    let (host, dir, hold) = host_with_actor_hold().await;
+    let launcher = plain_thread(&host, dir.path(), "thr_unwatch_held");
+    let worker = plain_thread(&host, dir.path(), "thr_unwatch_held_worker");
+    let correlation = "corr-unwatch-held";
+    {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state.persisted.local_launches.insert(
+            worker.to_string(),
+            LocalLaunchBinding {
+                thread_id: worker.clone(),
+                launcher_thread_id: launcher.clone(),
+                correlation_id: correlation.into(),
+                notify_on_completion: true,
+                report_delivery: ReportDeliveryMode::Wake,
+                next_report_seq: 0,
+                report_receipts: HashMap::new(),
+                created_at: now_rfc3339(),
+                completion_seq: None,
+            },
+        );
+    }
+    host.inner
+        .remote_dispatch
+        .await_result(&host, correlation, &launcher, Some(&worker));
+    spawn_local_completion_watcher(
+        host.clone(),
+        worker.clone(),
+        launcher.clone(),
+        correlation.into(),
+        true,
+        None,
+    );
+    let (caller, release_actor) = hold_in_a_run(&host, &hold, &launcher).await;
+
+    let (enqueueing, release_wake) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("local-complete-enqueue:{correlation}"));
+    run_ending(&host, &worker, "run-held-done", RunOutcome::Completed);
+    reached(enqueueing).await;
+    release_wake.send(()).unwrap();
+    assert_eq!(
+        unwatch_while_held(&host, &caller, &worker, None).await["removed"],
+        true
+    );
+
+    release_actor.send(()).unwrap();
+    let prefix = format!("local-complete:{correlation}:");
+    let (mut live, _) = host.watch(&launcher);
+    run_ending(&host, &worker, "run-held-after", RunOutcome::Completed);
+    run_ending(&host, &worker, "run-held-failed", RunOutcome::Failed);
+    let failed = format!("{prefix}run-held-failed");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !wakes(&host, &launcher, &prefix).contains(&failed) {
+            let _ = live.recv().await;
+        }
+    })
+    .await
+    .expect("the failure's wake never arrived");
+    assert_eq!(
+        wakes(&host, &launcher, &prefix),
+        vec![format!("{prefix}run-held-done"), failed]
+    );
+    host.shutdown().await;
+}
+
+/// P2 (round 3), remote: the same for a completed run end reported by another machine.
+#[tokio::test]
+async fn a_held_launcher_actor_does_not_hold_up_a_remote_unwatch() {
+    let (host, dir, hold) = host_with_actor_hold().await;
+    let launcher = plain_thread(&host, dir.path(), "thr_unwatch_rheld");
+    let remote = ThreadId::new("thr_remote_held");
+    let correlation = "corr-unwatch-rheld";
+    dispatch(&host, &launcher, correlation, &remote);
+    let (caller, release_actor) = hold_in_a_run(&host, &hold, &launcher).await;
+
+    let (enqueueing, release_wake) = host
+        .inner
+        .remote_dispatch
+        .pause_at(&format!("origin-report-enqueue:{correlation}"));
+    let report = {
+        let (host, remote) = (host.clone(), remote.clone());
+        tokio::spawn(async move {
+            run_end_report(
+                &host,
+                correlation,
+                &remote,
+                "run-rheld-done",
+                OriginReportStatus::Completed,
+            )
+            .await
+        })
+    };
+    reached(enqueueing).await;
+    release_wake.send(()).unwrap();
+    assert_eq!(
+        unwatch_while_held(&host, &caller, &remote, Some(PEER_NAME)).await["removed"],
+        true
+    );
+
+    release_actor.send(()).unwrap();
+    assert_eq!(
+        report.await.unwrap()["delivered"],
+        true,
+        "admitted before the unwatch"
+    );
+    let after = run_end_report(
+        &host,
+        correlation,
+        &remote,
+        "run-rheld-after",
+        OriginReportStatus::Completed,
+    )
+    .await;
+    assert_eq!(after["suppressed"], true);
+    assert_eq!(
+        wakes(&host, &launcher, "remote-complete:"),
+        vec![format!("remote-complete:{correlation}:run-rheld-done")]
+    );
+    host.shutdown().await;
+}
