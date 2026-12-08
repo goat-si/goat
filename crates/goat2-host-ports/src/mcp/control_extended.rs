@@ -248,16 +248,18 @@ pub fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
         instructions_present,
         args.instructions.as_deref().unwrap_or(""),
     ];
-    // Only a call that sets a runtime mode adds it, so every other call keeps its approval key.
-    let mode = args
-        .runtime_mode
-        .as_ref()
-        .map(|m| format!("runtimeMode={}", m.as_str()));
-    if let Some(mode) = mode.as_deref() {
-        parts.push(mode);
+    // Only a call that sets a runtime mode adds it, so every other call keeps its approval key. The
+    // mode also follows the digest (`<botId>:<digest>@<mode>`) so the approval card names it.
+    let mode = args.runtime_mode.as_ref().map(|m| m.as_str().to_owned());
+    let keyed = mode.as_deref().map(|m| format!("runtimeMode={m}"));
+    if let Some(keyed) = keyed.as_deref() {
+        parts.push(keyed);
     }
     let digest = crate::util::stable_id(&parts);
-    format!("{bot_id}:{digest}")
+    match mode {
+        Some(mode) => format!("{bot_id}:{digest}@{mode}"),
+        None => format!("{bot_id}:{digest}"),
+    }
 }
 
 // ------------------------------------------------------------------ Shared Validation Helpers

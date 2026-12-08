@@ -2137,7 +2137,7 @@ async fn bot_update_runtime_mode_never_exceeds_the_callers_mode() {
     );
     assert_eq!(read_main(token.clone()).await.get("runtimeMode"), None);
 
-    let (_, narrower) = goat_call_with_bot_write_approval(
+    let (narrower_handoff, narrower) = goat_call_with_bot_write_approval(
         &env,
         &tid,
         &token,
@@ -2150,6 +2150,13 @@ async fn bot_update_runtime_mode_never_exceeds_the_callers_mode() {
     )
     .await;
     assert_eq!(narrower["status"], "ok", "{narrower}");
+    // The person's card names the mode they grant.
+    let card = find_opened_approval(&env.host, &tid, &narrower_handoff);
+    let context = card.context.as_deref().unwrap_or("");
+    assert!(
+        context.contains("runtime mode to Supervised"),
+        "bot.update approval must name the runtime mode: {context}"
+    );
     assert_eq!(narrower["value"]["bot"]["runtimeMode"], "approval-required");
     let bot = read_main(token.clone()).await;
     assert_eq!(bot["runtimeMode"], "approval-required", "{bot}");

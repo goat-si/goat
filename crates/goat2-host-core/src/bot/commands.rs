@@ -405,8 +405,27 @@ pub(crate) async fn update_bot_with_memory_isolation(
         None => None,
     };
     // A runtime mode moves the bot's own thread (serialized through its actor, as the chat's
-    // runtime mode picker does); the profile follows once the thread took it.
-    if let Some(mode) = &change.runtime_mode {
+    // runtime mode picker does). A narrower (or equal) mode moves first; a broader one only once
+    // every other change of this update, narrower capabilities or tools included, is saved, so a
+    // failure never leaves a broader mode beside the old, broader policy.
+    let (mode_now, mode_later) = match change.runtime_mode.as_ref() {
+        Some(mode) => {
+            let current = host
+                .store()
+                .card(&bot.session_thread_id)
+                .map(|card| card.engine.runtime_mode);
+            if current
+                .as_ref()
+                .is_some_and(|current| !super::routing::exceeds(current, mode))
+            {
+                (Some(mode.clone()), None)
+            } else {
+                (None, Some(mode.clone()))
+            }
+        }
+        None => (None, None),
+    };
+    if let Some(mode) = &mode_now {
         apply_bot_runtime_mode(host, &bot.session_thread_id, mode).await?;
     }
     let mut tools_narrowed = false;
@@ -468,8 +487,8 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;
         }
-        if let Some(mode) = change.runtime_mode {
-            b.runtime_mode = Some(mode);
+        if mode_now.is_some() {
+            b.runtime_mode = thread_runtime_mode(host, &b.session_thread_id);
         }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -487,6 +506,17 @@ pub(crate) async fn update_bot_with_memory_isolation(
     } else if tools_narrowed {
         super::tools::stop_running(host, &updated).await;
     }
+    let updated = match &mode_later {
+        Some(mode) => {
+            apply_bot_runtime_mode(host, &updated.session_thread_id, mode).await?;
+            registry::update_bot(host, bot_id, |b| {
+                b.runtime_mode = thread_runtime_mode(host, &b.session_thread_id);
+            })
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?
+        }
+        None => updated,
+    };
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
@@ -513,6 +543,18 @@ pub(crate) fn check_bot_runtime_mode(
         )),
         _ => Ok(()),
     }
+}
+
+/// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it
+/// The runtime mode a bot's thread runs with now. A profile saves this (never the mode a request
+/// asked for), so concurrent changes settle on what the thread actually took.
+pub(crate) fn thread_runtime_mode(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+) -> Option<goat2_contracts::RuntimeMode> {
+    host.store()
+        .card(thread_id)
+        .map(|card| card.engine.runtime_mode)
 }
 
 /// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it

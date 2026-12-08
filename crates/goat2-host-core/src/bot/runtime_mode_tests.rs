@@ -190,6 +190,20 @@ async fn create_bot_applies_a_chosen_runtime_mode_and_defaults_to_full_access() 
     let chosen = host.bot(&chosen.bot_id.unwrap()).unwrap();
     assert_eq!(chosen.runtime_mode, Some(RuntimeMode::AutoAcceptEdits));
     assert_eq!(thread_mode(&host, &chosen), RuntimeMode::AutoAcceptEdits);
+    // Born with it: no later runtime mode change, so it never ran with another mode.
+    let changes = host
+        .store()
+        .read_after(&chosen.session_thread_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|line| {
+            matches!(
+                &line.event,
+                goat2_contracts::LogEvent::ThreadChanged(changed) if changed.runtime_mode.is_some()
+            )
+        })
+        .count();
+    assert_eq!(changes, 0, "the bot thread starts with the chosen mode");
 
     let plain = run(&host, create("plain", None)).await.expect("create_bot");
     let plain = host.bot(&plain.bot_id.unwrap()).unwrap();

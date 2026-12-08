@@ -67,13 +67,13 @@ pub(super) async fn execute_6(
             let approved_fallbacks = approved_fallbacks.unwrap_or_default();
             goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
                 .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
-            let profile = crate::bot::registry::create_bot(
+            let profile = crate::bot::registry::create_member_bot_with_runtime_mode(
                 host,
                 name,
                 purpose,
                 face,
                 model_selection,
-                BotRole::Member,
+                runtime_mode,
             )
             .map_err(store_error)?;
             // Saved after the bot exists: a crash between leaves it without backups (it never
@@ -86,25 +86,6 @@ pub(super) async fn execute_6(
                 })
                 .map_err(store_error)?
                 .unwrap_or(profile)
-            };
-            // A runtime mode chosen at creation moves the new bot thread first; the profile keeps
-            // it once the thread took it (absent = the host default, full-access).
-            let profile = match runtime_mode {
-                Some(mode) => {
-                    crate::bot::commands::apply_bot_runtime_mode(
-                        host,
-                        &profile.session_thread_id,
-                        &mode,
-                    )
-                    .await
-                    .map_err(Refused::from)?;
-                    crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
-                        b.runtime_mode = Some(mode)
-                    })
-                    .map_err(store_error)?
-                    .unwrap_or(profile)
-                }
-                None => profile,
             };
             // A bot created after the catalog was published gets its model resolved too.
             crate::bot::models::request(host);

@@ -637,11 +637,6 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     {
         return res;
     }
-    // Checked again after the approval: the caller's own mode may have moved meanwhile.
-    if let Err(refused) = check_bot_update_runtime_mode(host, caller, args.runtime_mode.as_ref()) {
-        return refused;
-    }
-
     let gate_target = bot_update_gate_target(&args);
 
     let _fenced = match crate::control::gate::fence_and_authorize_write(
@@ -655,6 +650,11 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         Ok(guard) => guard,
         Err(res) => return res,
     };
+    // Checked again once the person approved (the card names the mode) and right before the
+    // change: the caller's own mode may have been lowered meanwhile.
+    if let Err(refused) = check_bot_update_runtime_mode(host, caller, args.runtime_mode.as_ref()) {
+        return refused;
+    }
 
     let frame = ClientFrame::UpdateBot {
         machine: None,
