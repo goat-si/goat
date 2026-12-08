@@ -107,7 +107,7 @@ impl Launch {
     /// The program std is handed and the arguments that go before `args`. On Windows a bare name or
     /// a full shim path that is an npm cmd-shim runs what the shim runs (its native `.exe`, or
     /// `node.exe` with its script), never through `cmd.exe` ([windows_shim]), and a bare name with
-    /// GOAT would otherwise start nothing for runs its official per-user install when there is one (OmO's
+    /// PATH has nothing at all for runs its official per-user install when there is one (OmO's
     /// `%USERPROFILE%\.local\bin\omo.exe`, goat2_engine_api::windows_installs); everything else
     /// is [resolve_program]'s.
     fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
@@ -128,6 +128,9 @@ impl Launch {
             if let Some(installed) = goat2_engine_api::windows_installs::launch_fallback(
                 &self.program,
                 search.as_deref().and_then(std::ffi::OsStr::to_str),
+                self.child_var("PATHEXT")
+                    .as_deref()
+                    .and_then(std::ffi::OsStr::to_str),
                 &std_folders,
                 &|name| {
                     self.child_var(name)

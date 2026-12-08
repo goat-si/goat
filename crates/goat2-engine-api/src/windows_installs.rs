@@ -3,8 +3,8 @@
 //! Each vendor installer below writes a native `.exe` to a fixed folder under the user's profile
 //! and adds that folder to the user PATH (Devin Desktop adds only `devin-desktop`). A GUI host
 //! started before the install keeps its old PATH, so a CLI the person had just installed read as
-//! not installed. Only when GOAT's own launch of the bare name would start nothing (no npm shim the
-//! follower takes, no native `<name>.exe` where std looks) does GOAT look at exactly these files:
+//! not installed. Only when PATH has nothing at all for the bare name (no file under any PATHEXT
+//! extension, no native `<name>.exe` where std looks) does GOAT look at exactly these files:
 //! no folder is listed, no script or shell is run, nothing is launched, and a root variable that is
 //! unset, empty or not absolute is skipped. A path the person set is never replaced; a moved install
 //! (`CODEX_INSTALL_DIR`, `GROK_BIN_DIR`, `GROK_HOME`, `OMO_INSTALL_DIR`) is on PATH or set as the
@@ -103,44 +103,83 @@ pub fn host_std_folders() -> Vec<String> {
     folders
 }
 
-/// Whether std's Windows launch of the bare `name` starts a native `<name>.exe`: a folder of the
-/// child's `path` or of `std_folders` ([host_std_folders]) holds one. std appends `.exe` whatever
-/// PATHEXT says, so PATHEXT is not read.
-pub fn std_finds_native(
+/// Whether `command` (any case) has an official install GOAT looks for.
+pub fn has_install(command: &str) -> bool {
+    INSTALLED_CLIS
+        .iter()
+        .any(|(name, _, _)| command.eq_ignore_ascii_case(name))
+}
+
+/// The native `<name>.exe` std's Windows launch of the bare `name` starts: the first folder of the
+/// child's `path`, then of `std_folders` ([host_std_folders]), that holds one. std appends `.exe`
+/// whatever PATHEXT says, so PATHEXT is not read.
+pub fn std_native(
     name: &str,
     path: Option<&str>,
     std_folders: &[String],
     is_file: &dyn Fn(&Path) -> bool,
-) -> bool {
+) -> Option<PathBuf> {
     let native = format!("{name}.exe");
     crate::path_env::split_windows(path.unwrap_or_default())
         .iter()
         .chain(std_folders)
         .map(|folder| folder.trim())
         .filter(|folder| !folder.is_empty())
-        .any(|folder| is_file(&Path::new(folder).join(&native)))
+        .map(|folder| Path::new(folder).join(&native))
+        .find(|candidate| is_file(candidate))
 }
 
-/// What a Windows launch of `program` starts when GOAT's own launch would start nothing: the
-/// official install ([installed_cli]) of a bare name (no folder, drive or extension) for which std
-/// finds no native `.exe` ([std_finds_native]). Callers ask the npm shim follower first, so a
-/// shim it follows keeps the launch; a script it does not follow is never run, and only then does
-/// the install stand in. None leaves the launch as it was.
+/// What a Windows launch of `program` starts when PATH has nothing at all for it: the official
+/// install ([installed_cli]) of a bare name (no folder, drive or extension) with no file on the
+/// child's `path` under any `pathext` extension (Windows' default list when none is well formed)
+/// and no native `.exe` std would start ([std_native]). Any PATH hit, a script GOAT will not run
+/// included, keeps the launch as it was (None).
 pub fn launch_fallback(
     program: &Path,
     path: Option<&str>,
+    pathext: Option<&str>,
     std_folders: &[String],
     variable: &dyn Fn(&str) -> Option<String>,
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let name = program.to_str()?;
-    if name.is_empty()
-        || name.contains(['/', '\\', ':', '.'])
-        || std_finds_native(name, path, std_folders, is_file)
-    {
+    if name.is_empty() || name.contains(['/', '\\', ':', '.']) {
+        return None;
+    }
+    let extensions = path_extensions(pathext);
+    let on_path = crate::path_env::split_windows(path.unwrap_or_default())
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            extensions
+                .iter()
+                .any(|ext| is_file(&Path::new(entry).join(format!("{name}{ext}"))))
+        });
+    if on_path || std_native(name, path, std_folders, is_file).is_some() {
         return None;
     }
     installed_cli(name, variable, is_file)
+}
+
+/// PATHEXT's well-formed entries (a dot and 1-8 letters or digits); none is Windows' default.
+fn path_extensions(pathext: Option<&str>) -> Vec<String> {
+    let mut parsed: Vec<String> = Vec::new();
+    for entry in pathext.unwrap_or_default().split(';') {
+        let entry = entry.trim();
+        let well_formed = entry.strip_prefix('.').is_some_and(|rest| {
+            (1..=8).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        let ext = entry.to_ascii_lowercase();
+        if well_formed && !parsed.contains(&ext) {
+            parsed.push(ext);
+        }
+    }
+    if parsed.is_empty() {
+        [".com", ".exe", ".bat", ".cmd"].map(String::from).to_vec()
+    } else {
+        parsed
+    }
 }
 
 #[cfg(test)]
@@ -181,13 +220,14 @@ mod tests {
             let vars = self.variables();
             installed_cli(command, &|name| vars.get(name).cloned(), &|p| p.is_file())
         }
-        fn launch(&self, program: &str, std_folders: &[String]) -> Option<PathBuf> {
+        fn launch(&self, program: &str, pathext: Option<&str>, std: &[String]) -> Option<PathBuf> {
             let vars = self.variables();
             let path = self.bin().display().to_string();
             launch_fallback(
                 Path::new(program),
                 Some(&path),
-                std_folders,
+                pathext,
+                std,
                 &|name| vars.get(name).cloned(),
                 &|p| p.is_file(),
             )
@@ -251,13 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_takes_the_install_only_when_std_finds_no_native_exe() {
+    fn a_launch_takes_the_install_only_when_path_has_nothing_for_the_name() {
         let machine = Machine::new();
         let omo = machine.profile().join(".local/bin/omo.exe");
         std::fs::create_dir_all(machine.bin()).unwrap();
-        assert_eq!(machine.launch("omo", &[]), None, "not installed");
+        assert_eq!(machine.launch("omo", None, &[]), None, "not installed");
         machine.place(&omo);
-        assert_eq!(machine.launch("omo", &[]), Some(omo.clone()));
+        assert_eq!(machine.launch("omo", None, &[]), Some(omo.clone()));
         for program in [
             "omo.exe".to_owned(),
             "bin\\omo".to_owned(),
@@ -265,28 +305,34 @@ mod tests {
             omo.display().to_string(),
             String::new(),
         ] {
-            assert_eq!(machine.launch(&program, &[]), None, "{program}");
+            assert_eq!(machine.launch(&program, None, &[]), None, "{program}");
         }
-        // A script on PATH that the npm shim follower left alone is never run: std would fail on
-        // it, so the install stands in (callers ask the follower first).
-        machine.place(&machine.bin().join("omo.cmd"));
-        assert_eq!(machine.launch("omo", &[]), Some(omo.clone()));
-        // A native exe std would start wins, wherever std looks for it and whatever PATHEXT says.
-        let elsewhere = machine.dir.path().join("system");
-        machine.place(&elsewhere.join("omo.exe"));
-        let std_folders = [elsewhere.display().to_string()];
+        // A native exe std would start wins wherever std looks and whatever PATHEXT says.
+        let system = machine.dir.path().join("system");
+        machine.place(&system.join("omo.exe"));
+        let std_folders = [system.display().to_string()];
+        assert_eq!(machine.launch("omo", None, &std_folders), None);
         assert_eq!(
-            machine.launch("omo", &std_folders),
-            None,
-            "std's own folders"
+            std_native("omo", None, &std_folders, &|p| p.is_file()),
+            Some(system.join("omo.exe"))
         );
         machine.place(&machine.bin().join("omo.exe"));
-        assert_eq!(machine.launch("omo", &[]), None, "child PATH");
-        assert!(std_finds_native(
-            "omo",
-            Some(&machine.bin().display().to_string()),
-            &[],
-            &|p| p.is_file()
-        ));
+        assert_eq!(machine.launch("omo", Some(".CMD"), &[]), None);
+        // The child's PATH comes before std's own folders.
+        assert_eq!(
+            std_native(
+                "omo",
+                Some(&machine.bin().display().to_string()),
+                &std_folders,
+                &|p| p.is_file()
+            ),
+            Some(machine.bin().join("omo.exe"))
+        );
+        // Any PATH hit keeps the launch, a script GOAT will not run included.
+        std::fs::remove_file(machine.bin().join("omo.exe")).unwrap();
+        machine.place(&machine.bin().join("omo.cmd"));
+        assert_eq!(machine.launch("omo", None, &[]), None);
+        assert_eq!(machine.launch("omo", Some(".EXE"), &[]), Some(omo));
+        assert!(has_install("OMO") && !has_install("pi"));
     }
 }

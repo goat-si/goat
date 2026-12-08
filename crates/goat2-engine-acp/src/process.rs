@@ -274,9 +274,9 @@ pub(crate) fn same_env_name(name: &std::ffi::OsStr, other: &str, windows: bool) 
 /// name or a full shim path that is an npm cmd-shim (npm-global installs leave only shims on PATH)
 /// runs what the shim runs, its native `.exe` or `node.exe` with its script, never through
 /// `cmd.exe` (crate::windows_shim, fuck-powershell `npm-global-install-is-only-shims`), and a bare
-/// name GOAT would otherwise start nothing for runs its official per-user install when there is
-/// one ([windows_launch_fallback](crate::registry::command_path::windows_launch_fallback), the file
-/// the probe reports); everything else is [resolve_program]'s, with no leading arguments.
+/// name PATH has nothing at all for runs its official per-user install when there is one
+/// ([windows_launch_fallback](crate::registry::command_path::windows_launch_fallback), the file the
+/// probe reports); everything else is [resolve_program]'s, with no leading arguments.
 /// `child_var` reads the child's environment (PATH, PATHEXT, the profile folders).
 pub fn resolve_launch(
     program: &Path,
