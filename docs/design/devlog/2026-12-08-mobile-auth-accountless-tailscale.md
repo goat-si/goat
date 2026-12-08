@@ -51,5 +51,28 @@ opens with `Linking.openURL` and shows failures. No GOAT 1 Clerk path was re-ena
 
 ## Verification Proofs
 
-See the Check section below, filled in after the run.
+Observed on `c4eb1a2412` (lidge, Linux), 2026-12-08:
 
+- Red first: the 5 new CloudAuthGate tests failed on the old gate (tab opened after the fetch, no blocked note or link,
+  no error without a host); the 5 offer/failure/Windows/i18n tests in `pairPhoneLanOff.test.tsx` failed with the old
+  `DevicesSection.tsx` (its 2 "already on" and "signed in" controls passed); the mobile `looksLikeGoat2Pairing` unit test
+  and the screen test (form dialed GOAT 1's exchange with a six-digit code) failed before the guard.
+- `apps/web: vitest run src/auth src/hosted src/settings` -> 70 files, 540 tests passed.
+- `apps/web: pnpm test` -> 5557 passed, 1 failed (`src/threads/threadContextDropWire.test.tsx`), the same failure on base
+  `ce998517d2` with this branch stashed.
+- `apps/mobile: pnpm test` -> 7878 passed, 29 failed in `GoatBotScreen.events/notes`, `GoatBotTimelineRow.files` and
+  `i18n/catalogs` (strings in `MobileBotProfileSheet.tsx`); the same 29 fail on base `ce998517d2`. The two new mobile catalog
+  strings pass the catalog check.
+- `apps/web: pnpm run typecheck` and `apps/mobile: pnpm run typecheck` -> exit 0.
+- `pnpm run check:ratchets` -> exit 0 (CloudAuthGate.tsx kept under 1000 lines by moving the tab logic to
+  `signInTab.ts`); `pnpm run check:i18n` -> 0 missing keys; `node scripts/check-discipline.ts` -> 0 findings.
+
+NOT RUN: cargo tests or clippy (no Rust changed); a real iPhone Safari / Android Chrome tap against a live host; a
+device pairing over Tailscale with a fresh accountless Dev install; Electron Dev app sign-in.
+
+## Open Gaps
+
+- P2: a localized host refusal for a real no-path case (no private or Tailscale address at all) still needs its own
+  refusal reason (contract change), as noted in `docs/lanes/goat2_mobile_direct_tailscale.md`.
+- P3: Settings › Machines could warn that turning the switch off disconnects phones paired without an account; today
+  the relayless reason line covers it only while Pen's advice is "lan".
