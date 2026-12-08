@@ -62,6 +62,8 @@ mod pr_checkout;
 mod pr_reads;
 #[path = "pr_search.rs"]
 mod pr_search;
+#[path = "template_reads.rs"]
+mod template_reads;
 pub use pr_search::PullRequestSearchInput;
 #[path = "linked_refresh.rs"]
 mod linked_refresh;
@@ -83,6 +85,15 @@ const GH_DISCOVER_OPEN_PRS_LIMIT: &str = "20";
 const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
+
+/// Repository identity whose fork parent was read from its authoritative host.
+#[derive(Debug, Clone)]
+pub struct VerifiedRepositoryParent {
+    pub host: String,
+    pub remote: String,
+    pub repository: String,
+    pub parent: Option<String>,
+}
 
 /// Host-wide forge coordinator owned by `core::Inner`.
 pub struct ForgeHost {
@@ -249,6 +260,7 @@ mod vcs_status;
 pub use config::*;
 pub use discovery::*;
 pub use gh_cli::*;
+pub(super) use origin::parse_origin;
 use origin::*;
 pub use thread_links::*;
 

@@ -12,7 +12,11 @@ export type GitStatusResult = { isRepo: boolean, sourceControlProvider?: SourceC
 /**
  * Primary repository and its confirmed parent, present only on explicit request.
  */
-repositoryParent?: [string, string | null], publishPending?: PendingRepositoryPublish, isDefaultRef: boolean, refName: string | null, upstreamRef?: string, hasUpstream: boolean, aheadCount: number, behindCount: number, aheadOfDefaultCount: number, hasWorkingTreeChanges: boolean, workingTree: GitWorkingTreeStatus,
+repositoryParent?: [string, string | null],
+/**
+ * Local remote whose fetch URL matches the verified parent, if one exists.
+ */
+repositoryParentRemote?: string, publishPending?: PendingRepositoryPublish, isDefaultRef: boolean, refName: string | null, upstreamRef?: string, hasUpstream: boolean, aheadCount: number, behindCount: number, aheadOfDefaultCount: number, hasWorkingTreeChanges: boolean, workingTree: GitWorkingTreeStatus,
 /**
  * On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.
  */

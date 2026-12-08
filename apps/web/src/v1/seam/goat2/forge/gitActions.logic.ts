@@ -18,6 +18,7 @@ export interface PendingDefaultBranchAction {
   readonly prTitle?: string;
   readonly prBody?: string;
   readonly prBaseBranch?: string;
+  readonly prTargetParent?: boolean;
 }
 
 export interface GitActionMenuItem {

@@ -12,6 +12,7 @@ export interface GitActionInput {
   readonly prBody?: string;
   readonly prBaseBranch?: string;
   readonly prTemplatePath?: string;
+  readonly prTargetParent?: boolean;
   readonly skipDefaultBranchPrompt?: boolean;
 }
 
@@ -31,6 +32,7 @@ export function buildGitDialogSubmission(input: {
   body: string;
   bodyEdited: boolean;
   base: string;
+  targetParent: boolean;
   template: PrTemplateChoice | null;
   draft: boolean;
   featureBranch: boolean;
@@ -52,6 +54,7 @@ export function buildGitDialogSubmission(input: {
     ...(createsPr && input.title.trim() ? { prTitle: input.title } : {}),
     ...(createsPr && input.base ? { prBaseBranch: input.base } : {}),
     ...(createsPr && input.template ? { prTemplatePath: input.template.path } : {}),
+    ...(createsPr && input.targetParent ? { prTargetParent: true } : {}),
     ...(createsPr && sendBody ? { prBody: input.body } : {}),
   };
 }
