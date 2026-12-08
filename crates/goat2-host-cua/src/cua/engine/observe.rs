@@ -385,9 +385,47 @@ impl CuaAppEngine {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 });
+                let active_window_id = inner
+                    .bound
+                    .get(&key)
+                    .map_or(overlay_window_id, |b| b.window_id);
+                if active_window_id != overlay_window_id
+                    && let Some(b) = inner.bound.get(&key)
+                {
+                    let (app_id, bundle_id, is_explicit) =
+                        (b.app_id.clone(), b.bundle_id.clone(), b.explicit_window_id);
+                    inner.bindings.insert(
+                        (ctx.thread.clone(), overlay_pid, active_window_id),
+                        (app_id.clone(), bundle_id.clone()),
+                    );
+                    if !is_explicit {
+                        inner.implicit_window_bindings.insert((
+                            ctx.thread.clone(),
+                            overlay_pid,
+                            active_window_id,
+                        ));
+                    }
+                    if active_window_id > 0
+                        && let Ok(pid32) = u32::try_from(overlay_pid)
+                    {
+                        self.record_live_target(crate::cua::live_frames::LiveTargetInfo {
+                            thread_id: ctx.thread.clone(),
+                            pid: pid32,
+                            window_id: active_window_id,
+                            app_id,
+                            bundle_id,
+                            app_name: None,
+                            window_title: observed_title.clone(),
+                            updated_at_ms: now_ms(),
+                        });
+                        if overlay_window_id > 0 {
+                            self.remove_live_target(&ctx.thread, pid32, overlay_window_id);
+                        }
+                    }
+                }
                 if let Ok(pid32) = u32::try_from(overlay_pid) {
                     if let Some(title) = observed_title.as_deref() {
-                        self.update_live_target_title(&ctx.thread, pid32, overlay_window_id, title);
+                        self.update_live_target_title(&ctx.thread, pid32, active_window_id, title);
                     }
                     if let Some(rect) = inner.bound.get(&key).and_then(|b| {
                         b.window_bounds
@@ -397,7 +435,7 @@ impl CuaAppEngine {
                         self.live_target_bounds
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .insert((ctx.thread.clone(), pid32, overlay_window_id), rect);
+                            .insert((ctx.thread.clone(), pid32, active_window_id), rect);
                     }
                 }
                 let shot_basis = inner.bound.get(&key).and_then(|b| {

@@ -2256,3 +2256,116 @@ fn c2_windowless_app_handle_and_dx_error_hints() {
         "must not emit snake_case 'pass window_id': {msg}"
     );
 }
+
+#[test]
+fn cua_n1_prelude_guards_mutations_forwards_candidates_and_updates_window_id() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "cua-n1-prelude",
+        r#"return await (async () => {
+          const app = await screen.app({ bundleId: 'com.apple.TextEdit' });
+          let mutErr = null;
+          try {
+            await app.click('Delete');
+          } catch (e) {
+            mutErr = {
+              code: e.code,
+              detail: e.detail,
+              nothingSent: e.nothingSent,
+              candidateWindows: e.candidateWindows,
+            };
+          }
+          const obs = await app.observe();
+          const afterObserve = {
+            windowId: app.windowId,
+            hasWindow: app.hasWindow,
+            windowReplaced: obs.windowReplaced,
+          };
+          const refused = await app.menu(['File', 'Save']);
+          return { mutErr, afterObserve, refused };
+        })()"#,
+    );
+
+    // Implicit bind_app (`screen.app({ bundleId })` without windowId)
+    let la = p.next_work();
+    assert_eq!(la["method"], "list_apps");
+    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
+    let lw = p.next_work();
+    assert_eq!(lw["method"], "list_windows");
+    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":lw["callId"],"result":{"v":{"windows":[{"window_id":7,"pid":42,"title":"Open","is_on_screen":true}]}}}));
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app");
+    assert_eq!(bind["args"][0]["explicit_window_id"], json!(false));
+    let ref_gen1 = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":bind["callId"],"result":{"v":{"targetRef":ref_gen1,"windowId":7}}}));
+
+    // 1. Implicit pre-observe for `app.click('Delete')` MUST pass `noWindowReplace: true`
+    // and fail closed with `candidateWindows` intact on `ScreenError` (never dispatching `click`).
+    let pre_obs = p.next_work();
+    assert_eq!(pre_obs["method"], "get_accessibility_tree");
+    assert_eq!(
+        pre_obs["args"][0]["noWindowReplace"],
+        json!(true),
+        "mutation pre-observe must forbid silent window rebind: {pre_obs}"
+    );
+    let err_payload = json!({
+        "code": "target_missing",
+        "message": "That window is closed; pick one from screen.discover().",
+        "effectStarted": false,
+        "detail": "window_gone",
+        "candidateWindows": [{"windowId": 99, "title": "Untitled"}]
+    });
+    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":pre_obs["callId"],"error":err_payload}));
+
+    // 2. Explicit read-only `app.observe()` does NOT set `noWindowReplace`, receives
+    // `windowReplaced: { fromWindowId: 7, toWindowId: 99 }`, and updates `app.windowId` & `hasWindow`.
+    let obs = p.next_work();
+    assert_eq!(obs["method"], "get_accessibility_tree");
+    assert!(obs["args"][0].get("noWindowReplace").is_none(), "{obs}");
+    let ref_gen2 = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":2});
+    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":obs["callId"],"result":{"v":{
+        "targetRef": ref_gen2,
+        "observationId": "obs-2",
+        "indexedText": "[1] AXTextArea \"Untitled\"",
+        "elements": [{"index":1,"role":"AXTextArea","name":"Untitled","ref":{"id":"e1","targetId":"app-1","observationId":"obs-2","surfaceGeneration":2}}],
+        "windowReplaced": {"fromWindowId": 7, "toWindowId": 99, "title": "Untitled"}
+    }}}));
+
+    // 3. Tier 2 mutation refusal forwards `candidateWindows` onto `RefusedResult`.
+    let menu = p.next_work();
+    assert_eq!(menu["method"], "invoke_menu");
+    assert_eq!(menu["args"][0]["targetRef"]["generation"], json!(2));
+    p.send(
+        json!({"t":"reply","cellId":"cua-n1-prelude","callId":menu["callId"],"result":{
+            "v": null,
+            "c": "refused",
+            "r": {
+                "recoverable": true,
+                "effectStarted": false,
+                "nothingSent": true,
+                "code": "window_not_key",
+                "refusalCode": "window_not_key",
+                "recoveryAction": "use_different_tool",
+                "reason": "Window is not key.",
+                "nextStep": "Observe the window.",
+                "candidateWindows": [{"windowId": 101, "title": "Notes"}]
+            }
+        }}),
+    );
+
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["mutErr"]["code"], json!("target_missing"));
+    assert_eq!(res["value"]["mutErr"]["detail"], json!("window_gone"));
+    assert_eq!(res["value"]["mutErr"]["nothingSent"], json!(true));
+    assert_eq!(
+        res["value"]["mutErr"]["candidateWindows"],
+        json!([{"windowId": 99, "title": "Untitled"}])
+    );
+    assert_eq!(res["value"]["afterObserve"]["windowId"], json!(99));
+    assert_eq!(res["value"]["afterObserve"]["hasWindow"], json!(true));
+    assert_eq!(
+        res["value"]["refused"]["candidateWindows"],
+        json!([{"windowId": 101, "title": "Notes"}])
+    );
+}

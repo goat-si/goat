@@ -39,6 +39,9 @@ pub struct BoundWindow {
     pub target_id: String,
     pub pid: u64,
     pub window_id: u64,
+    /// True when the caller explicitly named `window_id`/`windowId` (or a window mention) at bind
+    /// time; read-only ghost-window replacement rebind (`CUA-N1`) only runs when false.
+    pub explicit_window_id: bool,
     pub app_id: String,
     pub bundle_id: Option<String>,
     /// Set from the person's strict-guards setting before each input; None means strict.
@@ -98,6 +101,7 @@ impl BoundWindow {
             target_id,
             pid,
             window_id,
+            explicit_window_id: false,
             app_id,
             bundle_id: None,
             strict_input_guards: None,

@@ -137,6 +137,11 @@ impl CuaAppEngine {
                 (ctx.thread.clone(), binding.pid, binding.window_id),
                 (binding.app_id, binding.bundle_id),
             );
+            inner.implicit_window_bindings.insert((
+                ctx.thread.clone(),
+                binding.pid,
+                binding.window_id,
+            ));
             if overlay_window_id > 0
                 && let Ok(pid32) = u32::try_from(overlay_pid)
             {

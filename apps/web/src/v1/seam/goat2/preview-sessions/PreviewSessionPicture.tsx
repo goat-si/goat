@@ -4,6 +4,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import type { AssetResource } from "@goat/contracts";
@@ -175,12 +176,18 @@ export function PreviewSessionPicture({
   agentCursor = false,
   allowUnscopedCursor = true,
   interactiveLiveView = false,
+  isPinned = false,
+  appClosed = false,
+  onUnavailableReason,
 }: {
   readonly card: PreviewCard;
   readonly stopped?: boolean;
   readonly agentCursor?: boolean;
   readonly allowUnscopedCursor?: boolean;
   readonly interactiveLiveView?: boolean;
+  readonly isPinned?: boolean;
+  readonly appClosed?: boolean;
+  readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined, hasLiveFrame?: boolean) => void) | undefined;
 }) {
   const t = useWebT();
   const client = useOptionalHostClient();
@@ -257,6 +264,14 @@ export function PreviewSessionPicture({
       }
     : null;
   const reason = event?.type === "unavailable" ? event.reason : undefined;
+  const reportedReason: PreviewFrameNoPicture | undefined = hostStopped || reportedStopped ? "stopped" : reason;
+  const hasLiveFrame = liveFrame !== null;
+  const onUnavailableReasonRef = useRef(onUnavailableReason);
+  onUnavailableReasonRef.current = onUnavailableReason;
+  // oxlint-disable-next-line goat/react-effect-budget -- reports live-frame unavailable reasons (e.g. windowGone) to PreviewSessionCards for unpinned auto-dismiss
+  useEffect(() => {
+    onUnavailableReasonRef.current?.(card.id, reportedReason, hasLiveFrame);
+  }, [card.id, reportedReason, hasLiveFrame]);
 
   const sameCardMemory = memory?.cardId === card.id ? memory : null;
   // A stream that failed for this card (its machine's link lost, livePictureSource onDisconnect)
@@ -544,7 +559,14 @@ export function PreviewSessionPicture({
             )}
           </div>
         ) : null}
-        {stale ? (
+        {isPinned && isStopped && (reason === "windowGone" || appClosed) ? (
+          <span
+            data-app-closed-badge="true"
+            className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs"
+          >
+            {t("previewSessions.reason.appClosed")}
+          </span>
+        ) : stale ? (
           <span
             data-live-frame-stale="true"
             className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs"
@@ -583,6 +605,19 @@ export function PreviewSessionPicture({
   }
 
   // Actionable live-capture refusals replace the placeholder with v1's exact explanation.
+  if (reason === "windowGone" && isStopped) {
+    if (!isPinned && visible && !stopped && !hostStopped && !reportedStopped && !nextHadPrivate && !nextDisconnected && fallbackSrc) {
+      return (
+        <img
+          src={fallbackSrc}
+          alt={card.target}
+          className="h-full w-full object-contain opacity-50 grayscale"
+        />
+      );
+    }
+    return <Placeholder icon="monitor" text={t("previewSessions.reason.appClosed")} dimmed={true} />;
+  }
+
   if (reason !== undefined && reason !== "unsupported" && reason !== "windowUnknown") {
     return <Placeholder icon="monitor" text={isStopped ? undefined : t(reasonTranslationKey(reason))} dimmed={isStopped} />;
   }
@@ -604,6 +639,10 @@ export function PreviewSessionPicture({
 
   if (nextHadPrivate) {
     return <Placeholder icon="lock" text={t("previewSessions.private")} dimmed={isStopped} />;
+  }
+
+  if (isPinned && isStopped && appClosed && card.kind === "desktop") {
+    return <Placeholder icon="monitor" text={t("previewSessions.reason.appClosed")} dimmed={true} />;
   }
 
   const fallbackIcon = card.kind === "browser" ? "globe" : card.kind === "device" ? "smartphone" : "monitor";

@@ -56,6 +56,9 @@ pub(super) fn serialize_app_error(error: &crate::screen::app_port::AppError) -> 
     if let Some(ms) = error.retry_after_ms() {
         err.insert("retryAfterMs".into(), json!(ms));
     }
+    if !error.candidate_windows().is_empty() {
+        err.insert("candidateWindows".into(), json!(error.candidate_windows()));
+    }
     json!({"error": Value::Object(err)})
 }
 

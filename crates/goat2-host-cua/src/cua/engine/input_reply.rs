@@ -248,6 +248,9 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
     if let Some(ms) = retry_after_ms {
         refusal["retryAfterMs"] = json!(ms);
     }
+    if !error.candidate_windows.is_empty() {
+        refusal["candidateWindows"] = json!(error.candidate_windows);
+    }
     let body = json!({
         "category": "refused",
         "result": Value::Null,

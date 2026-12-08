@@ -83,7 +83,7 @@ class ScreenError extends __guestError {
     Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
     Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
-      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'evidence', 'receipts', 'limit'])
+      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidateWindows', 'evidence', 'receipts', 'limit'])
         if (host[key] !== undefined)
           Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
@@ -689,6 +689,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         const recoveryAction = r.recoveryAction === 'retry' ? 'retry' : 'use_different_tool';
         const reason = typeof r.reason === 'string' ? r.reason : 'The driver refused this step before input was sent.';
         const nextStep = typeof r.nextStep === 'string' ? r.nextStep : 'Re-observe and continue with an alternative route.';
+        const candidateWindows = Array.isArray(r.candidateWindows) && r.candidateWindows.length > 0 ? r.candidateWindows : undefined;
         if (throwOnRefusal === true || arg.throwOnRefusal === true) {
           throw new ScreenError(code, reason, nothingSent, {
             effectStarted,
@@ -697,6 +698,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
             rawCode: refusalCode,
             recoveryAction,
             ...(Number.isSafeInteger(r.retryAfterMs) ? { retryAfterMs: r.retryAfterMs } : {}),
+            ...(candidateWindows ? { candidateWindows } : {}),
             ...(reply.e?.length ? { evidence: reply.e } : {}),
           });
         }
@@ -714,6 +716,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(typeof r.nextCall === 'string' ? { nextCall: r.nextCall } : {}),
           ...(typeof r.playbook === 'string' ? { playbook: r.playbook } : {}),
           ...(Number.isSafeInteger(r.retryAfterMs) ? { retryAfterMs: r.retryAfterMs } : {}),
+          ...(candidateWindows ? { candidateWindows } : {}),
           ...(reply.w?.length ? { warnings: reply.w } : {}),
           ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}),
         };
@@ -902,7 +905,20 @@ const __target = (binding, note, owner, extraProps = {}) => {
   let implicitRead;
   const ensureObserved = () => {
     if (seen.observation) return Promise.resolve();
-    if (!implicitRead) implicitRead = observe().finally(() => { implicitRead = undefined; });
+    if (!implicitRead) {
+      implicitRead = runObserve({}, false)
+        .then((obs) => {
+          if (obs && obs.windowReplaced) {
+            throw new ScreenError(
+              'target_missing',
+              'That window was replaced before the action; call observe() to inspect the new window before mutating.',
+              true,
+              { detail: 'window_gone' },
+            );
+          }
+        })
+        .finally(() => { implicitRead = undefined; });
+    }
     return implicitRead;
   };
   const remember = (observation) => {
@@ -919,6 +935,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (sheetMatch) {
         currentWindowId = Number(sheetMatch[1]);
         currentNote = (note ? note + '; ' : '') + 'sheet of window ' + sheetMatch[1];
+      } else if (observation.windowReplaced && Number.isSafeInteger(observation.windowReplaced.toWindowId) && observation.windowReplaced.toWindowId > 0) {
+        currentWindowId = observation.windowReplaced.toWindowId;
       }
     }
     if (observation && Array.isArray(observation.elements)) {
@@ -930,7 +948,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (observation && observation.image) { seen.image = observation.image; seen.replaced = false; seen.retired = false; }
     return observation;
   };
-  const observe = async (arg = {}) => {
+  const runObserve = async (arg = {}, allowWindowReplace = true) => {
     const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
       ('baseObservationId' in arg || 'selector' in arg) && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
       !('point' in arg) && !('x' in arg) && !('targetRef' in arg) &&
@@ -985,7 +1003,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     let observation;
     let observationCallId;
     try {
-      const reply = await __reply(tab ? 'observe' : 'get_accessibility_tree', [{ ...options, ...(!tab && __debug ? { debug: true } : {}), targetRef: ref }]);
+      const reply = await __reply(tab ? 'observe' : 'get_accessibility_tree', [{ ...options, ...(!tab && !allowWindowReplace ? { noWindowReplace: true } : {}), ...(!tab && __debug ? { debug: true } : {}), targetRef: ref }]);
       observationCallId = __replyCallIds.get(reply);
       const value = reply.v;
       if (tab && value && typeof value.siteNote === 'string') currentNote = value.siteNote;
@@ -1031,6 +1049,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     __remember({ call: 'observe', mode: shown.mode, text: String(indexedText).slice(0, 4000) });
     return shown;
   };
+  const observe = (arg = {}) => runObserve(arg, true);
   const condition = (wanted, timeoutMs) => {
     const arg = timeoutMs === undefined ? {} : { timeoutMs };
     if (!tab) {
@@ -2082,7 +2101,7 @@ const __app = async (rawQuery) => {
     if (shown.length > 1)
       throw new ScreenError('target_ambiguous', name + ' has ' + shown.length + ' windows (' + __windowNames(shown) + '); pass windowId.', true);
     if (shown.length === 1)
-      return __appTarget(await __call('bind_app', { name, window_id: shown[0].window_id }), name, false, shown[0].window_id);
+      return __appTarget(await __call('bind_app', { name, window_id: shown[0].window_id, explicit_window_id: false }), name, false, shown[0].window_id);
     if (all.length > 0)
       throw new ScreenError('target_missing', name + ' has no window on screen; ' + __windowNames(all) + ' may be minimized or on another workspace. Pass windowId to bind one, or ask the person to show it.', true);
   }
@@ -2118,12 +2137,12 @@ const __app = async (rawQuery) => {
     if (own.length > 1)
       throw new ScreenError('target_ambiguous', label + ' has ' + own.length + ' windows (' + named(own) + '); pass windowId.', true);
     if (own.length === 1)
-      return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: own[0].window_id }), label, false, own[0].window_id);
+      return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: own[0].window_id, explicit_window_id: false }), label, false, own[0].window_id);
     if (all.length > 0)
       throw new ScreenError('target_missing', label + ' is running with no window on screen; ' + named(all) + ' may be minimized, hidden, on another Space or closed. Pass windowId to bind one, or ask the person to show it.', true);
     // C2: a running macOS app with zero open windows binds a windowless handle (`windowId: 0`,
     // `hasWindow: false`) so `app.menu(['File', 'New'])` can open a window directly.
-    return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: 0 }), label, false, 0);
+    return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: 0, explicit_window_id: false }), label, false, 0);
   } else if (path !== undefined) {
     wanted = { path };
   } else {

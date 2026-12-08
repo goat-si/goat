@@ -21,6 +21,11 @@ impl CuaAppEngine {
         let name = string("name");
         let raw_bundle_arg = args.get("bundle_id").or_else(|| args.get("bundleId"));
         let raw_window_arg = args.get("window_id").or_else(|| args.get("windowId"));
+        let mut explicit_window_id = args
+            .get("explicit_window_id")
+            .or_else(|| args.get("explicitWindowId"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let requested_windowless = raw_window_arg.and_then(Value::as_u64) == Some(0);
         let mut requested = raw_window_arg.and_then(Value::as_u64).filter(|w| *w > 0);
         if let Some(raw_mention) = args.get("mentionId").or_else(|| args.get("mention_id")) {
@@ -68,6 +73,7 @@ impl CuaAppEngine {
                 }
                 bundle_id = Some(win_hint.app_bundle_id.clone());
                 requested = Some(hint_window_id);
+                explicit_window_id = true;
             } else if let Some(app_hint) = ctx.binding_hints.app_by_mention_id(mention_id) {
                 if let Some(raw_bundle) = raw_bundle_arg
                     && raw_bundle.as_str() != Some(app_hint.app_bundle_id.as_str())
@@ -316,6 +322,15 @@ impl CuaAppEngine {
                 (ctx.thread.clone(), pid, 0),
                 (app_id.clone(), row_bundle.clone()),
             );
+            if explicit_window_id {
+                inner
+                    .implicit_window_bindings
+                    .remove(&(ctx.thread.clone(), pid, 0));
+            } else {
+                inner
+                    .implicit_window_bindings
+                    .insert((ctx.thread.clone(), pid, 0));
+            }
             self.activity_handle().touch_session(&ctx.thread);
             let mut value = Map::new();
             value.insert("pid".into(), json!(pid));
@@ -504,6 +519,15 @@ impl CuaAppEngine {
             (ctx.thread.clone(), pid, requested),
             (app_id.clone(), row_bundle.clone()),
         );
+        if explicit_window_id {
+            inner
+                .implicit_window_bindings
+                .remove(&(ctx.thread.clone(), pid, requested));
+        } else {
+            inner
+                .implicit_window_bindings
+                .insert((ctx.thread.clone(), pid, requested));
+        }
         if let Some(parsed_windows) = parse_window_list(driver_value(&windows.envelope), pid, None)
         {
             inner.bound_windows_cache.insert(

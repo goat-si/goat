@@ -132,6 +132,11 @@ export class PreviewArtifactImageLoadError extends Error {
   }
 }
 
+export type PreviewCaptureRedactionSubreason =
+  | "subframe-navigated"
+  | "top-frame-navigated"
+  | "mask-broken";
+
 /**
  * GOAT 2 (lane P3-B plan 2a, CaptureRedaction.ts): a screenshot was refused because the page could not be masked
  * and checked for secrets (no control session, a masking step failed, or a mask did not hold). Fail closed.
@@ -141,22 +146,28 @@ export class PreviewCaptureRedactionError extends Error {
   readonly tabId: string;
   readonly webContentsId: number;
   readonly reason: "no-control-session" | "mask-failed" | "verification-mismatch";
+  readonly subreason: PreviewCaptureRedactionSubreason | undefined;
+  readonly navigatedFrameIds: ReadonlyArray<string> | undefined;
   constructor(
     input: {
       readonly tabId: string;
       readonly webContentsId: number;
       readonly reason: PreviewCaptureRedactionError["reason"];
+      readonly subreason?: PreviewCaptureRedactionSubreason;
+      readonly navigatedFrameIds?: ReadonlyArray<string>;
     },
     options?: { readonly cause?: unknown },
   ) {
     super(
-      `Preview screenshot refused (${input.reason}) for tab ${input.tabId}, WebContents ${input.webContentsId}`,
+      `Preview screenshot refused (${input.reason}${input.subreason ? `:${input.subreason}` : ""}) for tab ${input.tabId}, WebContents ${input.webContentsId}`,
       options?.cause === undefined ? undefined : { cause: options.cause },
     );
     this.name = this._tag;
     this.tabId = input.tabId;
     this.webContentsId = input.webContentsId;
     this.reason = input.reason;
+    this.subreason = input.subreason;
+    this.navigatedFrameIds = input.navigatedFrameIds;
   }
 }
 

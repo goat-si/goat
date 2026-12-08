@@ -34,6 +34,7 @@ pub mod tree_text;
 pub mod wait;
 pub mod window_closure;
 pub mod window_intent;
+pub mod window_replace;
 pub mod windows;
 
 #[cfg(test)]

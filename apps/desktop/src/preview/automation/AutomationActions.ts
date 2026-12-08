@@ -311,16 +311,11 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           }
         : undefined;
     const captured = await ctx.tabs.captureRedactedPng(ref.tabId, captureOpts);
-    if (captured === "redaction_refused") {
-      return refusal("redaction_refused", "The page could not be verified for secrets; no screenshot was taken.");
-    }
+    if (captured === "redaction_refused") return refusal("redaction_refused", "The page could not be verified for secrets; no screenshot was taken.");
+    if (captured === "transient_frame_navigation") return refusal("transient_frame_navigation", "A frame navigated during screenshot capture; wait briefly and try again.");
     if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-    if (captured === "capture_timeout") {
-      return refusal("capture_timeout", "The browser screenshot timed out waiting for a rendered frame; try again.");
-    }
-    if (captured === "capture_surface_unavailable") {
-      return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for capture; try again.");
-    }
+    if (captured === "capture_timeout") return refusal("capture_timeout", "The browser screenshot timed out waiting for a rendered frame; try again.");
+    if (captured === "capture_surface_unavailable") return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for capture; try again.");
     if (captured === "unavailable") return refusal("unavailable", "The screenshot capture failed; try again.");
     if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
     const recheck = ctx.live(ref);
@@ -397,16 +392,11 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         maxBytes,
         ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
       });
-      if (captured === "redaction_refused") {
-        return refusal("redaction_refused", "The page could not be verified for secrets; no live frame was taken.");
-      }
+      if (captured === "redaction_refused") return refusal("redaction_refused", "The page could not be verified for secrets; no live frame was taken.");
+      if (captured === "transient_frame_navigation") return refusal("transient_frame_navigation", "A frame navigated during live frame capture; try again.");
       if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-      if (captured === "capture_timeout") {
-        return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
-      }
-      if (captured === "capture_surface_unavailable") {
-        return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
-      }
+      if (captured === "capture_timeout") return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
+      if (captured === "capture_surface_unavailable") return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
       if (captured === "unavailable") return refusal("unavailable", "The live frame capture failed; try again.");
       if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
       // Fail closed if ownership changed, tab closed/navigated, origin drifted, or secret fence tripped mid-capture.

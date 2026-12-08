@@ -12,7 +12,7 @@ import { DOM_CENTER_BY_ID_SCRIPT, DOM_CENTER_BY_SELECTOR_SCRIPT, DOM_CHECK_FILE_
 import type { AgentTabRef, LogKind, ObservationDraft, ObservationDraftElement, ObservedDialog, ObservedFrame } from "./observation.ts";
 import { createChildFrameTracker, type RawObserveResult } from "./pageFrames.ts";
 import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
-import { prepareScreenshotRedaction } from "./screenshotRedaction.ts";
+import { prepareScreenshotRedaction, runWithSubframeSettleRetry } from "./screenshotRedaction.ts";
 
 export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
 
@@ -95,7 +95,7 @@ export interface PageLike {
     backendNodeId: number,
     files: ReadonlyArray<string>,
   ): Promise<"ok" | "field_mismatch" | "params_not_allowed">;
-  screenshotPng(timeoutMs: number): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
+  screenshotPng(timeoutMs: number, options?: { readonly filledSecrets?: ReadonlyArray<string> }): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
   screenshotLiveFrame?(
     timeoutMs: number,
     options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
@@ -669,22 +669,29 @@ function wrapPlaywrightPage(
       }
     },
 
-    async screenshotPng(timeoutMs) {
+    async screenshotPng(timeoutMs, options) {
       const mainSession = await ensureCdpSession();
-      const redaction = await prepareScreenshotRedaction({
-        page,
-        context,
-        mainSession,
-      });
-      try {
-        await redaction.verify();
-        const png = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, timeoutMs) });
-        await redaction.verify({ postCapture: true });
-        const dims = parsePngDimensions(png, this.viewportSize());
-        return { png, width: dims.width, height: dims.height };
-      } finally {
-        await redaction.cleanup();
-      }
+      const filledSecrets = options?.filledSecrets;
+      const allowRetry = !(filledSecrets && filledSecrets.length > 0);
+      const deadlineAt = Date.now() + Math.max(100, timeoutMs);
+      return runWithSubframeSettleRetry(async (keepHiddenFrameIds) => {
+        const redaction = await prepareScreenshotRedaction({
+          page,
+          context,
+          mainSession,
+          ...(filledSecrets && filledSecrets.length > 0 ? { filledSecrets } : {}),
+          ...(keepHiddenFrameIds ? { keepHiddenFrameIds } : {}),
+        });
+        try {
+          await redaction.verify();
+          const png = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, deadlineAt - Date.now()) });
+          await redaction.verify({ postCapture: true });
+          const dims = parsePngDimensions(png, this.viewportSize());
+          return { png, width: dims.width, height: dims.height };
+        } finally {
+          await redaction.cleanup();
+        }
+      }, { timeoutMs, allowRetry });
     },
 
     async screenshotLiveFrame(timeoutMs, options) {

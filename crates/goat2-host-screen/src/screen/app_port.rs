@@ -301,6 +301,15 @@ impl std::fmt::Display for SafeRefusalCode {
 /// let typed = String::from("confidential meeting notes");
 /// let _ = AppError::new("type_failed", &typed, Effect::Unknown);
 /// ```
+/// Structured summary of an alternate live on-screen window on the same PID returned alongside
+/// fail-closed `window_gone` / ghost-window refusals (`CUA-N1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateWindow {
+    pub window_id: u64,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppError {
     code: &'static str,
@@ -312,6 +321,7 @@ pub struct AppError {
     detail: Option<SafeRefusalCode>,
     recovery_action: Option<&'static str>,
     retry_after_ms: Option<u64>,
+    candidate_windows: Vec<CandidateWindow>,
 }
 
 impl AppError {
@@ -326,6 +336,7 @@ impl AppError {
             detail: None,
             recovery_action: None,
             retry_after_ms: None,
+            candidate_windows: Vec::new(),
         }
     }
 
@@ -356,6 +367,11 @@ impl AppError {
 
     pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
         self.retry_after_ms = Some(retry_after_ms);
+        self
+    }
+
+    pub fn with_candidate_windows(mut self, candidate_windows: Vec<CandidateWindow>) -> Self {
+        self.candidate_windows = candidate_windows;
         self
     }
 
@@ -394,6 +410,10 @@ impl AppError {
 
     pub fn retry_after_ms(&self) -> Option<u64> {
         self.retry_after_ms
+    }
+
+    pub fn candidate_windows(&self) -> &[CandidateWindow] {
+        &self.candidate_windows
     }
 
     /// nothingSent for the cell: true only when the engine is certain.

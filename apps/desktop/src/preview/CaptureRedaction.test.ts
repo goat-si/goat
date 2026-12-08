@@ -748,4 +748,90 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
       await r3.cleanup();
     }
   });
+
+  it("BR-N1: tags subframe-navigated vs top-frame-navigated and keeps churning ad subframes opaquely masked without leaking pixels", async () => {
+    const adChild: FakeFrame = {
+      frameId: "ad-child",
+      parentId: TOP_FRAME.frameId,
+      url: "https://siape.veta.naver.com/ad",
+      ownerBackendNodeId: 901,
+    };
+    // 1. Shown non-top subframe navigating throws verification-mismatch with subreason subframe-navigated + navigatedFrameIds.
+    const cdp1 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
+    const r1 = await prepare(cdp1);
+    try {
+      cdp1.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
+      await assert.rejects(
+        () => r1.verify(),
+        (err: unknown) =>
+          err instanceof PreviewCaptureRedactionError &&
+          err.reason === "verification-mismatch" &&
+          err.subreason === "subframe-navigated" &&
+          Array.isArray(err.navigatedFrameIds) &&
+          err.navigatedFrameIds.includes("ad-child"),
+      );
+    } finally {
+      await r1.cleanup();
+    }
+
+    // 2. Retry with keepHiddenFrameIds skips showOwner for non-sensitive ad subframe (0% unverified pixel leak) even if it keeps navigating.
+    const cdp2 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
+    const r2 = await prepareCaptureRedaction({
+      debuggee: cdp2.debuggee,
+      tabId: "tab_brn1_2",
+      webContentsId: 42,
+      log: () => {},
+      token: "t2",
+      keepHiddenFrameIds: ["ad-child"],
+    });
+    try {
+      const showOwnerCalls = cdp2.nodeCalls.filter((c) => c.method === "showOwner");
+      assert.equal(showOwnerCalls.length, 0, "keepHiddenFrameIds must keep ad subframe owner hidden behind parent mask");
+      cdp2.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
+      await r2.verify();
+    } finally {
+      await r2.cleanup();
+    }
+
+    // 3. Top-frame navigation or active filledSecrets ALWAYS fails closed (never bypassed by keepHiddenFrameIds).
+    const cdp3 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
+    const r3 = await prepareCaptureRedaction({
+      debuggee: cdp3.debuggee,
+      tabId: "tab_brn1_3",
+      webContentsId: 42,
+      log: () => {},
+      token: "t3",
+      filledSecrets: ["top-secret-1234"],
+      keepHiddenFrameIds: ["ad-child"],
+    });
+    try {
+      const showOwnerCalls = cdp3.nodeCalls.filter((c) => c.method === "showOwner");
+      assert.equal(showOwnerCalls.length, 1, "filledSecrets must disable keepHiddenFrameIds bypass");
+      cdp3.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
+      await assert.rejects(
+        () => r3.verify(),
+        (err: unknown) =>
+          err instanceof PreviewCaptureRedactionError &&
+          err.reason === "verification-mismatch" &&
+          err.subreason === "subframe-navigated",
+      );
+    } finally {
+      await r3.cleanup();
+    }
+
+    const cdp4 = makeFakeCdp({ frames: [TOP_FRAME] });
+    const r4 = await prepare(cdp4);
+    try {
+      cdp4.emit("Page.frameNavigated", { frame: { id: TOP_FRAME.frameId } });
+      await assert.rejects(
+        () => r4.verify(),
+        (err: unknown) =>
+          err instanceof PreviewCaptureRedactionError &&
+          err.reason === "verification-mismatch" &&
+          err.subreason === "top-frame-navigated",
+      );
+    } finally {
+      await r4.cleanup();
+    }
+  });
 });

@@ -18,6 +18,7 @@
   "previewSessions.personInControl": "Eine Person hat die Steuerung",
   "previewSessions.pin": "Anheften",
   "previewSessions.private": "Privat",
+  "previewSessions.reason.appClosed": "App geschlossen",
   "previewSessions.reason.appNotApproved": "Diese App ist für den Agenten nicht freigegeben",
   "previewSessions.reason.captureFailed": "Das Fenster konnte nicht aufgenommen werden",
   "previewSessions.reason.paused": "Pausiert",

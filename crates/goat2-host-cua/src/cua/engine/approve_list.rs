@@ -253,6 +253,11 @@ impl CuaAppEngine {
             let target_ref = ctx.target_ref.clone().expect("keyed above");
             let mut bound = BoundWindow::new(target_ref, pid, binding.window_id, app_id);
             bound.bundle_id = bundle_id;
+            bound.explicit_window_id = !inner.implicit_window_bindings.contains(&(
+                ctx.thread.clone(),
+                pid,
+                binding.window_id,
+            ));
             bound.connection_generation = inner.generation;
             if let Some((cell_id, windows)) =
                 inner.bound_windows_cache.get(&(ctx.thread.clone(), pid))
@@ -262,11 +267,16 @@ impl CuaAppEngine {
             }
             inner.bound.insert(key.clone(), bound);
         }
-        let stale_err = if inner
-            .bound
-            .get(&key)
-            .is_some_and(|b| b.pid != pid || b.window_id != binding.window_id)
-        {
+        let incoming_gen = ctx
+            .target_ref
+            .as_ref()
+            .and_then(|r| r.get("generation"))
+            .and_then(Value::as_u64);
+        let stale_err = if inner.bound.get(&key).is_some_and(|b| {
+            b.pid != pid
+                || b.window_id != binding.window_id
+                || incoming_gen.is_some_and(|g| g < b.epoch)
+        }) {
             Some(stale(&inner.stale_targets))
         } else {
             None
@@ -275,7 +285,9 @@ impl CuaAppEngine {
             return Err(err);
         }
         let bound = inner.bound.get_mut(&key).expect("inserted");
-        if let Some(target_ref) = &ctx.target_ref {
+        if let Some(target_ref) = &ctx.target_ref
+            && incoming_gen.is_none_or(|g| g >= bound.epoch)
+        {
             bound.target_ref = target_ref.clone();
         }
         Ok(bound)

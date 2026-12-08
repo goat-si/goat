@@ -71,3 +71,129 @@ it("delivers desktop Escape to the production stop control across card states", 
     await render(true, 500); await escape();
   } finally { await act(async () => root.unmount()); host.remove(); usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} }); }
 });
+
+it("UI-P2: auto-dismisses unpinned stopped desktop cards 1.5s after windowGone while preserving pinned cards with App closed in Chromium", async () => {
+  await import("../../../../app.css");
+  await import("../../../index.css");
+  await import("../../v1-entry.css");
+  const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
+  const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
+  const { HostClient } = await import("../../../../host/client.ts");
+  const { demoWorld } = await import("../../../../host/demoWorld.ts");
+  const { FakeHost } = await import("../../../../host/fakeHost.ts");
+  const { memoryStorage } = await import("../../../../host/outbox.ts");
+  const { HostProvider } = await import("../../../../host/HostProvider.tsx");
+  const { V1Boundary } = await import("../../V1Boundary");
+  await page.viewport(720, 480);
+  const hadDark = document.documentElement.classList.contains("dark");
+  const prevTheme = document.documentElement.getAttribute("data-theme");
+  document.documentElement.classList.add("dark");
+  document.documentElement.setAttribute("data-theme", "dark");
+  const fake = new FakeHost(demoWorld(), { connect: "never", runStepMs: 5 });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  fake.reconnect();
+  const host = document.createElement("div");
+  host.style.padding = "24px";
+  host.style.background = "#0b0b0c";
+  host.style.width = "420px";
+  host.style.minHeight = "340px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const calcCard = {
+    id: "uip2-calc",
+    threadId: "t-uip2",
+    runId: "run-uip2",
+    target: "Calculator",
+    bundleId: "com.apple.calculator",
+    thread: "Math check",
+    status: "stopped" as const,
+    keepLive: true,
+    kind: "desktop" as const,
+  };
+  const notesCard = {
+    id: "uip2-notes",
+    threadId: "t-uip2",
+    runId: "run-uip2",
+    target: "TextEdit",
+    bundleId: "com.apple.TextEdit",
+    thread: "Draft notes",
+    status: "stopped" as const,
+    keepLive: true,
+    kind: "desktop" as const,
+  };
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 200;
+  const ctx2d = canvas.getContext("2d");
+  if (ctx2d) {
+    ctx2d.fillStyle = "#18181b";
+    ctx2d.fillRect(0, 0, 320, 200);
+    ctx2d.fillStyle = "#27272a";
+    ctx2d.fillRect(0, 0, 320, 28);
+    ctx2d.fillStyle = "#f4f4f5";
+    ctx2d.font = "14px sans-serif";
+    ctx2d.fillText("TextEdit - Untitled", 16, 19);
+    ctx2d.fillStyle = "#a1a1aa";
+    ctx2d.font = "13px monospace";
+    ctx2d.fillText("Hello from GOAT 2 UI-P2", 16, 68);
+  }
+  const jpegBase64 = canvas.toDataURL("image/jpeg", 0.85).split(",")[1] ?? "";
+  try {
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {} });
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as never}>
+          <V1Boundary style={{ display: "contents" }}>
+            <PreviewSessionCards
+              threadId="t-uip2"
+              cards={[calcCard, notesCard]}
+              stopped={false}
+              onStop={() => {}}
+              onTakeOver={() => {}}
+              onResume={() => {}}
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    // Pin TextEdit card
+    const pinButtons = host.querySelectorAll<HTMLButtonElement>('[aria-label="Pin"]');
+    expect(pinButtons).toHaveLength(2);
+    await act(async () => pinButtons[1]!.click());
+
+    // Emit live frame for both, then windowGone
+    await act(async () => {
+      fake.emitPreviewFrame("t-uip2", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: jpegBase64,
+        capturedAt: Date.now(),
+      });
+    });
+    await expect.poll(() => host.querySelectorAll('img[data-live-frame="true"]').length).toBe(2);
+
+    await act(async () => {
+      fake.emitPreviewFrame("t-uip2", { type: "unavailable", reason: "windowGone" });
+    });
+    await expect.poll(() => host.querySelectorAll('[data-auto-dismissing="true"]').length).toBe(1);
+    await expect.poll(() => host.textContent?.includes("App closed")).toBe(true);
+
+    // Wait >1.5s: unpinned Calculator auto-dismisses; pinned TextEdit remains with "App closed" badge
+    await expect.poll(() => host.querySelectorAll("article").length, { timeout: 3_500 }).toBe(1);
+    expect(host.textContent).toContain("TextEdit");
+    expect(host.textContent).toContain("App closed");
+    expect(host.textContent).not.toContain("Calculator");
+    await page.screenshot({ element: host, path: "../../../../../../.vitest/ui-p2-pinned-app-closed.png" });
+  } finally {
+    await act(async () => root.unmount());
+    client.close();
+    host.remove();
+    if (!hadDark) document.documentElement.classList.remove("dark");
+    if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevTheme);
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {} });
+  }
+});

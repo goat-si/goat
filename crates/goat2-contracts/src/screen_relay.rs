@@ -1390,6 +1390,7 @@ crate::open_enum! {
         Unavailable => "unavailable",
         RedactionRefused => "redaction_refused",
         RedactionHistoryLost => "redaction_history_lost",
+        TransientFrameNavigation => "transient_frame_navigation",
         Disconnected => "disconnected",
         UnsupportedOp => "unsupported_op",
         VersionUnsupported => "version_unsupported",

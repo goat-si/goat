@@ -141,7 +141,11 @@ export async function executeLiveFrameCapture(input: {
     };
     return fitsValueBudget(value) ? { kind: "ok", value } : { kind: "refused", reason: "image_too_large" };
   } catch (err) {
-    return { kind: "refused", reason: isRedactionError(err) ? "redaction_refused" : "unavailable" };
+    if (isRedactionError(err)) {
+      const sub = (err as { readonly subreason?: string }).subreason;
+      return { kind: "refused", reason: sub === "top-frame-navigated" || sub === "subframe-navigated" ? "transient_frame_navigation" : "redaction_refused" };
+    }
+    return { kind: "refused", reason: "unavailable" };
   }
 }
 

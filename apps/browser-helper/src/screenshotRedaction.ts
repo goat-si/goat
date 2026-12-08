@@ -21,16 +21,109 @@ import {
 } from "./screenshotRedactionPage.ts";
 
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
+/** Bounded settle wait before one automatic retry when a third-party subframe navigates mid-capture (BR-N1). */
+export const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
 const WORLD_NAME = "goat2-capture-redaction";
 const OBJECT_GROUP = "goat2-capture-redaction";
 
+const SENSITIVE_SUBFRAME_HOSTS = [
+  "stripe.com",
+  "stripe.network",
+  "paypal.com",
+  "braintreegateway.com",
+  "adyen.com",
+  "checkout.com",
+  "squareup.com",
+  "cardinalcommerce.com",
+  "pay.google.com",
+  "appleid.apple.com",
+  "pay.naver.com",
+  "nid.naver.com",
+  "pay.kakao.com",
+  "accounts.kakao.com",
+  "tosspayments.com",
+  "inicis.com",
+  "kcp.co.kr",
+  "accounts.google.com",
+  "login.microsoftonline.com",
+  "login.live.com",
+  "auth0.com",
+  "okta.com",
+  "oktapreview.com",
+  "1password.com",
+  "bitwarden.com",
+  "lastpass.com",
+  "dashlane.com",
+  "keepersecurity.com",
+] as const;
+
+const SENSITIVE_SUBFRAME_SUBDOMAIN_RE = /^(?:auth|login|signin|sso|oauth|accounts?|id|checkout|pay|billing|vault)\./i;
+
+export function isSensitiveSubframeUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (SENSITIVE_SUBFRAME_SUBDOMAIN_RE.test(host)) return true;
+    return SENSITIVE_SUBFRAME_HOSTS.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  } catch {
+    return false;
+  }
+}
+
+export type ScreenshotRedactionSubreason =
+  | "subframe-navigated"
+  | "top-frame-navigated"
+  | "mask-broken";
+
 export class ScreenshotRedactionError extends Error {
   readonly reason: "mask-failed" | "verification-mismatch";
+  readonly subreason: ScreenshotRedactionSubreason | undefined;
+  readonly navigatedFrameIds: ReadonlyArray<string> | undefined;
 
-  constructor(reason: "mask-failed" | "verification-mismatch", message: string, options?: { readonly cause?: unknown }) {
-    super(message, options);
+  constructor(
+    reason: "mask-failed" | "verification-mismatch",
+    message: string,
+    options?: {
+      readonly cause?: unknown;
+      readonly subreason?: ScreenshotRedactionSubreason;
+      readonly navigatedFrameIds?: ReadonlyArray<string>;
+    },
+  ) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "ScreenshotRedactionError";
     this.reason = reason;
+    this.subreason = options?.subreason;
+    this.navigatedFrameIds = options?.navigatedFrameIds;
+  }
+}
+
+export function isTransientNavigationRedactionError(err: unknown): boolean {
+  return (
+    err instanceof ScreenshotRedactionError &&
+    (err.subreason === "top-frame-navigated" || err.subreason === "subframe-navigated")
+  );
+}
+
+export async function runWithSubframeSettleRetry<T>(
+  attempt: (keepHiddenFrameIds?: ReadonlyArray<string>) => Promise<T>,
+  options?: { readonly timeoutMs?: number; readonly settleDelayMs?: number; readonly allowRetry?: boolean },
+): Promise<T> {
+  try {
+    return await attempt();
+  } catch (err) {
+    const delayMs = options?.settleDelayMs ?? SUBFRAME_SETTLE_RETRY_DELAY_MS;
+    if (
+      options?.allowRetry === false ||
+      !(err instanceof ScreenshotRedactionError) ||
+      err.subreason !== "subframe-navigated" ||
+      (options?.timeoutMs !== undefined && options.timeoutMs <= delayMs + 50)
+    ) {
+      throw err;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    return await attempt(err.navigatedFrameIds);
   }
 }
 
@@ -87,7 +180,7 @@ export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision 
 }
 
 interface FrameTreeNode {
-  readonly frame: { readonly id: string; readonly parentId?: string };
+  readonly frame: { readonly id: string; readonly parentId?: string; readonly url?: string };
   readonly childFrames?: ReadonlyArray<FrameTreeNode>;
 }
 
@@ -111,6 +204,7 @@ interface FrameRecord {
   readonly frameId: string;
   readonly parentId: string | undefined;
   readonly sessionSlot: SessionSlot;
+  readonly url: string | undefined;
   readonly isTop: boolean;
   revealed: boolean;
   contextId: number | undefined;
@@ -137,16 +231,21 @@ export async function prepareScreenshotRedaction(input: {
   readonly context: BrowserContext;
   readonly mainSession: CDPSession;
   readonly token?: string;
+  readonly filledSecrets?: ReadonlyArray<string>;
+  readonly keepHiddenFrameIds?: ReadonlyArray<string>;
 }): Promise<ScreenshotRedactionHandle> {
   const { page, context, mainSession } = input;
   const token = input.token ?? randomToken();
   const showAttribute = `data-goat2-show-${token}`;
   const maskAttribute = `data-goat2-mask-${token}`;
   const key = `goat2CaptureRedaction${token}`;
+  const hasFilledSecrets = Boolean(input.filledSecrets && input.filledSecrets.length > 0);
+  const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
 
   const mainSlot: SessionSlot = { id: "main", session: mainSession, owned: false, scriptFrozen: false };
   const sessions: SessionSlot[] = [mainSlot];
   const frames = new Map<string, FrameRecord>();
+  let topFrameId: string | undefined;
   const detachedFrames = new Set<string>();
   const navigatedFrames = new Set<string>();
   const frameListeners: Array<{
@@ -363,14 +462,30 @@ export async function prepareScreenshotRedaction(input: {
       throw new ScreenshotRedactionError(
         "verification-mismatch",
         `${newRoots} new shadow root(s) appeared during screenshot capture`,
+        { subreason: "mask-broken" },
+      );
+    }
+    if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) {
+      throw new ScreenshotRedactionError(
+        "verification-mismatch",
+        `top frame ${topFrameId} navigated during screenshot capture`,
+        { subreason: "top-frame-navigated", navigatedFrameIds: [topFrameId] },
+      );
+    }
+    const navigatedRevealedIds = [...frames.values()]
+      .filter((frame) => !frame.isTop && frame.revealed && isFrameNavigated(frame))
+      .map((frame) => frame.frameId);
+    if (navigatedRevealedIds.length > 0) {
+      throw new ScreenshotRedactionError(
+        "verification-mismatch",
+        `revealed frame ${navigatedRevealedIds[0]} navigated during screenshot capture`,
+        { subreason: "subframe-navigated", navigatedFrameIds: navigatedRevealedIds },
       );
     }
     for (const frame of frames.values()) {
-      if (!frame.isTop && frame.revealed && isFrameNavigated(frame)) {
-        throw new ScreenshotRedactionError(
-          "verification-mismatch",
-          `revealed frame ${frame.frameId} navigated during screenshot capture`,
-        );
+      if (!frame.isTop && !frame.revealed && isFrameNavigated(frame)) {
+        frame.state = "failed";
+        continue;
       }
       if (!frame.isTop && isFrameDetached(frame)) {
         frame.state = "failed";
@@ -381,6 +496,7 @@ export async function prepareScreenshotRedaction(input: {
           throw new ScreenshotRedactionError(
             "verification-mismatch",
             `revealed frame ${frame.frameId} was not verified (state=${frame.state})`,
+            { subreason: "mask-broken" },
           );
         }
         continue;
@@ -389,11 +505,18 @@ export async function prepareScreenshotRedaction(input: {
       try {
         result = await callHelper<FrameVerification>(frame, "verify");
       } catch (cause) {
+        if (frame.isTop && navigatedFrames.has(frame.frameId)) {
+          throw new ScreenshotRedactionError(
+            "verification-mismatch",
+            `top frame ${frame.frameId} navigated during screenshot capture`,
+            { cause, subreason: "top-frame-navigated", navigatedFrameIds: [frame.frameId] },
+          );
+        }
         if (!frame.isTop && frame.revealed && isFrameNavigated(frame)) {
           throw new ScreenshotRedactionError(
             "verification-mismatch",
             `revealed frame ${frame.frameId} navigated during screenshot capture`,
-            { cause },
+            { cause, subreason: "subframe-navigated", navigatedFrameIds: [frame.frameId] },
           );
         }
         if (!frame.isTop && isFrameDetached(frame)) {
@@ -403,6 +526,8 @@ export async function prepareScreenshotRedaction(input: {
         if (frame.isTop || frame.revealed) {
           throw new ScreenshotRedactionError("verification-mismatch", `frame ${frame.frameId} lost redaction world`, {
             cause,
+            subreason: frame.isTop ? "mask-broken" : "subframe-navigated",
+            ...(frame.isTop ? {} : { navigatedFrameIds: [frame.frameId] }),
           });
         }
         failFrame(frame, "verify", cause);
@@ -412,6 +537,7 @@ export async function prepareScreenshotRedaction(input: {
         const err = new ScreenshotRedactionError(
           "verification-mismatch",
           `${result?.failures ?? "?"} mask(s) did not hold in frame ${frame.frameId}`,
+          { subreason: "mask-broken" },
         );
         if (!frame.isTop && !frame.revealed) {
           failFrame(frame, "verify", err);
@@ -423,6 +549,7 @@ export async function prepareScreenshotRedaction(input: {
         const err = new ScreenshotRedactionError(
           "verification-mismatch",
           `DOM mutated during screenshot capture in frame ${frame.frameId} (forced=${result.forced}, unshown=${result.unshown}, mutations=${result.mutations})`,
+          { subreason: "mask-broken" },
         );
         if (!frame.isTop && !frame.revealed) {
           failFrame(frame, "verify", err);
@@ -475,10 +602,12 @@ export async function prepareScreenshotRedaction(input: {
     }
 
     const walkTree = (node: FrameTreeNode, parentId: string | undefined, slot: SessionSlot, isTop: boolean): void => {
+      if (isTop) topFrameId = node.frame.id;
       frames.set(node.frame.id, {
         frameId: node.frame.id,
         parentId: node.frame.parentId ?? parentId,
         sessionSlot: slot,
+        url: node.frame.url,
         isTop,
         revealed: isTop,
         contextId: undefined,
@@ -587,10 +716,24 @@ export async function prepareScreenshotRedaction(input: {
 
     // Step 5: Verify masks hold, then reveal owners of verified child frames (unverified stay hidden).
     await verifyFrames(false);
+    const shouldKeepHidden = (frame: FrameRecord): boolean => {
+      if (hasFilledSecrets || keepHiddenFrames.size === 0) return false;
+      if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) return false;
+      if (isSensitiveSubframeUrl(frame.url)) return false;
+      let cur: FrameRecord | undefined = frame;
+      const visited = new Set<string>();
+      while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+        if (keepHiddenFrames.has(cur.frameId)) return true;
+        visited.add(cur.frameId);
+        cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+      }
+      return false;
+    };
     for (const frame of frames.values()) {
       if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
       const parent = frames.get(frame.parentId);
       if (!parent || parent.state !== "verified") continue;
+      if (shouldKeepHidden(frame)) continue;
       try {
         const owner = await sendCdp<{ backendNodeId?: unknown }>(
           parent.sessionSlot.session,

@@ -24,7 +24,53 @@ import {
   type FrameDecision,
   type FrameVerification,
 } from "./captureRedactionPage.ts";
-import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
+import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
+
+const SENSITIVE_SUBFRAME_HOSTS = [
+  "stripe.com",
+  "stripe.network",
+  "paypal.com",
+  "braintreegateway.com",
+  "adyen.com",
+  "checkout.com",
+  "squareup.com",
+  "cardinalcommerce.com",
+  "pay.google.com",
+  "appleid.apple.com",
+  "pay.naver.com",
+  "nid.naver.com",
+  "pay.kakao.com",
+  "accounts.kakao.com",
+  "tosspayments.com",
+  "inicis.com",
+  "kcp.co.kr",
+  "accounts.google.com",
+  "login.microsoftonline.com",
+  "login.live.com",
+  "auth0.com",
+  "okta.com",
+  "oktapreview.com",
+  "1password.com",
+  "bitwarden.com",
+  "lastpass.com",
+  "dashlane.com",
+  "keepersecurity.com",
+] as const;
+
+const SENSITIVE_SUBFRAME_SUBDOMAIN_RE = /^(?:auth|login|signin|sso|oauth|accounts?|id|checkout|pay|billing|vault)\./i;
+
+export const isSensitiveSubframeUrl = (rawUrl: string | undefined): boolean => {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (SENSITIVE_SUBFRAME_SUBDOMAIN_RE.test(host)) return true;
+    return SENSITIVE_SUBFRAME_HOSTS.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  } catch {
+    return false;
+  }
+};
 
 /** Text read from the page per capture, in UTF-8 bytes (plan A2 step 3). */
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
@@ -84,7 +130,7 @@ export const decideFrame = (
 });
 
 interface FrameTreeNode {
-  readonly frame: { readonly id: string; readonly parentId?: string };
+  readonly frame: { readonly id: string; readonly parentId?: string; readonly url?: string };
   readonly childFrames?: ReadonlyArray<FrameTreeNode>;
 }
 
@@ -101,6 +147,7 @@ interface FrameRecord {
   readonly frameId: string;
   readonly parentId: string | undefined;
   readonly sessionId: string | undefined;
+  readonly url: string | undefined;
   /** The top frame of the tab: a failure here refuses the capture. */
   readonly isTop: boolean;
   /** True only after showOwner succeeded for this frame's element in its parent. */
@@ -158,22 +205,42 @@ export const prepareCaptureRedaction = async (input: {
   readonly token?: string;
   /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
   readonly filledSecrets?: ReadonlyArray<string>;
+  /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
+  readonly keepHiddenFrameIds?: ReadonlyArray<string>;
 }): Promise<CaptureRedaction> => {
   const { debuggee, tabId, webContentsId, log } = input;
   const token = input.token ?? randomToken();
   const showAttribute = `data-goat2-show-${token}`;
   const maskAttribute = `data-goat2-mask-${token}`;
   const key = `goat2CaptureRedaction${token}`;
-  const refuse = (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) =>
-    new PreviewCaptureRedactionError({ tabId, webContentsId, reason }, { cause });
+  const hasFilledSecrets = Boolean(input.filledSecrets && input.filledSecrets.length > 0);
+  const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
+  const refuse = (
+    reason: PreviewCaptureRedactionError["reason"],
+    cause?: unknown,
+    meta?: { readonly subreason?: PreviewCaptureRedactionSubreason; readonly navigatedFrameIds?: ReadonlyArray<string> },
+  ) =>
+    new PreviewCaptureRedactionError(
+      {
+        tabId,
+        webContentsId,
+        reason,
+        ...(meta?.subreason ? { subreason: meta.subreason } : {}),
+        ...(meta?.navigatedFrameIds && meta.navigatedFrameIds.length > 0
+          ? { navigatedFrameIds: meta.navigatedFrameIds }
+          : {}),
+      },
+      { cause },
+    );
   const send = <A>(method: string, params: object, sessionId: string | undefined): Promise<A> =>
     (sessionId === undefined ? debuggee.sendCommand(method, params) : debuggee.sendCommand(method, params, sessionId)) as Promise<A>;
 
   const children = new Map<string, ChildSession>();
   const frames = new Map<string, FrameRecord>();
+  let topFrameId: string | undefined;
   /** Non-top frames genuinely removed from the DOM (Page.frameDetached with reason === "remove"). */
   const detachedFrames = new Set<string>();
-  /** Non-top frames that navigated during capture (never excused even if subsequently detached). */
+  /** Frames that navigated during capture (never excused even if subsequently detached). */
   const navigatedFrames = new Set<string>();
   const touchedSessions = new Set<string | undefined>([undefined]);
   const priorAutoAttach = (autoAttachHeld.get(debuggee) ?? false) || debuggeeHolds.has(debuggee);
@@ -367,10 +434,28 @@ export const prepareCaptureRedaction = async (input: {
 
   const verifyFrames = async (reuseSnapshot = false): Promise<void> => {
     await adoptShadowRoots(reuseSnapshot);
+    if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) {
+      throw refuse("verification-mismatch", new Error(`top frame ${topFrameId} navigated during capture`), {
+        subreason: "top-frame-navigated",
+        navigatedFrameIds: [topFrameId],
+      });
+    }
+    const navigatedShownIds = [...frames.values()]
+      .filter((frame) => !frame.isTop && frame.ownerShown && isFrameNavigated(frame))
+      .map((frame) => frame.frameId);
+    if (navigatedShownIds.length > 0) {
+      throw refuse(
+        "verification-mismatch",
+        new Error(`shown frame ${navigatedShownIds[0]} navigated during capture`),
+        { subreason: "subframe-navigated", navigatedFrameIds: navigatedShownIds },
+      );
+    }
     for (const frame of frames.values()) {
       if (frame.state !== "installed" && frame.state !== "verified") continue;
-      if (!frame.isTop && frame.ownerShown && isFrameNavigated(frame)) {
-        throw refuse("verification-mismatch", new Error(`shown frame ${frame.frameId} navigated during capture`));
+      if (!frame.isTop && !frame.ownerShown && isFrameNavigated(frame)) {
+        frame.state = "failed";
+        log(`capture redaction: hidden frame ${frame.frameId} navigated during capture (stays masked)`);
+        continue;
       }
       if (!frame.isTop && isFrameDetached(frame)) {
         frame.state = "failed";
@@ -381,8 +466,17 @@ export const prepareCaptureRedaction = async (input: {
       try {
         result = await callHelper<FrameVerification>(frame, "verify");
       } catch (cause) {
+        if (frame.isTop && navigatedFrames.has(frame.frameId)) {
+          throw refuse("verification-mismatch", cause, {
+            subreason: "top-frame-navigated",
+            navigatedFrameIds: [frame.frameId],
+          });
+        }
         if (!frame.isTop && frame.ownerShown && isFrameNavigated(frame)) {
-          throw refuse("verification-mismatch", cause);
+          throw refuse("verification-mismatch", cause, {
+            subreason: "subframe-navigated",
+            navigatedFrameIds: [frame.frameId],
+          });
         }
         if (!frame.isTop && isFrameDetached(frame)) {
           frame.state = "failed";
@@ -391,7 +485,12 @@ export const prepareCaptureRedaction = async (input: {
         }
         // The top frame, or a frame whose element is already shown and still attached (e.g. navigated or swapped),
         // lost its world: its new document carries no masks.
-        if (frame.isTop || frame.ownerShown) throw refuse("verification-mismatch", cause);
+        if (frame.isTop || frame.ownerShown) {
+          throw refuse("verification-mismatch", cause, {
+            subreason: frame.isTop ? "mask-broken" : "subframe-navigated",
+            ...(frame.isTop ? {} : { navigatedFrameIds: [frame.frameId] }),
+          });
+        }
         failFrame(frame, "verify", cause);
         continue;
       }
@@ -401,7 +500,7 @@ export const prepareCaptureRedaction = async (input: {
           failFrame(frame, "verify", error);
           continue;
         }
-        throw refuse("verification-mismatch", error);
+        throw refuse("verification-mismatch", error, { subreason: "mask-broken" });
       }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
       frame.state = "verified";
@@ -468,11 +567,14 @@ export const prepareCaptureRedaction = async (input: {
         const owner = childRoots.get(node.frame.id);
         // A cross-process frame belongs to its own session, not to the session that also lists it.
         if (owner && owner.sessionId !== sessionId) return;
+        const isTop = sessionId === undefined && isSessionRoot;
+        if (isTop) topFrameId = node.frame.id;
         frames.set(node.frame.id, {
           frameId: node.frame.id,
           parentId: node.frame.parentId ?? parentId ?? (isSessionRoot ? sessionRoot?.parentFrameId : undefined),
           sessionId,
-          isTop: sessionId === undefined && isSessionRoot,
+          url: node.frame.url,
+          isTop,
           ownerShown: false,
           contextId: undefined,
           state: "pending",
@@ -529,10 +631,27 @@ export const prepareCaptureRedaction = async (input: {
 
     // Step 5, then frame-hosting elements of verified frames are shown.
     await verifyFrames(true);
+    const shouldKeepHidden = (frame: FrameRecord): boolean => {
+      if (hasFilledSecrets || keepHiddenFrames.size === 0) return false;
+      if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) return false;
+      if (isSensitiveSubframeUrl(frame.url)) return false;
+      let cur: FrameRecord | undefined = frame;
+      const visited = new Set<string>();
+      while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+        if (keepHiddenFrames.has(cur.frameId)) return true;
+        visited.add(cur.frameId);
+        cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+      }
+      return false;
+    };
     for (const frame of frames.values()) {
       if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
       const parent = frames.get(frame.parentId);
       if (!parent || parent.state !== "verified") continue;
+      if (shouldKeepHidden(frame)) {
+        log(`capture redaction: frame ${frame.frameId} kept opaquely masked on settle retry`);
+        continue;
+      }
       try {
         const owner = await send<{ backendNodeId?: unknown }>("DOM.getFrameOwner", { frameId: frame.frameId }, parent.sessionId);
         if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner")))

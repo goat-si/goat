@@ -18,6 +18,7 @@ use crate::cua::screen_error::ScreenRunError;
 #[derive(Default)]
 struct Fake {
     replies: Mutex<VecDeque<Value>>,
+    windows: Mutex<Option<Value>>,
     sent: Mutex<Vec<Value>>,
     image: Option<SizedImage>,
 }
@@ -28,6 +29,10 @@ impl Fake {
             replies: Mutex::new(replies.into()),
             ..Self::default()
         }
+    }
+    fn with_windows(self, windows: Value) -> Self {
+        *self.windows.lock().unwrap() = Some(windows);
+        self
     }
     fn sent(&self) -> Vec<Value> {
         self.sent.lock().unwrap().clone()
@@ -63,8 +68,14 @@ impl ObserveDriver for Fake {
         _pid: u64,
         _deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
+        let windows = self
+            .windows
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| json!({"windows": []}));
         Ok(EnvelopeReply {
-            envelope: settled(json!({"windows": []})),
+            envelope: settled(windows),
             images: Vec::new(),
         })
     }
@@ -842,4 +853,126 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
         Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
         "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
     );
+}
+
+fn cua_n1_ghost_state() -> Value {
+    json!({
+        "pid": 42, "window_id": 7, "degraded": true, "tree_markdown": "", "elements": [],
+        "degraded_reason": "ax_window_unresolved: window id 7 not matched in AXWindows",
+        "snapshot_id": "snap-ghost"
+    })
+}
+
+fn cua_n1_bound(explicit_window_id: bool) -> BoundWindow {
+    let mut b = BoundWindow::new(target(), 42, 7, "com.apple.TextEdit".into());
+    b.bundle_id = Some("com.apple.TextEdit".into());
+    b.explicit_window_id = explicit_window_id;
+    b
+}
+
+#[tokio::test]
+async fn cua_n1_implicit_ghost_window_rebinds_safely_on_single_live_replacement() {
+    let fake = Fake::new(vec![
+        state(7, json!({"window_title": "Open", "snapshot_id": "snap-open"})),
+        cua_n1_ghost_state(),
+        state(99, json!({"window_title": "Untitled", "snapshot_id": "snap-new"})),
+    ])
+    .with_windows(json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Open", "is_on_screen": false, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+            {"window_id": 99, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}}
+        ]
+    }));
+    let (mut obs, mut bound, mut epoch) = (ScreenObservations::default(), cua_n1_bound(false), 1);
+    let first = observe(&fake, &mut obs, &mut bound, &mut epoch, false, json!({}))
+        .await
+        .expect("initial read");
+    let old_obs_id = first.value["observationId"].as_str().unwrap().to_owned();
+    let old_ref = first.value["elements"][2]["ref"].clone();
+
+    // Open panel is hidden (`orderOut:`) and replaced by Untitled (99); read-only observe rebinds cleanly.
+    let rebound = observe(
+        &fake,
+        &mut obs,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect("implicit single replacement must rebind cleanly");
+
+    assert_eq!((bound.window_id, bound.epoch, epoch), (99, 2, 2));
+    assert_eq!(rebound.value["targetRef"]["generation"], json!(2));
+    assert_eq!(
+        rebound.value["windowReplaced"],
+        json!({"fromWindowId": 7, "toWindowId": 99, "title": "Untitled"})
+    );
+    assert!(
+        rebound.value["warnings"].as_array().is_some_and(|w| w
+            .iter()
+            .any(|item| item.as_str().is_some_and(|s| s.contains("99")))),
+        "expected windowReplaced warning: {}",
+        rebound.value
+    );
+    assert!(!rebound.value["elements"].as_array().unwrap().is_empty());
+    let old_token = obs.index.resolve_element(&super::observations::ElementRef {
+        id: old_ref["id"].as_str().unwrap().into(),
+        target_id: "target_1".into(),
+        observation_id: old_obs_id,
+        surface_generation: 1,
+    });
+    assert_eq!(
+        old_token, None,
+        "old element tokens must be retired on rebind"
+    );
+}
+
+#[tokio::test]
+async fn cua_n1_explicit_window_id_and_ambiguous_replacements_fail_closed_with_candidates() {
+    // 1. Explicit windowId bind must NEVER auto-rebind even with a single live replacement.
+    let fake_explicit = Fake::new(vec![cua_n1_ghost_state()]).with_windows(json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Open", "is_on_screen": false, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+            {"window_id": 99, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}}
+        ]
+    }));
+    let (mut obs, mut bound_explicit) = (ScreenObservations::default(), cua_n1_bound(true));
+    let err = observe(
+        &fake_explicit,
+        &mut obs,
+        &mut bound_explicit,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect_err("explicit window_id must fail closed with window_gone");
+    assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.evict_target && bound_explicit.window_id == 7);
+    assert_eq!(err.error.candidate_windows.len(), 1);
+    assert_eq!(err.error.candidate_windows[0].window_id, 99);
+    assert_eq!(err.error.candidate_windows[0].title, "Untitled");
+
+    // 2. Implicit bind with multiple ambiguous replacement windows must fail closed with all candidates.
+    let fake_ambiguous = Fake::new(vec![cua_n1_ghost_state()]).with_windows(json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Open", "is_on_screen": false, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}},
+            {"window_id": 99, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 100, "y": 50, "width": 600, "height": 400}},
+            {"window_id": 100, "pid": 42, "title": "Notes.rtf", "is_on_screen": true, "layer": 0, "bounds": {"x": 140, "y": 90, "width": 600, "height": 400}}
+        ]
+    }));
+    let mut bound_ambiguous = cua_n1_bound(false);
+    let err2 = observe(
+        &fake_ambiguous,
+        &mut obs,
+        &mut bound_ambiguous,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect_err("ambiguous replacement must fail closed");
+    assert_eq!(err2.error.detail.as_deref(), Some("window_gone"));
+    assert_eq!(err2.error.candidate_windows.len(), 2);
 }

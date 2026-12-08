@@ -1,5 +1,5 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
-import { type ReactElement, type ReactNode, useContext, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import {
   ExternalLinkIcon,
   GlobeIcon,
@@ -23,7 +23,7 @@ import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSe
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { ScreenCellImageRef } from "@goat2/contracts-rs";
+import type { PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -287,7 +287,10 @@ interface CardsProps {
  * :550-563 @916b5ccc1b2); when a hosted browser tab cannot be shown, its fallback is a globe, not an unverified screenshot. A card
  * remains visible regardless of who controls the page; private capture events still mask pixels.
  */
-function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly onDeviceShieldClick?: (() => void) | undefined }) {
+/** Grace period before an unpinned stopped desktop card whose app/window closed auto-dismisses (UI-P2). */
+export const WINDOW_GONE_AUTO_DISMISS_MS = 1_500;
+
+function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
@@ -307,6 +310,9 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
           agentCursor={agentCursor}
           allowUnscopedCursor={allowUnscopedCursor}
           interactiveLiveView={large}
+          isPinned={isPinned === true}
+          appClosed={appClosed === true}
+          onUnavailableReason={onUnavailableReason}
         />
       </TimelineThreadContext.Provider>
     </div>
@@ -330,7 +336,44 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
   const machineName = useLocalMachineName();
   const explicitTakeovers = useExplicitTakeoverTabs();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
+  const [localHidden, setLocalHidden] = useState<readonly string[]>(EMPTY);
+  const [unavailableReasons, setUnavailableReasons] = useState<Readonly<Record<string, PreviewFrameNoPicture>>>({});
+  const [closedAppCards, setClosedAppCards] = useState<Readonly<Record<string, true>>>({});
+  const dismissTimersRef = useRef<Map<string, number>>(new Map());
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
+  const dismissCard = (cardId: string) => {
+    if (threadId) {
+      dismiss(threadId, cardId);
+    } else {
+      setLocalHidden((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
+    }
+  };
+  const handleUnavailableReason = (
+    cardId: string,
+    reason: PreviewFrameNoPicture | undefined,
+    hasLiveFrame = false,
+  ) => {
+    setUnavailableReasons((prev) => {
+      if (reason === undefined) {
+        if (!(cardId in prev)) return prev;
+        const next = { ...prev };
+        delete next[cardId];
+        return next;
+      }
+      if (prev[cardId] === reason) return prev;
+      return { ...prev, [cardId]: reason };
+    });
+    if (reason === "windowGone") {
+      setClosedAppCards((prev) => (prev[cardId] ? prev : { ...prev, [cardId]: true }));
+    } else if (hasLiveFrame) {
+      setClosedAppCards((prev) => {
+        if (!prev[cardId]) return prev;
+        const next = { ...prev };
+        delete next[cardId];
+        return next;
+      });
+    }
+  };
   const [localExpanded, setLocalExpanded] = useState<string | null>(null);
   const [openInfoCardId, setOpenInfoCardId] = useState<string | null>(null);
   const storedExpanded = usePreviewSessionStack((state) => threadId ? state.expanded[threadId] ?? null : null);
@@ -381,12 +424,51 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
       });
     }
   };
+  const isHiddenCard = (id: string) => hidden.includes(id) || localHidden.includes(id);
   const visible = [
-    ...cards.filter((card) => !hidden.includes(card.id)),
+    ...cards.filter((card) => !isHiddenCard(card.id)),
     ...pinnedValues
-      .filter((card) => (!threadId || card.threadId === threadId) && !hidden.includes(card.id) && !cards.some((active) => active.id === card.id))
+      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card.id) && !cards.some((active) => active.id === card.id))
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
+  const autoDismissIds = visible
+    .filter((card) => {
+      if (card.kind !== "desktop" || isCardPinned(card.id) || stopped || card.status !== "stopped") return false;
+      const reason = unavailableReasons[card.id];
+      return reason === "windowGone" || reason === "stopped";
+    })
+    .map((card) => card.id);
+  const autoDismissKey = autoDismissIds.join("\0");
+  // oxlint-disable-next-line goat/react-effect-budget -- schedules 1.5s fade auto-dismiss timers for unpinned stopped desktop cards after windowGone (UI-P2)
+  useEffect(() => {
+    const active = new Set(autoDismissKey ? autoDismissKey.split("\0") : []);
+    const timers = dismissTimersRef.current;
+    for (const [id, handle] of timers) {
+      if (!active.has(id)) {
+        window.clearTimeout(handle);
+        timers.delete(id);
+      }
+    }
+    for (const id of active) {
+      if (timers.has(id)) continue;
+      const handle = window.setTimeout(() => {
+        timers.delete(id);
+        if (threadId) {
+          dismiss(threadId, id);
+        } else {
+          setLocalHidden((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        }
+      }, WINDOW_GONE_AUTO_DISMISS_MS);
+      timers.set(id, handle);
+    }
+  }, [autoDismissKey, dismiss, threadId]);
+  // oxlint-disable-next-line goat/react-effect-budget -- clears pending auto-dismiss timers on unmount
+  useEffect(() => () => {
+    for (const handle of dismissTimersRef.current.values()) {
+      window.clearTimeout(handle);
+    }
+    dismissTimersRef.current.clear();
+  }, []);
   if (!visible.length) return null;
   return (
     <aside
@@ -399,6 +481,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
+        const isAutoDismissing = autoDismissIds.includes(card.id);
         const browserTakenOver =
           card.kind === "browser" &&
           card.status !== "stopped" &&
@@ -521,6 +604,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
             data-card-orientation={isDevice ? "portrait" : "landscape"}
             data-expanded={large}
             data-size={large ? "large" : "card"}
+            data-auto-dismissing={isAutoDismissing ? "true" : undefined}
             data-stack-interactive=""
             aria-label={`${target}: ${t(`previewSessions.${status}`)}`}
             onKeyDown={(event) => {
@@ -540,7 +624,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 onStop(card);
               }
             }}
-            className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm"
+            className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
             style={{
               width: isDevice
                 ? large
@@ -591,7 +675,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                     type="button"
                     className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"
                     aria-label={t("previewSessions.close")}
-                    onClick={() => dismiss(threadId, card.id)}
+                    onClick={() => dismissCard(card.id)}
                   >
                     <XIcon className="size-3.5" />
                   </button>
@@ -618,6 +702,9 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 controls={controls}
                 agentCursor={card.kind === "desktop" && card.threadId !== undefined}
                 allowUnscopedCursor={activeDesktopForThread <= 1}
+                isPinned={isPinned}
+                appClosed={Boolean(closedAppCards[card.id])}
+                onUnavailableReason={handleUnavailableReason}
                 onDeviceShieldClick={isDevice ? () => onTakeOver(card) : undefined}
               />
             </div>

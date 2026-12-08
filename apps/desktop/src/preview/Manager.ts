@@ -344,9 +344,12 @@ export const createPreviewManager = (
                   ? error.cause._tag
                   : "none";
             port.log(
-              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason} cause=${causeName}`,
+              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason}${error.subreason ? ` subreason=${error.subreason}` : ""} cause=${causeName}`,
             );
             if (error.reason === "no-control-session" && devToolsOpened) return "devtools_open";
+            if (error.subreason === "top-frame-navigated" || error.subreason === "subframe-navigated") {
+              return "transient_frame_navigation";
+            }
             return "redaction_refused";
           }
           if (error instanceof PreviewAutomationDevToolsOpenError || (!found.wc.isDestroyed() && found.wc.isDevToolsOpened())) {

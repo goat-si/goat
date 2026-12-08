@@ -74,6 +74,7 @@ impl CuaAppEngine {
                 monitor: None,
                 resume_cards: Vec::new(),
                 bindings: HashMap::new(),
+                implicit_window_bindings: HashSet::new(),
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 last_driver_resolve_ms: None,

@@ -3,7 +3,7 @@ import { dispatchHumanInput, executeLiveFrameCapture, isHumanTakeoverActive, rel
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalizeLogs, finalizeObservation, findByRoleSelector, lowerObservationLimits, mergeDynamicSecrets, parseCondition, parseRoleSelector, parseTarget, redactText, redactUnknownValue, redactUrl, type AgentTabRef, type AgentTabSummary, type DynamicSecretsSnapshot, type LogEntry, type Observation, type ObservedDialog, type ScreenTabCondition, type ScreenTabOutcome, type ScreenTabTarget, type TabNavPhase } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
-import { ScreenshotRedactionError } from "./screenshotRedaction.ts";
+import { isTransientNavigationRedactionError, ScreenshotRedactionError } from "./screenshotRedaction.ts";
 import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
@@ -503,7 +503,8 @@ async function dispatchTabOpCore(
         return refused("redaction_refused");
       }
       try {
-        const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow));
+        const filledSecrets = tab.guards?.secretsForThread(tab.ref.threadId) ?? [];
+        const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow), filledSecrets.length > 0 ? { filledSecrets } : undefined);
         tab.guards?.clearUnknownEffect(tab.ref.tabId);
         const value = {
           mimeType: "image/png",
@@ -515,7 +516,7 @@ async function dispatchTabOpCore(
         return { kind: "ok", value };
       } catch (err) {
         if (err instanceof ScreenshotRedactionError) {
-          return refused("redaction_refused");
+          return refused(isTransientNavigationRedactionError(err) ? "transient_frame_navigation" : "redaction_refused");
         }
         return refused("unavailable");
       }

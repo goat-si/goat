@@ -48,6 +48,8 @@ import {
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
+/** Bounded settle wait before one automatic retry when a third-party subframe navigates mid-capture (BR-N1). */
+const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
 /** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
 /** Keep automation PNGs within the host's default SCREEN_IMAGE_BYTES (2 MiB) budget. */
@@ -508,93 +510,133 @@ export const createScreencast = (deps: {
           ? native
           : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
       };
-      const redaction = await prepareCaptureRedaction({
-        debuggee: control.debugger as unknown as RedactionDebuggee,
-        tabId,
-        webContentsId: wc.id,
-        log: port.log,
-        ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
-      });
-      try {
-        if (isHiddenPopup) {
-          // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) skip wc.capturePage warmup/retries
-          // and capture directly through redacted CDP Page.captureScreenshot while masks stay verified before & after.
-          const confirmed = await confirmPreviewPaint(control.debugger, port);
-          if (!confirmed)
-            port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
-          await redaction.verify();
-          try {
-            image = await captureViaCdp();
-          } catch (cdpError) {
-            if (cdpError instanceof PreviewWebContentsNotFoundError) throw cdpError;
-            port.log(
-              `Preview hidden popup CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`,
-            );
-            throw new PreviewOperationError({
-              operation: "captureScreenshot.cdpCapture",
-              tabId,
-              webContentsId: wc.id,
-              cause: cdpError,
-            });
-          }
-        } else {
-          const [confirmed] = await Promise.all([
-            confirmPreviewPaint(control.debugger, port),
-            capture().catch((cause: unknown) => {
-              port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
-            }),
-          ]);
-          if (!confirmed)
-            port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
-          // Masks are checked again on the painted page, immediately before the pixels are taken.
-          await redaction.verify();
-          try {
-            image = await capture();
-            let empty: boolean;
-            if (image.isEmpty) {
-              empty = image.isEmpty();
-            } else {
-              const png = image.toPNG();
-              empty = png.byteLength === 0;
-              const original = image;
-              image = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => png });
-            }
-            if (empty) {
+      const attemptRedactedCapture = async (
+        keepHiddenFrameIds?: ReadonlyArray<string>,
+      ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number }> => {
+        let attemptImage: CapturedImage;
+        let attemptCssWidth: number | undefined;
+        let attemptCssHeight: number | undefined;
+        const redaction = await prepareCaptureRedaction({
+          debuggee: control.debugger as unknown as RedactionDebuggee,
+          tabId,
+          webContentsId: wc.id,
+          log: port.log,
+          ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
+          ...(keepHiddenFrameIds && keepHiddenFrameIds.length > 0 ? { keepHiddenFrameIds } : {}),
+        });
+        try {
+          if (isHiddenPopup) {
+            // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) skip wc.capturePage warmup/retries
+            // and capture directly through redacted CDP Page.captureScreenshot while masks stay verified before & after.
+            const confirmed = await confirmPreviewPaint(control.debugger, port);
+            if (!confirmed)
+              port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
+            await redaction.verify();
+            try {
+              attemptImage = await captureViaCdp();
+            } catch (cdpError) {
+              if (cdpError instanceof PreviewWebContentsNotFoundError) throw cdpError;
+              port.log(
+                `Preview hidden popup CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`,
+              );
               throw new PreviewOperationError({
-                ...errorContext,
-                cause: new Error("capturePage returned empty PNG bytes"),
+                operation: "captureScreenshot.cdpCapture",
+                tabId,
+                webContentsId: wc.id,
+                cause: cdpError,
               });
             }
-          } catch (capturePageError) {
-            if (!isPreviewOperationError(capturePageError)) throw capturePageError;
-            // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
-            // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
-            // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
-            // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
+          } else {
+            const [confirmed] = await Promise.all([
+              confirmPreviewPaint(control.debugger, port),
+              capture().catch((cause: unknown) => {
+                port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
+              }),
+            ]);
+            if (!confirmed)
+              port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
+            // Masks are checked again on the painted page, immediately before the pixels are taken.
+            await redaction.verify();
             try {
-              image = await captureViaCdp();
-            } catch (fallbackError) {
-              if (fallbackError instanceof PreviewWebContentsNotFoundError) throw fallbackError;
-              port.log(
-                `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
-              );
-              throw capturePageError;
+              attemptImage = await capture();
+              let empty: boolean;
+              if (attemptImage.isEmpty) {
+                empty = attemptImage.isEmpty();
+              } else {
+                const png = attemptImage.toPNG();
+                empty = png.byteLength === 0;
+                const original = attemptImage;
+                attemptImage = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => png });
+              }
+              if (empty) {
+                throw new PreviewOperationError({
+                  ...errorContext,
+                  cause: new Error("capturePage returned empty PNG bytes"),
+                });
+              }
+            } catch (capturePageError) {
+              if (!isPreviewOperationError(capturePageError)) throw capturePageError;
+              // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
+              // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
+              // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
+              // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
+              try {
+                attemptImage = await captureViaCdp();
+              } catch (fallbackError) {
+                if (fallbackError instanceof PreviewWebContentsNotFoundError) throw fallbackError;
+                port.log(
+                  `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
+                );
+                throw capturePageError;
+              }
             }
           }
+          // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
+          await redaction.verify();
+          if (options?.readLayoutMetrics) {
+            const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
+              readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
+              readonly layoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
+            } | null;
+            const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
+            if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
+            if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
+          }
+          return {
+            image: attemptImage,
+            ...(attemptCssWidth !== undefined ? { cssWidth: attemptCssWidth } : {}),
+            ...(attemptCssHeight !== undefined ? { cssHeight: attemptCssHeight } : {}),
+          };
+        } finally {
+          await redaction.cleanup();
         }
-        // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
-        await redaction.verify();
-        if (options?.readLayoutMetrics) {
-          const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
-            readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
-            readonly layoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
-          } | null;
-          const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
-          if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) cssWidth = viewport.clientWidth;
-          if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) cssHeight = viewport.clientHeight;
+      };
+      try {
+        const result = await attemptRedactedCapture();
+        image = result.image;
+        cssWidth = result.cssWidth;
+        cssHeight = result.cssHeight;
+      } catch (firstError) {
+        const canRetrySubframe =
+          firstError instanceof PreviewCaptureRedactionError &&
+          firstError.subreason === "subframe-navigated" &&
+          !(options?.filledSecrets && options.filledSecrets.length > 0);
+        if (!canRetrySubframe) throw firstError;
+        port.log(
+          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms subframe settle. tabId=${tabId} frames=${(firstError.navigatedFrameIds ?? []).join(",")}`,
+        );
+        await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
+        const stillLive = resolveCurrentGuest(tabId);
+        if (!stillLive || stillLive.wc !== wc || wc.isDestroyed()) {
+          throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
         }
-      } finally {
-        await redaction.cleanup();
+        if (!deps.control.get(wc.id)) {
+          throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+        }
+        const retryResult = await attemptRedactedCapture(firstError.navigatedFrameIds);
+        image = retryResult.image;
+        cssWidth = retryResult.cssWidth;
+        cssHeight = retryResult.cssHeight;
       }
     } finally {
       await stopFrameCapture(tabId, consumer);
