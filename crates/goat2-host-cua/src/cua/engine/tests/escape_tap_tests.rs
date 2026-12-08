@@ -310,7 +310,10 @@ async fn helper_mode_permission_probes_never_claim_a_tap() {
 
 /// (d) The readiness probe through a helper whose hello and check_permissions both say Input
 /// Monitoring is granted leaves the tap unavailable: only the running helper's channel says that.
-#[cfg(unix)]
+/// macOS only, like the helper itself: on Linux `readiness` refuses a headless session (no display,
+/// session bus or private XDG_RUNTIME_DIR, as on CI runners) before any probe starts, so the helper
+/// would never be asked.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn the_readiness_probe_through_a_helper_never_makes_the_tap_available() {
     let dir = tempfile::tempdir().unwrap();

@@ -75,3 +75,16 @@ Linux runs; 50-run load proof of the new fake-driver tests on an idle lane machi
    fix them there.
 2. `crates/goat2-engine-sdk/src/pi/pi-goat-mcp-extension.ts` still lists `foreground: true` as a
    fallback for Tier 2 refusals.
+
+## Follow-up: Linux Full CI (run 48074309827 on 19c4e671530b)
+
+`the_readiness_probe_through_a_helper_never_makes_the_tap_available` failed on Linux at
+`escape_tap_tests.rs:336` ("the readiness probe asked the helper"). Root cause: the test, gated
+`cfg(unix)`, calls `AppEngine::readiness`, which on Linux refuses a headless session
+(`probe_linux_session_gate`: no display, session bus or private XDG_RUNTIME_DIR) before any probe
+starts, so the fake helper is never asked. Production code has no regression: the unchanged test passes
+on Linux under a fake `DISPLAY`/`DBUS_SESSION_BUS_ADDRESS`/`XDG_RUNTIME_DIR`. The test is now
+`cfg(target_os = "macos")`, like the macOS-only helper and the other end-to-end readiness test in
+`readiness_redaction_tests.rs`. Proof on Linux: `cargo test -p goat2-host-cua --lib` 665 passed,
+7 ignored; clippy `--all-targets -D warnings` clean.
+NOT RUN: the macOS run of the regated test (post-merge run on the other OS).
