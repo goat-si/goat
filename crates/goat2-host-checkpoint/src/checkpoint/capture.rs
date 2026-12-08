@@ -17,6 +17,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::git::{Git, GitError, GitOutput, Overflow};
@@ -186,7 +187,9 @@ async fn git_common_dir(cwd: &Path) -> Result<PathBuf, GitError> {
     Ok(PathBuf::from(out.line()))
 }
 
-/// Removes the private index (and a lock a killed git left) when the capture ends.
+/// Removes the private index (and a lock a killed git left) when the capture ends. Held in an
+/// `Arc` shared with the blocking steps that write the file (`blocking_io`), so a capture dropped
+/// while a copy runs removes the file after that copy ends instead of before it.
 struct TempIndex(PathBuf);
 
 impl Drop for TempIndex {
@@ -199,9 +202,44 @@ impl Drop for TempIndex {
 }
 
 fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
+    #[cfg(test)]
+    io_probe::hit("set_mtime", path);
     let at = std::time::UNIX_EPOCH + Duration::from_secs(secs);
     let file = std::fs::File::options().write(true).open(path)?;
     file.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(at))
+}
+
+/// Runs one filesystem step of a capture on the blocking pool: the real index can be tens of MB,
+/// too much to copy on an async worker. The closure keeps the capture's temp index guard until the
+/// step returns, so when the capture is dropped at this await (a timeout) and the step keeps
+/// running, the guard removes the temp index after the step and a late copy cannot leave it behind.
+async fn blocking_io<T, F>(keep: &Arc<TempIndex>, step: F) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::io::Result<T> + Send + 'static,
+{
+    let keep = Arc::clone(keep);
+    let task = tokio::task::spawn_blocking(move || {
+        let _keep = keep;
+        step()
+    });
+    match task.await {
+        Ok(result) => result,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) => Err(std::io::Error::other(e)),
+    }
+}
+
+fn index_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    io_probe::hit("metadata", path);
+    std::fs::metadata(path)
+}
+
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<u64> {
+    #[cfg(test)]
+    io_probe::hit("copy", from);
+    std::fs::copy(from, to)
 }
 
 /// Snapshot the real index, optionally followed by the worktree, without writing the real index.
@@ -230,7 +268,7 @@ pub async fn review_snapshots(
     let temp = git_common_dir(&root)
         .await?
         .join(format!("goat-review-index-{}", uuid::Uuid::new_v4()));
-    let _cleanup = TempIndex(temp.clone());
+    let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = [
         ("GIT_INDEX_FILE", temp.as_os_str()),
         ("GIT_AUTHOR_NAME", "GOAT".as_ref()),
@@ -244,20 +282,27 @@ pub async fn review_snapshots(
     let cfg = index_config();
     let durable = durable_write();
     let head = resolve_head(&root).await?;
-    match std::fs::metadata(&real) {
+    let real_path = real.clone();
+    match blocking_io(&cleanup, move || index_metadata(&real_path)).await {
         Ok(meta) => {
             let ms = meta
                 .modified()?
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis();
-            std::fs::copy(&real, &temp)?;
-            set_mtime(&temp, (ms.saturating_sub(1) / 1000) as u64)?;
+            let secs = (ms.saturating_sub(1) / 1000) as u64;
+            let (from, to) = (real.clone(), temp.clone());
+            blocking_io(&cleanup, move || {
+                copy_index(&from, &to)?;
+                set_mtime(&to, secs)
+            })
+            .await?;
             Git::new(&root, cat(&[&cfg], &["update-index", "--no-split-index"]))
                 .envs(&env)
                 .run()
                 .await?;
-            set_mtime(&temp, (ms.saturating_sub(1) / 1000) as u64)?;
+            let to = temp.clone();
+            blocking_io(&cleanup, move || set_mtime(&to, secs)).await?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !worktree {
@@ -420,20 +465,25 @@ pub async fn review_snapshots(
 /// `add -A` does not hash them again (v1 `:984-1112`). False when the copy cannot be used.
 async fn reuse_index(
     cwd: &Path,
-    temp: &Path,
+    temp: &Arc<TempIndex>,
     head: &str,
     index_cfg: &[String],
     env: &[(OsString, OsString)],
 ) -> bool {
     let attempt = async {
-        let index_path = Git::new(
-            cwd,
-            ["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )
-        .run()
-        .await?
-        .line();
-        let modified = std::fs::metadata(&index_path)?.modified()?;
+        let index_path = PathBuf::from(
+            Git::new(
+                cwd,
+                ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+            )
+            .run()
+            .await?
+            .line(),
+        );
+        let meta_path = index_path.clone();
+        let modified = blocking_io(temp, move || index_metadata(&meta_path))
+            .await?
+            .modified()?;
         let ms = modified
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -443,14 +493,16 @@ async fn reuse_index(
         if index_time == 0 {
             return Ok::<bool, CaptureError>(false);
         }
-        std::fs::copy(&index_path, temp)?;
+        let to = temp.0.clone();
+        blocking_io(temp, move || copy_index(&index_path, &to)).await?;
         // Retain stat data only where the copied index already matches HEAD.
         Git::new(cwd, cat(&[index_cfg], &["read-tree", "--reset", head]))
             .envs(env)
             .run()
             .await?;
         // read-tree can rewrite the index, so restore its racy timestamp afterward.
-        set_mtime(temp, index_time)?;
+        let to = temp.0.clone();
+        blocking_io(temp, move || set_mtime(&to, index_time)).await?;
         // Assume-unchanged (lowercase tag) and skip-worktree ('S') entries would hide edits from
         // add -A: v1 re-indexes those entries, GOAT 2 takes a fresh index.
         let mut flagged = false;
@@ -634,7 +686,7 @@ pub async fn diff_working_tree_paths(
     let stage_cfg = strings(&["-c", "core.safecrlf=false"]);
     let common = git_common_dir(cwd).await?;
     let temp = common.join(format!("goat-safety-index-{}", uuid::Uuid::new_v4()));
-    let _cleanup = TempIndex(temp.clone());
+    let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = vec![(
         OsString::from("GIT_INDEX_FILE"),
         temp.as_os_str().to_os_string(),
@@ -642,7 +694,7 @@ pub async fn diff_working_tree_paths(
 
     let head = resolve_head(cwd).await?;
     if let Some(head) = &head
-        && !reuse_index(cwd, &temp, head, &index_cfg, &env).await
+        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env).await
     {
         let _ = std::fs::remove_file(&temp);
         Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
@@ -685,7 +737,7 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
     let stage_cfg = strings(&["-c", "core.safecrlf=false"]);
     let common = git_common_dir(cwd).await?;
     let temp = common.join(format!("goat-checkpoint-index-{}", uuid::Uuid::new_v4()));
-    let _cleanup = TempIndex(temp.clone());
+    let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = [
         ("GIT_INDEX_FILE", temp.as_os_str()),
         ("GIT_AUTHOR_NAME", "GOAT".as_ref()),
@@ -716,7 +768,7 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
     }
 
     if let Some(head) = &head
-        && !reuse_index(cwd, &temp, head, &index_cfg, &env).await
+        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env).await
     {
         let _ = std::fs::remove_file(&temp);
         Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
@@ -807,3 +859,78 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
 pub const RUN_TRAILER: &str = "GOAT-Run-Id";
 /// GOAT 2 trailer naming the turn a run's checkpoint is compared with (its start).
 pub const START_TRAILER: &str = "GOAT-Start-Turn";
+
+/// Test probe for the capture's filesystem steps: records which thread ran each step and can hold a
+/// step until the test releases it. Steps and gates are matched by path, so parallel tests only see
+/// their own folders.
+#[cfg(test)]
+mod io_probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, mpsc};
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    #[derive(Debug, Clone)]
+    pub struct Hit {
+        pub step: &'static str,
+        pub path: PathBuf,
+        pub thread: ThreadId,
+    }
+
+    struct Gate {
+        under: PathBuf,
+        step: &'static str,
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    static HITS: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+    pub fn hit(step: &'static str, path: &Path) {
+        HITS.lock().unwrap_or_else(|e| e.into_inner()).push(Hit {
+            step,
+            path: path.to_path_buf(),
+            thread: std::thread::current().id(),
+        });
+        let gate = {
+            let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+            gates
+                .iter()
+                .position(|g| g.step == step && path.starts_with(&g.under))
+                .map(|i| gates.remove(i))
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    /// Every step recorded on a path under `dir`.
+    pub fn hits_under(dir: &Path) -> Vec<Hit> {
+        HITS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|h| h.path.starts_with(dir))
+            .cloned()
+            .collect()
+    }
+
+    /// Holds the next `step` on a path under `dir`: the receiver hears when it is reached, the
+    /// sender lets it go on (it also goes on after 10 s).
+    pub fn gate(dir: &Path, step: &'static str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        GATES.lock().unwrap_or_else(|e| e.into_inner()).push(Gate {
+            under: dir.to_path_buf(),
+            step,
+            entered: entered_tx,
+            release: release_rx,
+        });
+        (entered_rx, release_tx)
+    }
+}
+
+#[cfg(test)]
+#[path = "capture_io_tests.rs"]
+mod io_tests;
