@@ -68,11 +68,17 @@ Fleet table's host menu.
 - Review round 2 fixes: a teardown on record answers only the same operation (the hub record's creation time) with
   the same request (`teardown_mismatch` otherwise); a path the machine cannot remove itself fails its teardown before
   the finalizer starts or it leaves (`wipe_incomplete`, a retry starts over); the finalizer holds the data folder's
-  store lock while it empties it (only the lock file stays until the lock is released), so no host starts on it.
+  store lock while it empties it, unlinks the lock file while still holding it, then removes the folder without
+  recursion: anything a newly started host wrote after the lock was released makes that removal fail and is kept.
+- Terra verification after round 2: automatic power-off now needs the machine to have left the mesh by itself
+  (it does so only after its finalizer started and was released); a machine this hub had to revoke while its
+  uninstall or data wipe was asked for stops at `poweroff_hook` with `teardown_unconfirmed` for a person.
 - Disputed in round 2: (a) proof that the detached finalizer finished. Once the machine has left the mesh nothing
   reaches the hub from it by construction (the Pen node files are in the data folder and the host is stopped), so the
   stage says which parts are confirmed (its own wipes, the finalizer started, the leave) and lists the rest as
-  `unverified`; power-off waits `graceSecs` and its detail says the finalizer's end is not observable. (b) a rename or
+  `unverified`; power-off needs the machine's own leave, waits `graceSecs`, and its detail says the finalizer's
+  own end is not observable. A finalizer slower than `graceSecs` can still be cut by the power-off: owner decision
+  whether power-off after an unverified data wipe should always wait for a person. (b) a rename or
   link swap between the check and the removal needs a process of the same user rewriting the home folder during the
   wipe, which could delete those paths itself; `std::fs::remove_dir_all` does not follow links inside the tree.
 - Mobile: no change (`apps/mobile` is owned by other lanes); the contract fields are new roots and optional, so older

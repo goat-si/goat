@@ -1405,6 +1405,19 @@ async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord) -> Outcome
         Ok(found) => found,
         Err((reason, message)) => return Outcome::failed(reason, message),
     };
+    // The VM stops only once the machine's own teardown is known to be under way: it left the mesh by itself, which
+    // it does only after its finalizer started and was released. A machine this hub had to revoke may never have
+    // started its finalizer, so its power-off waits for a person.
+    let unverified = rec.options.uninstall || rec.options.wipe.goat_data;
+    let left_itself = rec
+        .stage(Stage::PenLeave)
+        .is_some_and(|s| s.status == Status::Done && s.reason.as_deref() == Some("left"));
+    if unverified && rec.options.leave_mesh && !left_itself {
+        return Outcome::failed(
+            "teardown_unconfirmed",
+            "The machine did not leave the mesh by itself, so this hub cannot tell whether its finalizer (uninstall, data folder) started. Check the machine, then power it off in its provider.",
+        );
+    }
     // Give the machine's finalizer time to finish after it left the mesh before its VM stops.
     if let Some(left) = rec
         .stage(Stage::PenLeave)

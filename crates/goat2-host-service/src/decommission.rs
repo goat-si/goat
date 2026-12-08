@@ -220,6 +220,16 @@ fn wipe_data_folder(
         category: WipeCategory::GoatData,
         path: item.path.clone(),
     };
+    // A data folder that is itself a link: only the link goes (execute_wipe never follows it).
+    if std::fs::symlink_metadata(&item.path).is_ok_and(|m| m.file_type().is_symlink()) {
+        let (_, outcome) = execute_wipe(std::slice::from_ref(&target), roots)
+            .pop()
+            .unwrap_or((
+                target,
+                goat2_fleet::decommission::WipeOutcome::Failed("no outcome".into()),
+            ));
+        return json!({"category": item.category, "path": item.path, "outcome": outcome.as_str()});
+    }
     let held = match effects.lock_store(&plan.data_dir) {
         Ok(guard) => guard,
         Err(e) => {
@@ -227,8 +237,8 @@ fn wipe_data_folder(
         }
     };
     let contents = goat2_fleet::decommission::execute_wipe_contents(&target, roots, &[STORE_LOCK]);
-    drop(held);
     if let Err(outcome) = contents {
+        drop(held);
         let message = match &outcome {
             goat2_fleet::decommission::WipeOutcome::Refused(m)
             | goat2_fleet::decommission::WipeOutcome::Failed(m) => Some(m.clone()),
@@ -236,18 +246,26 @@ fn wipe_data_folder(
         };
         return json!({"category": item.category, "path": item.path, "outcome": outcome.as_str(), "message": message});
     }
-    let (_, outcome) = execute_wipe(std::slice::from_ref(&target), roots)
-        .pop()
-        .unwrap_or((
-            target,
-            goat2_fleet::decommission::WipeOutcome::Failed("no outcome".into()),
-        ));
-    let message = match &outcome {
-        goat2_fleet::decommission::WipeOutcome::Refused(m)
-        | goat2_fleet::decommission::WipeOutcome::Failed(m) => Some(m.clone()),
-        _ => None,
+    // Unlink the lock file while still holding it (Unix allows it; Windows keeps it until the guard is dropped), then
+    // remove the folder without recursion: a host a keepalive started in the gap has written into it, so the removal
+    // fails and that new data is kept, never deleted.
+    let lock_path = item.path.join(STORE_LOCK);
+    let unlinked_held = std::fs::remove_file(&lock_path).is_ok();
+    drop(held);
+    if !unlinked_held {
+        let _ = std::fs::remove_file(&lock_path);
+    }
+    let (outcome, message) = match std::fs::remove_dir(&item.path) {
+        Ok(()) => ("removed", None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("absent", None),
+        Err(e) => (
+            "failed",
+            Some(format!(
+                "the folder was emptied, but something wrote into it after the lock was released ({e}); kept"
+            )),
+        ),
     };
-    json!({"category": item.category, "path": item.path, "outcome": outcome.as_str(), "message": message})
+    json!({"category": item.category, "path": item.path, "outcome": outcome, "message": message})
 }
 
 /// The finalizer's argv.

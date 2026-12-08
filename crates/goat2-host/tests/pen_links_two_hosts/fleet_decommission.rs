@@ -717,3 +717,38 @@ async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() 
     assert_eq!(done["state"], "done", "{done}");
     assert!(!fx._remote.inner.opts.data_dir.join("worktrees").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_machine_that_had_to_be_revoked_is_not_powered_off_automatically() {
+    use goat2_contracts::MachineDecommissionPowerOff;
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = FakeHooks::new(true);
+    let fx = fixture(&hooks, false).await;
+    let dir = fx.local.inner.opts.data_dir.clone();
+    let script = dir.join("stop-vm.sh");
+    let out = dir.join("stop-vm.out");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", out.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.join("decommission-hooks.json"),
+        json!({"default": {"provider": "custom-cmd", "argv": [script], "graceSecs": 0}})
+            .to_string(),
+    )
+    .unwrap();
+    let mut opts = options();
+    opts.power_off = MachineDecommissionPowerOff::ProviderHook;
+    let rec =
+        ok(run_decommission(&fx.local, request(opts, Some(REMOTE_DEVICE_ID))).await)["record"]
+            .clone();
+    assert_eq!(stage(&rec, "pen_leave")["reason"], "revoked", "{rec}");
+    assert_eq!(
+        stage(&rec, "poweroff_hook")["reason"],
+        "teardown_unconfirmed",
+        "{rec}"
+    );
+    assert!(
+        !out.exists(),
+        "the VM is not stopped while its teardown is unconfirmed"
+    );
+}
