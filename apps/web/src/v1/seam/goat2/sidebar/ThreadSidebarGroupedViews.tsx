@@ -41,12 +41,19 @@ function windowLiveRows(
   activeKey: string | null | undefined,
 ): { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number } {
   if (live.length === 0) return { live: NO_LIVE_ROWS, hidden: cards.hidden, next: cards.next };
+  const activeAt = activeKey == null ? -1 : live.findIndex((row) => row.key === activeKey);
+  // Live rows listed for a given room, the open row included past it (windowRows' `listed`).
+  const listed = (room: number) => Math.min(live.length, room) + (activeAt >= room ? 1 : 0);
+  // Cards listed now and after one more page (windowRows' `next` is that difference), and the room each leaves.
+  const cardsTotal = cards.shown.length + cards.hidden;
+  const cardsLater = cards.shown.length + cards.next;
   const room = cards.hidden > 0 ? 0 : Math.max(0, count - cards.shown.length);
+  const roomLater = cardsLater < cardsTotal ? 0 : Math.max(0, count + SECTION_PAGE_COUNT - cardsLater);
   const shown = live.slice(0, room);
-  const active = activeKey == null ? undefined : live.find((row, index) => index >= room && row.key === activeKey);
+  const active = activeAt >= room ? live[activeAt] : undefined;
   if (active !== undefined) shown.push(active);
   const hidden = cards.hidden + live.length - shown.length;
-  return { live: shown, hidden, next: Math.min(SECTION_PAGE_COUNT, hidden) };
+  return { live: shown, hidden, next: cardsLater + listed(roomLater) - (cards.shown.length + listed(room)) };
 }
 
 function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number {

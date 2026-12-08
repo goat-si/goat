@@ -10,7 +10,7 @@ import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
-import { mobileLiveHeadRows } from "../fleet/fleetLiveHeads";
+import { mobileLiveHeadRows, type ListedThread } from "../fleet/fleetLiveHeads";
 
 type ThreadRef = Pick<EnvironmentThreadShell, "environmentId" | "id">;
 
@@ -19,8 +19,8 @@ const NO_SUBSCRIBE = () => () => {};
 export const ThreadListLiveHeads = memo(function ThreadListLiveHeads(props: {
   readonly visible: boolean;
   readonly pane?: "screen" | "sidebar";
-  /** Every thread shell the list holds: a thread among them is listed by its own row, never here. */
-  readonly threads: ReadonlyArray<ThreadRef>;
+  /** Every thread shell the list holds: a thread the list shows is listed by its own row, never here. */
+  readonly threads: ReadonlyArray<ListedThread>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly onSelectThread: (thread: ThreadRef) => void;
 }) {
