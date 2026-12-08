@@ -5,7 +5,7 @@ export interface SetupRefusal { readonly name: string; readonly command: string;
 export interface SetupRefusalActions {
   readonly refusal: SetupRefusal;
   readonly runId: string;
-  /** Approve & Run (local threads only); null when this device cannot approve. */
+  /** Approve & Run; null when this device cannot approve (a remote thread on a host without remoteWorktreeScripts). */
   readonly approve?: (() => Promise<void>) | null;
   readonly skip: (() => Promise<void>) | null;
   readonly cancel: (() => Promise<void>) | null;

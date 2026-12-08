@@ -1231,6 +1231,222 @@ async fn remote_remove_worktree_requires_trust_and_removes_only_owned_checkout()
     mesh.close().await;
 }
 
+/// A goat.json project whose blocking setup script leaves a marker in the worktree (the setup
+/// digest gate refuses it until a person approves the digest the refusal showed).
+fn setup_script_project(dir: &std::path::Path) -> std::path::PathBuf {
+    let root = dir.join("setup-project");
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "hello\n").unwrap();
+    std::fs::write(
+        root.join("goat.json"),
+        r#"{"scripts":[{"name":"Setup","command":"echo prepared > .setup-done","runOnWorktreeCreate":true,"async":false}]}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(".gitignore"), ".setup-done\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+    root
+}
+
+/// The setup refusals with approval details in a thread's log on \`host\`: (run, shown digest).
+fn shown_setup_refusals(host: &Host, id: &ThreadId) -> Vec<(goat2_contracts::RunId, String)> {
+    host.store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::ItemCompleted(i) => match &i.item.body {
+                goat2_contracts::TurnItemBody::WorkspacePreparation {
+                    setup_script_approval: Some(shown),
+                    ..
+                } => Some((i.run_id.clone(), shown.digest.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn setup_preparation(host: &Host, id: &ThreadId) -> Option<goat2_contracts::WorktreePreparation> {
+    host.store()
+        .card(id)
+        .and_then(|c| c.workspace)
+        .and_then(|w| w.preparation)
+}
+
+fn setup_approved(data: &std::path::Path, root: &std::path::Path) -> bool {
+    goat2_host::worktree::setup_script::ApprovedScriptDigests::load_from_data_dir_optional(data)
+        .unwrap()
+        .is_some_and(|store| store.expected_project_digest(root, "Setup").is_some())
+}
+
+async fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// ui_thread_control.worktree_scripts/1: a person on another machine approves the setup script a
+/// refused worktree preparation on the thread's machine showed. The owner takes it only from a
+/// full (owner-trusted) peer, and records it only for the refusal's run and the digest it showed
+/// while the script still hashes to it; the approval lands in the owner's store, never this one's.
+#[tokio::test]
+async fn remote_approve_worktree_script_requires_trust_and_the_shown_digest() {
+    let mesh = Mesh::new().await;
+    let owner_data = mesh.b._dir.path().to_path_buf();
+    let root = setup_script_project(&owner_data);
+    let id = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"start_thread","reqId":"setup-start","clientRequestId":"setup-start","kind":"user",
+        "cwd":root,"text":"work","modelSelection":{"instanceId":"codex","model":"test-model"},
+        "workspaceStrategy":{"type":"worktree","baseRef":"main","startFromOrigin":false}
+    })).unwrap()).await.unwrap().thread_id.unwrap();
+    wait_until("the owner refuses the unapproved setup script", || {
+        shown_setup_refusals(&mesh.b.host, &id).len() == 1
+            && setup_preparation(&mesh.b.host, &id)
+                == Some(goat2_contracts::WorktreePreparation::Failed)
+    })
+    .await;
+    let (run, shown) = shown_setup_refusals(&mesh.b.host, &id).remove(0);
+    let worktree = std::path::PathBuf::from(
+        mesh.b
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .worktree_path
+            .unwrap(),
+    );
+    let approve = |req: &str, run: &str, digest: &str| {
+        json!({"type":"approve_worktree_script","reqId":req,"clientRequestId":req,"threadId":id,
+            "machine":remote(),"expectedRunId":run,"expectedDigest":digest})
+    };
+    let mut ws = mesh.connect().await;
+    let refused = |answer: &Value| {
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(
+            !setup_approved(&owner_data, &root),
+            "nothing approved: {answer}"
+        );
+        assert!(!worktree.join(".setup-done").exists(), "{answer}");
+    };
+
+    // A narrower peer role controls threads at most: it never approves code to run on the owner.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, approve("worker", run.as_str(), &shown)).await;
+    let denied = command_result(&mut ws, "worker").await;
+    refused(&denied);
+    assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+    // Nor does a machine that is no longer a member.
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.access
+        .set_members(["node-b".to_string()].into_iter().collect());
+    send(&mut ws, approve("stranger", run.as_str(), &shown)).await;
+    refused(&command_result(&mut ws, "stranger").await);
+    mesh.access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+
+    // A full peer still approves only the refusal it saw: not another run, not another digest.
+    send(&mut ws, approve("stale", "prep-stale", &shown)).await;
+    let stale = command_result(&mut ws, "stale").await;
+    refused(&stale);
+    assert_eq!(stale["error"]["reason"], "not_allowed", "{stale}");
+    send(&mut ws, approve("forged", run.as_str(), &"0".repeat(64))).await;
+    let forged = command_result(&mut ws, "forged").await;
+    refused(&forged);
+    assert_eq!(forged["error"]["reason"], "not_allowed", "{forged}");
+    // The script changes on the owner after the card was drawn: the shown digest no longer matches.
+    let goat_json = worktree.join("goat.json");
+    let original = std::fs::read_to_string(&goat_json).unwrap();
+    std::fs::write(
+        &goat_json,
+        original.replace("echo prepared", "echo tampered"),
+    )
+    .unwrap();
+    send(&mut ws, approve("changed", run.as_str(), &shown)).await;
+    let changed = command_result(&mut ws, "changed").await;
+    refused(&changed);
+    assert_eq!(changed["error"]["reason"], "not_allowed", "{changed}");
+    std::fs::write(&goat_json, original).unwrap();
+
+    // The person approves what they saw: the owner records it and runs the setup there.
+    send(&mut ws, approve("approve", run.as_str(), &shown)).await;
+    let approved = command_result(&mut ws, "approve").await;
+    assert_eq!(approved["ok"], true, "{approved}");
+    assert!(
+        setup_approved(&owner_data, &root),
+        "approval recorded on the owner"
+    );
+    assert!(
+        !setup_approved(mesh.a._dir.path(), &root),
+        "the sending host records nothing"
+    );
+    wait_until("the approved setup runs on the owner", || {
+        worktree.join(".setup-done").is_file()
+    })
+    .await;
+    // A lost reply is retried with the same key: the owner answers from its receipt for this peer,
+    // and the same key with another digest is a conflict, never a second approval.
+    send(
+        &mut ws,
+        json!({"type":"approve_worktree_script","reqId":"replay-ok","clientRequestId":"approve",
+        "threadId":id,"machine":remote(),"expectedRunId":run,"expectedDigest":shown}),
+    )
+    .await;
+    let replay_ok = command_result(&mut ws, "replay-ok").await;
+    assert_eq!(replay_ok["ok"], true, "{replay_ok}");
+    assert_eq!(replay_ok["value"]["deduped"], true, "{replay_ok}");
+    send(&mut ws, json!({"type":"approve_worktree_script","reqId":"replay-conflict","clientRequestId":"approve",
+        "threadId":id,"machine":remote(),"expectedRunId":run,"expectedDigest":"0".repeat(64)})).await;
+    let conflict = command_result(&mut ws, "replay-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    // A receipt is not an authorization bypass once trust is narrowed.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(
+        &mut ws,
+        json!({"type":"approve_worktree_script","reqId":"replay-denied","clientRequestId":"approve",
+        "threadId":id,"machine":remote(),"expectedRunId":run,"expectedDigest":shown}),
+    )
+    .await;
+    let replay = command_result(&mut ws, "replay-denied").await;
+    assert_eq!(replay["error"]["reason"], "not_allowed", "{replay}");
+    drop(ws);
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn workspace_controls_apply_and_replay_on_the_owner() {
     let mesh = Mesh::new().await;
@@ -2960,6 +3176,10 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
         ),
         ("handoff_worktree", json!({"branch":"topic"})),
         ("remove_worktree", json!({})),
+        (
+            "approve_worktree_script",
+            json!({"expectedRunId":"prep-1","expectedDigest":"a".repeat(64)}),
+        ),
     ] {
         let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
         frame

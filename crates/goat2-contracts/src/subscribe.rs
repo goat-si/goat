@@ -1994,6 +1994,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_remove_worktree: bool,
+        /// This host forwards `approve_worktree_script` naming another machine to that machine
+        /// (`ui_thread_control.worktree_scripts/1`), which approves the shown setup script or Git
+        /// hook for an owner-trusted peer. Omitted when false; older hosts refuse the machine field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_worktree_scripts: bool,
         /// This host accepts `background` on `run_storage_cleanup` and
         /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
         /// Omitted when false; older hosts refuse the field.

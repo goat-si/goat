@@ -14,6 +14,16 @@ export function useRemoteSkills(): boolean {
   );
 }
 
+/** Whether this host forwards Approve & Run of a remote thread's setup script or Git hook (host status remoteWorktreeScripts). */
+export function useRemoteWorktreeScripts(): boolean {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteWorktreeScripts() === true,
+    () => false,
+  );
+}
+
 /** Whether this host forwards a remote thread's pinned reorder and held-turn stop (host status remoteMoreThreadCommands). */
 export function useRemoteMoreThreadCommands(): boolean {
   const client = useClient();

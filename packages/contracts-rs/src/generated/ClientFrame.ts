@@ -864,6 +864,10 @@ skipSetup?: boolean,
  */
 expectedRunId?: RunId, } | { "type": "approve_worktree_script", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
+ * The thread's machine (host status `remoteWorktreeScripts`); omitted for this host.
+ */
+machine?: MachineRef,
+/**
  * Run ID of the refusal item the person saw.
  */
 expectedRunId: RunId,

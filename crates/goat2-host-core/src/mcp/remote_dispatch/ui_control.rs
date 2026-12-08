@@ -89,6 +89,17 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        // An older owner refuses the frame shape: the person approves on that machine instead.
+        Some(ThreadCommandKind::WorktreeScript) if !client.supports_ui_worktree_scripts => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to approve its setup scripts and Git hooks from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(ThreadCommandKind::Workspace) if !client.supports_ui_thread_workspace => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {}",

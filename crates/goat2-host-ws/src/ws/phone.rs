@@ -1697,6 +1697,16 @@ mod tests {
         let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
         assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed_for_scopes(&approve, &every_scope));
+        // Nor for a thread on another machine: a desktop forwards it to an owner-trusted peer
+        // (ui_thread_control.worktree_scripts/1), a phone never pivots through a host to approve.
+        let remote: ClientFrame = serde_json::from_value(json!({
+            "type": "approve_worktree_script", "reqId": "r", "clientRequestId": "c",
+            "threadId": "t", "machine": {"nodeId": "mbp-hub", "name": "Hub"},
+            "expectedRunId": "prep-1", "expectedDigest": "a".repeat(64),
+        }))
+        .unwrap();
+        assert_eq!(phone_frame_policy(&remote), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(&remote, &every_scope));
     }
 
     #[test]

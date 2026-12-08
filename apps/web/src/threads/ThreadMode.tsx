@@ -14,7 +14,7 @@ import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
-import { setupApproveCommand, setupSkipCommand } from "./setupRetry.ts";
+import { setupApproveAvailable, setupApproveCommand, setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
@@ -62,7 +62,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
-import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
@@ -1010,7 +1010,7 @@ export async function executeReturnToBotAction(args: {
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
 /** Writes a remote thread's machine runs for this view (REMOTE_THREAD_OPS owner); retried with the same key when lost. */
-const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer", "resume_queue", "retry_thread", "stop_agents", "revert_checkpoint"]);
+const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer", "resume_queue", "retry_thread", "approve_worktree_script", "stop_agents", "revert_checkpoint"]);
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
@@ -1056,6 +1056,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const remoteLocked = Boolean(card?.machine) && !remoteCommands;
   // A remote thread's held Codex turn is stopped on its machine (host_status remoteMoreThreadCommands).
   const remoteMoreCommands = useRemoteMoreThreadCommands();
+  // Approve & Run of a remote thread's setup script or Git hook goes to its machine (host_status remoteWorktreeScripts).
+  const remoteWorktreeScripts = useRemoteWorktreeScripts();
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
@@ -1239,11 +1241,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     const retry = await run({ ...setupSkipCommand(card.id, expectedRunId), ...threadMachine });
     if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
-  // Approve & Run: this computer's host records the shown digest only if the script or hook still hashes to it, then
-  // retries. Local threads only: the frame has no machine and the person reviews the file on this computer.
+  // Approve & Run: the thread's host records the shown digest only if the script or hook still hashes to it, then
+  // retries. A remote thread's approval names its machine, which takes it from an owner-trusted peer only; on a host
+  // that does not forward it the card keeps its "open it on its host" guidance (setupApproveAvailable).
+  const canApproveSetup = card ? setupApproveAvailable(card, { remoteLocked, remoteWorktreeScripts }) : false;
   const approveSetup = async (expectedRunId: string, expectedDigest: string) => {
-    if (!card || card.machine || remoteLocked) throw new Error(webT("worktree.setupRefusal.unavailable"));
-    const approved = await run(setupApproveCommand(card.id, expectedRunId, expectedDigest));
+    if (!card || !canApproveSetup) throw new Error(webT("worktree.setupRefusal.unavailable"));
+    const approved = await run({ ...setupApproveCommand(card.id, expectedRunId, expectedDigest), ...threadMachine });
     if (!approved.ok) throw new Error((approved.error?.message ? localizeHostError(approved.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
@@ -1996,7 +2000,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
             // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
             // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
-            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={remoteLocked || card.machine ? null : approveSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={canApproveSetup ? approveSetup : null} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>

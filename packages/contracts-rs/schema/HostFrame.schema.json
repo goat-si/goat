@@ -28366,6 +28366,10 @@
           "description": "This host forwards workspace status, restore, change and handoff to the thread's machine.\nOmitted when false; older hosts refuse the machine field.",
           "type": "boolean"
         },
+        "remoteWorktreeScripts": {
+          "description": "This host forwards `approve_worktree_script` naming another machine to that machine\n(`ui_thread_control.worktree_scripts/1`), which approves the shown setup script or Git\nhook for an owner-trusted peer. Omitted when false; older hosts refuse the machine field.",
+          "type": "boolean"
+        },
         "screenRelay": {
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
           "type": "boolean"

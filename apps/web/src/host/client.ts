@@ -621,6 +621,8 @@ export class HostClient {
   private remoteThreadWorkspaceSupported: boolean | null = null;
   private remoteMergeAndReceiptsSupported: boolean | null = null;
   private remoteRemoveWorktreeSupported: boolean | null = null;
+  /** The host forwards Approve & Run of another machine's setup script or Git hook (host_status remoteWorktreeScripts). */
+  private remoteWorktreeScriptsSupported: boolean | null = null;
   /** host_status.storageCleanupBackground: cleanup commands may ask for an answer at once (lane WC). */
   private storageCleanupBackgroundSupported = false;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
@@ -834,6 +836,7 @@ export class HostClient {
       this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
       this.remoteMergeAndReceiptsSupported = event === "status" ? typed?.remoteMergeAndReceipts === true : null;
       this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
+      this.remoteWorktreeScriptsSupported = event === "status" ? typed?.remoteWorktreeScripts === true : null;
       this.storageCleanupBackgroundSupported = event === "status" && typed?.storageCleanupBackground === true;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
@@ -2715,6 +2718,12 @@ export class HostClient {
     return this.remoteMoreThreadCommandsSupported;
   }
 
+  /** Whether this host forwards Approve & Run of a remote thread's setup script or Git hook to its machine
+   * (host_status remoteWorktreeScripts); null before a host status. */
+  remoteWorktreeScripts(): boolean | null {
+    return this.remoteWorktreeScriptsSupported;
+  }
+
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;
@@ -2762,7 +2771,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse, remoteWorktreeScripts: this.remoteWorktreeScriptsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

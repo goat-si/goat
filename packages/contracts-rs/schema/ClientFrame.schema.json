@@ -11268,7 +11268,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "A person approves the setup script or `post-checkout` hook a refused workspace preparation\nshowed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or\n`worktree_hook`), then the preparation is retried (Approve & Run). The host records the\napproval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest\nit showed, and the script or hook still hashes to it; anything else is refused and nothing\nis approved. Local threads only (no `machine`): never forwarded to a peer, offered to a\nphone, or reachable from an agent's MCP tools.",
+      "description": "A person approves the setup script or `post-checkout` hook a refused workspace preparation\nshowed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or\n`worktree_hook`), then the preparation is retried (Approve & Run). The host records the\napproval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest\nit showed, and the script or hook still hashes to it; anything else is refused and nothing\nis approved. Person-only: never reachable from an agent's MCP tools or offered to a phone.\nWith `machine` (host status `remoteWorktreeScripts`) the host forwards it to the thread's\nmachine (`ui_thread_control.worktree_scripts/1`), which takes it only from an\nowner-trusted peer and applies the same run and digest fence.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -11285,6 +11285,10 @@
         "expectedRunId": {
           "$ref": "#/$defs/RunId",
           "description": "Run ID of the refusal item the person saw."
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine (host status `remoteWorktreeScripts`); omitted for this host."
         },
         "reqId": {
           "maxLength": 256,

@@ -1746,6 +1746,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_thread_workspace: bool,
     supports_ui_remove_worktree: bool,
     supports_ui_merge_receipts: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS].
+    supports_ui_worktree_scripts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
@@ -2189,6 +2191,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MERGE_RECEIPTS),
+        supports_ui_worktree_scripts: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS),
         supports_wait_reply: hello
             .hello
             .capabilities
