@@ -18,6 +18,7 @@ const streamMock = vi.hoisted(() => ({
   }),
   refreshDeviceHubAccess: vi.fn(),
   canvasDispose: vi.fn(),
+  callbacks: null as { onInputConnected?: (connected: boolean, detail?: string) => void } | null,
 }));
 
 vi.mock("@goat/client-runtime/device/frame", async (importOriginal) => {
@@ -63,8 +64,13 @@ vi.mock("@goat/client-runtime/device/stream", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@goat/client-runtime/device/stream")>();
   return {
     ...actual,
-    createDeviceStreamClient: (_target: unknown, sink: DeviceFrameSink) => {
+    createDeviceStreamClient: (
+      _target: unknown,
+      sink: DeviceFrameSink,
+      callbacks: { onInputConnected?: (connected: boolean, detail?: string) => void },
+    ) => {
       streamMock.sink = sink;
+      streamMock.callbacks = callbacks;
       return {
         start: streamMock.start,
         stop: streamMock.stop,
@@ -803,6 +809,65 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       unsub2();
     } finally {
       vi.useRealTimers();
+      getContextSpy.mockRestore();
+    }
+  });
+});
+
+describe("deviceStreamSessionAtom secure screen (M13)", () => {
+  it("clears the canvas the moment the device reports a locked or protected screen and draws no frame until it is clear", () => {
+    streamMock.sink = null;
+    streamMock.callbacks = null;
+    const drawImage = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    try {
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "android",
+        deviceId: "R5CT-SECURE",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+        viewId: "view-secure-test",
+      });
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+      const frameListener = vi.fn();
+      session.setFrameListener(frameListener);
+      const fakeFrame = document.createElement("canvas");
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(registry.get(atom).state.secureScreen).toBe(false);
+
+      // The refusal arrives: the canvas bitmap is reset in the same call, before any render.
+      const widthSet = vi.spyOn(session.canvas, "width", "set");
+      streamMock.callbacks?.onInputConnected?.(true, "secure_screen_active");
+      expect(widthSet).toHaveBeenCalled();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+
+      // Frames that keep arriving are dropped, not drawn.
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(frameListener).toHaveBeenCalledTimes(1);
+
+      // A dropped input connection does not reveal the screen; only accepted input does.
+      streamMock.callbacks?.onInputConnected?.(false);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      streamMock.callbacks?.onInputConnected?.(true, "device_locked");
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      streamMock.callbacks?.onInputConnected?.(true);
+      expect(registry.get(atom).state.secureScreen).toBe(false);
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      unsub();
+    } finally {
       getContextSpy.mockRestore();
     }
   });
