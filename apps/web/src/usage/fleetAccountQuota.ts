@@ -29,6 +29,11 @@ export interface FleetMachineProviderSource {
   readonly feedStatus: FleetMachineFeedStatus;
   readonly refusal?: string | null;
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
+  /**
+   * Where `entries` came from: the machine's own providers list (default), or its last subscribe_fleet_usage readings
+   * (usageSources.ts), which carry usage only: no sign-in route, plan or endpoint.
+   */
+  readonly entriesFrom?: "providers" | "fleetUsage";
 }
 
 /**
@@ -272,6 +277,8 @@ function likelySameAccountSignature(bucket: AccountBucket): string | null {
   const { winner } = bucket;
   const { attribution } = winner.identity;
   if (attribution !== "unattributed" && attribution !== "local") return null;
+  // A fleet usage reading names no route or plan, so it is never evidence that two readings share an account.
+  if (winner.source.entriesFrom === "fleetUsage") return null;
   const auth = winner.entry.probe.auth;
   const route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
   const plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";

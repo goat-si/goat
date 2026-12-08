@@ -19,13 +19,21 @@ import {
   type UsageSummaryInput,
 } from "@goat/contracts";
 import type {
+  FleetMachineUsage,
   ServerProviderEntry,
   ThreadCard,
   UsageLedgerAggregate,
   UsageLedgerBucket,
   UsageLedgerSnapshot,
 } from "@goat2/contracts-rs";
-import { trimNonEmpty } from "@goat2/client";
+import {
+  applyFleetUsageFrame,
+  createFleetUsageState,
+  fleetUsageMachines,
+  trimNonEmpty,
+  type FleetUsageFrame,
+  type FleetUsageState,
+} from "@goat2/client";
 import { buildSnapshotUsageSummary, ledgerProviderToUsageProviderKind } from "@goat2/usage-model";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -51,6 +59,8 @@ export const DEFAULT_QUERY_USAGE_REFRESH_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROVIDERS_TIMEOUT_MS = 3_000;
 export const DEFAULT_CARDS_TIMEOUT_MS = 5_000;
 export const GOAT2_LEDGER_PRICING_SOURCE = "goat2:usage-ledger";
+/** Session method for {@link subscribeGoat2FleetUsage} (goat2Methods, no v1 RPC). */
+export const GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD = "goat2.subscribeFleetUsage" as const;
 
 export interface Goat2UsageSummaryOptions {
   readonly queryUsageTimeoutMs?: number;
@@ -974,4 +984,56 @@ export const registerGoat2UsageMethods = () => ({
   [WS_METHODS.serverRefreshProviders]: (wire: Wire, input: unknown) =>
     refreshGoat2Providers(wire, input),
   [WS_METHODS.serverRefreshUsageRates]: () => refreshGoat2UsageRates(),
+  [GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD]: (wire: Wire) => subscribeGoat2FleetUsage(wire),
 });
+
+/** Every machine's provider limits after one applied fleet usage frame. */
+export interface Goat2FleetUsageUpdate {
+  /** seq of the last applied frame of the current subscription. */
+  readonly seq: number;
+  /** Machines with readings, sorted by node id; an offline machine keeps its last readings, state and lastSeenAt. */
+  readonly machines: ReadonlyArray<FleetMachineUsage>;
+}
+
+const isFleetUsageFrame = (frame: HostFrame): frame is FleetUsageFrame =>
+  frame.type === "fleet_usage" || frame.type === "fleet_usage_delta";
+
+/** Marks the frame that left the fold waiting for a new snapshot. */
+const FLEET_USAGE_RESYNC = Symbol("fleetUsageResync");
+
+/**
+ * Follows the host's `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): one update per `fleet_usage` snapshot and per
+ * applied `fleet_usage_delta`, folded with @goat2/client's fleetUsage reducer. Duplicate deltas emit nothing. On a seq
+ * gap the subscription ends and a new one starts; the readings stay as they were until its snapshot. Serve it only
+ * when `wire.fleetUsage()` is true: a host without the feed refuses it (Goat2SubscriptionError).
+ */
+export function subscribeGoat2FleetUsage(
+  wire: Wire,
+): Stream.Stream<Goat2FleetUsageUpdate, Goat2SubscriptionError | Goat2WireClosedError | Goat2WireError> {
+  return Stream.suspend(() => {
+    let state: FleetUsageState = createFleetUsageState();
+    const once = (): Stream.Stream<
+      Goat2FleetUsageUpdate,
+      Goat2SubscriptionError | Goat2WireClosedError | Goat2WireError
+    > =>
+      wire.subscribe({ type: "subscribe_fleet_usage" }).pipe(
+        Stream.filter(isFleetUsageFrame),
+        // Each update is taken when its frame is folded: frames that arrive together come as one chunk.
+        Stream.map((frame): Goat2FleetUsageUpdate | typeof FLEET_USAGE_RESYNC | null => {
+          const next = applyFleetUsageFrame(state, frame);
+          if (next === state) return null;
+          state = next;
+          if (next.needsResync) return FLEET_USAGE_RESYNC;
+          return { seq: next.seq, machines: fleetUsageMachines(next) };
+        }),
+        // Ending the stream unsubscribes; the resync below subscribes again.
+        Stream.takeUntil((update) => update === FLEET_USAGE_RESYNC),
+        Stream.filter((update): update is Goat2FleetUsageUpdate => update !== null && update !== FLEET_USAGE_RESYNC),
+      );
+    const follow = (): Stream.Stream<
+      Goat2FleetUsageUpdate,
+      Goat2SubscriptionError | Goat2WireClosedError | Goat2WireError
+    > => Stream.concat(once(), Stream.suspend(() => (state.needsResync ? follow() : Stream.empty)));
+    return follow();
+  });
+}
