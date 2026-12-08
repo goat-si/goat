@@ -509,7 +509,28 @@ impl Goat2PhoneAdapter {
         target: impl Into<CommandTarget>,
         command: PhoneCommand,
     ) -> CommandReceipt {
-        let target = target.into();
+        self.act_with(target.into(), command, None).await
+    }
+
+    /// [Self::act] for `FillSecret` with a host-held secret: `provider` resolves the handle only
+    /// after every engine fence passed. A device served by the sidecar is refused before anything
+    /// resolves (`secret_fill_unsupported`): its wire carries a handle it cannot resolve, never a
+    /// host-resolved value.
+    pub async fn act_with_secret_provider(
+        &self,
+        target: impl Into<CommandTarget>,
+        command: PhoneCommand,
+        provider: Arc<dyn SecretProvider>,
+    ) -> CommandReceipt {
+        self.act_with(target.into(), command, Some(provider)).await
+    }
+
+    async fn act_with(
+        &self,
+        target: CommandTarget,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+    ) -> CommandReceipt {
         if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
@@ -528,6 +549,16 @@ impl Goat2PhoneAdapter {
         let is_mutating = command.is_mutating();
         let method = command.method_name();
         let mut receipt = if self.use_sidecar_for(&device_id).await {
+            if secret_override.is_some() {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("secret_fill_unsupported".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({ "method": method }),
+                };
+            }
             if is_mutating && self.privacy_curtain.is_active(&device_id) {
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
@@ -548,7 +579,9 @@ impl Goat2PhoneAdapter {
                 }
             }
         } else {
-            self.engine.execute_one(target, command).await
+            self.engine
+                .execute_one_with_secret_provider(target, command, secret_override)
+                .await
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {

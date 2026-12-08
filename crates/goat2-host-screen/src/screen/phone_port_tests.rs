@@ -594,6 +594,7 @@ async fn default_phone_engine_fails_closed_when_policy_unconfigured() {
                 target_ref: None,
                 limits: AppLimits::default(),
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                secret_requests: None,
             },
             PhoneMethod::PhoneBind,
             json!({}),
@@ -932,6 +933,7 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
         target_ref: None,
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
     };
 
     let auto_err = engine
@@ -1043,6 +1045,7 @@ async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_inse
         target_ref: None,
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
     };
 
     let auto_reply = engine

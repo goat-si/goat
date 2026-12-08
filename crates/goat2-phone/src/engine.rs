@@ -42,6 +42,8 @@ pub struct MockPhoneDriver {
     live_input_events: StdMutex<Vec<LiveInputEvent>>,
     tapped_refs: StdMutex<Vec<String>>,
     custom_elements: StdMutex<Option<Vec<ObservedElement>>>,
+    custom_foreground: StdMutex<Option<String>>,
+    echo_secret_in_fill_error: AtomicBool,
 }
 
 impl Default for MockPhoneDriver {
@@ -65,6 +67,8 @@ impl MockPhoneDriver {
             live_input_events: StdMutex::new(Vec::new()),
             tapped_refs: StdMutex::new(Vec::new()),
             custom_elements: StdMutex::new(None),
+            custom_foreground: StdMutex::new(None),
+            echo_secret_in_fill_error: AtomicBool::new(false),
         }
     }
 
@@ -80,6 +84,19 @@ impl MockPhoneDriver {
         if let Ok(mut guard) = self.custom_elements.lock() {
             *guard = elements;
         }
+    }
+
+    /// Reports this foreground bundle in observations instead of the lock-state default.
+    pub fn set_foreground_bundle(&self, bundle: Option<String>) {
+        if let Ok(mut guard) = self.custom_foreground.lock() {
+            *guard = bundle;
+        }
+    }
+
+    /// Makes the next secret fills fail with an error whose text holds the secret, like a careless
+    /// driver would, so tests can prove the engine never passes driver error text on.
+    pub fn echo_secret_in_fill_error(&self, on: bool) {
+        self.echo_secret_in_fill_error.store(on, Ordering::SeqCst);
     }
 
     pub fn filled_secret_sha256s(&self) -> Vec<String> {
@@ -243,16 +260,23 @@ impl PhoneDriver for MockPhoneDriver {
                 },
             ]
         };
+        let custom_foreground = self
+            .custom_foreground
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
         Ok(Observation {
             device_id: self.device_id.clone(),
             snapshot_id,
             platform: Platform::Mock,
             orientation: Orientation::Portrait,
-            foreground_bundle: Some(if locked {
-                "com.apple.springboard".to_owned()
-            } else {
-                "com.apple.MobileSMS".to_owned()
-            }),
+            foreground_bundle: Some(custom_foreground.unwrap_or_else(|| {
+                if locked {
+                    "com.apple.springboard".to_owned()
+                } else {
+                    "com.apple.MobileSMS".to_owned()
+                }
+            })),
             locked: Some(locked),
             secure_screen_detected: false,
             elements,
@@ -297,6 +321,12 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::InvalidArgument(
                 "resolved secret must not be empty".to_owned(),
             ));
+        }
+        if self.echo_secret_in_fill_error.load(Ordering::SeqCst) {
+            return Err(PhoneError::InvalidArgument(format!(
+                "field rejected {}",
+                secret.expose_for_driver()
+            )));
         }
         if self.inject_unknown_next.swap(false, Ordering::SeqCst) {
             return Ok(ActionEffect::Unknown);
@@ -1037,6 +1067,19 @@ impl CommandEngine {
         target: impl Into<CommandTarget>,
         command: PhoneCommand,
     ) -> CommandReceipt {
+        self.execute_one_with_secret_provider(target, command, None)
+            .await
+    }
+
+    /// [Self::execute_one] with a per-call [`SecretProvider`] for `FillSecret` (a host-held
+    /// one-use ref) in place of the engine's own provider. The provider is asked only after every
+    /// fence passed, so a refused call never resolves (or spends) the secret.
+    pub async fn execute_one_with_secret_provider(
+        &self,
+        target: impl Into<CommandTarget>,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+    ) -> CommandReceipt {
         let target = target.into();
         let device_id = target.device_id.as_str();
         let method = command.method_name();
@@ -1306,20 +1349,31 @@ impl CommandEngine {
                     json!({ "method": method }),
                 );
             }
-            if obs.locked != Some(true) && !has_secure_field(obs) {
-                return refused(
-                    active_snapshot,
-                    "no_secure_target_detected",
-                    json!({ "method": method }),
-                );
-            }
-            let Some(provider) = &self.secret_provider else {
+            let Some(provider) = secret_override.as_ref().or(self.secret_provider.as_ref()) else {
+                if obs.locked != Some(true) && !has_secure_field(obs) {
+                    return refused(
+                        active_snapshot,
+                        "no_secure_target_detected",
+                        json!({ "method": method }),
+                    );
+                }
                 return refused(
                     active_snapshot,
                     "secret_provider_unavailable",
                     json!({ "method": method }),
                 );
             };
+            let host_held = provider.requires_unlocked_device();
+            if let Err(code) = fill_target_check(obs, host_held) {
+                return refused(active_snapshot, code, json!({ "method": method }));
+            }
+            if host_held && !driver.capabilities().supports_zero_touch_secret {
+                return refused(
+                    active_snapshot,
+                    "secret_fill_unsupported",
+                    json!({ "method": method }),
+                );
+            }
             let _hold = self.privacy_curtain.acquire_device_hold(device_id);
             let scope = SecretAccessScope {
                 device_id: device_id.to_owned(),
@@ -1342,6 +1396,14 @@ impl CommandEngine {
                     );
                 }
             };
+            if host_held
+                && let Err(code) = self
+                    .fill_fences_still_hold(device_id, active_epoch, &obs.snapshot_id)
+                    .await
+            {
+                drop(secret);
+                return refused(active_snapshot, code, json!({ "method": method }));
+            }
             let detail = json!({
                 "method": method,
                 "secret": handle.redacted_tag(),
@@ -1353,6 +1415,15 @@ impl CommandEngine {
                 .await;
             drop(secret);
             drop(_hold);
+            // The driver held the plaintext: its error text never leaves the engine, only its code.
+            let res = match res {
+                Err(err) if !matches!(err, PhoneError::Transport(_)) => {
+                    let code = error_code_for(&err);
+                    drop(err);
+                    return refused(active_snapshot, code, detail);
+                }
+                other => other,
+            };
             return self
                 .finalize_effect(
                     device_id,
@@ -1497,6 +1568,37 @@ impl CommandEngine {
             res,
         )
         .await
+    }
+
+    /// Re-checks, after a host-held secret was resolved, that nothing changed while it resolved:
+    /// no emergency stop, the same live control epoch (not paused, revoked or expired), no taint or
+    /// pending wait-auth, and the observation the fill was checked against is still the latest.
+    async fn fill_fences_still_hold(
+        &self,
+        device_id: &str,
+        active_epoch: u64,
+        snapshot_id: &SnapshotId,
+    ) -> Result<(), &'static str> {
+        let state = self.state.lock().await;
+        if state.emergency_stopped {
+            return Err("emergency_stopped");
+        }
+        if let Err(denied) = state.locks.validate_epoch_detailed(device_id, active_epoch) {
+            return Err(denied.error_code());
+        }
+        let Some(session) = state.sessions.get(device_id) else {
+            return Err("device_not_found");
+        };
+        if session.taint.is_tainted() {
+            return Err("tainted_session");
+        }
+        if session.wait_auth.is_pending() {
+            return Err("wait_auth_pending");
+        }
+        match &session.last_observation {
+            Some(latest) if &latest.snapshot_id == snapshot_id => Ok(()),
+            _ => Err("stale_snapshot"),
+        }
     }
 
     #[allow(clippy::too_many_arguments)] // -- internal helper tying effect receipt to taint state
@@ -1656,6 +1758,62 @@ fn resolve_element<'a>(
 
 fn has_secure_field(obs: &Observation) -> bool {
     obs.elements.iter().any(|e| e.is_secure)
+}
+
+/// Foreground apps that render web pages: a host secret typed there could reach any site, past the
+/// blocked-host checks the tab path applies to a trusted URL, so host-held fills refuse them.
+const BROWSER_BUNDLES: &[&str] = &[
+    "com.apple.mobilesafari",
+    "com.apple.safariviewservice",
+    "com.google.chrome.ios",
+    "org.mozilla.ios.firefox",
+    "org.mozilla.ios.focus",
+    "com.microsoft.msedge",
+    "com.brave.ios.browser",
+    "com.duckduckgo.mobile.ios",
+    "com.opera.operatouch",
+    "com.android.chrome",
+    "com.chrome.beta",
+    "com.chrome.dev",
+    "com.chrome.canary",
+    "org.mozilla.firefox",
+    "org.mozilla.firefox_beta",
+    "org.mozilla.focus",
+    "com.microsoft.emmx",
+    "com.brave.browser",
+    "com.duckduckgo.mobile.android",
+    "com.opera.browser",
+    "com.opera.mini.native",
+    "com.sec.android.app.sbrowser",
+    "com.vivaldi.browser",
+    "com.kiwibrowser.browser",
+    "com.google.android.googlequicksearchbox",
+];
+
+fn is_browser_bundle(bundle: &str) -> bool {
+    let bundle = bundle.to_ascii_lowercase();
+    BROWSER_BUNDLES.contains(&bundle.as_str())
+}
+
+/// Where a secret fill may go. Device-held aliases: a secure field or the lock-screen keypad.
+/// Host-held refs: only an explicitly unlocked device, a secure field, and a known non-browser app.
+fn fill_target_check(obs: &Observation, host_held: bool) -> Result<(), &'static str> {
+    if !host_held {
+        if obs.locked != Some(true) && !has_secure_field(obs) {
+            return Err("no_secure_target_detected");
+        }
+        return Ok(());
+    }
+    if obs.locked != Some(false) {
+        return Err("device_locked");
+    }
+    if !has_secure_field(obs) {
+        return Err("no_secure_target_detected");
+    }
+    match obs.foreground_bundle.as_deref() {
+        Some(bundle) if !bundle.trim().is_empty() && !is_browser_bundle(bundle) => Ok(()),
+        _ => Err("secret_destination_refused"),
+    }
 }
 
 fn point_hits_secure_element(obs: &Observation, x: f64, y: f64) -> bool {
