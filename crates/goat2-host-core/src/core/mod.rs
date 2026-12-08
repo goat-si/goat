@@ -32,6 +32,7 @@ pub(crate) mod fork;
 pub(crate) mod handoff;
 mod host_adapters;
 mod host_background;
+mod host_files;
 mod host_lifecycle;
 mod host_maintenance;
 mod host_mcp;
@@ -709,18 +710,6 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub(crate) worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub(crate) store: Arc<dyn ThreadStore>,
-    /// The private local artifact store when `artifacts_store_enabled` is on and it opened
-    /// ([crate::artifacts]).
-    pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
-    /// Rendered artifact frames and their storage bridge (GOAT Artifacts P1-C), while the store is
-    /// open.
-    pub(crate) artifact_render:
-        Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>>,
-    /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
-    pub(crate) artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
-    /// Serializes each artifact write with its publication, so subscribers see changes in commit
-    /// order ([crate::mcp::artifacts]).
-    pub(crate) artifact_write_order: std::sync::Mutex<()>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub(crate) gate_logs: crate::gate_log::GateLogs,
@@ -852,11 +841,6 @@ pub struct Inner {
     /// One bot reconciliation pass at a time (see [crate::bot::models]).
     pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    /// Terminals in herdr-core (lane P3-T); connects on first use.
-    pub(crate) terminals: Arc<crate::terminal::TerminalService>,
-    /// Process-local HMAC-SHA256 secret signing MCP `terminal.*` handles and cursors (v1
-    /// `AgentTerminalTokens.ts`); never persisted or logged.
-    pub(crate) terminal_token_secret: [u8; 32],
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
     pub(crate) checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
@@ -869,13 +853,9 @@ pub struct Inner {
     /// Threads whose pending pull request watch updates are being sent (one send at a time), and
     /// whether another send was asked for meanwhile (the running one then goes again).
     pub(crate) pr_watch_flushing: Mutex<HashMap<ThreadId, bool>>,
-    /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
-    pub(crate) assets: Arc<crate::assets::AssetService>,
-    /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
-    pub(crate) uploads: Arc<crate::assets::uploads::AttachmentUploads>,
-    /// html.render references kept per thread so a row whose engine lost the result still gets
-    /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
-    html_renders: crate::html_render::recover::Recorded,
+    /// Artifacts, terminals, thread files, attachment uploads and recorded html.render pages
+    /// (core/host_files.rs); its lock is private to that module.
+    pub(crate) files: host_files::FilesState,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,

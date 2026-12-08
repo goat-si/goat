@@ -28,7 +28,7 @@ for dom, names in {
     "Screen": "screen cell_journals site_notes ephemeral_scripts sandbox_probe screen_relay tab_port browser_preview_frames devices cursor cursor_phases computer_use_state computer_use_control_lock computer_use_stop_clock",
     "Forge": "repository_keys storage_cleanup worktree_snapshots workspace_strategies workspace_extras preparations worktree_adoption_started checkpoints forge pr_watch_lock pr_sync_policy pr_watch_cache pr_watch_reads pr_watch_flushing projects project_clones project_scripts adoption_done",
     "Secrets": "secrets client_tokens approval_values memory_withdrawals memory_warned secret_reader passkey_backend secret_clock secret_requests secret_events secret_answers_in_flight memory",
-    "Files": "artifacts artifact_render artifact_updates artifact_write_order terminals terminal_token_secret assets uploads html_renders",
+    "Files": "files artifacts artifact_render artifact_updates artifact_write_order terminals terminal_token_secret assets uploads html_renders",
     "MCP": "mcp mcp_url tokens remote_mcp code_mode_probes turn_code_task_counts reply_inbox reply_inbox_clock external_mailboxes cell_recovery mcp_servers mcp_telemetry keys keys_refusal",
     "Pressure": "pressure pressure_now fleet_reading disk_reader disk_volumes disk_aliases disk_versions disk_retired disk_overflow disk_refresh pressure_refresh disk_sequence_floor resource_sampled pressure_feed",
     "Lifecycle": "doorbell opts sched fleet_updater auto_update auto_update_task stall shutting_down diagnostics tasks merge_tasks shutdown_lock merge_shutdown dev_import_lock",

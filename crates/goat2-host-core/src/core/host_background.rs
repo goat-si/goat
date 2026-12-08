@@ -21,7 +21,7 @@ impl Host {
 
     /// The attachment uploads (C5-36).
     pub fn attachment_uploads(&self) -> Arc<crate::assets::uploads::AttachmentUploads> {
-        self.inner.uploads.clone()
+        self.inner.files.uploads().clone()
     }
 
     /// One pending upload sweep now (the periodic task runs the same): first the draft bindings
@@ -38,7 +38,7 @@ impl Host {
         older_than_ms: Option<u64>,
     ) -> crate::assets::uploads::SweepReport {
         commands::settle_tentative_bindings(self, older_than_ms).await;
-        let uploads = self.inner.uploads.clone();
+        let uploads = self.inner.files.uploads().clone();
         tokio::task::spawn_blocking(move || uploads.sweep())
             .await
             .unwrap_or_default()

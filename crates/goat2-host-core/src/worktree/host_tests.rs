@@ -1792,7 +1792,7 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
 
-        let terminals: Arc<TerminalService> = host.inner.terminals.clone();
+        let terminals: Arc<TerminalService> = host.inner.files.terminals().clone();
         let t_wt = terminals
             .open(tid.as_str(), &wt.display().to_string(), vec![], 80, 24)
             .await
@@ -2078,7 +2078,7 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
 
-        let terminals: Arc<TerminalService> = host.inner.terminals.clone();
+        let terminals: Arc<TerminalService> = host.inner.files.terminals().clone();
         let refused = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
             .await
             .unwrap_err();

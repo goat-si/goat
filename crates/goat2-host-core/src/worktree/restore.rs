@@ -660,7 +660,7 @@ async fn close_terminals_before_set_aside(
     thread_id: &ThreadId,
     folder: &Path,
 ) -> Result<(), String> {
-    let service = &host.inner.terminals;
+    let service = host.inner.files.terminals();
     let unchecked = || {
         format!(
             "GOAT couldn't check the terminals open in {}, so it was left where it is. Try again.",

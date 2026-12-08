@@ -283,7 +283,7 @@ pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId
     if thread_ids.is_empty() {
         return;
     }
-    let terminals = host.inner.terminals.clone();
+    let terminals = host.inner.files.terminals().clone();
     let cleanup = tokio::spawn(async move {
         for tid in thread_ids {
             if let Err(err) = terminals.close_thread(tid.as_str()).await {

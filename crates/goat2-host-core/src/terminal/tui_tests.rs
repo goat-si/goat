@@ -310,7 +310,8 @@ async fn exercise_handoff(
     assert_eq!(opened.argv, [bin, resume_flag, &native]);
     let listed: Vec<_> = host1
         .inner
-        .terminals
+        .files
+        .terminals()
         .list(id.as_str())
         .await
         .unwrap()

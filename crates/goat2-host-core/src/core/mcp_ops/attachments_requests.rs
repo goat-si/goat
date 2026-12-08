@@ -128,7 +128,7 @@ impl Host {
                 return *e;
             }
         };
-        let assets = self.inner.assets.clone();
+        let assets = self.inner.files.assets().clone();
         let thread = caller.thread_id.clone();
         let mode = args.mode.unwrap_or_default();
         let published = tokio::task::spawn_blocking(move || {
@@ -143,7 +143,7 @@ impl Host {
             Ok(Ok(reference)) => {
                 // Kept for an engine that replaces the result with a summary (Antigravity): its
                 // row takes the page back by title and optional height (html_render/recover.rs).
-                self.inner.html_renders.record(
+                self.inner.files.html_renders().record(
                     &caller.thread_id,
                     &caller.run_id,
                     reference.clone(),
@@ -330,7 +330,7 @@ impl Host {
             Err(error) => return (*error).into(),
         };
         let key = mcp_command_key(caller, "attachment.prepare_upload", &args.client_request_id);
-        let uploads = self.inner.uploads.clone();
+        let uploads = self.inner.files.uploads().clone();
         let made = tokio::task::spawn_blocking(move || {
             uploads.create_for_caller(&thread, &thread, &key, args.upload)
         })
@@ -375,7 +375,7 @@ impl Host {
             Ok(thread) => thread,
             Err(error) => return (*error).into(),
         };
-        let uploads = self.inner.uploads.clone();
+        let uploads = self.inner.files.uploads().clone();
         let id = args.attachment_id;
         let discarded =
             tokio::task::spawn_blocking(move || uploads.discard(&thread, &thread, &id)).await;

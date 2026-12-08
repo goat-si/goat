@@ -478,7 +478,7 @@ impl Host {
         // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
-                self.inner.html_renders.end_run(id, &done.run_id);
+                self.inner.files.html_renders().end_run(id, &done.run_id);
                 self.inner.mcp.cell_recovery().end_run(id, &done.run_id);
                 self.inner.mcp.end_turn_code_tasks(id);
             }

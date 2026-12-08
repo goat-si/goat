@@ -760,7 +760,7 @@ async fn removed_worktree_refuses_revert_file_write_terminal_child_launch_and_wo
     // 3. Terminal start is refused.
     let term_err = crate::terminal::ws::open(
         &host,
-        &host.inner.terminals,
+        host.inner.files.terminals(),
         "k-term",
         &tid,
         None,

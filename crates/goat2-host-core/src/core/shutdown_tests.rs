@@ -338,7 +338,7 @@ async fn the_store_lock_is_released_while_a_service_with_a_write_gate_outlives_t
     .unwrap();
     // Stand-ins for a seal task and a terminal reader still running after the host is gone.
     let checkpoints = host.inner.checkpoints.clone();
-    let terminals = host.inner.terminals.clone();
+    let terminals = host.inner.files.terminals().clone();
     host.shutdown().await;
     assert_eq!(Arc::strong_count(&host.inner), 1);
     drop(host);

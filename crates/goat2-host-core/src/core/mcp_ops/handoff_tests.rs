@@ -288,7 +288,8 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
         );
         let (bytes, mime) = host
             .inner
-            .assets
+            .files
+            .assets()
             .read_thread_blob(&thread, &image.attachment_id)
             .unwrap();
         assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));

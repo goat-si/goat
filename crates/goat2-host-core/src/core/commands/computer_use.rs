@@ -113,7 +113,7 @@ pub(super) async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) 
     let has_app_engine = host.inner.opts.app_engine.is_some();
     let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
     let home_dir = host.inner.opts.skills_home_dir.clone();
-    let assets = host.inner.assets.clone();
+    let assets = host.inner.files.assets().clone();
 
     let listing = tokio::task::spawn_blocking(move || {
         let always_allowed = match (&desk, &thread_id) {
@@ -148,7 +148,7 @@ pub(super) async fn native_app_icon_url(
     host: &Host,
     app: goat2_contracts::NativeAppIconRef,
 ) -> CommandReply {
-    let assets = host.inner.assets.clone();
+    let assets = host.inner.files.assets().clone();
     let provider = host.desktop_apps_provider().cloned();
     let home_dir = host.inner.opts.skills_home_dir.clone();
 

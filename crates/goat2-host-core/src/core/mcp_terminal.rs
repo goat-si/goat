@@ -198,9 +198,9 @@ fn result_json(
     status_override: Option<&'static str>,
 ) -> Value {
     let owned = is_agent_owned(info, caller, permit);
-    let generation = host.inner.terminals.generation(&info.address);
+    let generation = host.inner.files.terminals().generation(&info.address);
     let handle = issue_token(
-        &host.inner.terminal_token_secret,
+        host.inner.files.terminal_token_secret(),
         &TerminalToken {
             thread_id: caller.thread_id.as_str().to_owned(),
             terminal_id: info.address.clone(),
@@ -347,7 +347,7 @@ pub(crate) async fn authorize_operate(
     require_grant(host, caller, Grant::TerminalOperate, path).await?;
     let permit = permit_for(host, caller).await?;
     if let Some(raw) = handle {
-        let token = read_token(&host.inner.terminal_token_secret, raw)?;
+        let token = read_token(host.inner.files.terminal_token_secret(), raw)?;
         check_token_binding(caller, &permit, &token)?;
         if !token.mutable {
             return Err(denied(
@@ -366,7 +366,13 @@ pub(crate) async fn list(host: &Host, caller: &Caller, _args: TerminalListArgs) 
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
-    let all = match host.inner.terminals.list(caller.thread_id.as_str()).await {
+    let all = match host
+        .inner
+        .files
+        .terminals()
+        .list(caller.thread_id.as_str())
+        .await
+    {
         Ok(list) => list,
         Err(error) => return map_terminal_error(error),
     };
@@ -399,7 +405,7 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
-    let handle = match read_token(&host.inner.terminal_token_secret, &args.handle) {
+    let handle = match read_token(host.inner.files.terminal_token_secret(), &args.handle) {
         Ok(token) => token,
         Err(refusal) => return refusal,
     };
@@ -408,7 +414,7 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
     }
     let cursor = match args.cursor.as_deref() {
         Some(raw) => {
-            let parsed = match read_token(&host.inner.terminal_token_secret, raw) {
+            let parsed = match read_token(host.inner.files.terminal_token_secret(), raw) {
                 Ok(token) => token,
                 Err(refusal) => return refusal,
             };
@@ -427,14 +433,20 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
         }
         None => None,
     };
-    let info = match host.inner.terminals.record(&handle.terminal_id).await {
+    let info = match host
+        .inner
+        .files
+        .terminals()
+        .record(&handle.terminal_id)
+        .await
+    {
         Ok(info) => info,
         Err(error) => return map_terminal_error(error),
     };
     if info.thread_id != caller.thread_id.as_str() {
         return denied("This terminal handle belongs to another opener, binding or workspace.");
     }
-    let current_gen = host.inner.terminals.generation(&info.address);
+    let current_gen = host.inner.files.terminals().generation(&info.address);
     let requested_gen = cursor
         .as_ref()
         .map(|c| c.generation)
@@ -452,7 +464,8 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
     };
     let (read, end_position) = match host
         .inner
-        .terminals
+        .files
+        .terminals()
         .read_for_mcp(&info.address, from_cursor, max_bytes, info.cols, info.rows)
         .await
     {
@@ -479,7 +492,7 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
     };
     let gap = gen_reset || read.reset || read.read.gap;
     let next_cursor = issue_token(
-        &host.inner.terminal_token_secret,
+        host.inner.files.terminal_token_secret(),
         &TerminalToken {
             thread_id: handle.thread_id,
             terminal_id: handle.terminal_id,
@@ -516,7 +529,8 @@ pub(crate) async fn open(host: &Host, caller: &Caller, _args: TerminalOpenArgs) 
     }
     let info = match host
         .inner
-        .terminals
+        .files
+        .terminals()
         .open_agent(
             caller.thread_id.as_str(),
             &permit.root,
@@ -542,7 +556,7 @@ async fn load_owned_for_mutation(
 ) -> Result<(TerminalPermit, TerminalInfo), SurfaceResult> {
     require_grant(host, caller, Grant::TerminalOperate, path).await?;
     let permit = permit_for(host, caller).await?;
-    let token = read_token(&host.inner.terminal_token_secret, raw_handle)?;
+    let token = read_token(host.inner.files.terminal_token_secret(), raw_handle)?;
     check_token_binding(caller, &permit, &token)?;
     if !token.mutable {
         return Err(denied(
@@ -551,14 +565,15 @@ async fn load_owned_for_mutation(
     }
     let info = host
         .inner
-        .terminals
+        .files
+        .terminals()
         .record(&token.terminal_id)
         .await
         .map_err(map_terminal_error)?;
     if !is_agent_owned(&info, caller, &permit) {
         return Err(denied("Only the terminal opener may mutate it."));
     }
-    if host.inner.terminals.generation(&info.address) != token.generation {
+    if host.inner.files.terminals().generation(&info.address) != token.generation {
         return Err(err(
             ErrorCode::Conflict,
             "conflict",
@@ -589,7 +604,8 @@ pub(crate) async fn write(host: &Host, caller: &Caller, args: TerminalWriteArgs)
     }
     if let Err(error) = host
         .inner
-        .terminals
+        .files
+        .terminals()
         .write_for_mcp(&info.address, args.data.as_bytes(), info.cols, info.rows)
         .await
     {
@@ -608,7 +624,7 @@ pub(crate) async fn clear(
             Ok(pair) => pair,
             Err(refusal) => return refusal,
         };
-    if let Err(error) = host.inner.terminals.clear(&info.address).await {
+    if let Err(error) = host.inner.files.terminals().clear(&info.address).await {
         return map_terminal_error(error);
     }
     SurfaceResult::ok(result_json(host, caller, &permit, &info, None))
@@ -627,7 +643,8 @@ pub(crate) async fn restart(
     let env = permit.env.clone();
     let restarted = match host
         .inner
-        .terminals
+        .files
+        .terminals()
         .restart(
             &info.address,
             info.cols.max(1),
@@ -652,7 +669,7 @@ pub(crate) async fn close(
             Ok(pair) => pair,
             Err(refusal) => return refusal,
         };
-    if let Err(error) = host.inner.terminals.close(&info.address).await {
+    if let Err(error) = host.inner.files.terminals().close(&info.address).await {
         return map_terminal_error(error);
     }
     SurfaceResult::ok(result_json(host, caller, &permit, &info, Some("closed")))

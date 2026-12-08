@@ -1815,7 +1815,7 @@ impl Host {
             self.forget_thread(id);
             // Deleted for good: its artifacts stay, detached from it.
             self.detach_gone_artifact_threads_async().await;
-            let terminals = self.inner.terminals.clone();
+            let terminals = self.inner.files.terminals().clone();
             let thread_id = id.clone();
             let cleanup = tokio::spawn(async move {
                 if let Err(err) = terminals.close_thread(thread_id.as_str()).await {
@@ -2104,7 +2104,7 @@ impl Host {
             .await;
             self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
-            let terminals = self.inner.terminals.clone();
+            let terminals = self.inner.files.terminals().clone();
             let thread_id = id.clone();
             let cleanup = tokio::spawn(async move {
                 if let Err(err) = terminals.close_thread(thread_id.as_str()).await {

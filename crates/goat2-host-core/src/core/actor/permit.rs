@@ -86,7 +86,7 @@ impl Actor {
         // for finished terminals before checking, so a TUI that exits right after is not missed.
         let released = self
             .tui_check_needed
-            .then(|| self.host.inner.terminals.watch_finished());
+            .then(|| self.host.inner.files.terminals().watch_finished());
         if let Err(refusal) = self.check_tui_free().await {
             self.phase = Phase::Idle;
             if for_goal {

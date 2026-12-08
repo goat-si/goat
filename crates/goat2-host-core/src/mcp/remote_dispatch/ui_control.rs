@@ -497,7 +497,8 @@ pub(crate) async fn ui_asset_url(
         })?;
     let url = host
         .inner
-        .assets
+        .files
+        .assets()
         .mint_remote(&machine.node_id, &owner)
         .map_err(|_| {
             crate::api::command_error(
@@ -554,7 +555,7 @@ pub(super) async fn ui_asset_read(
     len: u32,
 ) -> PeerRpcResponse {
     use base64::Engine as _;
-    let assets = host.inner.assets.clone();
+    let assets = host.inner.files.assets().clone();
     let read = tokio::task::spawn_blocking(move || assets.read_chunk(&token, offset, len)).await;
     match read {
         Ok(Ok(chunk)) => {

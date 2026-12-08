@@ -475,7 +475,7 @@ async fn offer_into(
         Ok(request) => request,
         Err(refusal) => return refusal,
     };
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let scan = {
         let uploads = uploads.clone();
         let record = record.clone();
@@ -673,7 +673,7 @@ pub(crate) fn granted(host: &Host, grant: &Grant, attachments: &[ChatAttachment]
             .zip(&grant.manifest)
             .enumerate()
             .all(|(index, (a, entry))| {
-                let uploads = &host.inner.uploads;
+                let uploads = host.inner.files.uploads();
                 uploads
                     .upload_key(&record, &a.id)
                     .is_some_and(|key| key.starts_with(&format!("{prefix}{index}.")))
@@ -730,7 +730,7 @@ fn start(
             )),
         }
     });
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let owned = host.clone();
     let task = tokio::spawn(async move {
         let stored = uploads
@@ -861,7 +861,7 @@ pub(crate) async fn chunk(
         Ok(Ok(Err(error))) => return upload_refusal(error),
         _ => return lost(),
     };
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let id = attachment.id.clone();
     let digest = tokio::task::spawn_blocking(move || uploads.stored_upload(&thread_id, &id))
         .await

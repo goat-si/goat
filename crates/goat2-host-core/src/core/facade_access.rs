@@ -78,7 +78,7 @@ impl Host {
 
     /// The asset service behind the asset routes.
     pub fn asset_service(&self) -> &Arc<crate::assets::AssetService> {
-        &self.inner.assets
+        self.inner.files.assets()
     }
 
     /// The ephemeral code-cell scripts served to the screen runner.

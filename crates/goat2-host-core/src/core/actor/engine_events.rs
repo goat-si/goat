@@ -146,7 +146,8 @@ impl Actor {
                 // gets it back from the host's own record of this run (html_render/recover.rs).
                 self.host
                     .inner
-                    .html_renders
+                    .files
+                    .html_renders()
                     .recover(&self.id, &run_id, &mut item);
                 self.host
                     .inner
@@ -164,7 +165,7 @@ impl Actor {
                     && let TurnItemBody::DynamicTool { output, .. } = &mut item.body
                     && let Some(raw_output) = output.take()
                 {
-                    let assets = self.host.inner.assets.clone();
+                    let assets = self.host.inner.files.assets().clone();
                     let thread_id = self.id.clone();
                     match tokio::task::spawn_blocking(move || {
                         let mut ingested = raw_output;

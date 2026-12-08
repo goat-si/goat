@@ -2639,7 +2639,7 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<crate::api::ArtifactUpdate>> {
         self.artifact_store()
-            .map(|_| self.inner.artifact_updates.subscribe())
+            .map(|_| self.inner.files.artifact_updates().subscribe())
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
@@ -2791,7 +2791,7 @@ impl WsHost for Host {
     }
 
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
-        Some(self.inner.terminals.clone())
+        Some(self.inner.files.terminals().clone())
     }
 
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
@@ -2840,17 +2840,17 @@ impl WsHost for Host {
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
-        Some(self.inner.assets.clone())
+        Some(self.inner.files.assets().clone())
     }
 
     fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
-        Some(self.inner.uploads.clone())
+        Some(self.inner.files.uploads().clone())
     }
 
     fn artifact_render(
         &self,
     ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
-        self.inner.artifact_render.clone()
+        self.inner.files.artifact_render().clone()
     }
 
     fn cards_caught_up(&self) {

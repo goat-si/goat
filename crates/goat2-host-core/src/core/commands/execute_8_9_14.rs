@@ -28,7 +28,7 @@ pub(super) async fn execute_8(
             ..
         } => {
             use crate::assets::{AssetError, AssetSource};
-            let assets = host.inner.assets.clone();
+            let assets = host.inner.files.assets().clone();
             let thread_known = host.inner.store.card(&thread_id).is_some();
             if !thread_known {
                 return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
