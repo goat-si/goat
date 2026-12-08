@@ -45,7 +45,7 @@
   "settings.deviceSettings.ready": "준비됨",
   "settings.deviceSettings.refresh": "새로 고침",
   "settings.deviceSettings.remoteNotice": "{machine}의 디바이스 지원은 그 기기의 GOAT에서 설정해요. 여기서 바꾸는 기능은 아직 없어요.",
-  "settings.deviceSettings.remoteOn": "{machine}의 기기 설정이에요. 읽기와 변경은 {machine}에서 이뤄져요. 기기 연결과 도구 업데이트는 {machine}에서 직접 해요.",
+  "settings.deviceSettings.remoteOn": "{machine}의 기기 설정이에요. 읽기와 변경은 그쪽에서 이뤄져요. 기기 연결과 도구 업데이트는 {machine}에서 직접 해요.",
   "settings.deviceSettings.revoke": "접근 회수",
   "settings.deviceSettings.saveFailed": "디바이스 설정을 저장하지 못했어요: {error}",
   "settings.deviceSettings.scanningPhysical": "연결된 실물 기기를 확인하는 중…",
