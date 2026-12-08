@@ -23,6 +23,14 @@ mod engine;
 mod observe_image;
 pub use engine::Goat2PhoneEngine;
 
+/// Bytes the screen cell adds around a phone reply value before it checks the cell's
+/// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
+/// (`child/phone_call.rs`).
+const PHONE_RESULT_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
+
+/// Next step on a phone `image_too_large` refusal; the cell adds `limit.imageBytesRemaining`.
+pub(crate) const PHONE_IMAGE_BUDGET_NEXT_STEP: &str = "Take the next screenshot in a new cell, which starts with a fresh image budget, or raise the cell's imageBytes limit; limit.imageBytesRemaining shows what this cell has left.";
+
 /// Every `screen.phone()` wire method sent by `goat2-screen-cell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

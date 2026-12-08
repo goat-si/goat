@@ -13,6 +13,9 @@ use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
 use super::*;
 
+#[path = "contention_tests.rs"]
+mod contention_tests;
+
 #[derive(Debug, Clone, PartialEq)]
 enum BackendCall {
     ListDevices,
@@ -74,6 +77,12 @@ struct FakeState {
     live_touch_entered: Option<Arc<tokio::sync::Notify>>,
     live_touch_release: Option<Arc<tokio::sync::Notify>>,
     release_hid_notify: Option<Arc<tokio::sync::Notify>>,
+    /// Signalled when a screenshot capture starts; the capture then waits for a permit.
+    shot_entered: Option<Arc<tokio::sync::Notify>>,
+    shot_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Signalled when a keep-awake start begins; the start then waits for a permit.
+    keep_awake_entered: Option<Arc<tokio::sync::Notify>>,
+    keep_awake_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Default for FakeState {
@@ -159,6 +168,10 @@ impl Default for FakeState {
             live_touch_entered: None,
             live_touch_release: None,
             release_hid_notify: None,
+            shot_entered: None,
+            shot_gate: None,
+            keep_awake_entered: None,
+            keep_awake_gate: None,
         }
     }
 }
@@ -211,8 +224,17 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
-        let mut s = self.state.lock().unwrap();
-        s.calls.push(BackendCall::Screenshot(udid.into()));
+        let (entered, gate) = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::Screenshot(udid.into()));
+            (s.shot_entered.clone(), s.shot_gate.clone())
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
         Ok(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
     }
 
@@ -499,9 +521,25 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn set_keep_awake(&self, udid: &str, enabled: bool) -> Result<bool, PhysicalIosError> {
+        let (entered, gate) = {
+            let mut s = self.state.lock().unwrap();
+            if enabled {
+                (s.keep_awake_entered.clone(), s.keep_awake_gate.clone())
+            } else {
+                s.keep_awake_calls.push((udid.into(), enabled));
+                return Ok(false);
+            }
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
+        // Recorded when the start takes effect, so a start that lands late is ordered last.
         let mut s = self.state.lock().unwrap();
         s.keep_awake_calls.push((udid.into(), enabled));
-        Ok(enabled && s.keep_awake_ok)
+        Ok(s.keep_awake_ok)
     }
 
     async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
@@ -3026,14 +3064,14 @@ async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
     assert!(
         service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0)
+            .engage_keep_awake_at(UDID, backend.clone(), t0)
             .await
     );
     let calls = keep_awake_calls(&backend).len();
     assert!(
         service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(5))
+            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(5))
             .await
     );
     assert_eq!(
@@ -3045,7 +3083,7 @@ async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
     assert!(
         !service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(16))
+            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(16))
             .await
     );
     assert_eq!(keep_awake_calls(&backend).len(), calls + 1);

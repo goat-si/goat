@@ -46,6 +46,18 @@ pub(crate) fn combine_lock_state(detail: &Value, daemon: LockStateReport) -> Loc
     }
 }
 
+/// The verdict for releasing pixels or input under a combined lock state. Only a real lock
+/// signal (the device or daemon saying locked, or a lock banner) is `device_locked`; a daemon
+/// that did not answer, answered "unknown", or an answer without a lock field is the retryable
+/// `lock_state_unknown`. Both withhold.
+pub(crate) fn require_unlocked(state: LockStateReport) -> Result<(), PhysicalIosError> {
+    match state {
+        LockStateReport::Unlocked => Ok(()),
+        LockStateReport::Locked => Err(PhysicalIosError::DeviceLocked),
+        LockStateReport::Unknown => Err(PhysicalIosError::LockStateUnknown),
+    }
+}
+
 /// Maps a daemon UDS error envelope.
 pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
     let Some(err) = err else {
@@ -618,6 +630,22 @@ impl NativeRustIosBackend {
         let mut fg = foreground_from_detail(detail);
         fg.locked = self.lock_tri_state(dev_id, detail).await != LockStateReport::Unlocked;
         fg
+    }
+
+    /// Foreground for gating input: `locked` only on a real lock signal; a lock state that
+    /// could not be confirmed is the retryable `lock_state_unknown` (still refused).
+    pub(crate) async fn foreground_for_input(
+        &self,
+        dev_id: &str,
+        detail: &Value,
+    ) -> Result<ForegroundState, PhysicalIosError> {
+        let state = self.lock_tri_state(dev_id, detail).await;
+        if state == LockStateReport::Unknown {
+            return Err(PhysicalIosError::LockStateUnknown);
+        }
+        let mut fg = foreground_from_detail(detail);
+        fg.locked = state == LockStateReport::Locked;
+        Ok(fg)
     }
 
     /// Recovery after a live input with an unknown outcome: release HID, then require a fresh
