@@ -1,0 +1,429 @@
+//! Launching a provider instance: model routes and their health, the driver target, and
+//! plan-mode support.
+
+use super::*;
+
+impl Providers {
+    /// Listed: a valid id and a driver this build has.
+    pub(super) fn listed(&self, instance: &ProviderInstance) -> bool {
+        valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
+    }
+
+    /// Record the model route `instance`'s driver named after its probe. True when it names an
+    /// endpoint to check ([Providers::check_route]).
+    pub fn set_route(&self, instance: &str, route: Option<&str>) -> bool {
+        let checkable = {
+            let mut table = self.routes.lock().expect("routes");
+            table.set(instance, route, &crate::util::now_rfc3339());
+            table.targets().iter().any(|(id, _, _)| id == instance)
+        };
+        self.publish_routes();
+        checkable
+    }
+
+    /// Check `instance`'s route now (2 s at most).
+    pub async fn check_route(&self, instance: &str) {
+        let target = self
+            .routes
+            .lock()
+            .expect("routes")
+            .targets()
+            .into_iter()
+            .find(|(id, _, _)| id == instance);
+        if let Some((_, host, port)) = target {
+            let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
+            self.routes.lock().expect("routes").record(
+                instance,
+                &(host, port),
+                result,
+                &crate::util::now_rfc3339(),
+            );
+        }
+        self.publish_routes();
+    }
+
+    /// Check every known route again (the host does this every minute: a proxy that comes back
+    /// after the host started shows as reachable without a provider refresh).
+    pub async fn check_routes(&self) {
+        let targets = self.routes.lock().expect("routes").targets();
+        let results = futures_util::future::join_all(targets.into_iter().map(
+            |(id, host, port)| async move {
+                let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
+                (id, (host, port), result)
+            },
+        ))
+        .await;
+        {
+            let now = crate::util::now_rfc3339();
+            let mut table = self.routes.lock().expect("routes");
+            for (id, checked, result) in results {
+                table.record(&id, &checked, result, &now);
+            }
+        }
+        self.publish_routes();
+    }
+
+    /// Route health for host status: listed, turned-on instances only, by instance id.
+    pub fn routes(&self) -> Vec<goat2_contracts::ProviderRouteHealth> {
+        let on: std::collections::HashSet<String> = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .filter(|i| i.enabled && self.listed(i))
+                .map(|i| i.instance_id.clone())
+                .collect()
+        };
+        let health = {
+            let mut table = self.routes.lock().expect("routes");
+            table.retain(&|id| on.contains(id));
+            table.health()
+        };
+        self.publish_routes();
+        health
+    }
+
+    /// Wakes when a route's state or reason changes, or a route comes or goes.
+    pub fn watch_routes(&self) -> watch::Receiver<u64> {
+        self.routes_version.subscribe()
+    }
+
+    pub(super) fn publish_routes(&self) {
+        let version = self.routes.lock().expect("routes").version();
+        self.routes_version.send_if_modified(|current| {
+            let changed = *current != version;
+            *current = version;
+            changed
+        });
+    }
+
+    /// A turned-off registry instance offers no sign-in (v1 driverSnapshots.ts:71-78): its setup
+    /// flags are cleared and an idle sign-in entry (its methods) goes; a running flow stays.
+    pub(super) fn forget_registry_sign_in(&self, state: &mut State, instance: &ProviderInstance) {
+        if let Some(registry) = self.registry.get() {
+            registry.clear_setup_for_instance(instance);
+        }
+        if state
+            .auth
+            .get(&instance.instance_id)
+            .is_some_and(|a| a.phase == ProviderAuthPhase::Idle)
+        {
+            state.auth.remove(&instance.instance_id);
+        }
+    }
+
+    /// The instance as a driver runs it. A non-default instance gets its private home,
+    /// created (mode 0700) before it is handed over; the default instance (id = driver kind)
+    /// uses the driver's shared home. A home is never deleted here: credentials stay until the
+    /// person signs out. Err when the home cannot be prepared (the message names no path):
+    /// the caller reports it and never falls back to the shared home.
+    #[doc(hidden)]
+    pub fn target_of(&self, instance: &ProviderInstance) -> Result<ProviderTarget, String> {
+        if !valid_instance_id(&instance.instance_id) {
+            return Err(format!(
+                "provider {} is not a valid instance id",
+                instance.instance_id
+            ));
+        }
+        // A stored ~/ path that cannot be expanded now (HOME unset) is an error, never a quiet
+        // fall back to the default program or home.
+        let mut paths = BTreeMap::new();
+        for key in [
+            settings::BINARY_PATH,
+            settings::HOME_PATH,
+            settings::SHADOW_HOME_PATH,
+        ] {
+            if let Some(value) = instance.config.get(key) {
+                let path = settings::expand_home(value)
+                    .ok_or_else(|| format!("Cannot use this provider's {key}: HOME is not set."))?;
+                paths.insert(key, path);
+            }
+        }
+        let path_of = |key: &str| paths.get(key).cloned();
+        let home = if instance.instance_id == instance.driver {
+            None
+        } else {
+            // A person-chosen private home (v1 shadowHomePath), else the host-owned one.
+            let (home, prepared) = match path_of(settings::SHADOW_HOME_PATH) {
+                Some(home) => {
+                    let prepared = settings::prepare_custom_home(&home);
+                    (home, prepared)
+                }
+                None => {
+                    let home = self.homes.join(&instance.instance_id);
+                    let prepared = prepare_home(&self.homes, &home);
+                    (home, prepared)
+                }
+            };
+            if let Err(err) = prepared {
+                // No path in the log: home paths stay out of tracing.
+                tracing::warn!(instance = %instance.instance_id, error = %err, "provider home not prepared");
+                return Err("Could not prepare this provider's private home folder.".into());
+            }
+            Some(home)
+        };
+        // Only the variables the instance names: a value left over from a save that failed
+        // halfway is never used. Secret config entries (`__config__:<key>`) are explicitly
+        // excluded from child-process environment variables.
+        let (mut env, server_password): (BTreeMap<String, String>, Option<String>) = {
+            let state = self.state.lock().expect("providers");
+            let values = state.secrets.get(&instance.instance_id);
+            let env = instance
+                .environment
+                .iter()
+                .filter(|name| !is_secret_config_storage_key(name))
+                .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
+                .collect();
+            let server_password = if instance.driver == "opencode"
+                && instance
+                    .secret_config
+                    .iter()
+                    .any(|key| key == settings::SERVER_PASSWORD)
+            {
+                values
+                    .and_then(|map| map.get(&secret_config_storage_key(settings::SERVER_PASSWORD)))
+                    .cloned()
+            } else {
+                None
+            };
+            (env, server_password)
+        };
+        if instance.driver == "claudeAgent"
+            && let Some(window) = instance
+                .config
+                .get(settings::AUTO_COMPACT_WINDOW)
+                .map(|v| v.trim())
+                .filter(|v| settings::is_valid_auto_compact_window(v))
+        {
+            env.insert(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(),
+                window.to_owned(),
+            );
+        }
+        let server_url = if instance.driver == "opencode" {
+            instance.config.get(settings::SERVER_URL).cloned()
+        } else {
+            None
+        };
+        let binary = path_of(settings::BINARY_PATH);
+        let args = instance
+            .config
+            .get(settings::LAUNCH_ARGS)
+            .map(|a| settings::tokenize_launch_args(a))
+            .unwrap_or_default();
+        let launch = (binary.is_some() || !args.is_empty() || !env.is_empty())
+            .then_some(crate::engine::LaunchSpec { binary, args, env });
+        Ok(ProviderTarget {
+            instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
+            launch,
+            home,
+            shared_home: path_of(settings::HOME_PATH),
+            server_url,
+            server_password,
+        })
+    }
+
+    /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
+    /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
+    /// launch-arg folding).
+    pub fn instance_launch_args_is_plan_mode(&self, instance_id: &ProviderInstanceId) -> bool {
+        let raw = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id.as_str())
+                .and_then(|i| i.config.get(settings::LAUNCH_ARGS))
+                .cloned()
+        };
+        let Some(raw) = raw else {
+            return false;
+        };
+        launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
+    }
+
+    pub async fn instance_plan_mode(
+        &self,
+        host: &dyn ProvidersHost,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        self.instance_plan_mode_within(host, id, enabled, REFRESH_ANSWER_WITHIN)
+            .await
+    }
+
+    // Called under the command lock after the bounded probe wait. Re-read the current
+    // provider state so a change while the lock was released cannot admit stale support.
+    pub fn instance_plan_mode_now(
+        &self,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        let state = self.state.lock().expect("providers");
+        let support = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == id.as_str())
+            .and_then(|instance| self.factory_of(instance).map(|factory| (instance, factory)))
+            .and_then(|(instance, factory)| {
+                state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING))
+                    .map(|probe| {
+                        plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                    })
+            });
+        support.unwrap_or_else(|| goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("provider status unavailable while determining Plan mode support".into()),
+        })
+    }
+
+    pub async fn instance_plan_mode_within(
+        &self,
+        host: &dyn ProvidersHost,
+        id: &ProviderInstanceId,
+        enabled: bool,
+        within: Duration,
+    ) -> goat2_contracts::ProviderPlanMode {
+        let unavailable = || goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("the selected provider does not support Plan mode".into()),
+        };
+        let deadline = tokio::time::Instant::now() + within;
+        let mut started_generation = None;
+        loop {
+            let row_generation = {
+                let state = self.state.lock().expect("providers");
+                let Some(instance) = state
+                    .instances
+                    .iter()
+                    .find(|i| i.instance_id == id.as_str())
+                else {
+                    return unavailable();
+                };
+                if self.factory_of(instance).is_none() {
+                    return unavailable();
+                }
+                if !enabled {
+                    return goat2_contracts::ProviderPlanMode {
+                        supported: false,
+                        reason: Some("interaction mode is not enabled".into()),
+                    };
+                }
+                let probe = state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING));
+                if let Some(probe) = probe {
+                    return self
+                        .factory_of(instance)
+                        .map_or_else(unavailable, |factory| {
+                            plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                        });
+                }
+                state.row_gens.get(id.as_str()).copied().unwrap_or(0)
+            };
+            if started_generation != Some(row_generation) {
+                started_generation = Some(row_generation);
+                let probing = host.clone_host();
+                let id = id.to_string();
+                let task = tokio::spawn(async move {
+                    let _ = probing.providers().refresh(&*probing, Some(&id)).await;
+                });
+                host.track(&task);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return goat2_contracts::ProviderPlanMode {
+                    supported: false,
+                    reason: Some(
+                        "provider status check timed out while determining Plan mode support"
+                            .into(),
+                    ),
+                };
+            }
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + Duration::from_millis(20)).min(deadline),
+            )
+            .await;
+        }
+    }
+}
+
+pub(super) fn plan_mode_support(
+    driver: &str,
+    factory: &dyn goat2_engine_api::EngineFactory,
+    probe: &goat2_contracts::ProviderProbeResult,
+    enabled: bool,
+) -> goat2_contracts::ProviderPlanMode {
+    let probe_error = probe.status == ServerProviderState::Error
+        || probe.status == ServerProviderState::Disabled
+        || is_timed_out_marker(probe)
+        || probe.message.as_deref() == Some(CHECKING)
+        || probe.message.as_deref() == Some("This driver cannot report its status yet.");
+    let supported =
+        enabled && !probe_error && driver == "codex" && factory.supports_plan_mode(probe);
+    let reason = if supported {
+        None
+    } else if !enabled {
+        Some("interaction mode is not enabled".into())
+    } else if probe_error {
+        Some(
+            probe
+                .message
+                .clone()
+                .unwrap_or_else(|| "provider status check failed".into()),
+        )
+    } else {
+        Some("the selected provider does not support Plan mode".into())
+    };
+    goat2_contracts::ProviderPlanMode { supported, reason }
+}
+
+pub fn launch_args_is_plan_mode(args: &[String]) -> bool {
+    let mut is_plan = false;
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        index += 1;
+        let Some(flag) = word.strip_prefix("--") else {
+            continue;
+        };
+        let (name, value) = if let Some((n, v)) = flag.split_once('=') {
+            (n, Some(v))
+        } else {
+            let takes_value = index < args.len() && !args[index].starts_with("--");
+            if takes_value && flag != "dangerously-skip-permissions" {
+                let v = args[index].as_str();
+                index += 1;
+                (flag, Some(v))
+            } else {
+                (flag, None)
+            }
+        };
+        match name {
+            "permission-mode" => {
+                is_plan = value.is_some_and(is_plan_mode_key);
+            }
+            "dangerously-skip-permissions" if value.is_none() || value == Some("true") => {
+                is_plan = false;
+            }
+            _ => {}
+        }
+    }
+    is_plan
+}
+
+/// Whether a mode string represents read-only Plan mode (e.g. `"plan"`, `"plan_mode"`,
+/// `"plan-mode"`, `"architect/plan"`, `"readonly_plan"`), avoiding false positives such as
+/// `"explanation"`.
+pub fn is_plan_mode_key(text: &str) -> bool {
+    let tail = text.trim().rsplit(['#', '/']).next().unwrap_or("").trim();
+    let key: String = tail
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
+}
