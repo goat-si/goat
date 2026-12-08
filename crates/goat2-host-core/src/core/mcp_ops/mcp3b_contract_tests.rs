@@ -2664,6 +2664,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         .expect("send reached precheck")
         .unwrap();
     host.command(goat2_contracts::ClientFrame::UpdateBot {
+        machine: None,
         capabilities: Some(Caps::NO_PERSONAL_CAPABILITIES),
         req_id: "race-update".into(),
         client_request_id: "race-update".into(),
@@ -2742,6 +2743,7 @@ async fn vault_access_serializes_with_capability_revocation() {
     ));
     drop(policy_update);
     host.command(goat2_contracts::ClientFrame::UpdateBot {
+        machine: None,
         capabilities: Some(caps),
         req_id: "vault-revoke".into(),
         client_request_id: "vault-revoke".into(),

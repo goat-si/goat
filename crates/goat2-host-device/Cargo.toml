@@ -19,7 +19,7 @@ same_layer_deps = ["goat2-phone"]
 # The pure-Rust physical iOS driver is compiled in by default and is the runtime default on Unix
 # hosts (see physical_ios::native_rust_ios_enabled).
 default = ["native-rust-ios"]
-# In-process fake device hub, fake agent-device daemon and FakeDeviceHost (src/device/test_support.rs) for
+# In-process fake device hub and FakeDeviceHost (src/device/test_support.rs) for
 # goat2-host tests.
 test-support = []
 # Pure-Rust physical iOS driver backed by goat2-phone (standalone agent-iphone sidecar).
@@ -28,7 +28,7 @@ test-support = []
 native-rust-ios = ["dep:goat2-phone"]
 
 [dependencies]
-# The process-wide spawn lock (spawn_guard): device helpers, agent-device and installers spawn under it.
+# The process-wide spawn lock (spawn_guard): device helpers and installers spawn under it.
 goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-phone = { workspace = true, optional = true }

@@ -1059,6 +1059,7 @@ mod tests {
         };
         host1
             .command(ClientFrame::UpdateBot {
+                machine: None,
                 tools: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer".into(),
@@ -1195,6 +1196,7 @@ mod tests {
 
         host1
             .command(ClientFrame::UpdateBot {
+                machine: None,
                 tools: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer-dis".into(),

@@ -279,6 +279,7 @@ mod tests {
     }
 
     /// A person's `~/.gemini` with rules, skills and the credential files the agent keeps there.
+    #[cfg(unix)]
     fn gemini(home: &Path) -> PathBuf {
         let gemini = home.join(".gemini");
         write(&gemini.join("AGENTS.md"), "agents rules");
@@ -308,6 +309,7 @@ mod tests {
         gemini
     }
 
+    #[cfg(unix)]
     const LINKED: [&str; 5] = [
         "AGENTS.md",
         "GEMINI.md",
@@ -317,6 +319,7 @@ mod tests {
     ];
 
     /// Every entry of `dir`, relative, without following links.
+    #[cfg(unix)]
     fn entries(dir: &Path) -> Vec<String> {
         fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             let Ok(read) = std::fs::read_dir(dir) else {

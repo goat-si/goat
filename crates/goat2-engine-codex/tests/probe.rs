@@ -1233,6 +1233,7 @@ async fn workspace_probe_reads_skills_without_a_prompt() {
         "GOAT2_FAKE_CODEX_EXPECT_HOME".into(),
         private.clone().into_os_string(),
     ));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut target = default_target("codex");
     #[cfg(unix)]
     {

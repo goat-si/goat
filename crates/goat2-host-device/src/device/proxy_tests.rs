@@ -533,15 +533,6 @@ impl super::host::DeviceHost for FixedOriginHost {
             helpers: super::toolchain::DeviceHelperPaths::default(),
         })
     }
-    async fn ensure_agent_ready(
-        &self,
-        on_phase: super::host::HostPhaseFn<'_>,
-    ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
-        self.inner.ensure_agent_ready(on_phase).await
-    }
-    async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
-        self.inner.current_agent_endpoint().await
-    }
     async fn install_tool(
         &self,
         tool: super::toolchain::DeviceToolKind,
@@ -551,21 +542,8 @@ impl super::host::DeviceHost for FixedOriginHost {
     async fn stop_hub(&self) {
         self.inner.stop_hub().await;
     }
-    async fn stop_agent(&self) {
-        self.inner.stop_agent().await;
-    }
     async fn shutdown(&self) {
         self.inner.shutdown().await;
-    }
-    async fn close_agent_session(
-        &self,
-        target: &super::agent::AgentSessionTarget,
-        authority: Option<&super::local_host::AgentDaemonEndpoint>,
-        issued_config: Option<&std::path::Path>,
-    ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
-        self.inner
-            .close_agent_session(target, authority, issued_config)
-            .await
     }
 }
 
@@ -1253,20 +1231,11 @@ async fn ws_idle_ping_reclaims_unresponsive_client_and_keeps_live_client_alive()
 }
 
 #[tokio::test]
-async fn android_agent_session_close_archive_and_idle_ttl_reclaim_daemon_without_stopping_emulator()
-{
+async fn android_session_close_and_release_leave_emulator_running() {
     let id = "emulator-5554";
     let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(id, "Pixel").booted()]);
     let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host_and_idle_config(
-        tmp.path().to_path_buf(),
-        "ui".into(),
-        fake.clone(),
-        super::DeviceIdleConfig {
-            agent_idle_timeout: Duration::from_millis(60),
-            hub_idle_timeout: Duration::from_secs(60),
-        },
-    );
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".into(), fake.clone());
     enable_device_support(&svc, true).await;
     svc.open(super::DeviceOpenInput {
         thread_id: "t-android".into(),
@@ -1277,22 +1246,21 @@ async fn android_agent_session_close_archive_and_idle_ttl_reclaim_daemon_without
     })
     .await
     .unwrap();
-    svc.agent_target(
-        "t-android",
-        "local",
-        id,
-        super::DevicePlatform::Android,
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(fake.agent_running().await);
-    let stops_before_release = fake.agent_stops();
+    let target = svc
+        .agent_target(
+            "t-android",
+            "local",
+            id,
+            super::DevicePlatform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(target.command.is_empty());
+    assert!(target.quick_start.contains("screen.phone("));
     svc.release_thread_if("t-android", || true).await;
     assert!(svc.sessions_for_thread("t-android").await.is_empty());
-    assert!(!fake.agent().closed_sessions().is_empty());
-    assert!(wait_until_cond(|| fake.agent_stops() > stops_before_release).await);
-    assert!(!fake.agent_running().await);
+    assert_eq!(svc.agent_releaser.pending_count(), 0);
     assert!(fake.hub().log().shutdowns.is_empty());
     svc.shutdown_all().await;
 }
@@ -1383,76 +1351,6 @@ async fn android_shutdown_refuses_physical_and_external_emulators_unless_explici
         vec!["emulator-5554", "emulator-5556"]
     );
     server.abort();
-    svc.shutdown_all().await;
-}
-
-#[tokio::test]
-async fn idle_agent_daemon_reclaimed_after_sessions_close_and_cancelled_on_reopen() {
-    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host_and_idle_config(
-        tmp.path().to_path_buf(),
-        "ui".to_owned(),
-        fake.clone(),
-        super::DeviceIdleConfig {
-            agent_idle_timeout: Duration::from_millis(90),
-            hub_idle_timeout: Duration::from_secs(60),
-        },
-    );
-    enable_device_support(&svc, true).await;
-
-    // Open session + acquire agent_target so agent-device daemon starts.
-    svc.open(super::DeviceOpenInput {
-        thread_id: "thr-idle-1".to_owned(),
-        host_id: None,
-        device_id: SIM.to_owned(),
-        platform: super::DevicePlatform::Ios,
-        boot: Some(true),
-    })
-    .await
-    .unwrap();
-    let _target = svc
-        .agent_target("thr-idle-1", "local", SIM, super::DevicePlatform::Ios, None)
-        .await
-        .unwrap();
-    assert_eq!(fake.agent_starts(), 1);
-    assert!(fake.agent_running().await);
-
-    // While a session is open, idle timeout must NOT stop the agent daemon.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    svc.reclaim_idle_if_due().await;
-    assert_eq!(fake.agent_stops(), 0);
-    assert!(fake.agent_running().await);
-
-    // Release thread -> once idle timeout elapses with 0 sessions and 0 pending closes,
-    // the background sweeper reclaims the idle agent daemon cleanly.
-    svc.release_thread("thr-idle-1").await;
-    assert!(
-        wait_until_cond(|| fake.agent_stops() == 1).await,
-        "idle agent daemon must be reclaimed once no sessions remain"
-    );
-    assert!(!fake.agent_running().await);
-    // Simulator was NOT shut down and hub stays alive.
-    assert!(fake.hub().log().shutdowns.is_empty());
-    assert_eq!(fake.hub_stops(), 0);
-
-    // Next open + agent_target transparently restarts the agent daemon.
-    svc.open(super::DeviceOpenInput {
-        thread_id: "thr-idle-2".to_owned(),
-        host_id: None,
-        device_id: SIM.to_owned(),
-        platform: super::DevicePlatform::Ios,
-        boot: Some(true),
-    })
-    .await
-    .unwrap();
-    let _target2 = svc
-        .agent_target("thr-idle-2", "local", SIM, super::DevicePlatform::Ios, None)
-        .await
-        .unwrap();
-    assert_eq!(fake.agent_starts(), 2);
-    assert!(fake.agent_running().await);
-
     svc.shutdown_all().await;
 }
 
@@ -1592,15 +1490,6 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
         ) -> Result<super::local_host::LocalHostReady, super::DeviceError> {
             self.inner.ensure_ready(on_phase).await
         }
-        async fn ensure_agent_ready(
-            &self,
-            on_phase: super::host::HostPhaseFn<'_>,
-        ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
-            self.inner.ensure_agent_ready(on_phase).await
-        }
-        async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
-            self.inner.current_agent_endpoint().await
-        }
         async fn stop_hub(&self) {
             let tx = self
                 .stop_entered
@@ -1613,9 +1502,6 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
             }
             self.inner.stop_hub().await;
         }
-        async fn stop_agent(&self) {
-            self.inner.stop_agent().await;
-        }
         async fn shutdown(&self) {
             self.inner.shutdown().await;
         }
@@ -1624,16 +1510,6 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
             tool: super::toolchain::DeviceToolKind,
         ) -> Result<(), super::DeviceError> {
             self.inner.install_tool(tool).await
-        }
-        async fn close_agent_session(
-            &self,
-            target: &super::agent::AgentSessionTarget,
-            authority: Option<&super::local_host::AgentDaemonEndpoint>,
-            issued_config: Option<&std::path::Path>,
-        ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
-            self.inner
-                .close_agent_session(target, authority, issued_config)
-                .await
         }
     }
 
@@ -1805,93 +1681,16 @@ async fn device_pause_and_resume_routes_enforce_auth_origin_and_toggle_simulator
     svc.shutdown_all().await;
 }
 
-/// AND-09: `device.close(shutdown: true)` must flush `agent-device close` (restoring Android
-/// test IME cleanly) BEFORE calling hub `shutdown_device` to kill the emulator.
+/// `device.close(shutdown: true)` drops the thread's session cleanly without spawning any
+/// external CLI close subprocess, then shuts down the GOAT-booted Android emulator.
 #[tokio::test]
-async fn close_with_shutdown_flushes_agent_session_before_killing_emulator() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct OrderingHost {
-        inner: Arc<FakeDeviceHost>,
-        saw_close_before_shutdown: Arc<AtomicBool>,
-    }
-
-    #[async_trait::async_trait]
-    impl super::host::DeviceHost for OrderingHost {
-        fn http(&self) -> &reqwest::Client {
-            self.inner.http()
-        }
-        fn diagnostics(&self) -> super::DeviceHostDiagnostics {
-            self.inner.diagnostics()
-        }
-        fn platform_availability(
-            &self,
-            platform: super::DevicePlatform,
-        ) -> super::DevicePlatformAvailability {
-            self.inner.platform_availability(platform)
-        }
-        async fn summary(&self) -> super::DeviceHostSummary {
-            self.inner.summary().await
-        }
-        async fn hub_origin(&self) -> Option<String> {
-            self.inner.hub_origin().await
-        }
-        async fn ensure_ready(
-            &self,
-            on_phase: super::host::HostPhaseFn<'_>,
-        ) -> Result<super::local_host::LocalHostReady, super::DeviceError> {
-            self.inner.ensure_ready(on_phase).await
-        }
-        async fn ensure_agent_ready(
-            &self,
-            on_phase: super::host::HostPhaseFn<'_>,
-        ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
-            self.inner.ensure_agent_ready(on_phase).await
-        }
-        async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
-            self.inner.current_agent_endpoint().await
-        }
-        async fn stop_hub(&self) {
-            self.inner.stop_hub().await
-        }
-        async fn stop_agent(&self) {
-            self.inner.stop_agent().await
-        }
-        async fn shutdown(&self) {
-            self.inner.shutdown().await
-        }
-        async fn install_tool(
-            &self,
-            tool: super::toolchain::DeviceToolKind,
-        ) -> Result<(), super::DeviceError> {
-            self.inner.install_tool(tool).await
-        }
-        async fn close_agent_session(
-            &self,
-            target: &super::agent::AgentSessionTarget,
-            authority: Option<&super::local_host::AgentDaemonEndpoint>,
-            issued_config: Option<&std::path::Path>,
-        ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
-            if self.inner.hub().log().shutdowns.is_empty() {
-                self.saw_close_before_shutdown.store(true, Ordering::SeqCst);
-            }
-            self.inner
-                .close_agent_session(target, authority, issued_config)
-                .await
-        }
-    }
-
+async fn close_with_shutdown_drops_session_and_shuts_down_owned_emulator() {
     let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
         "Pixel_8_API_35",
         "Pixel_8_API_35",
     )]);
-    let saw_close_before_shutdown = Arc::new(AtomicBool::new(false));
-    let host: Arc<dyn super::host::DeviceHost> = Arc::new(OrderingHost {
-        inner: fake.clone(),
-        saw_close_before_shutdown: Arc::clone(&saw_close_before_shutdown),
-    });
     let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), host);
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
     enable_device_support(&svc, true).await;
 
     svc.open(super::DeviceOpenInput {
@@ -1903,7 +1702,7 @@ async fn close_with_shutdown_flushes_agent_session_before_killing_emulator() {
     })
     .await
     .unwrap();
-    let _target = svc
+    let target = svc
         .agent_target(
             "t-and09",
             "local",
@@ -1913,6 +1712,8 @@ async fn close_with_shutdown_flushes_agent_session_before_killing_emulator() {
         )
         .await
         .unwrap();
+    assert!(target.command.is_empty());
+    assert!(target.quick_start.contains("screen.phone("));
 
     svc.close(super::DeviceCloseInput {
         thread_id: "t-and09".into(),
@@ -1923,10 +1724,8 @@ async fn close_with_shutdown_flushes_agent_session_before_killing_emulator() {
     .await
     .unwrap();
 
-    assert!(
-        saw_close_before_shutdown.load(Ordering::SeqCst),
-        "agent-device close MUST flush while the Android emulator is still running (AND-09)"
-    );
+    assert!(svc.sessions_for_thread("t-and09").await.is_empty());
+    assert_eq!(svc.agent_releaser.pending_count(), 0);
     assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
     svc.shutdown_all().await;
 }

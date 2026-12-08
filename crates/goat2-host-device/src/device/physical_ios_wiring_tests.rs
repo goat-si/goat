@@ -2045,17 +2045,12 @@ async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_toke
 
 #[tokio::test]
 async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_releaser() {
-    use super::host::DeviceHost;
-
     let host = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]);
     let f = Fixture::with_host(UI, host.clone()).await;
     enable_device_support(&f.service, true).await;
     let _ = f.service.list(false, None).await.unwrap();
-    // Ensure no simulator agent daemon is running so any unintended fallback to
-    // `host.close_agent_session` would fail on missing `daemonBaseUrl` or stall `Pending`.
-    host.stop_agent().await;
 
-    // 1. open -> agent_target -> close must succeed without simulator daemon,
+    // 1. open -> agent_target -> close must succeed cleanly,
     // leave zero pending agent_releaser entries, and delete the issued credential file.
     f.service
         .open(super::DeviceOpenInput {

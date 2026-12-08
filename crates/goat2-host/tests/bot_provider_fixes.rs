@@ -182,6 +182,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
     // 1. Unknown provider instance is rejected with InvalidRequest.
     let unknown = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "cb-unknown".into(),
             client_request_id: "cb-unknown".into(),
             name: "Unknown Bot".into(),
@@ -201,6 +202,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
     // 2. Wrong-provider model (claude model on codex) is rejected with InvalidRequest.
     let wrong_model = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "cb-wrong-model".into(),
             client_request_id: "cb-wrong-model".into(),
             name: "Mismatch Bot".into(),
@@ -235,6 +237,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
 
     let disabled = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "cb-disabled".into(),
             client_request_id: "cb-disabled".into(),
             name: "Disabled Bot".into(),
@@ -255,6 +258,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
     // (`reasoningEffort: "high"`) sanitizes stale option and remaps reasoning to `thought_level`!
     let created = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "cb-ag-ok".into(),
             client_request_id: "cb-ag-ok".into(),
             name: "AG Bot".into(),
@@ -320,6 +324,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     // Create a member bot starting on codex.
     let created = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "cb-defer".into(),
             client_request_id: "cb-defer".into(),
             name: "Defer Bot".into(),
@@ -417,6 +422,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     // Updating the bot's provider calls `Msg::SwitchProvider { defer_if_busy: true }` -> MUST
     // return Ok(()) and defer (NOT fail with InvalidRequest)!
     host.command(ClientFrame::UpdateBot {
+        machine: None,
         tools: None,
         req_id: "upd-bot-defer-1".into(),
         client_request_id: "upd-bot-defer-1".into(),
@@ -524,6 +530,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     };
 
     host.command(ClientFrame::UpdateBot {
+        machine: None,
         tools: None,
         req_id: "upd-bot-defer-2".into(),
         client_request_id: "upd-bot-defer-2".into(),

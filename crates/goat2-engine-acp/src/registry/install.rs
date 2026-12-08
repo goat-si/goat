@@ -377,7 +377,7 @@ pub(crate) async fn run_command(
         let (out, truncated) = out.map_err(|_| could_not_run())?;
         let err = err.map_err(|_| could_not_run())?;
         let status = status.map_err(|_| could_not_run())?;
-        let code = status.code().unwrap_or_else(|| {
+        let code = status.code().unwrap_or({
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;
@@ -1083,7 +1083,7 @@ impl Installer {
         &self,
         root: &Path,
         executable: &Path,
-        make_executable: bool,
+        #[cfg_attr(not(unix), allow(unused_variables))] make_executable: bool,
     ) -> Result<PathBuf, Fault> {
         let root_real = std::fs::canonicalize(root)?;
         let executable_real = std::fs::canonicalize(executable)?;

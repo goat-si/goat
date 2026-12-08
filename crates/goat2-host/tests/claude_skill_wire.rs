@@ -165,6 +165,7 @@ impl World {
     async fn bot(&self, instance: &str, model: &str) -> ThreadId {
         self.host
             .command(ClientFrame::CreateBot {
+                machine: None,
                 req_id: "bot".into(),
                 client_request_id: "bot".into(),
                 name: "Test Bot".into(),
