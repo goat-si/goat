@@ -243,6 +243,7 @@ async fn wait_for_file(path: &Path, timeout: Duration) -> bool {
         if path.is_file() {
             return true;
         }
+        // discipline-allow: test-fixed-sleep bounded poll until the file appears or the caller's timeout passes (moved unchanged from browser_helper.rs)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     path.is_file()

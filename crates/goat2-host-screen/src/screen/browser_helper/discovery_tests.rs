@@ -355,6 +355,7 @@ async fn binary_probe_cache_refreshes_after_ttl_when_browser_installed() {
     client.set_binary_probe_ttl(Duration::from_millis(15));
     let deadline = Instant::now() + Duration::from_secs(2);
     while client.readiness() != BrowserHelperReadiness::Ready && Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded poll (2 s max) until the condition holds (moved unchanged from browser_helper.rs)
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(client.readiness(), BrowserHelperReadiness::Ready);
@@ -369,6 +370,7 @@ async fn binary_probe_cache_refreshes_after_ttl_when_browser_installed() {
     client.set_binary_probe_ttl(Duration::from_millis(15));
     let deadline2 = Instant::now() + Duration::from_secs(2);
     while client.readiness() != BrowserHelperReadiness::Ready && Instant::now() < deadline2 {
+        // discipline-allow: test-fixed-sleep bounded poll (2 s max) until the condition holds (moved unchanged from browser_helper.rs)
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(client.readiness(), BrowserHelperReadiness::Ready);

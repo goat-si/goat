@@ -283,6 +283,7 @@ rl.on("line", (line) => {
       if (receivedMarker) {
         fs.writeFileSync(receivedMarker, "received");
       }
+      // discipline-allow: test-fixed-sleep the mock delays its reply on purpose so the call outlives its deadline after write admission (moved unchanged from browser_helper.rs)
       setTimeout(() => {
         send({
           id: req.id,
@@ -351,6 +352,7 @@ rl.on("line", (line) => {
         .await;
     let marker_wait_until = Instant::now() + Duration::from_secs(2);
     while !received_marker.exists() && Instant::now() < marker_wait_until {
+        // discipline-allow: test-fixed-sleep bounded poll (2 s max) until the condition holds (moved unchanged from browser_helper.rs)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
@@ -724,6 +726,7 @@ rl.on("line", (line) => {
     client.set_init_backoff_deadline_for_test(Instant::now() + Duration::from_millis(30));
     let wait_limit = Instant::now() + Duration::from_secs(2);
     while client.inner.is_init_backed_off() && Instant::now() < wait_limit {
+        // discipline-allow: test-fixed-sleep bounded poll (2 s max) until the condition holds (moved unchanged from browser_helper.rs)
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(!client.inner.is_init_backed_off());
