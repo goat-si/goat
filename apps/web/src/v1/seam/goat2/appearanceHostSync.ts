@@ -427,36 +427,108 @@ function reconcileInitialHostRead(
   applyHostAppearanceSnapshot(remote);
 }
 
-/** Applies a host-provided ClientAppearanceSettings snapshot into reactive state, localStorage cache, and DOM. */
-export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): void {
-  ensureInitialized();
+interface HostAppearanceState {
+  readonly themeMode: ThemeModeLike | null;
+  readonly activePaletteId: string;
+  readonly customThemes: ReadonlyArray<ImportedThemePalette>;
+  readonly environmentTheme: ImportedThemePalette | null;
+  readonly machineColor: MachineColorRecord | null;
+}
+
+function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearanceState {
   const nextCustomThemes: ImportedThemePalette[] = [];
   for (const record of remote.customThemes ?? []) {
     const converted = recordToImportedTheme(record, "native-json");
     if (converted) nextCustomThemes.push(converted);
   }
-  const nextEnvTheme = remote.environmentTheme
-    ? recordToImportedTheme(remote.environmentTheme, "host-environment")
-    : null;
-  const nextMachineColor = sanitizeMachineColor(remote.machineColor);
-
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
-  const nextActiveId = rawThemeId.length > 0 ? rawThemeId : DEFAULT_THEME_PALETTE_ID;
+  return {
+    themeMode: parseThemeMode(remote.themeMode),
+    activePaletteId: rawThemeId.length > 0 ? rawThemeId : DEFAULT_THEME_PALETTE_ID,
+    customThemes: nextCustomThemes,
+    environmentTheme: remote.environmentTheme
+      ? recordToImportedTheme(remote.environmentTheme, "host-environment")
+      : null,
+    machineColor: sanitizeMachineColor(remote.machineColor),
+  };
+}
 
-  // Update localStorage cache so cold reloads start with zero flash.
-  writeStoredCustomThemes(nextCustomThemes);
-  writeStoredActivePaletteId(nextActiveId);
+/** What a theme looks like, independent of where it came from and when the host stamped it. */
+function themeKey(theme: ImportedThemePalette | null): string {
+  if (!theme) return "";
+  const normalized = recordToImportedTheme(importedThemeToRecord(theme), "native-json") ?? theme;
+  return JSON.stringify([
+    normalized.id,
+    normalized.label,
+    normalized.appearance,
+    normalized.colors,
+    normalized.variants ?? null,
+  ]);
+}
 
-  const remoteMode = parseThemeMode(remote.themeMode);
-  if (remoteMode && applyHostThemeModeHook) {
-    applyHostThemeModeHook(remoteMode);
+function sameThemeList(
+  a: ReadonlyArray<ImportedThemePalette>,
+  b: ReadonlyArray<ImportedThemePalette>,
+): boolean {
+  return a.length === b.length && a.every((theme, index) => themeKey(theme) === themeKey(b[index] ?? null));
+}
+
+function sameMachineColor(a: MachineColorRecord | null, b: MachineColorRecord | null): boolean {
+  return (a?.color ?? null) === (b?.color ?? null) && (a?.label ?? null) === (b?.label ?? null);
+}
+
+function sameHostAppearance(a: ClientAppearanceSettings, b: ClientAppearanceSettings): boolean {
+  const left = hostAppearanceToState(a);
+  const right = hostAppearanceToState(b);
+  return (
+    left.themeMode === right.themeMode &&
+    left.activePaletteId === right.activePaletteId &&
+    sameThemeList(left.customThemes, right.customThemes) &&
+    themeKey(left.environmentTheme) === themeKey(right.environmentTheme) &&
+    sameMachineColor(left.machineColor, right.machineColor)
+  );
+}
+
+/**
+ * Applies a host-provided ClientAppearanceSettings snapshot (initial read, re-read or live push) into reactive state,
+ * localStorage cache, and DOM. Parts equal to the current state keep their objects, and a fully equal snapshot
+ * notifies nobody, so repeated host values cause no re-render.
+ */
+export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): void {
+  ensureInitialized();
+  const next = hostAppearanceToState(remote);
+
+  let modeChanged = false;
+  if (next.themeMode && applyHostThemeModeHook) {
+    const currentMode = getThemeModeHook ? getThemeModeHook() : null;
+    if (currentMode !== next.themeMode) {
+      applyHostThemeModeHook(next.themeMode);
+      modeChanged = true;
+    }
   }
 
+  const sameThemes = sameThemeList(state.customThemes, next.customThemes);
+  const sameEnvironment = themeKey(state.environmentTheme) === themeKey(next.environmentTheme);
+  const sameMachine = sameMachineColor(state.machineColor, next.machineColor);
+  if (state.activePaletteId === next.activePaletteId && sameThemes && sameEnvironment && sameMachine) {
+    if (state.hostSyncStatus !== "synced") {
+      setState({ ...state, hostSyncStatus: "synced" });
+    } else if (modeChanged) {
+      triggerDomSync();
+    }
+    return;
+  }
+
+  const nextCustomThemes = sameThemes ? state.customThemes : next.customThemes;
+  // Update localStorage cache so cold reloads start with zero flash.
+  writeStoredCustomThemes(nextCustomThemes);
+  writeStoredActivePaletteId(next.activePaletteId);
+
   setState({
-    activePaletteId: nextActiveId,
+    activePaletteId: next.activePaletteId,
     customThemes: nextCustomThemes,
-    environmentTheme: nextEnvTheme,
-    machineColor: nextMachineColor,
+    environmentTheme: sameEnvironment ? state.environmentTheme : next.environmentTheme,
+    machineColor: sameMachine ? state.machineColor : next.machineColor,
     hostSyncStatus: "synced",
   });
 }
@@ -564,6 +636,99 @@ export function connectAppearanceHost(client: HostClient): () => void {
   let capabilityKnown = !hasHostStatusWatch;
   let capabilitySupported = !hasHostStatusWatch;
 
+  // Live pushes (appearance_updated, sent to every window after any change, this window's own writes included).
+  // Ordering rule, relying on the host connection delivering frames in order:
+  // 1. A push that lands while this window's update_appearance is pending may predate that write, so it is held,
+  //    never applied. When the last pending write settles, the held push is applied if it equals the host's answer
+  //    to that write (the echo of this window's own change); otherwise the window reads the host again and the
+  //    host's latest value wins. The UI never flips back to a value older than a local change.
+  // 2. Otherwise a push that lands while a read is in flight is no newer than that read's answer and is dropped
+  //    (this also drops the client's replay of an earlier connection's last value on subscribe).
+  // 3. Any other push goes through applyHostAppearanceSnapshot, which ignores values equal to the current state.
+  // Pushed and read values are never written back with update_appearance.
+  let stopPushes: (() => void) | null = null;
+  let pendingSaves = 0;
+  let heldPush: ClientAppearanceSettings | null = null;
+  let refreshQueued = false;
+
+  const hostReachable = () =>
+    !disposed && activePort === port && !hostUnsupported && client.getSnapshot().connection === "open";
+
+  const stopListening = () => {
+    const stop = stopPushes;
+    stopPushes = null;
+    heldPush = null;
+    refreshQueued = false;
+    stop?.();
+  };
+
+  const runQueuedRefresh = () => {
+    if (refreshQueued && !readInFlight && pendingSaves === 0) refreshFromHost();
+  };
+
+  function refreshFromHost(): void {
+    if (!hostReachable()) return;
+    if (readInFlight || pendingSaves > 0) {
+      refreshQueued = true;
+      return;
+    }
+    refreshQueued = false;
+    readInFlight = true;
+    const seqAtReadStart = localMutationSeq;
+    void client.readAppearance().then(
+      (answer) => {
+        readInFlight = false;
+        if (!hostReachable()) return;
+        if (answer.ok) {
+          if (localMutationSeq === seqAtReadStart && pendingSaves === 0) {
+            applyHostAppearanceSnapshot(answer.value);
+          } else {
+            // A local change raced this read: read again once its write settled.
+            refreshQueued = true;
+          }
+        } else if (answer.unsupported) {
+          hostUnsupported = true;
+          stopListening();
+          setState({ ...state, hostSyncStatus: "unsupported" });
+          return;
+        }
+        runQueuedRefresh();
+      },
+      () => {
+        readInFlight = false;
+      },
+    );
+  }
+
+  const settleLocalWrites = (written: ClientAppearanceSettings | null) => {
+    const held = heldPush;
+    heldPush = null;
+    if (!hostReachable()) return;
+    if (held) {
+      if (written && sameHostAppearance(held, written)) {
+        applyHostAppearanceSnapshot(held);
+      } else {
+        refreshQueued = true;
+      }
+    }
+    runQueuedRefresh();
+  };
+
+  const onPush = (remote: ClientAppearanceSettings) => {
+    if (!hostReachable()) return;
+    if (pendingSaves > 0) {
+      heldPush = remote;
+      return;
+    }
+    if (readInFlight) return;
+    applyHostAppearanceSnapshot(remote);
+  };
+
+  const startListening = () => {
+    if (stopPushes || typeof client.watchAppearance !== "function") return;
+    stopPushes = client.watchAppearance(onPush);
+  };
+
   const port: AppearanceHostPort = {
     read: async () => {
       const answer = await client.readAppearance();
@@ -575,15 +740,23 @@ export function connectAppearanceHost(client: HostClient): () => void {
     },
     save: async (patch) => {
       if (hasHostStatusWatch && !capabilitySupported) return false;
-      const answer = await client.updateAppearance(patch);
-      if (answer.ok) return true;
-      if (answer.unsupported) {
+      pendingSaves += 1;
+      let answer: Awaited<ReturnType<HostClient["updateAppearance"]>> | null = null;
+      try {
+        answer = await client.updateAppearance(patch);
+      } catch {
+        answer = null;
+      }
+      pendingSaves = Math.max(0, pendingSaves - 1);
+      if (answer && !answer.ok && answer.unsupported) {
         hostUnsupported = true;
         if (!disposed && activePort === port) {
+          stopListening();
           setState({ ...state, hostSyncStatus: "unsupported" });
         }
       }
-      return false;
+      if (pendingSaves === 0) settleLocalWrites(answer?.ok ? (answer.value ?? null) : null);
+      return answer?.ok === true;
     },
   };
 
@@ -594,6 +767,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
     if (disposed || activePort !== port || readInFlight) return;
     const conn = client.getSnapshot().connection;
     if (conn !== "open") {
+      stopListening();
       if (state.hostSyncStatus !== "local") {
         setState({ ...state, hostSyncStatus: "local" });
       }
@@ -603,6 +777,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
       if (!capabilityKnown) return;
       if (!capabilitySupported) {
         hostUnsupported = true;
+        stopListening();
         if (state.hostSyncStatus !== "unsupported") {
           setState({ ...state, hostSyncStatus: "unsupported" });
         }
@@ -611,6 +786,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
     }
     readInFlight = true;
     hostUnsupported = false;
+    // Listen before the answer arrives so no change made after this read is missed (rule 2 drops older pushes).
+    startListening();
     const seqAtReadStart = localMutationSeq;
     if (state.hostSyncStatus !== "syncing") {
       setState({ ...state, hostSyncStatus: "syncing" });
@@ -621,16 +798,20 @@ export function connectAppearanceHost(client: HostClient): () => void {
         if (disposed || activePort !== port) return;
         if (answer.ok) {
           reconcileInitialHostRead(answer.value, port, seqAtReadStart);
+          runQueuedRefresh();
         } else if (answer.unsupported) {
           hostUnsupported = true;
+          stopListening();
           setState({ ...state, hostSyncStatus: "unsupported" });
         } else {
+          stopListening();
           setState({ ...state, hostSyncStatus: "local" });
         }
       },
       () => {
         readInFlight = false;
         if (disposed || activePort !== port) return;
+        stopListening();
         setState({ ...state, hostSyncStatus: "local" });
       },
     );
@@ -643,6 +824,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
           capabilityKnown = false;
           capabilitySupported = false;
           hostUnsupported = true;
+          stopListening();
           return;
         }
         capabilityKnown = true;
@@ -651,6 +833,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
         capabilitySupported = advertised;
         hostUnsupported = !advertised;
         if (!advertised) {
+          stopListening();
           if (state.hostSyncStatus !== "unsupported") {
             setState({ ...state, hostSyncStatus: "unsupported" });
           }
@@ -672,6 +855,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
 
   const teardownConnection = () => {
     disposed = true;
+    stopListening();
     stopStatus();
     stopConn();
     if (activePort === port) {

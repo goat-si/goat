@@ -392,6 +392,12 @@ export class FakeHost implements Transport {
     this.appearance = next;
   }
 
+  /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
+  pushAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+    this.emit({ type: "appearance_updated", appearance: next });
+  }
+
   setAppearanceSyncSupported(supported: boolean): void {
     this.appearanceSyncSupported = supported;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -1644,6 +1650,8 @@ export class FakeHost implements Transport {
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
       });
+      // Like the real host: every window, the sender included, gets the stored value.
+      this.emit({ type: "appearance_updated", appearance: next });
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
