@@ -234,7 +234,7 @@ test("real macOS iOS Simulator renders live inside the 3D iPhone frame in the De
 
     // Verify pinned tool install sentinel + loopback-only hub record inside scratch dataDir.
     expect(existsSync(resolve(dataDir, "tools/expo-device-hub/0.19.1/.install-complete"))).toBe(true);
-    const hubJsonPath = resolve(dataDir, "device/agent-device/hub.json");
+    const hubJsonPath = resolve(dataDir, "device/hub.json");
     expect(existsSync(hubJsonPath)).toBe(true);
     const hubRecord = JSON.parse(readFileSync(hubJsonPath, "utf8")) as {
       pid: number;

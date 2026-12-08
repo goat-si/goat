@@ -8,7 +8,7 @@ export const deviceEntries = {
     toolkit: "device",
     summary: "Screenshot device",
     description:
-      "Capture the screen of a device open in this thread as a PNG. Drive taps and text with the agent-device CLI returned by goat_device_open.",
+      "Capture the screen of a device open in this thread as a PNG. Drive taps, swipes, and text with screen.phone() inside goat_screen_run.",
     guide:
       "With no target, captures the most recently opened matching device. Needs agent device access for this thread's project, and device support turned on.",
     effect: "read",
@@ -50,9 +50,9 @@ export const deviceEntries = {
     toolkit: "device",
     summary: "Open device",
     description:
-      "Boot or attach a simulator or emulator in this thread’s Device panel. Use the returned agent-device command and target flags on every call. Retry with the same clientRequestId to avoid booting or billing another device.",
+      "Boot or attach a simulator or emulator in this thread’s Device panel. Drive the opened device with screen.phone() inside goat_screen_run (powered by agent-iphone). Retry with the same clientRequestId to avoid booting or billing another device.",
     guide:
-      "Needs agent device access for this thread's project, and device support turned on. Keep the exact returned executable path: login shells can reset PATH. Retain all --config and --session flags so concurrent hosts do not change the target. Remote app installation, builds, and Metro forwarding are separate work. For a cloud EAS session, close with shutdown enabled when finished to stop per-minute billing.",
+      "Needs agent device access for this thread's project, and device support turned on. Use screen.phone() inside goat_screen_run for device interaction, with simctl, adb, or xcrun only as fallbacks. Remote app installation, builds, and Metro forwarding are separate work. For a cloud EAS session, close with shutdown enabled when finished to stop per-minute billing.",
     effect: "write",
     capability: "none",
     capabilityReason: "Opens a simulator for the calling thread only.",
@@ -77,7 +77,7 @@ export const deviceEntries = {
     description:
       "Remove matching devices from this thread’s Device panel; optionally shut them down too. Closing without shutdown leaves the simulator or emulator running.",
     guide:
-      "An omitted target closes all matching sessions in the thread. Shutdown also removes sessions for that device in other threads. Closing also closes this thread's agent-device session, as settling or archiving the thread does; a close that fails is retried on the thread's next close or release. Shut a device down only when the user asked, or to stop EAS billing; report a simulator you started that is still running.",
+      "An omitted target closes all matching sessions in the thread. Shutdown also removes sessions for that device in other threads. Closing releases this thread's device session and any scoped physical-device credentials, as settling or archiving the thread does. Shut a device down only when the user asked, or to stop EAS billing; report a simulator you started that is still running.",
     effect: "destructive",
     capability: "none",
     capabilityReason: "Closes the calling thread's own simulator.",

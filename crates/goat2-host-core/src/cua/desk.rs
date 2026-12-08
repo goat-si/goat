@@ -3843,6 +3843,7 @@ mod tests {
             async move {
                 let reply = host
                     .command(goat2_contracts::ClientFrame::CreateBot {
+                        machine: None,
                         req_id: format!("req-{key}"),
                         client_request_id: format!("cid-{key}"),
                         name: format!("Bot {key}"),

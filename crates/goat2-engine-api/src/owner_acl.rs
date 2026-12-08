@@ -17,7 +17,7 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -65,6 +65,9 @@ const SDDL_REVISION: u32 = 1;
 const READ_ACCESS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA;
 /// A pin that may also set the descriptor.
 const PIN_ACCESS: u32 = READ_ACCESS | WRITE_DAC | WRITE_OWNER;
+/// A pin that may set the DACL only: what an owner may always do (its implied WRITE_DAC), even
+/// where no entry grants it WRITE_OWNER.
+const DACL_ACCESS: u32 = READ_ACCESS | WRITE_DAC;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -92,6 +95,8 @@ pub struct Pinned {
     kind: Kind,
     volume: u32,
     index: u64,
+    /// Opened with WRITE_OWNER: [Pinned::make_exact] may hand the owner to this user.
+    owner_settable: bool,
 }
 
 // SAFETY: a file HANDLE may be used and closed from any thread.
@@ -115,8 +120,19 @@ impl std::fmt::Debug for Pinned {
 impl Pinned {
     /// Pin an existing `kind` at `path` with the right to change its descriptor
     /// ([Pinned::make_exact]); an error for a symlink, a junction or the other kind.
+    ///
+    /// Where no entry grants this user WRITE_OWNER (a folder it made under a parent that grants
+    /// it Modify only, as a sandbox account's temp folder), the pin keeps the owner's implied
+    /// right to set the DACL: [Pinned::make_exact] then still works on what this user owns.
     pub fn open(path: &Path, kind: Kind) -> std::io::Result<Pinned> {
-        Self::open_with(path, kind, PIN_ACCESS)
+        match Self::open_with(path, kind, PIN_ACCESS) {
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                let mut pinned = Self::open_with(path, kind, DACL_ACCESS).map_err(|_| err)?;
+                pinned.owner_settable = false;
+                Ok(pinned)
+            }
+            other => other,
+        }
     }
 
     /// Pin an existing `kind` that is only checked, never changed (a data dir, a folder that
@@ -192,6 +208,7 @@ impl Pinned {
             kind,
             volume: 0,
             index: 0,
+            owner_settable: true,
         };
         // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; handle is open.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -298,7 +315,8 @@ impl Pinned {
         foreign_writer_of(sd.0, user.sid())
     }
 
-    /// Replace owner and DACL on the handle with the exact descriptor, then verify it.
+    /// Replace owner and DACL on the handle with the exact descriptor, then verify it. An object
+    /// this user already owns keeps its owner and gets the DACL only, which needs no WRITE_OWNER.
     pub fn make_exact(&self) -> std::io::Result<()> {
         let sd = exact_sd(self.kind)?;
         let mut owner: PSID = std::ptr::null_mut();
@@ -315,14 +333,32 @@ impl Pinned {
                 "the owner-only descriptor is malformed",
             ));
         }
-        // SAFETY: handle is open with WRITE_DAC | WRITE_OWNER; owner and dacl live in sd.
+        let owned = self.owned_by_this_user()?;
+        if !owned && !self.owner_settable {
+            return Err(std::io::Error::from_raw_os_error(
+                ERROR_ACCESS_DENIED as i32,
+            ));
+        }
+        let (info, owner) = if owned {
+            (
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+            )
+        } else {
+            (
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner,
+            )
+        };
+        // SAFETY: handle is open with WRITE_DAC (and WRITE_OWNER whenever the owner is set);
+        // owner and dacl live in sd.
         let err = unsafe {
             SetSecurityInfo(
                 self.handle,
                 SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                info,
                 owner,
                 std::ptr::null_mut(),
                 dacl,
@@ -338,6 +374,32 @@ impl Pinned {
             ));
         }
         Ok(())
+    }
+
+    /// True when the pinned object's owner is this process's user, read on the handle.
+    fn owned_by_this_user(&self) -> std::io::Result<bool> {
+        let user = TokenUser::current()?;
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: handle is open with READ_CONTROL; owner points into sd, which LocalSd frees.
+        let err = unsafe {
+            GetSecurityInfo(
+                self.handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if err != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+        let _sd = LocalSd(sd);
+        // SAFETY: owner, when set, points into sd (alive here); user's SID is valid.
+        Ok(!owner.is_null() && unsafe { EqualSid(owner, user.sid()) } != 0)
     }
 }
 

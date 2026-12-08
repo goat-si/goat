@@ -1,7 +1,7 @@
 // PR search is separate from the other composer mention sources so it can use the thread's own directory.
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts:136-244 (@916b5ccc1b2, docs/PROVENANCE.md).
 import { useEffect, useRef, useState } from "react";
-import type { MachineRef, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
+import type { IssueDetail, IssueListItem, IssueSearchInput, MachineRef, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import type { PullRequestSearchScope } from "../../../../composer/pullRequestSearchContext.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { webT, type WebLocale } from "../../../../i18n/index.ts";
@@ -35,8 +35,11 @@ export interface ComposerPullRequestSuggestion {
 }
 
 export interface ComposerPullRequestPort {
+  readonly abortableIssueSearch?: boolean;
   /** `machine` routes the read to another machine's host (client.ts REMOTE_PANEL_COMMAND_TYPES); absent = this host. */
   listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number; machine?: MachineRef }): Promise<PullRequestListResult>;
+  searchIssues?(input: { cwd: string; input: IssueSearchInput; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<{ items: ReadonlyArray<Pick<IssueListItem, "number" | "title" | "url" | "state">>; hasMore: boolean; incomplete: boolean }>;
+  getIssue?(input: { cwd: string; issue: { host: string; repository: string; number: number }; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<IssueDetail>;
   getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number }; machine?: MachineRef }): Promise<{ summary: PullRequestSummary }>;
 }
 
@@ -287,6 +290,7 @@ export function formatPullRequestEmptyMessage(input: {
   readonly scope: PullRequestSearchScope;
   readonly query: string;
   readonly hasSource: boolean;
+  readonly hasIssues?: boolean;
   readonly quietPending: boolean;
   /** The remote machine's host cannot serve the search (an older GOAT 2 there). */
   readonly remoteUnavailable?: boolean;
@@ -304,8 +308,8 @@ export function formatPullRequestEmptyMessage(input: {
   }
   const q = input.query.trim();
   return q
-    ? webT("composer.pr.emptyQuery", { query: q }, input.locale)
-    : webT("composer.pr.empty", undefined, input.locale);
+    ? webT(input.hasIssues ? "composer.pr.issuesEmptyQuery" : "composer.pr.emptyQuery", { query: q }, input.locale)
+    : webT(input.hasIssues ? "composer.pr.issuesEmpty" : "composer.pr.empty", undefined, input.locale);
 }
 
 interface PrSearchState {
@@ -358,15 +362,20 @@ export function useComposerPullRequestSource({
     typeof client?.watchForgeCapability === "function"
       ? client
       : null;
-  const { port: forgePort, enabled: forgeEnabled } = useForgePort(prClient);
-  const portCache = useRef<{ source: typeof forgePort; value: ComposerPullRequestPort } | null>(null);
+  const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(prClient);
+  const portCache = useRef<{ source: typeof forgePort; version: number; value: ComposerPullRequestPort } | null>(null);
   const listPullRequests = forgePort.listPullRequests;
-  if (listPullRequests && portCache.current?.source !== forgePort) {
+  const searchIssues = forgePort.searchIssues;
+  const getIssue = forgePort.getIssue;
+  if (listPullRequests && (portCache.current?.source !== forgePort || portCache.current?.version !== forgeVersion)) {
     portCache.current = {
       source: forgePort,
+      version: forgeVersion,
       value: {
         listPullRequests: (input) => listPullRequests(input),
         getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
+        ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
+        ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
       },
     };
   }

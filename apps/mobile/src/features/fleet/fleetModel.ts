@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { resolveAuthoritativeMachineCounts } from "@goat2/client";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import { selectMobileFleetMachine } from "@goat/client-runtime/goat2/fleet-interest";
 import type { EnvironmentId } from "@goat/contracts";
@@ -30,6 +31,8 @@ export interface FleetMachineSummary {
   readonly status: FleetMachineStatus;
   readonly waitingCount: number;
   readonly runningCount: number;
+  /** The counts are the host's (Plane ① authoritative counts); cached or loaded counts must not replace them. */
+  readonly hostCounted?: true;
   readonly displayUrl?: string;
   readonly isEnabled?: boolean;
 }
@@ -305,10 +308,22 @@ export interface FleetEnvironmentInput {
   readonly connectionState: string;
   readonly isEnabled?: boolean;
   readonly displayUrl?: string;
-  /** The host-maintained running and waiting counts for a remote fleet machine (its FleetMachineWork), known even
-   * when its threads are not loaded here (docs/lanes/goat2_fleet_scale_100.md M1): a floor under the counts derived
-   * from loaded threads. */
-  readonly hostCounts?: { readonly running: number; readonly waiting: number };
+  /** The host-maintained counts for a remote fleet machine (its FleetMachineWork), known even when its threads are
+   * not loaded here (docs/lanes/goat2_fleet_scale_100.md M1). When present they are the machine's counts, whatever
+   * threads are loaded (FLEET-P1-CLIENT-MONOTONIC-COUNTERS); the optional Plane ① fields come along when the host
+   * sends them. */
+  readonly hostCounts?: FleetHostCounts;
+}
+
+export interface FleetHostCounts {
+  readonly running: number;
+  readonly waiting: number;
+  readonly completed?: number;
+  readonly completedUnread?: number;
+  readonly failed?: number;
+  readonly total?: number;
+  readonly storeEpoch?: string;
+  readonly counterSeq?: number;
 }
 
 export interface FleetThreadActivityLike {
@@ -445,12 +460,17 @@ export function buildFleetMachineSummaries(
       offlineSet?.has(id) || offlineSet?.has(machineTransportId(env.environmentId))
         ? "offline"
         : mapConnectionStateToFleetStatus(env.connectionState, env.isEnabled ?? true);
+    const { counts, source } = resolveAuthoritativeMachineCounts(
+      env.hostCounts ? { counts: { running: env.hostCounts.running, attention: env.hostCounts.waiting } } : undefined,
+      { running: runningByEnv.get(id) ?? 0, attention: waitingByEnv.get(id) ?? 0 },
+    );
     return {
       environmentId: env.environmentId,
       label: env.label,
       status,
-      waitingCount: Math.max(waitingByEnv.get(id) ?? 0, env.hostCounts?.waiting ?? 0),
-      runningCount: Math.max(runningByEnv.get(id) ?? 0, env.hostCounts?.running ?? 0),
+      waitingCount: counts.attention,
+      runningCount: counts.running,
+      ...(source === "host" ? { hostCounted: true as const } : {}),
       ...(env.displayUrl !== undefined ? { displayUrl: env.displayUrl } : {}),
       ...(env.isEnabled !== undefined ? { isEnabled: env.isEnabled } : {}),
     };

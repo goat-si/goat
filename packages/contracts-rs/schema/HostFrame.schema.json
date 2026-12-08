@@ -2570,6 +2570,13 @@
             "null"
           ]
         },
+        "bots": {
+          "description": "`list_bots`: that machine's bots, archived ones included.",
+          "items": {
+            "$ref": "#/$defs/BotProfile"
+          },
+          "type": "array"
+        },
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
@@ -7347,6 +7354,18 @@
             }
           ]
         },
+        "prTemplates": {
+          "description": "On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
         "publishPending": {
           "$ref": "#/$defs/PendingRepositoryPublish"
         },
@@ -10400,6 +10419,10 @@
       "properties": {
         "addProject": {
           "description": "The machine takes a person's Add project (browse, open or create a folder) from another\nmachine (lane RP). Set by the host that asked, from the machine's own\n`ui_remote_panels.add_project/1` in its hello; omitted when false.",
+          "type": "boolean"
+        },
+        "prTemplates": {
+          "description": "The target peer accepts PR template reads and creation fields.",
           "type": "boolean"
         },
         "prWorktreeCheckout": {
@@ -28664,6 +28687,10 @@
         },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteBots": {
+          "description": "This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,\n`restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer\n(Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.",
           "type": "boolean"
         },
         "remoteComputerUse": {

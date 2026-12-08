@@ -9,6 +9,8 @@
 #   3. --check fails on a missing bridge re-export, and write mode restores it;
 #   4. a non-bridge file at a bridge path is reported and never overwritten;
 #   5. a stale alias map or inventory fails --check and write mode regenerates it.
+#   6. a lifted file of a workspace package (packages/v1/provider-*, source-control-*) is checked in place: drift fails
+#      --check and write mode, and write mode never rewrites it or copies it under apps/web/src/v1/packages/.
 # Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
 # V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
 set -euo pipefail
@@ -29,6 +31,11 @@ cp "$repo/apps/web/src/i18n/index.ts" "$tree/apps/web/src/i18n/"
 cp "$repo/apps/web/tsconfig.v1.paths.json" "$tree/apps/web/"
 cp "$repo/pnpm-lock.yaml" "$tree/"
 cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
+# Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only.
+for pkg in "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
+  mkdir -p "$tree/packages/v1/$(basename "$pkg")"
+  cp -R "$pkg/src" "$tree/packages/v1/$(basename "$pkg")/"
+done
 if [ -d "$repo/apps/web/node_modules/@base-ui/react" ]; then
   mkdir -p "$tree/apps/web/node_modules/@base-ui"
   ln -s "$repo/apps/web/node_modules/@base-ui/react" "$tree/apps/web/node_modules/@base-ui/react"
@@ -94,6 +101,19 @@ for gen in apps/web/src/v1/aliases.json docs/v1-lift-inventory.md; do
   lift || fail "write mode with a stale $gen"
   cmp -s "$tree/$gen" "$keep" || fail "write mode restores $gen"
 done
+
+ws="packages/v1/source-control-github/src/shared/icon.ts"
+[ -f "$tree/$ws" ] || fail "fixture: workspace package file $ws exists"
+cp "$tree/$ws" "$keep"
+printf '// drift\n' >>"$tree/$ws"
+if lift --check; then fail "--check passes with a drifted workspace package file"; else
+  grep -qF "lifted file differs from v1: packages/source-control-github/src/shared/icon.ts (used in place at $ws" "$out" ||
+    fail "--check names the drifted workspace package file"; fi
+if lift; then fail "write mode exits 0 with a drifted workspace package file"; fi
+grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a workspace package file"
+cp "$keep" "$tree/$ws"
+[ ! -e "$tree/apps/web/src/v1/packages/source-control-github" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
+lift --check || fail "--check after restoring the workspace package file"
 
 [ "$fails" -eq 0 ] || { echo "test-v1-lift: $fails failure(s)"; exit 1; }
 echo "test-v1-lift: ok"

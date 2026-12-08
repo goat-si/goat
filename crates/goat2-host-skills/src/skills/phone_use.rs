@@ -59,7 +59,7 @@ See references/workflows.md for shared screen-code workflows.
 ## Practical recipes
 - **Observe before acting**: always call `await phone.observe()` before tapping `@eN` / `@eN-sK` snapshot-pinned refs (`obs.ref(n)` / `expected_observation_id`). Re-observe after transitions or fold/unfold geometry changes.
 - **Edge swipes**: use `phone.swipe({ x, y }, { x, y }, { durationMs, motion, edge })` for `Home`, `App Switcher`, `Control Center`, and `Notification Center`, then settle and `await phone.observe()`.
-- **Screen orientation**: rotate simulators, emulators, or Android devices via `agent-device orientation <portrait|portrait-upside-down|landscape-left|landscape-right>` (`rotate` was renamed to `orientation`; `gesture rotate` is two-finger rotation), then re-observe for updated geometry.
+- **Screen orientation**: read orientation with `await phone.describe()`; after rotating a simulator or emulator (via the Device panel or `xcrun simctl`/`adb` fallback), call `await phone.observe()` for updated geometry.
 - **Korean / CJK IME**: type via `await phone.type(target, text)` and verify composed text visually with `await phone.observe({ screenshot: true })` before submitting.
 - **Recovery playbooks** (details in `references/phone.md`):
   - **Locked device**: stop mutating input, ask the human to unlock/authenticate, or wait via `waitAuth`.

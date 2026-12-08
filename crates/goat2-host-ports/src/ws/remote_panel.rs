@@ -159,9 +159,35 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// Template-specific fields must never be sent to an older peer.
+pub fn requires_pr_templates(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::GitStatus {
+            pr_templates_base: Some(_),
+            ..
+        } | ClientFrame::GitRunAction {
+            pr_template_path: Some(_),
+            ..
+        }
+    )
+}
+
 #[cfg(test)]
 mod forge_write_tests {
     use super::*;
+    #[test]
+    fn template_specific_remote_frames_require_peer_capability() {
+        for frame in [
+            serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","prTemplatesBase":""}),
+            serde_json::json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","action":"create_pr","prTemplatePath":".github/pull_request_template.md"}),
+        ] {
+            let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+            assert!(requires_pr_templates(&frame));
+        }
+        let plain: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(!requires_pr_templates(&plain));
+    }
     #[test]
     fn assignee_write_is_an_ambiguous_remote_write() {
         let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"pull_request_set_assignees","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"org/repo","number":1},"input":{"assignees":["alice"],"assigned":true},"threadId":"t"})).unwrap();

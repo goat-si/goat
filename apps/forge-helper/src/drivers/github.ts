@@ -732,6 +732,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       const result = await read(instance.rest.rest({ host: key.host, operation: "getIssue", path: `repos/${parts.map(encodeURIComponent).join("/")}/issues/${key.number}`, maxResponseBytes: 16777216 }), key, credential, signal, mapFailure, true);
       if (result.status !== 200 || result.truncated || result.invalidUtf8) throw new ForgeError("transport");
       let value: unknown; try { value = JSON.parse(result.body); } catch { throw new ForgeError("transport"); }
+      if (value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "pull_request") && (value as { pull_request?: unknown }).pull_request !== null && typeof (value as { pull_request?: unknown }).pull_request === "object" && !Array.isArray((value as { pull_request?: unknown }).pull_request) && (value as { number?: unknown }).number === key.number) throw new ForgeError("not_found");
       return parseGitHubIssue(value, key);
     },
     async getIssueComments(key, credential, signal) {

@@ -116,6 +116,7 @@ export type HostCapabilityField =
   | "remoteComputerUse"
   | "remoteDevices"
   | "remoteMemory"
+  | "remoteBots"
   | "botModelPolicy"
   | "botTools"
   | "botWorkLedger"
@@ -150,6 +151,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteComputerUse: null,
   remoteDevices: null,
   remoteMemory: null,
+  remoteBots: null,
   botModelPolicy: null,
   botTools: null,
   botWorkLedger: null,
@@ -275,6 +277,8 @@ export class HostCapabilityFeed {
       remoteDevices: value === null ? (errored ? false : null) : value.remoteDevices === true,
       // Settings > Memory for another machine (its files, history, dreams, maintenance).
       remoteMemory: value === null ? (errored ? false : null) : value.remoteMemory === true,
+      // Settings > Bots & Channels for another machine (its bots and Slack channel).
+      remoteBots: value === null ? (errored ? false : null) : value.remoteBots === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

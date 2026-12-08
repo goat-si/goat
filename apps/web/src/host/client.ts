@@ -574,6 +574,10 @@ export class HostClient {
   /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
    * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the
    * composer's thread skills path (remoteSkills), gated elsewhere. */
+  /** Settings > Bots & Channels frames a client sends with machine only when host_status.remoteBots. */
+  private static readonly REMOTE_BOT_COMMAND_TYPES = new Set<string>([
+    "list_bots", "create_bot", "update_bot", "archive_bot", "restore_bot", "delete_bot", "slack_channel",
+  ]);
   private static readonly REMOTE_SKILLS_MCP_COMMAND_TYPES = new Set<string>([
     "rescan_global_skills",
     "remove_global_skill",
@@ -603,6 +607,9 @@ export class HostClient {
   private remoteDevices = false;
   /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
   private remoteMemory = false;
+  private remoteArtifacts = false;
+  /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
+  private remoteBots = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -822,6 +829,8 @@ export class HostClient {
       this.remoteComputerUse = event === "status" && typed?.remoteComputerUse === true;
       this.remoteDevices = event === "status" && typed?.remoteDevices === true;
       this.remoteMemory = event === "status" && typed?.remoteMemory === true;
+      this.remoteArtifacts = event === "status" && typed?.remoteArtifacts === true;
+      this.remoteBots = event === "status" && typed?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2238,6 +2247,10 @@ export class HostClient {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteMemory ? remoteSettingsOutdatedError(target) : null;
     }
+    if (HostClient.REMOTE_BOT_COMMAND_TYPES.has(body.type)) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteBots ? remoteSettingsOutdatedError(target) : null;
+    }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
       !(body as { threadId?: string }).threadId
@@ -2793,7 +2806,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse, remoteWorktreeScripts: this.remoteWorktreeScriptsSupported };
+    return { remoteMemory: this.remoteMemory, remoteArtifacts: this.remoteArtifacts, remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse, remoteWorktreeScripts: this.remoteWorktreeScriptsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

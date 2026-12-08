@@ -65,6 +65,8 @@ pub(crate) async fn ui_new_thread_options(
     // The PR panel offers a worktree checkout on this machine only when the owner prepares one there.
     let supports_pr_worktree =
         client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
+    let supports_pr_templates =
+        client.supports_ui_remote_panels && client.supports_ui_remote_pr_templates;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -96,6 +98,7 @@ pub(crate) async fn ui_new_thread_options(
     // This host's answer from the owner's hello in this handshake; whatever the owner's reply says is
     // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
     options.pr_worktree_checkout = supports_pr_worktree;
+    options.pr_templates = supports_pr_templates;
     Ok(options)
 }
 

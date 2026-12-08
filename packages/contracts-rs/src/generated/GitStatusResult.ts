@@ -8,4 +8,8 @@ import type { SourceControlProviderInfo } from "./SourceControlProviderInfo.ts";
 /**
  * Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).
  */
-export type GitStatusResult = { isRepo: boolean, sourceControlProvider?: SourceControlProviderInfo, hasPrimaryRemote: boolean, publishPending?: PendingRepositoryPublish, isDefaultRef: boolean, refName: string | null, upstreamRef?: string, hasUpstream: boolean, aheadCount: number, behindCount: number, aheadOfDefaultCount: number, hasWorkingTreeChanges: boolean, workingTree: GitWorkingTreeStatus, branchChanges?: GitBranchChanges, pr: PullRequestSummary | null, };
+export type GitStatusResult = { isRepo: boolean, sourceControlProvider?: SourceControlProviderInfo, hasPrimaryRemote: boolean, publishPending?: PendingRepositoryPublish, isDefaultRef: boolean, refName: string | null, upstreamRef?: string, hasUpstream: boolean, aheadCount: number, behindCount: number, aheadOfDefaultCount: number, hasWorkingTreeChanges: boolean, workingTree: GitWorkingTreeStatus,
+/**
+ * On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.
+ */
+prTemplates?: Array<[string, string]>, branchChanges?: GitBranchChanges, pr: PullRequestSummary | null, };

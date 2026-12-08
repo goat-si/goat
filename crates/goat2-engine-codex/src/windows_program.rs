@@ -9,9 +9,9 @@
 //! the child's working folder (std's own search would add the host's exe folder and system folders).
 //!
 //! GOAT 2 starts only native binaries and never a shell: v1 runs a `.cmd` hit through an escaped
-//! cmd.exe (`shell.ts:831-848`); here a script hit is refused, naming the provider's binary path as
-//! the way out. That includes npm's `codex.cmd` (`npm i -g @openai/codex` leaves only shims on PATH):
-//! the error names where the npm package keeps the native `codex.exe`.
+//! cmd.exe (`shell.ts:831-848`); here a verified npm shim identifies the package's native binary.
+//! If PATH yields no usable CLI, the default instance can use the registered Windows desktop app's
+//! bundled CLI. No script is executed, and an explicit provider binary is never replaced.
 //!
 //! Paths are Windows strings joined with `\`, independent of the host, so the tests run anywhere.
 
@@ -194,7 +194,7 @@ pub fn resolve_bare_windows(
 /// `npm i -g @openai/codex` leaves only scripts on PATH (`codex`, `codex.cmd`, `codex.ps1`), so a
 /// fresh Windows machine's Codex was never found (lane P, 2026-12-07: PC1 worked only because its
 /// binary path had been set by hand). Taken only for that exact install: the shim is `codex.cmd`
-/// or `codex.ps1` and itself names `node_modules\@openai\codex\`, the folder beside it holds
+/// and itself names `node_modules\@openai\codex\`, the folder beside it holds
 /// `node_modules\@openai\codex\package.json` naming `@openai/codex`, and the package's own platform
 /// package holds the binary ([NPM_NATIVE_CODEX_HINT] on x64). Anything else stays refused.
 pub fn npm_native_codex(
@@ -293,6 +293,81 @@ pub fn resolve_on_host(
             }
         }
     }
+}
+
+/// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
+/// When PATH holds nothing GOAT can start and std would find no native `codex.exe`, the
+/// alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose folder
+/// a host started before the install has not got on PATH, then the CLI in the current user's
+/// registered Codex desktop package. `std_folders`: std's own Windows search folders
+/// (goat2_engine_api::windows_installs::host_std_folders on the host).
+#[cfg(windows)]
+pub(crate) fn use_installed_fallback(
+    options: &mut crate::engine::CodexEngineOptions,
+    std_folders: &[String],
+    standalone: impl FnOnce() -> Option<PathBuf>,
+    package_root: impl FnOnce() -> Option<PathBuf>,
+) {
+    if options.program != Path::new("codex")
+        || crate::probe::resolve_binary(&options.program, options).is_some()
+    {
+        return;
+    }
+    // A native codex.exe anywhere std looks keeps PATH's answer (the refusal of an earlier
+    // script, with its way out), never an install from elsewhere.
+    let path = options
+        .env_set
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH"));
+    if goat2_engine_api::windows_installs::std_native(
+        "codex",
+        path.as_deref().and_then(std::ffi::OsStr::to_str),
+        std_folders,
+        &|candidate| candidate.is_file(),
+    )
+    .is_some()
+    {
+        return;
+    }
+    if let Some(cli) = standalone().filter(|p| p.is_absolute() && p.is_file()) {
+        options.program = cli;
+        return;
+    }
+    if let Some(root) = package_root().filter(|p| p.is_absolute()) {
+        let cli = root.join("app").join("resources").join("codex.exe");
+        if cli.is_file() {
+            options.program = cli;
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, where `irm
+/// https://chatgpt.com/codex/install.ps1 | iex` puts the CLI (goat2_engine_api::windows_installs).
+#[cfg(windows)]
+pub(crate) fn standalone_install() -> Option<PathBuf> {
+    goat2_engine_api::windows_installs::installed_cli(
+        "codex",
+        &|name| std::env::var(name).ok(),
+        &|cli| cli.is_file(),
+    )
+}
+
+/// Resolve the Store application's identity, so updates or a different installation volume do
+/// not leave a stale versioned WindowsApps path. This does not launch the desktop app.
+#[cfg(windows)]
+pub(crate) fn registered_desktop_root() -> Option<PathBuf> {
+    use windows::{ApplicationModel::AppInfo, core::HSTRING};
+    let id = HSTRING::from("OpenAI.Codex_2p2nqsd0c76g0!App");
+    let root = AppInfo::GetFromAppUserModelId(&id)
+        .ok()?
+        .Package()
+        .ok()?
+        .InstalledPath()
+        .ok()?;
+    Some(PathBuf::from(root.to_os_string()))
 }
 
 /// The first 64 KiB of a file as text (a shim or a package.json), None when unreadable.

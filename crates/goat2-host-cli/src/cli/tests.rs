@@ -2420,7 +2420,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
     // + githubAccountChoices (#4224, person only) + providerOrder (#4257, person only) + pullRequestWatchPolicy (person only).
-    assert_eq!(keys.len(), 41);
+    // + mcpLazyStartServers (#4455, agent writable).
+    assert_eq!(keys.len(), 42);
 
     let agent_count = keys
         .iter()
@@ -2430,7 +2431,8 @@ async fn config_keys_lists_all_31_settings_offline() {
         .iter()
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
-    assert_eq!(agent_count, 18);
+    // mcpLazyStartServers (#4455) is the 19th agent-writable key.
+    assert_eq!(agent_count, 19);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
     // providerOrder (#4257) adds one.
@@ -2439,6 +2441,13 @@ async fn config_keys_lists_all_31_settings_offline() {
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),
         "automaticGitFetchInterval must be listed as agent"
+    );
+    assert!(
+        keys.iter()
+            .any(|entry| entry["key"] == "mcpLazyStartServers"
+                && entry["scope"] == "agent"
+                && entry["agentWritable"] == true),
+        "mcpLazyStartServers must be listed as agent writable"
     );
     for key in [
         "lanConnections",

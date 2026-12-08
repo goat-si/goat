@@ -26,6 +26,13 @@ export function ProvidersProvider({ port, children }: { port: HostProviderPort |
   return <Ctx.Provider value={{ port, entries: current?.entries ?? null, refused: current?.refused ?? null, feed: current?.feed ?? null }}>{children}</Ctx.Provider>;
 }
 
+/** The same providers context with another machine's provider list for one subtree (a page scoped to another
+ * machine): its model pickers offer that machine's providers. */
+export function ScopedProviderEntries({ entries, children }: { readonly entries: ServerProviderEntry[] | null; readonly children: ReactNode }) {
+  const outer = useContext(Ctx);
+  return <Ctx.Provider value={{ ...outer, entries, refused: null }}>{children}</Ctx.Provider>;
+}
+
 /** The providers feed state (null before the port attaches): whether the current subscription has sent a list. */
 export const useProviderFeed = () => useContext(Ctx).feed;
 

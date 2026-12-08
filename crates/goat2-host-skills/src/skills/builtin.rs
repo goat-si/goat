@@ -2333,14 +2333,18 @@ mod tests {
             "waitAuth",
             "INJECT_EVENTS",
             "semclipboard",
-            "agent-device orientation <portrait|portrait-upside-down|landscape-left|landscape-right>",
-            "gesture rotate",
+            "await phone.describe()",
+            "portrait_upside_down",
         ] {
             assert!(
                 combined.contains(required),
                 "phone-use skill/reference missing `{required}`"
             );
         }
+        assert!(
+            !combined.contains("agent-device"),
+            "retired external agent-device CLI must not appear in phone-use skill/reference"
+        );
 
         // screen-code L0 & L2 document screen.phone() alongside screen.tab() and screen.app().
         assert!(SCREEN_CODE_SKILL_CORE.contains("screen.tab()"));
