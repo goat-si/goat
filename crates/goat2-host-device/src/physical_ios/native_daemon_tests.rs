@@ -2201,7 +2201,7 @@ async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_reject
                 "lock_state" => json!({
                     "id": id,
                     "ok": true,
-                    "result": { "state": "unlocked" }
+                    "result": { "lockState": "unlocked" }
                 }),
                 "screenshot" => match mode_srv.load(Ordering::SeqCst) {
                     0 => json!({
@@ -2219,13 +2219,26 @@ async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_reject
                             "pngBase64": png_b64
                         }
                     }),
-                    _ => json!({
+                    1 => json!({
                         "id": id,
                         "ok": true,
                         "result": {
                             "secureScreenDetected": false,
                             "privacyCurtainActive": false,
                             "locked": true,
+                            "detail": {
+                                "secureScreenDetected": false,
+                                "privacyCurtainActive": false,
+                                "locked": false
+                            },
+                            "pngBase64": png_b64
+                        }
+                    }),
+                    _ => json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "banners": ["device_locked"],
                             "detail": {
                                 "secureScreenDetected": false,
                                 "privacyCurtainActive": false,
@@ -2267,6 +2280,15 @@ async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_reject
             .unwrap_err(),
         PhysicalIosError::DeviceLocked,
         "top-level locked:true must win over detail false"
+    );
+    mode.store(2, Ordering::SeqCst);
+    assert_eq!(
+        conflict_backend
+            .daemon_capture_png(NATIVE_UDID)
+            .await
+            .unwrap_err(),
+        PhysicalIosError::DeviceLocked,
+        "top-level device_locked banner must fail closed even when detail.locked is false"
     );
     server.abort();
 }

@@ -607,34 +607,18 @@ impl SidecarTransport {
             .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
         let val = if resp.ok {
             resp.result.unwrap_or(Value::Null)
-        } else if resp.error.as_ref().is_some_and(|e| {
-            matches!(
-                e.code.as_str(),
-                "method_not_found" | "unimplemented" | "invalid_argument"
-            )
-        }) {
-            let lock = self
-                .lock_state(device_id)
-                .await
-                .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
-            if lock.allow_control {
-                if let Some(expected_owner) = owner
-                    && lock.owner.as_deref() != Some(expected_owner)
-                {
-                    return Err(ControlLockDenied::OwnerMismatch {
-                        device_id: device_id.to_owned(),
-                    });
-                }
-                if let Some(exp_epoch) = expected_epoch
-                    && lock.control_epoch != exp_epoch
-                {
-                    return Err(ControlLockDenied::StaleControlEpoch {
-                        device_id: device_id.to_owned(),
-                        expected: exp_epoch,
-                        current: lock.control_epoch,
-                    });
-                }
-            }
+        } else if owner.is_none()
+            && expected_epoch.is_none()
+            && resp.error.as_ref().is_some_and(|e| {
+                matches!(
+                    e.code.as_str(),
+                    "method_not_found" | "unimplemented" | "invalid_argument"
+                )
+            })
+        {
+            // Only unscoped releases (no owner/epoch guard) may fall back to legacy `revoke`;
+            // scoped releases require atomic daemon-side owner/epoch verification and fail closed
+            // rather than risking a TOCTOU revoke of a newer owner's lease.
             return self
                 .revoke_control(device_id)
                 .await

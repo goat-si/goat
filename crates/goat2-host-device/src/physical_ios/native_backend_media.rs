@@ -287,6 +287,17 @@ impl NativeRustIosBackend {
             {
                 return Err(PhysicalIosError::DeviceLocked);
             }
+            let has_lock_banner = |v: &Value| {
+                v.get("banners").is_some_and(|b| match b.as_array() {
+                    Some(arr) => arr
+                        .iter()
+                        .any(|item| item.as_str() == Some("device_locked")),
+                    None => true,
+                })
+            };
+            if has_lock_banner(&resp) || detail.is_some_and(has_lock_banner) {
+                return Err(PhysicalIosError::DeviceLocked);
+            }
             let top_has_lock = resp.get("locked").is_some();
             let nested_has_lock = detail.is_some_and(|d| d.get("locked").is_some());
             let lock_ok = (top_has_lock || nested_has_lock)

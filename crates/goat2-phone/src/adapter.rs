@@ -560,16 +560,16 @@ impl Goat2PhoneAdapter {
                 self.privacy_curtain.set_device_curtain(id, true);
             }
         }
-        if sidecar_global_failed && failed_ids.is_empty() {
+        if sidecar_global_failed {
             // Sidecar discovery or global resume failed before all sidecar devices were verified:
             // fail closed by keeping the global curtain raised and surfacing the transport error.
-            if let Some(err) = first_err {
-                return Err(err);
-            }
+            return Err(first_err.unwrap_or_else(|| {
+                PhoneError::Transport("sidecar resume_all failed before verifying devices".into())
+            }));
         }
         self.privacy_curtain.set_global_curtain(false);
         if let Some(err) = first_err
-            && (!failed_ids.is_empty() || sidecar_global_failed)
+            && !failed_ids.is_empty()
         {
             return Err(err);
         }

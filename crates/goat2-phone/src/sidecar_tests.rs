@@ -2198,18 +2198,14 @@ async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_t
 
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
 
-    // 1. Legacy release rejects wrong owner and stale epoch without calling revoke!
-    let wrong_owner = adapter
-        .release_control("legacy-dev", Some("owner-b"), Some(9))
+    // 1. Legacy daemon lacking atomic `control.action:"release"` refuses scoped release fail-closed
+    // without issuing an unconditional `revoke` (no TOCTOU takeover of a newer owner's lease),
+    // while unscoped release (`owner: None, expected_epoch: None`) still falls back to `revoke`.
+    let scoped_err = adapter
+        .release_control("legacy-dev", Some("owner-a"), Some(9))
         .await
-        .expect_err("wrong owner must be rejected on legacy fallback");
-    assert_eq!(wrong_owner.error_code(), "control_lock_denied");
-
-    let stale_epoch = adapter
-        .release_control("legacy-dev", Some("owner-a"), Some(8))
-        .await
-        .expect_err("stale epoch must be rejected on legacy fallback");
-    assert_eq!(stale_epoch.error_code(), "stale_control_epoch");
+        .expect_err("scoped release must fail closed when daemon lacks atomic release");
+    assert!(!scoped_err.error_code().is_empty());
 
     assert!(
         !calls
@@ -2217,14 +2213,13 @@ async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_t
             .unwrap()
             .iter()
             .any(|(m, p)| m == "control" && p["action"] == "revoke"),
-        "rejected legacy releases must never call revoke"
+        "scoped release on legacy daemon must never fall back to unconditional revoke"
     );
 
-    // Matching owner + epoch succeeds via revoke fallback.
     let new_epoch = adapter
-        .release_control("legacy-dev", Some("owner-a"), Some(9))
+        .release_control("legacy-dev", None, None)
         .await
-        .expect("matching owner + epoch must succeed via legacy revoke fallback");
+        .expect("unscoped release may fall back to legacy revoke");
     assert_eq!(new_epoch, 10);
 
     // 2. act_batch returning Ok with ActionEffect::Unknown marks adapter_tainted.
