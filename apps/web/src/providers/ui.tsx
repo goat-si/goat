@@ -6,6 +6,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { resolveOfficialAcpRegistryIconUrl } from "../../../../packages/v1/contracts/src/acpRegistry.ts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
 export const INK = "var(--goat2-ink, #0D0D0D)", MUTED = "var(--goat2-muted, #5D5D5D)", FAINT = "var(--goat2-faint, #8F8F8F)", LINE = "var(--goat2-line, #F0F0F0)";
@@ -24,16 +25,18 @@ export function Button({ children, primary, danger, actionId, onClick, disabled,
       ? "var(--goat2-danger, #D83A3A)"
       : INK;
   return (
-    <button type="button" onClick={onClick} disabled={disabled} title={title} aria-label={label}
-      data-danger-button={isDanger ? "" : undefined}
-      data-provider-action={actionId}
-      style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
-        opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
-        ...(primary
-          ? { backgroundColor: INK }
-          : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
-      <span style={{ ...text(13, fg, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
-    </button>
+    <HintTooltip label={title} describe>
+      <button type="button" onClick={onClick} disabled={disabled} aria-label={label}
+        data-danger-button={isDanger ? "" : undefined}
+        data-provider-action={actionId}
+        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
+          opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
+          ...(primary
+            ? { backgroundColor: INK }
+            : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
+        <span style={{ ...text(13, fg, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
+      </button>
+    </HintTooltip>
   );
 }
 
@@ -43,11 +46,13 @@ export function DotMark({ dot }: { dot: Dot }) {
 
 export function Toggle({ on, onChange, disabled, label, title }: { on: boolean; onChange?: (on: boolean) => void; disabled?: boolean; label: string; title?: string }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} title={title} disabled={disabled} onClick={() => onChange?.(!on)}
-      style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: on ? "end" : "start", flexShrink: 0, height: 18, width: 30, padding: 2,
-        borderRadius: 99, backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
-      <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, height: 14, width: 14 }} />
-    </button>
+    <HintTooltip label={title} describe>
+      <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange?.(!on)}
+        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: on ? "end" : "start", flexShrink: 0, height: 18, width: 30, padding: 2,
+          borderRadius: 99, backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
+        <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, height: 14, width: 14 }} />
+      </button>
+    </HintTooltip>
   );
 }
 
@@ -202,10 +207,12 @@ export function Plus() {
 /** A text-like button: "Add another account", "Details", "Use another way to sign in". */
 export function LinkButton({ children, onClick, disabled, title, expanded }: { children: ReactNode; onClick?: () => void; disabled?: boolean; title?: string; expanded?: boolean }) {
   return (
-    <button type="button" onClick={onClick} disabled={disabled} title={title} {...(expanded === undefined ? {} : { "aria-expanded": expanded })}
-      style={{ all: "unset", boxSizing: "border-box", alignItems: "center", display: "flex", gap: 8, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
-      {children}
-    </button>
+    <HintTooltip label={title} describe>
+      <button type="button" onClick={onClick} disabled={disabled} {...(expanded === undefined ? {} : { "aria-expanded": expanded })}
+        style={{ all: "unset", boxSizing: "border-box", alignItems: "center", display: "flex", gap: 8, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
+        {children}
+      </button>
+    </HintTooltip>
   );
 }
 

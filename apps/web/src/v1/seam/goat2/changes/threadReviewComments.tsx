@@ -13,6 +13,7 @@ import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/sh
 import type { ReviewCommentContext } from "../../../reviewCommentContext";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 const NO_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
 
@@ -53,22 +54,22 @@ export function ReviewCommentChips({ threadId, comments }: { threadId: string; c
   return (
     <div data-review-comment-chips="" className="mb-2 flex flex-wrap gap-1.5" aria-label={t("changes.lineCommentsToSend")}>
       {comments.map((comment) => (
-        <span
-          key={comment.id}
-          data-review-comment-chip={comment.id}
-          title={comment.text}
-          className="inline-flex max-w-64 items-center gap-1 rounded-md border border-border bg-muted/40 py-0.5 ps-2 pe-1 text-xs text-foreground"
-        >
-          <span className="truncate">{reviewCommentChipLabel(comment)}</span>
-          <button
-            type="button"
-            aria-label={t("changes.removeComment", { label: reviewCommentChipLabel(comment) })}
-            className="inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={() => useComposerDraftStore.getState().removeReviewComment(threadCommentTarget(threadId), comment.id)}
+        <HintTooltip key={comment.id} label={comment.text} describe>
+          <span
+            data-review-comment-chip={comment.id}
+            className="inline-flex max-w-64 items-center gap-1 rounded-md border border-border bg-muted/40 py-0.5 ps-2 pe-1 text-xs text-foreground"
           >
-            ×
-          </button>
-        </span>
+            <span className="truncate">{reviewCommentChipLabel(comment)}</span>
+            <button
+              type="button"
+              aria-label={t("changes.removeComment", { label: reviewCommentChipLabel(comment) })}
+              className="inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={() => useComposerDraftStore.getState().removeReviewComment(threadCommentTarget(threadId), comment.id)}
+            >
+              ×
+            </button>
+          </span>
+        </HintTooltip>
       ))}
     </div>
   );

@@ -25,6 +25,7 @@ import { useWebT, webT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";
@@ -386,24 +387,28 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
-      <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
-        onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
-        <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-          {selected ? logo : null}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
-          {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
-        </span>
-      </button>
+      <HintTooltip label={lockedReason ?? undefined} describe>
+        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+          onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
+          <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
+            {selected ? logo : null}<HintTooltip label={shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
+            {tierChoice ? <HintTooltip label={tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span></HintTooltip> : null}
+          </span>
+        </button>
+      </HintTooltip>
       {hasComposerEffort && reasoning ? (
         <>
-          <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
-            disabled={off || applying} title={applying ? t("modelChip.effort.pending") : effortText || undefined}
-            onMouseEnter={() => setEffortHovered(true)}
-            onMouseLeave={() => setEffortHovered(false)}
-            onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
-            style={{ all: "unset", ...text(13, effortOpen || effortHovered ? INK : MUTED), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingLeft: 3, paddingRight: 6, transition: "color 120ms ease", whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
-            <svg data-model-effort-icon="" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "none", flexShrink: 0 }}><path d="m12 14 4-4" /><path d="M3.34 19a10 10 0 1 1 17.32 0" /></svg>
-            <span data-model-effort-label="">{effortText}</span>
-          </button>
+          <HintTooltip label={applying ? t("modelChip.effort.pending") : effortText || undefined} describe={applying === true}>
+            <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
+              disabled={off || applying}
+              onMouseEnter={() => setEffortHovered(true)}
+              onMouseLeave={() => setEffortHovered(false)}
+              onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
+              style={{ all: "unset", ...text(13, effortOpen || effortHovered ? INK : MUTED), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingLeft: 3, paddingRight: 6, transition: "color 120ms ease", whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
+              <svg data-model-effort-icon="" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "none", flexShrink: 0 }}><path d="m12 14 4-4" /><path d="M3.34 19a10 10 0 1 1 17.32 0" /></svg>
+              <span data-model-effort-label="">{effortText}</span>
+            </button>
+          </HintTooltip>
           {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
             <ComposerEffortLayer selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
           </AnchoredPopup> : null}
@@ -477,7 +482,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
           {t("providers.modelChip.handoffReady")}
         </span>
       ) : null}
-      {error ? <span role="alert" title={localizeHostError(error)} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HostErrorText message={error} /></span> : null}
+      {error ? <HintTooltip label={localizeHostError(error)}><span role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HostErrorText message={error} /></span></HintTooltip> : null}
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
@@ -601,12 +606,14 @@ function SpeedRow({ selection, model, onPick }: { selection: Selection; model: S
         {speed.choices.map((c, i) => {
           const on = i === index;
           return (
-            <button key={c.key} type="button" aria-pressed={on} title={c.description} onClick={() => { if (!on) onPick(withOption(sel, speed.id, c.value)); }}
-              style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", gap: 3, height: 20, paddingInline: 8,
-                ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
-              {i > 0 ? <Bolt ultra={c.key === "ultrafast"} size={12} color={on ? INK : MUTED} /> : null}
-              <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{c.label}</span>
-            </button>
+            <HintTooltip key={c.key} label={c.description} describe>
+              <button type="button" aria-pressed={on} onClick={() => { if (!on) onPick(withOption(sel, speed.id, c.value)); }}
+                style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", gap: 3, height: 20, paddingInline: 8,
+                  ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
+                {i > 0 ? <Bolt ultra={c.key === "ultrafast"} size={12} color={on ? INK : MUTED} /> : null}
+                <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{c.label}</span>
+              </button>
+            </HintTooltip>
           );
         })}
       </div>
@@ -639,10 +646,12 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
               {selectableProviderOptionChoices(d).map((o) => {
                 const on = o.id === optionValue(sel, d);
                 return (
-                  <button key={o.id} type="button" aria-pressed={on} title={o.description} onClick={() => { if (!on) onPick(withOption(sel, d.id, o.id)); }}
-                    style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
-                    <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{o.label}</span>
-                  </button>
+                  <HintTooltip key={o.id} label={o.description} describe>
+                    <button type="button" aria-pressed={on} onClick={() => { if (!on) onPick(withOption(sel, d.id, o.id)); }}
+                      style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
+                      <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{o.label}</span>
+                    </button>
+                  </HintTooltip>
                 );
               })}
             </div>
@@ -842,13 +851,15 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
                           style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 6, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined}
-                            style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK) }}>
-                            {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={12} /> : null}
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
-                            </span>
-                          </button>
+                          <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined} describe>
+                            <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
+                              style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK) }}>
+                              {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={12} /> : null}
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
+                              </span>
+                            </button>
+                          </HintTooltip>
                           <button type="button" aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
                             onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
                             style={{ all: "unset", alignItems: "center", cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", width: 18 }}>
@@ -951,14 +962,16 @@ function RailButton({ children, label, active, need = null, lockedOut = false, d
   const bg = active ? "var(--goat2-popover-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
   const off = lockedOut && !needs;
   return (
-    <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
-      onClick={off ? undefined : onClick}
-      style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
-      <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
-        <span style={{ display: "flex", ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
-        {need ? <StatusDot ring={bg} need={need} /> : null}
-      </span>
-    </button>
+    <HintTooltip label={description ? `${label}. ${description}` : label}>
+      <button type="button" aria-pressed={active} aria-label={label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
+        onClick={off ? undefined : onClick}
+        style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
+        <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
+          <span style={{ display: "flex", ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
+          {need ? <StatusDot ring={bg} need={need} /> : null}
+        </span>
+      </button>
+    </HintTooltip>
   );
 }
 

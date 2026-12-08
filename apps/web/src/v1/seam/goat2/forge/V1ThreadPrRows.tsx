@@ -19,6 +19,7 @@ import {
   pullRequestChecksStatePresentation,
   resolvePrStatePresentation,
 } from "./pullRequestPresentation.tsx";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 function StateIcon({ pr }: { readonly pr: PullRequestSummary }) {
   const state = resolvePrStatePresentation({ state: pr.state, isDraft: pr.isDraft });
@@ -73,11 +74,13 @@ export function V1ThreadPrRows({
         <div data-thread-pr-meta="" className="flex h-5 min-w-0 items-center gap-1 ps-9 pe-1 text-xs text-muted-foreground">
           <span className="me-1 shrink-0 tabular-nums">#{current.number}</span>
           {checks ? (
-            <span data-thread-pr-checks={checksState ?? ""} className="inline-flex min-w-0 items-center gap-1" title={checks.label}>
-              <checks.Icon aria-hidden className={cn("size-3.5 shrink-0", checks.toneClassName)} />
-              {checksCount ? <span className="tabular-nums">{checksCount}</span> : null}
-              <span className="sr-only">{checks.shortLabel}</span>
-            </span>
+            <HintTooltip label={checks.label} describe>
+              <span data-thread-pr-checks={checksState ?? ""} className="inline-flex min-w-0 items-center gap-1">
+                <checks.Icon aria-hidden className={cn("size-3.5 shrink-0", checks.toneClassName)} />
+                {checksCount ? <span className="tabular-nums">{checksCount}</span> : null}
+                <span className="sr-only">{checks.shortLabel}</span>
+              </span>
+            </HintTooltip>
           ) : null}
           <span className="flex-1" />
           {moreControl}

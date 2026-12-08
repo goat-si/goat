@@ -3,6 +3,7 @@
 import type { El } from "../paper/parts.tsx";
 import { PLANNED, type PlannedId } from "./registry.ts";
 import { webT, useWebT } from "../i18n/index.ts";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 const plannedKeys = {
   activity: "planned.activity",
@@ -35,9 +36,11 @@ export function Planned({ id, style }: { id: PlannedId; style?: React.CSSPropert
   const t = useWebT();
   const tooltip = t("planned.tooltip", { what: t(plannedKeys[id]) });
   return (
-    <span title={tooltip} data-planned-tag={id} aria-label={t("planned.aria", { what: tooltip })}
-      style={{ display: "inline-flex", alignItems: "center", height: 16, paddingInline: 5, borderRadius: 4, background: "var(--goat2-surface-muted)", color: "var(--fg-muted)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", fontWeight: 500, letterSpacing: 0.1, whiteSpace: "nowrap", cursor: "default", ...style }}>
-      {PLANNED[id].state === "undecided" ? t("planned.undecided") : t("settings.account.plannedBadge")}
-    </span>
+    <HintTooltip label={tooltip}>
+      <span data-planned-tag={id} aria-label={t("planned.aria", { what: tooltip })}
+        style={{ display: "inline-flex", alignItems: "center", height: 16, paddingInline: 5, borderRadius: 4, background: "var(--goat2-surface-muted)", color: "var(--fg-muted)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", fontWeight: 500, letterSpacing: 0.1, whiteSpace: "nowrap", cursor: "default", ...style }}>
+        {PLANNED[id].state === "undecided" ? t("planned.undecided") : t("settings.account.plannedBadge")}
+      </span>
+    </HintTooltip>
   );
 }
