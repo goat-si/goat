@@ -27,8 +27,10 @@ risk: <one line | none>
 ## Coordinator gate and desks
 
 The 2026-12-07 rule replaced the 2026-12-04 batch trains: do not run `scripts/lane-merge.sh --batch` trains or build
-train branches. `scripts/lane-merge.sh goat2_<branch> "<what; review>"` stays the local gate the coordinator may run on
-one branch; it picks the check scope by path.
+train branches. `scripts/lane-merge.sh` is a landing tool, not a check: without `--precheck` it squashes the branch,
+pushes `goat2` and force-with-lease replants the lane branch. Never run it on a PR branch (PR branches are never
+force-pushed); a PR lands only through the exact-head squash merge above. Only a coordinator with landing authority
+runs it. To check a branch before READY, run the checks from [build and test](build-and-test.md).
 
 When READY branches go to a landing desk, route them by what they touch:
 

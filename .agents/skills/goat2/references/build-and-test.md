@@ -23,7 +23,7 @@
 | contracts | `cargo test -p goat2-contracts`, regenerate `packages/contracts-rs`, `pnpm -r typecheck` |
 | `pen/` (Go) | `gofmt -l .`, `go vet ./...`, `go test ./...` in `pen/` (Go version pinned in `pen/go.mod`) |
 
-`scripts/lane-merge.sh` picks the same scope automatically when it gates a branch.
+The landing gate inside `scripts/lane-merge.sh` uses the same scope; it lands and pushes, so it is not a local check (see [landing](landing.md)).
 
 ## Tests that start a child process
 
