@@ -2367,6 +2367,12 @@ async fn service_owner_does_not_emit_ghost_desktop_app_row_from_disk_bundle() {
 
     // 4. End-to-end LiveFleetBackend::probe_server on local target: Service emits only HostServer,
     //    App emits DesktopApp + HostServer.
+    //    `probe_server` reads `GOAT_DESKTOP_APP_VERSION` from this process, so the expected rows
+    //    follow it: an injected version always reports a DesktopApp row with that version.
+    let injected = std::env::var("GOAT_DESKTOP_APP_VERSION")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
     let local_target = mk_target("local", "local", "mac-studio", true, &["local"]);
     let service_backend = LiveFleetBackend::new(
         "mac-studio",
@@ -2381,11 +2387,19 @@ async fn service_owner_does_not_emit_ghost_desktop_app_row_from_disk_bundle() {
         .probe_server(&local_target)
         .await
         .expect("service probe_server");
-    assert!(
-        service_snaps
-            .iter()
-            .all(|s| s.kind != FleetServerKind::DesktopApp),
-        "headless service LiveFleetBackend must not emit DesktopApp when GOAT_DESKTOP_APP_VERSION is unset: {service_snaps:?}"
+    let service_desktop: Vec<Option<&str>> = service_snaps
+        .iter()
+        .filter(|s| s.kind == FleetServerKind::DesktopApp)
+        .map(|s| s.current_version.as_deref())
+        .collect();
+    assert_eq!(
+        service_desktop,
+        injected
+            .as_deref()
+            .map(Some)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "headless service LiveFleetBackend reports DesktopApp only from GOAT_DESKTOP_APP_VERSION, never from the bundle on disk: {service_snaps:?}"
     );
     assert!(
         service_snaps
@@ -2413,6 +2427,49 @@ async fn service_owner_does_not_emit_ghost_desktop_app_row_from_disk_bundle() {
         .expect("app-owned LiveFleetBackend emits DesktopApp");
     assert_eq!(
         desktop.current_version.as_deref(),
-        Some("0.1.0-nightly.20261205.6")
+        Some(injected.as_deref().unwrap_or("0.1.0-nightly.20261205.6"))
+    );
+}
+
+#[tokio::test]
+async fn remote_server_apply_after_remote_filtered_check_reads_current_local_hub() {
+    // The person checks only cc-01, then updates it. The cached check holds no local row, so the
+    // apply must probe this machine again instead of skipping cc-01 for a missing Hub.
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261208.3",
+                "goat2-v0.1.0-nightly.20261208.3",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261208.2",
+                "goat2-v0.1.0-nightly.20261208.3",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let checked = updater.check(false, Some(vec!["cc-01".into()])).await;
+    assert!(
+        checked.app_and_servers.iter().all(|s| !s.is_local),
+        "the filtered check covers cc-01 only: {checked:?}"
+    );
+    let res = updater.apply(vec!["cc-01:server".into()], vec![]).await;
+    assert_eq!(
+        (res.succeeded, res.failed, res.skipped),
+        (1, 0, 0),
+        "cc-01 updates once the local Hub is known current: {res:?}"
     );
 }

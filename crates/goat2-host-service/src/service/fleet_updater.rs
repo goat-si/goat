@@ -1628,7 +1628,17 @@ impl FleetUpdater {
             let all_runtimes_known = runtime_ids
                 .iter()
                 .all(|id| resolve_runtime_entry(&cached, id).is_some());
-            if all_servers_known && all_runtimes_known {
+            // A remote server waits for this machine's server (the Hub), so its apply needs the
+            // local server row: a check filtered to remote hosts left it out of the cache.
+            let needs_local_hub = server_ids.iter().any(|id| {
+                resolve_server_entry(&cached, id).is_some_and(|(entry, _)| !entry.is_local)
+            });
+            let has_local_hub = cached
+                .check_result
+                .app_and_servers
+                .iter()
+                .any(|s| s.is_local);
+            if all_servers_known && all_runtimes_known && (!needs_local_hub || has_local_hub) {
                 return cached;
             }
         }
