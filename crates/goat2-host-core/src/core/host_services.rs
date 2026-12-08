@@ -478,6 +478,41 @@ impl Host {
         self.track(&task);
     }
 
+    /// Once an hour, one `forge_spend` host log line per GitHub credential with its GitHub API
+    /// spend and top operations (RL-C1), from the running forge helper's counts. Nothing is
+    /// logged while the helper is stopped or too old to count.
+    pub(super) fn spawn_forge_spend_log_loop(&self) {
+        let Some(diag) = self.inner.diagnostics.clone() else {
+            return;
+        };
+        let forge = self.inner.forge.clone();
+        let task = tokio::spawn(async move {
+            const FORGE_SPEND_LOG_INTERVAL: Duration = Duration::from_secs(3_600);
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + FORGE_SPEND_LOG_INTERVAL,
+                FORGE_SPEND_LOG_INTERVAL,
+            );
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let entries = crate::diagnostics::forge_quota_diagnostics(
+                    &forge.forge_quota_with_spend().await,
+                );
+                for entry in &entries {
+                    if let Some(fields) = crate::diagnostics::forge_spend_log_fields(entry) {
+                        diag.host_log().record(
+                            crate::diagnostics::HostLogLevel::Info,
+                            "forge_spend",
+                            "GitHub API spend by operation",
+                            Some(fields),
+                        );
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
     pub(super) fn start_memory_v2_subsystems(&self) {
         let memory = self.inner.memory.clone();
         let control_plane = self.control_plane();

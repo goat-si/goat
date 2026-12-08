@@ -1197,9 +1197,9 @@
       "path": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRequestPolicy.ts",
       "upstreamSha256": "e78b16fe23b1ac9024a970005da9158906e3f6580c0fdbbd461d55e4c95f932f",
-      "sha256": "2ef8592eaed3b6bbfc21b6bffc5131fac8454af1a134393689f753818dddead8",
+      "sha256": "3040e8814be92a126cc32e335fcbb90c046336efaa73d20622003d404ef91a66",
       "kind": "adapted",
-      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata. Fence a mismatched routing bucket and classify GraphQL primary evidence."
+      "adaptation": "Do not invalidate ambient account credentials after a pinned helper request is refused. RL-A: distinguish primary bucket and host-wide secondary refusals and retain safe metadata. Fence a mismatched routing bucket and classify GraphQL primary evidence. RL-C1: count spend per credential, operation and clock hour (GraphQL cost, REST route templates, 304s, refusals), bounded."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubRest.test.ts",
@@ -1214,9 +1214,9 @@
       "path": "packages/source-control-github/src/server/GitHubRest.ts",
       "upstream": "packages/source-control-github/src/server/GitHubRest.ts",
       "upstreamSha256": "b27da8d27d4cdbd071e22381ad69e5712d20239b7bce20f0997b4f05801f8a1d",
-      "sha256": "217357021e0ed189ef3b5bfd708f800252c03f96d7347cd929b989d277e0b6d1",
+      "sha256": "71d1408c98bccbbaa00b8db400a922efc42ec61b8de502af5c3a90cb589f7544",
       "kind": "adapted",
-      "adaptation": "RL-A: identify REST search buckets and classify primary versus secondary refusals."
+      "adaptation": "RL-A: identify REST search buckets and classify primary versus secondary refusals. RL-C1: pass a bounded route template to the spend meter."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubReviewThreadScope.test.ts",
@@ -1395,9 +1395,9 @@
       "path": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstream": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstreamSha256": "7c8f6ae1cb92a2319f873a9f0f83dd4285a00dd4ce33afa08a6985d046317096",
-      "sha256": "7bf9e491391561a73c9c4c02f5143d3f08927d46e715d49d4dbae0b6ad005a88",
+      "sha256": "aded27cefa6152ee7f0a37565ae90a268d26db4bc60ff58dfecfa16d5d33045c",
       "kind": "adapted",
-      "adaptation": "RL-A: classify primary versus secondary GraphQL refusals."
+      "adaptation": "RL-A: classify primary versus secondary GraphQL refusals. RL-C1: add rateLimit{cost} to query operations and report it to the spend meter."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubGraphQlClientError.ts",

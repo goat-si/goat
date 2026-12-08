@@ -64,6 +64,39 @@ export const describeErrors = (error: GraphQLClientError.GraphQLClientError) =>
     : [];
 
 /** Share REST's credentials/slots/quota/pause; leave non-rate-limit errors to each lookup. */
+const RATE_LIMIT_ALIAS = "goatRateLimit";
+
+/**
+ * The query with `goatRateLimit:rateLimit{cost}` added to its top-level selection, so GitHub names
+ * what the request cost. `undefined` for a mutation or subscription (whose root has no
+ * `rateLimit`), or a document that already selects the alias.
+ */
+export function withRateLimitCost(query: string): string | undefined {
+  const start = /^\s*(?:query\b|\{)/u.exec(query);
+  if (start === null || query.includes(`${RATE_LIMIT_ALIAS}:`)) return undefined;
+  let depth = 0;
+  for (let index = start[0].trimStart() === "{" ? start[0].length - 1 : start[0].length; index < query.length; index++) {
+    const char = query[index];
+    if (char === '"') {
+      // Skip a string literal (a variable default) so its braces do not count.
+      for (index++; index < query.length && query[index] !== '"'; index++) if (query[index] === "\\") index++;
+    } else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "{" && depth === 0) {
+      return `${query.slice(0, index + 1)}${RATE_LIMIT_ALIAS}:rateLimit{cost} ${query.slice(index + 1)}`;
+    }
+  }
+  return undefined;
+}
+
+/** The cost GitHub named for an answer to {@link withRateLimitCost}'s query, and the data without it. */
+function takeRateLimitCost(data: unknown): { readonly cost: number | undefined; readonly data: unknown } {
+  if (typeof data !== "object" || data === null || !Object.hasOwn(data, RATE_LIMIT_ALIAS)) return { cost: undefined, data };
+  const { [RATE_LIMIT_ALIAS]: rateLimit, ...rest } = data as Record<string, unknown>;
+  const cost = typeof rateLimit === "object" && rateLimit !== null ? (rateLimit as { cost?: unknown }).cost : undefined;
+  return { cost: typeof cost === "number" && Number.isSafeInteger(cost) && cost >= 0 ? cost : undefined, data: rest };
+}
+
 export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
   GitHubGraphQlAuth,
   { requires: GitHubGraphQlTarget; error: GitHubRequestPolicy.GitHubApiError }
@@ -80,6 +113,7 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
             "github.kind": "graphql",
             "github.graphql.query_hash": queryHash(request.query),
           });
+          const costed = withRateLimitCost(request.query);
           return yield* policy.request(
             {
               host,
@@ -88,8 +122,10 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
               allowReserve: target.allowReserve ?? (yield* SourceControlRateLimit.Interactive),
             },
             (headers) =>
-              next({ ...request, headers: Headers.setAll(request.headers, headers) }).pipe(
-                Effect.map((answer) => {
+              next({ ...request, ...(costed === undefined ? {} : { query: costed }), headers: Headers.setAll(request.headers, headers) }).pipe(
+                Effect.map((raw) => {
+                  const taken = costed === undefined ? { cost: undefined, data: raw.data } : takeRateLimitCost(raw.data);
+                  const answer = costed === undefined ? raw : { ...raw, data: taken.data };
                   const status = answer.status;
                   const responseHeaders = answer.headers ?? Headers.empty;
                   const rateLimited = GitHubRequestPolicy.isRateLimited({
@@ -99,7 +135,7 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
                   });
                   return rateLimited
                     ? { _tag: "RateLimited" as const, status, headers: responseHeaders, limitKind: GitHubRequestPolicy.rateLimitKind({ headers: responseHeaders, ...(answer.errors === undefined ? {} : { graphqlErrors: answer.errors }) }) }
-                    : { _tag: "Ok" as const, value: answer, status, headers: responseHeaders };
+                    : { _tag: "Ok" as const, value: answer, status, headers: responseHeaders, graphqlCost: taken.cost };
                 }),
                 Effect.catchIf(GraphQLClientError.isGraphQLClientError, (error) =>
                   refused(error, { host, operation: target.operation }),

@@ -252,6 +252,17 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     {
         Err(Box::new(ForgeError::Unavailable))
     }
+    /// `quota.spend` (RL-C1): the admitted credential's GitHub spend as the running helper counted
+    /// it. Never starts a helper; an older helper answers it as an unknown method.
+    fn dispatch_quota_spend(
+        &self,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<serde_json::Value, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     fn dispatch_pr_read(
         &self,
         _request: &PullRequestRef,
@@ -1582,6 +1593,8 @@ impl Drop for FreshAdmission {
 
 #[cfg(test)]
 mod linked_refresh_tests;
+#[cfg(test)]
+mod spend_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

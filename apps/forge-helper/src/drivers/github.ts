@@ -679,6 +679,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       try { return await runtime.run(effect, { signal, credential: requestCredential(snapshot) }); }
       catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
     },
+    async spendReport(snapshot, signal) {
+      const host = normalizeDestination(snapshot.origin);
+      if (!host) throw new ForgeError("bad_request");
+      const pinned = bind(snapshot, host);
+      const effect = instance.policy.spend(host).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint));
+      try { return { windows: await runtime.run(effect, { signal, credential: requestCredential(snapshot) }) }; }
+      catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
+    },
     async quotaReport(snapshot, signal) {
       const state = await quotaState(snapshot, signal);
       return state.primary.flatMap((entry) => entry.resource === "core" || entry.resource === "graphql" || entry.resource === "search" || entry.resource === "code_search"

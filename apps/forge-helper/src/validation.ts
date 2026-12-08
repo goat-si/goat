@@ -3,7 +3,7 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
   ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
-  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause, type QuotaReport, type RefusalReport,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause, type QuotaReport, type RefusalReport, type SpendReport,
 } from "./protocol.ts";
 import { listScopeHash } from "./list-cursor.ts";
 import type { FakeOptions } from "./fake.ts";
@@ -302,4 +302,35 @@ export function parsePullRequestKey(value: unknown): PullRequestKey {
     throw new ForgeError("bad_request");
   }
   return { cwd: value.cwd, host: value.host, repository: value.repository, number: value.number };
+}
+
+const SPEND_COUNTS = ["calls", "graphqlCalls", "graphqlPoints", "estimatedCalls", "estimatedPoints", "restCalls", "notModified", "refused", "held", "unanswered"] as const;
+const SPEND_ROUTE = /^(?:GET|POST|PUT|PATCH|DELETE|OTHER) \/[A-Za-z0-9_{}/-]{0,200}$|^other$/u;
+
+/** `quota.spend`: at most two hourly windows of bounded, value-free counts per operation and route. */
+export function parseSpendReport(value: unknown): SpendReport {
+  const count = (item: unknown) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+  if (!isObject(value) || !hasOnlyKeys(value, ["windows"]) || !Array.isArray(value.windows) || value.windows.length > 2) throw new ForgeError("transport");
+  let lastStart = 0;
+  const windows = value.windows.map((window: unknown) => {
+    if (!isObject(window) || !hasOnlyKeys(window, ["startMs", "operations"]) || !count(window.startMs) || (window.startMs as number) % 3_600_000 !== 0 ||
+        (window.startMs as number) <= lastStart || !Array.isArray(window.operations) || window.operations.length > 65) throw new ForgeError("transport");
+    lastStart = window.startMs as number;
+    const names = new Set<string>();
+    const operations = window.operations.map((operation: unknown) => {
+      if (!isObject(operation) || !hasOnlyKeys(operation, ["operation", ...SPEND_COUNTS, "routes"]) || typeof operation.operation !== "string" ||
+          !/^[A-Za-z][A-Za-z0-9_.]{0,63}$/u.test(operation.operation) || names.has(operation.operation) ||
+          !SPEND_COUNTS.every((key) => count(operation[key])) || !Array.isArray(operation.routes) || operation.routes.length > 17) throw new ForgeError("transport");
+      names.add(operation.operation);
+      const routes = new Set<string>();
+      for (const route of operation.routes as unknown[]) {
+        if (!isObject(route) || !hasOnlyKeys(route, ["route", "calls", "notModified"]) || typeof route.route !== "string" || !SPEND_ROUTE.test(route.route) ||
+            routes.has(route.route) || !count(route.calls) || !count(route.notModified)) throw new ForgeError("transport");
+        routes.add(route.route);
+      }
+      return operation;
+    });
+    return { startMs: window.startMs as number, operations };
+  });
+  return { windows } as unknown as SpendReport;
 }

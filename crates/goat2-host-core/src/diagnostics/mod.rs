@@ -58,8 +58,126 @@ pub(crate) fn forge_quota_diagnostics(
                     until: at(*until),
                 })
                 .collect(),
+            spend: entry
+                .spend
+                .as_ref()
+                .map(|spend| spend_diagnostics(spend, &at)),
         })
         .collect()
+}
+
+fn spend_diagnostics(
+    spend: &crate::forge::host::ForgeSpend,
+    at: &dyn Fn(u64) -> String,
+) -> ForgeSpendDiagnostics {
+    use crate::forge::host::ForgeSpend;
+    let ForgeSpend::Available(report) = spend else {
+        return ForgeSpendDiagnostics {
+            status: "unavailable".into(),
+            windows: Vec::new(),
+        };
+    };
+    ForgeSpendDiagnostics {
+        status: "available".into(),
+        windows: report
+            .windows
+            .iter()
+            .map(|window| {
+                let mut operations: Vec<_> = window
+                    .operations
+                    .iter()
+                    .map(|op| ForgeSpendOperation {
+                        operation: op.operation.clone(),
+                        calls: op.calls,
+                        graphql_calls: op.graphql_calls,
+                        graphql_points: op.graphql_points,
+                        estimated_calls: op.estimated_calls,
+                        estimated_points: op.estimated_points,
+                        rest_calls: op.rest_calls,
+                        not_modified: op.not_modified,
+                        refused: op.refused,
+                        held: op.held,
+                        unanswered: op.unanswered,
+                        routes: op
+                            .routes
+                            .iter()
+                            .map(|route| ForgeSpendRoute {
+                                route: route.route.clone(),
+                                calls: route.calls,
+                                not_modified: route.not_modified,
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                operations.sort_by(|a, b| {
+                    (
+                        b.graphql_points + b.estimated_points,
+                        b.rest_calls,
+                        &a.operation,
+                    )
+                        .cmp(&(
+                            a.graphql_points + a.estimated_points,
+                            a.rest_calls,
+                            &b.operation,
+                        ))
+                });
+                ForgeSpendWindow {
+                    start: at(window.start_ms),
+                    end: at(window.start_ms.saturating_add(3_600_000)),
+                    graphql_points: window.graphql_points(),
+                    estimated_points: window.estimated_points(),
+                    rest_calls: window.rest_calls(),
+                    not_modified: window.not_modified(),
+                    refused: window.refused(),
+                    held: window.held(),
+                    operations,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Fields of the hourly `forge_spend` host log line for one credential: the newest complete hour
+/// (else the current one) with its five highest spenders. No token, URL, id or path.
+pub(crate) fn forge_spend_log_fields(entry: &ForgeQuotaDiagnostics) -> Option<serde_json::Value> {
+    let spend = entry
+        .spend
+        .as_ref()
+        .filter(|spend| spend.status == "available")?;
+    let window = if spend.windows.len() == 2 {
+        &spend.windows[0]
+    } else {
+        spend.windows.last()?
+    };
+    let top: Vec<_> = window
+        .operations
+        .iter()
+        .take(5)
+        .map(|op| {
+            serde_json::json!({
+                "operation": op.operation,
+                "points": op.graphql_points + op.estimated_points,
+                "estimatedPoints": op.estimated_points,
+                "restCalls": op.rest_calls,
+                "calls": op.calls,
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "provider": entry.provider,
+        "origin": entry.origin,
+        "account": entry.account,
+        "source": entry.source,
+        "windowStart": window.start,
+        "windowEnd": window.end,
+        "graphqlPoints": window.graphql_points,
+        "estimatedPoints": window.estimated_points,
+        "restCalls": window.rest_calls,
+        "notModified": window.not_modified,
+        "refused": window.refused,
+        "held": window.held,
+        "top": top,
+    }))
 }
 
 // Tests that need the facade: a whole `Host`.
@@ -92,6 +210,7 @@ mod tests {
                 attempt: 2,
                 until: 1_800_000_000_000,
             }],
+            spend: None,
         };
         let json = serde_json::to_value(forge_quota_diagnostics(&[entry])).unwrap();
         let event = &json[0]["refusals"][0];
@@ -104,6 +223,94 @@ mod tests {
         assert_eq!(event["attempt"], 2);
         assert!(event["until"].as_str().unwrap().contains('T'));
         assert!(!json.to_string().contains("sourceFingerprint"));
+    }
+
+    #[test]
+    fn forge_quota_shows_spend_by_operation_and_unavailable_for_an_older_helper() {
+        use crate::forge::helper::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
+        use crate::forge::host::ForgeSpend;
+        let start = 1_796_734_800_000;
+        let op = |name: &str, points: u64, rest: u64| SpendOperation {
+            operation: name.into(),
+            calls: points + rest,
+            graphql_calls: points.min(1),
+            graphql_points: points,
+            estimated_calls: 0,
+            estimated_points: 0,
+            rest_calls: rest,
+            not_modified: 1,
+            refused: 0,
+            held: 0,
+            unanswered: 0,
+            routes: if rest > 0 {
+                vec![SpendRoute {
+                    route: "GET /repos/{owner}/{repo}/actions/runs".into(),
+                    calls: rest,
+                    not_modified: 1,
+                }]
+            } else {
+                vec![]
+            },
+        };
+        let entry = |spend| crate::forge::host::ForgeQuotaEntry {
+            provider: "github".into(),
+            origin: "https://github.com".into(),
+            account: Some("alice".into()),
+            source: "cli",
+            buckets: vec![],
+            observed_at_ms: None,
+            pauses: vec![],
+            refusals: vec![],
+            spend: Some(spend),
+        };
+        let available = ForgeSpend::Available(SpendReport {
+            windows: vec![
+                SpendWindow {
+                    start_ms: start - 3_600_000,
+                    operations: vec![
+                        op("readWorkflowRuns", 0, 4),
+                        op("watchFingerprintBatch", 30, 0),
+                    ],
+                },
+                SpendWindow {
+                    start_ms: start,
+                    operations: vec![op("getPullRequestDetail", 7, 0)],
+                },
+            ],
+        });
+        let diagnostics =
+            forge_quota_diagnostics(&[entry(available), entry(ForgeSpend::Unavailable)]);
+        let json = serde_json::to_value(&diagnostics).unwrap();
+        let spend = &json[0]["spend"];
+        assert_eq!(spend["status"], "available");
+        let hour = &spend["windows"][0];
+        assert_eq!(hour["graphqlPoints"], 30);
+        assert_eq!(hour["restCalls"], 4);
+        assert_eq!(hour["notModified"], 2);
+        assert_eq!(hour["operations"][0]["operation"], "watchFingerprintBatch");
+        assert_eq!(
+            hour["operations"][1]["routes"][0]["route"],
+            "GET /repos/{owner}/{repo}/actions/runs"
+        );
+        assert!(hour["start"].as_str().unwrap().contains('T'));
+        assert_eq!(
+            json[1]["spend"],
+            serde_json::json!({"status": "unavailable"})
+        );
+        let line = forge_spend_log_fields(&diagnostics[0]).unwrap();
+        assert_eq!(
+            line["graphqlPoints"], 30,
+            "the log names the last complete hour"
+        );
+        assert_eq!(line["top"][0]["operation"], "watchFingerprintBatch");
+        assert_eq!(line["top"][0]["points"], 30);
+        assert!(forge_spend_log_fields(&diagnostics[1]).is_none());
+        let keys: Vec<_> = line.as_object().unwrap().keys().cloned().collect();
+        assert!(
+            keys.iter()
+                .all(|key| !key.contains("token") && !key.contains("Fingerprint")),
+            "{keys:?}"
+        );
     }
 
     #[tokio::test]

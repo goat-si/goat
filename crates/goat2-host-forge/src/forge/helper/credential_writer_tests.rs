@@ -5,7 +5,7 @@ use crate::forge::credentials::{
 use futures_util::poll;
 use tokio::io::AsyncReadExt;
 
-fn generation() -> (Arc<Generation>, mpsc::Receiver<Frame>) {
+pub(super) fn generation() -> (Arc<Generation>, mpsc::Receiver<Frame>) {
     let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
     let (status, _) = watch::channel(Status::Ready);
     let (stop, _) = watch::channel(false);
