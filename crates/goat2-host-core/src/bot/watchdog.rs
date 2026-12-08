@@ -1589,7 +1589,9 @@ pub(crate) fn shutdown(host: &Host) {
 /// The bot's work rows (`list_bot_work`, `bot_work_changed`), oldest first: each ledger entry
 /// of the bot with its state read from the ledger and its worker's card (PRD part7/multi-bot
 /// "screens"). `no_progress` comes from the watchdog's stall (and leaves on Wait); `waiting_reset`
-/// from an open usage-limit request; `waiting_for_you` from any other open request or ask.
+/// from an open usage-limit request or from the run waiting on a provider usage-limit retry (the
+/// in-memory `providerWait`, with `resumeAt` when the provider named its reset time);
+/// `waiting_for_you` from any other open request or ask.
 pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
     use goat2_contracts::{BotWorkRow, BotWorkState, RequestKind};
     let entries: Vec<work_ledger::WorkEntry> = work_ledger::with(host, |l| {
@@ -1604,15 +1606,16 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
         .into_iter()
         .map(|e| {
             let card = e.thread_id.as_ref().and_then(|t| host.store().card(t));
-            let (state, since_ms, since_text) = match e.state {
-                WorkState::Queued => (BotWorkState::Queued, e.requested_at_ms, None),
+            let (state, since_ms, since_text, resume_at) = match e.state {
+                WorkState::Queued => (BotWorkState::Queued, e.requested_at_ms, None, None),
                 WorkState::Ended => (
                     BotWorkState::Done,
                     e.ended_at_ms.unwrap_or(e.last_progress_at_ms),
                     None,
+                    None,
                 ),
                 WorkState::Running if e.stall_alerted && !e.stall_waited => {
-                    (BotWorkState::NoProgress, e.last_progress_at_ms, None)
+                    (BotWorkState::NoProgress, e.last_progress_at_ms, None, None)
                 }
                 WorkState::Running => {
                     let needs = card.as_ref().and_then(|c| c.needs_you.as_ref());
@@ -1622,17 +1625,34 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                             BotWorkState::WaitingReset,
                             started,
                             card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                            None,
                         ),
                         Some(_) => (
                             BotWorkState::WaitingForYou,
                             started,
                             card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                            None,
                         ),
                         None if !e.asks.is_empty() => {
                             let opened = e.asks.values().map(|a| a.opened_at_ms).min();
-                            (BotWorkState::WaitingForYou, opened.unwrap_or(started), None)
+                            (
+                                BotWorkState::WaitingForYou,
+                                opened.unwrap_or(started),
+                                None,
+                                None,
+                            )
                         }
-                        None => (BotWorkState::Working, started, None),
+                        None => {
+                            match e.thread_id.as_ref().and_then(|t| usage_limit_wait(host, t)) {
+                                Some(wait) => (
+                                    BotWorkState::WaitingReset,
+                                    started,
+                                    Some(wait.since.0),
+                                    wait.failure.and_then(|f| f.reset_at.flatten()),
+                                ),
+                                None => (BotWorkState::Working, started, None, None),
+                            }
+                        }
                     }
                 }
             };
@@ -1651,12 +1671,26 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                     .and_then(|c| c.machine.as_ref().map(|m| m.name.clone()))
                     .or_else(|| e.target_machine.clone())
                     .or_else(|| here.clone()),
-                // The usage-limit request names no reset time yet.
-                resume_at: None,
+                resume_at,
                 deliverables: None,
             }
         })
         .collect()
+}
+
+/// The worker's run waits on a provider usage limit the engine is retrying (or the host gave up
+/// on): the in-memory [goat2_contracts::ProviderWait] served on its card as `providerWait`.
+fn usage_limit_wait(host: &Host, thread: &ThreadId) -> Option<goat2_contracts::ProviderWait> {
+    use goat2_contracts::{ProviderFailureClass, ProviderWaitState};
+    host.runtime_of(thread)?.provider_wait.filter(|wait| {
+        matches!(
+            wait.state,
+            ProviderWaitState::Retrying | ProviderWaitState::Exhausted
+        ) && wait
+            .failure
+            .as_ref()
+            .is_some_and(|f| f.class == ProviderFailureClass::UsageLimit)
+    })
 }
 
 /// Send `bot_work_changed` for every bot whose rows differ from the ones last sent (a bot whose
