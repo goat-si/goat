@@ -142,3 +142,4 @@ Rebased onto integration `4ff50f2b10`, preserving both deployment and template p
 Contract generation passed six tests, round trips passed 44, fake-host/port unit tests passed
 55, both picker browser suites passed 14, and formatting passed. Other gates below were run
 on `8d524eb7b6` and need refreshing against this integration.
+Workspace typecheck, ratchets and v1-lift passed on `4ff50f2b10`.
