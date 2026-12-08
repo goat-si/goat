@@ -276,6 +276,8 @@ pub enum ArtifactEdit {
     Patch { old_text: String, new_text: String },
     /// Replace the whole text.
     Replace { text: String },
+    /// Copy an existing version into a new version without rewriting history.
+    Restore { version: u32 },
 }
 
 /// A new version of an existing artifact, made from `expected_version`, which must be the latest.
@@ -641,6 +643,7 @@ fn update_payload(req: &UpdateArtifact) -> String {
         ArtifactEdit::Replace { text } => {
             serde_json::json!(["replace", sha256_hex(text.as_bytes())])
         }
+        ArtifactEdit::Restore { version } => serde_json::json!(["restore", version]),
     };
     payload_hash(&serde_json::json!([
         "update",
@@ -1096,6 +1099,10 @@ impl ArtifactStore {
                 self.check_text(new_text)?;
             }
             ArtifactEdit::Replace { text } => self.check_text(text)?,
+            ArtifactEdit::Restore { version } if *version == 0 => {
+                return Err(err(Code::InvalidRequest, "invalid restore version"));
+            }
+            ArtifactEdit::Restore { .. } => {}
         }
         let key = ledger_key(&req.request, "update");
         let payload_sha256 = update_payload(&req);
@@ -1123,6 +1130,18 @@ impl ArtifactStore {
             }
             match req.edit {
                 ArtifactEdit::Replace { text } => (text, ArtifactChange::Replace),
+                ArtifactEdit::Restore { version } => {
+                    let version = load_version(&tx, &req.artifact_id, version)?
+                        .ok_or_else(|| err(Code::NotFound, "artifact version not found"))?;
+                    let compressed = self.read_blob_bytes(&version)?;
+                    tx.finish().map_err(sql)?;
+                    drop(conn);
+                    drop(_gate);
+                    (
+                        decode_text(&self.inner.limits, &version, &compressed)?,
+                        ArtifactChange::Restore,
+                    )
+                }
                 ArtifactEdit::Patch { old_text, new_text } => {
                     let version = load_version(&tx, &req.artifact_id, req.expected_version)?
                         .ok_or_else(|| err(Code::Corrupt, "latest version row is missing"))?;

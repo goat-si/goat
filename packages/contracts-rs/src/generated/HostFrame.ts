@@ -309,6 +309,10 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 artifacts?: boolean,
 /**
+ * Whether artifact commands can be forwarded to another machine.
+ */
+remoteArtifacts?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */

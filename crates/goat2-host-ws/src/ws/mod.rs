@@ -1916,8 +1916,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
-                            ClientFrame::SubscribeArtifacts { sub_id } => {
+                            ClientFrame::SubscribeArtifacts { sub_id, machine } => {
                                 subs.remove(&sub_id);
+                                if remote_thread::is_remote(app.host.as_ref(), machine.as_ref()) {
+                                    error(&tx, Some(sub_id), None, "not_available", "remote artifacts are not supported yet");
+                                    continue;
+                                }
                                 match app.host.watch_artifacts() {
                                     Some(rx) => {
                                         let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
