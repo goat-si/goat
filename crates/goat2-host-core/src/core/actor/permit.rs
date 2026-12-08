@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Why a session is retired before a turn when an interrupt sent to it out of band was never
+/// answered within the stop grace and it holds no work ([Actor::session_holds_work]).
+const STALE_INTERRUPT_RESTART: &str =
+    "an interrupt sent to the engine was never answered: starting a fresh engine session";
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
@@ -182,7 +187,50 @@ impl Actor {
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
         let memory_withdrawn = self.session_memory_withdrawn();
-        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed || memory_withdrawn)
+        // An interrupt sent out of band for a stopped start of this session names no turn, and the
+        // engine applies it to whatever it dispatches when it lands: no turn goes to this session
+        // while one is outstanding. The turn gives its permit back and waits queued, the actor
+        // free meanwhile, until the interrupt settles or the stop grace ends. Past the grace a
+        // session that holds no work is retired without waiting on its engine, and the turn
+        // starts on a fresh one that interrupt cannot reach; one that holds work keeps it (as the
+        // ordinary stale-program restart does) and the turn waits on.
+        let mut stale_interrupt = false;
+        if let Some(pgen) = self.session.as_ref().map(|s| s.pgen) {
+            let grace = self.host.inner.opts.stop_unresponsive_after;
+            match self.host.start_interrupts_state(&self.id, pgen, grace) {
+                crate::core::StartInterrupts::Clear => {}
+                crate::core::StartInterrupts::Overdue { .. } if !self.session_holds_work() => {
+                    stale_interrupt = true;
+                }
+                crate::core::StartInterrupts::Waiting { fence, recheck_at }
+                | crate::core::StartInterrupts::Overdue { fence, recheck_at } => {
+                    drop(permit);
+                    self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                    if for_goal {
+                        self.fail_pending_goal_control(
+                            Reason::NotAvailable,
+                            "the engine has not answered an earlier interrupt yet",
+                        );
+                        return;
+                    }
+                    self.withdraw_starts();
+                    self.host.arm_start_interrupts_waiter(
+                        &self.id,
+                        pgen,
+                        fence,
+                        recheck_at,
+                        self.tx.downgrade(),
+                    );
+                    return;
+                }
+            }
+        }
+        if (rotate.is_some()
+            || pending_handoff_fresh
+            || session_cwd_changed
+            || memory_withdrawn
+            || stale_interrupt)
             && self.session.is_some()
         {
             let reason = match rotate {
@@ -191,9 +239,14 @@ impl Actor {
                     "pending provider handoff requires a fresh session".to_owned()
                 }
                 None if memory_withdrawn => MEMORY_WITHDRAWN_RESTART.to_owned(),
+                None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
-            self.stop_session(&reason).await;
+            if stale_interrupt {
+                self.retire_unresponsive_session(&reason);
+            } else {
+                self.stop_session(&reason).await;
+            }
         }
         if let Some(session) = &self.session {
             let pending_ref = (card.engine_ref.as_ref() != Some(&session.engine_ref))

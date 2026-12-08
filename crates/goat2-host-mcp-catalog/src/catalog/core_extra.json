@@ -208,13 +208,13 @@
     "path": "thread.unwatch",
     "hostRoutable": true,
     "name": "goat_thread_unwatch",
-    "summary": "Stop completion notifications for a thread",
-    "description": "Unsubscribe this caller from completion notifications for a thread. Idempotent when the thread is not watched.",
+    "summary": "Stop completion wakes for a thread you launched",
+    "description": "Stop the completion wakes this calling thread gets from a thread it launched with thread.launch (with host for one on another machine). Idempotent: removed is false when they were already off.",
     "effect": "write",
     "capability": "none",
-    "capabilityReason": "Stops completion notifications on this thread.",
+    "capabilityReason": "Changes only the calling thread's own completion wakes.",
     "requires": "thread",
-    "idempotencyReason": "Unwatching a thread that is not watched is a no-op.",
+    "idempotencyReason": "Unwatching a thread whose completion wakes are already off changes nothing and returns removed:false.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -232,7 +232,7 @@
         }
       }
     ],
-    "guide": "Stop receiving completion wakeups for a thread you own, started, or launched. Safe to call repeatedly.",
+    "guide": "Only the thread that launched the target may unwatch it; pass the same host as at the launch for a thread on another machine. Afterwards a completed run end no longer wakes the caller, as with notifyOnCompletion:false at the launch; failed runs, questions and failed workspace preparations still do, and the target keeps running. Its result is {threadId, removed} (plus host); removed is false when completion wakes were already off. A child from task.create reports to its parent when it ends and cannot be unwatched (child_reports_to_parent): end it with task.cancel or thread.stop.",
     "annotations": {
       "title": "Unwatch a GOAT thread",
       "idempotentHint": true,

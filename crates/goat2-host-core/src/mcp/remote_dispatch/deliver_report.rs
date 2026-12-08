@@ -160,6 +160,10 @@ pub(super) async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("origin-report-admit:{correlation_id}"))
+        .await;
 
     let req_key = if let Some(k) = idempotency_key {
         format!("remote-report:{correlation_id}:key:{k}")
@@ -234,15 +238,66 @@ pub(super) async fn handle_deliver_origin_report(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match crate::mcp::agent_attachments::deliver(
-        host,
-        &dispatched.origin_thread_id,
-        wake,
-        files.attachments,
-        crate::mcp::agent_attachments::Delivery::Wake,
-    )
-    .await
+    // A completed run end is admitted under the launcher's wake admission lock and checked there,
+    // right before it is enqueued: the other machine still sends the run ends of a thread the
+    // launcher unwatched (`thread.unwatch` with host), and once that unwatch answered, a completed
+    // one never wakes the launcher.
+    let admission = (source == OriginReportSource::Runtime
+        && status == OriginReportStatus::Completed)
+        .then(|| {
+            host.inner
+                .remote_dispatch
+                .wake_admission(&dispatched.origin_thread_id)
+        });
+    let admitted = match &admission {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    if admitted.is_some()
+        && host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .unwatched_dispatches
+            .contains(&correlation_id)
     {
+        return SurfaceResult::ok(json!({
+            "delivered": false,
+            "suppressed": true,
+            "originThreadId": dispatched.origin_thread_id,
+        }));
+    }
+    host.inner
+        .remote_dispatch
+        .pause_point(&format!("origin-report-enqueue:{correlation_id}"))
+        .await;
+    // Only the decision and the send to the launcher's mailbox hold the admission lock: the
+    // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor. A
+    // run end GOAT observed carries no files; one that does keeps the lock through its delivery.
+    let delivered = if admitted.is_some() && files.attachments.is_empty() {
+        let sent = crate::core::commands::ask_send(host, &dispatched.origin_thread_id, |tx| {
+            Msg::Wake(wake, tx)
+        });
+        drop(admitted);
+        match sent {
+            Ok(reply) => reply.await,
+            Err(refusal) => Err(refusal),
+        }
+        .map_err(crate::mcp::agent_attachments::DeliverError::Refused)
+    } else {
+        crate::mcp::agent_attachments::deliver(
+            host,
+            &dispatched.origin_thread_id,
+            wake,
+            files.attachments,
+            crate::mcp::agent_attachments::Delivery::Wake,
+        )
+        .await
+    };
+    match delivered {
         Ok(InputAck { input_id, .. }) => {
             if let Some(grant) = &granted {
                 host.inner

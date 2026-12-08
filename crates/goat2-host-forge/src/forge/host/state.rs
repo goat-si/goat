@@ -9,6 +9,19 @@ impl ForgeHost {
         self.service.is_some()
     }
 
+    /// The folder a call that names its pull request runs from: `cwd` when it is a folder on this
+    /// host, else the host's data folder. The host's own forge logins and stored credentials resolve
+    /// there without a checkout, as they do for provider status and the glab login.
+    pub async fn credential_context_cwd(&self, cwd: &Path) -> PathBuf {
+        // The data folder itself is this host's by definition: no disk check for it, so links
+        // and watches already moved to the credential context cost nothing on each sweep.
+        if cwd == self.data_dir || is_local_folder(cwd).await {
+            cwd.to_path_buf()
+        } else {
+            self.data_dir.clone()
+        }
+    }
+
     /// True when headless PR discovery may call `pr_driver` (true whenever a forge service is
     /// configured or a test injected an explicit PR driver; false on isolated default test hosts
     /// so unit tests never spawn ambient `gh`).

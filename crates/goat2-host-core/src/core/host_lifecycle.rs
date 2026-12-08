@@ -279,13 +279,22 @@ impl Host {
         if let Some(control_plane) = self.inner.control_plane.get() {
             Box::pin(control_plane.shutdown()).await;
         }
-        let sessions: Vec<_> = {
+        let (sessions, retiring): (Vec<_>, Vec<RetiringEngine>) = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.inner.secret_events.send(None);
-            sessions.drain().collect()
+            // Retired engines whose shutdown still runs are this host's engines too.
+            let retiring = self
+                .inner
+                .retiring_engines
+                .lock()
+                .expect("retiring engines")
+                .drain()
+                .map(|(_, engine)| engine)
+                .collect();
+            (sessions.drain().collect(), retiring)
         };
         self.inner.scheduled_tasks.notify_shutdown();
         #[cfg(test)]
@@ -360,6 +369,17 @@ impl Host {
                 }
             }
             set.abort_all();
+            // Retirements in flight end within the same budget (their own bound may run longer);
+            // those that do not are taken over below: group killed, then task aborted.
+            let mut retiring_left = Vec::new();
+            for mut engine in retiring {
+                if tokio::time::timeout_at(deadline, &mut engine.task)
+                    .await
+                    .is_err()
+                {
+                    retiring_left.push(engine);
+                }
+            }
             // Starts admitted before the fence end within the same budget: each one shuts its engine
             // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
             loop {
@@ -381,9 +401,10 @@ impl Host {
                 .drain()
                 .map(|(_, start)| start)
                 .collect();
-            (pending, stuck)
+            (pending, stuck, retiring_left)
         };
-        let (aborted_merges, (pending, stuck)) = tokio::join!(merge_shutdown, engine_shutdown);
+        let (aborted_merges, (pending, stuck, retiring_left)) =
+            tokio::join!(merge_shutdown, engine_shutdown);
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
         // Aborted starts are waited on below too: a start task holds a Host clone.
         let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
@@ -394,18 +415,19 @@ impl Host {
             }
             groups.extend(start.group);
         }
-        for group in groups {
-            tracing::warn!(
-                group,
-                "engine did not stop in time; killing its process group"
-            );
-            #[cfg(unix)]
-            if group > 1 {
-                // SAFETY: a negative pid signals that process group; errors are ignored.
-                unsafe {
-                    libc::kill(-group, libc::SIGKILL);
-                }
+        for engine in retiring_left {
+            // The withdrawal it may still wait on fails with the host's stop, not the engine's.
+            if let Some(host_stopped) = &engine.host_stopped {
+                host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
             }
+            if let Some(group) = engine.group {
+                kill_engine_group(group);
+            }
+            engine.task.abort();
+            aborted.push(engine.task.abort_handle());
+        }
+        for group in groups {
+            kill_engine_group(group);
         }
         self.engine_groups_changed();
         let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
@@ -458,5 +480,67 @@ impl Host {
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
+    }
+}
+
+/// Kills the process group of an engine that did not stop within its shutdown budget (host
+/// shutdown, the retirement of an unresponsive session).
+pub(crate) fn kill_engine_group(group: i32) {
+    tracing::warn!(
+        group,
+        "engine did not stop in time; killing its process group"
+    );
+    #[cfg(test)]
+    if test_groups::intercept(group) {
+        return;
+    }
+    #[cfg(unix)]
+    if group > 1 {
+        // SAFETY: a negative pid signals that process group; errors are ignored.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Tests: process group ids that stand for a fake engine's process. [kill_engine_group] records a
+/// kill of one instead of sending a signal, so a test sees which engine the host killed without a
+/// real process. Each id is handed out once, so tests running in parallel never see each other's
+/// kills.
+#[cfg(test)]
+pub(crate) mod test_groups {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// Above any real process id, so an id from here never names a live process group.
+    static NEXT: AtomicI32 = AtomicI32::new(2_000_000_000);
+    static KILLS: Mutex<BTreeMap<i32, usize>> = Mutex::new(BTreeMap::new());
+
+    /// A fresh group id whose kills are recorded.
+    pub(crate) fn fake_group() -> i32 {
+        let group = NEXT.fetch_add(1, Ordering::SeqCst);
+        KILLS.lock().expect("test groups").insert(group, 0);
+        group
+    }
+
+    /// How many times [super::kill_engine_group] was called for `group`.
+    pub(crate) fn kills(group: i32) -> usize {
+        KILLS
+            .lock()
+            .expect("test groups")
+            .get(&group)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn intercept(group: i32) -> bool {
+        match KILLS.lock().expect("test groups").get_mut(&group) {
+            Some(kills) => {
+                *kills += 1;
+                true
+            }
+            None => false,
+        }
     }
 }

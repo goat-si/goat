@@ -372,10 +372,57 @@ pub(super) struct PersistedState {
     /// Correlation id -> the thread that waits on that launch's or dispatch's result.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(super) awaited_results: HashMap<String, AwaitedResult>,
+    /// Dispatches whose launcher unwatched them (`thread.unwatch` with host), by correlation id:
+    /// the other machine still sends their run ends, and a completed one is dropped here.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub(super) unwatched_dispatches: HashSet<String>,
     /// Artifact pushes this host published, by `<peer>:<caller thread>:<clientRequestId>` (lane AT
     /// PR 4 review r2): a retry of the key answers the file it published.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(super) artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
+}
+
+impl PersistedState {
+    /// Records `entry` in the dispatch ledger. A dispatch its launcher unwatched stays unwatched
+    /// when it is recorded again (a launch replayed under the same correlation).
+    pub(super) fn record_dispatch(&mut self, mut entry: DispatchedThread) {
+        if self.unwatched_dispatches.contains(&entry.correlation_id) {
+            entry.notify_on_completion = false;
+        }
+        self.dispatched.insert(entry.correlation_id.clone(), entry);
+    }
+
+    /// Drops a dispatch from the ledger together with its unwatched mark.
+    pub(super) fn forget_dispatch(&mut self, correlation_id: &str) {
+        self.dispatched.remove(correlation_id);
+        self.unwatched_dispatches.remove(correlation_id);
+    }
+
+    /// Drops unwatched marks whose dispatch the ledger no longer has.
+    pub(super) fn prune_unwatched(&mut self) {
+        let dispatched = &self.dispatched;
+        self.unwatched_dispatches
+            .retain(|correlation_id| dispatched.contains_key(correlation_id));
+    }
+
+    /// A dispatch kept under a new correlation id (the peer answered with its own): its wait on
+    /// the result follows, replacing one already kept there.
+    pub(super) fn rename_wait(&mut self, from: &str, to: &str) {
+        if let Some(wait) = self.awaited_results.remove(from) {
+            self.awaited_results.insert(to.to_owned(), wait);
+        }
+    }
+
+    /// An unwatched dispatch has no wait on its result: one it holds is settled at the waiting
+    /// thread's log position `seq`.
+    pub(super) fn settle_unwatched_wait(&mut self, correlation_id: &str, seq: u64) {
+        if self.unwatched_dispatches.contains(correlation_id)
+            && let Some(wait) = self.awaited_results.get_mut(correlation_id)
+            && wait.settled_seq.is_none()
+        {
+            wait.settled_seq = Some(seq);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

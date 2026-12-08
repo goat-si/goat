@@ -32,12 +32,16 @@ impl Drop for ShownGuide {
     }
 }
 
-/// Watches secure input for the whole length of a capture: a thread polls it every 5 ms from
-/// before the driver is asked until the watch is read (or dropped with a cancelled call), so a
-/// secure field focused for a moment between the checks before and after still drops the frame.
+/// Watches secure input for the whole length of a capture or tree read: a thread polls it every
+/// 5 ms from before the driver is asked until the watch is read (or dropped with a cancelled
+/// call), so a secure field focused for a moment between the checks before and after still drops
+/// the result. Reported turn-ons are also latched by count, so one that came and went between two
+/// samples is never missed; the macOS system flag has no such report and is only polled.
 pub(super) struct SecureWatch {
     pub(super) stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The turn-on counter and its value when the watch started.
+    pub(super) rises: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
 }
 
 impl SecureWatch {
@@ -45,11 +49,18 @@ impl SecureWatch {
 
     #[cfg(test)]
     pub(super) fn start(probe: fn() -> bool) -> Self {
-        Self::start_with(probe)
+        Self::start_latched(probe, None)
     }
 
-    pub(super) fn start_with(probe: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub(super) fn start_latched(
+        probe: impl Fn() -> bool + Send + Sync + 'static,
+        rises: Option<Arc<std::sync::atomic::AtomicU64>>,
+    ) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let rises = rises.map(|counter| {
+            let at = counter.load(Ordering::SeqCst);
+            (counter, at)
+        });
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let seen = std::sync::Arc::new(AtomicBool::new(probe()));
         let (thread_stop, thread_seen) = (stop.clone(), seen.clone());
@@ -67,14 +78,19 @@ impl SecureWatch {
             // No watcher means no proof: the frame is refused.
             seen.store(true, Ordering::Release);
         }
-        Self { stop, seen }
+        Self { stop, seen, rises }
     }
 
-    /// Stops the watch; true when secure input was on at any sample, including a last one now.
+    /// Stops the watch; true when secure input was on at any sample, including a last one now,
+    /// or was reported on at any moment since the watch started.
     pub(super) fn finish(self, probe: impl FnOnce() -> bool) -> bool {
         use std::sync::atomic::Ordering;
         self.stop.store(true, Ordering::Release);
-        self.seen.load(Ordering::Acquire) || probe()
+        let reported_on = self
+            .rises
+            .as_ref()
+            .is_some_and(|(counter, at)| counter.load(Ordering::SeqCst) != *at);
+        self.seen.load(Ordering::Acquire) || reported_on || probe()
     }
 }
 

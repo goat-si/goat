@@ -28,6 +28,8 @@ pub mod routing;
 #[cfg(test)]
 mod runtime_mode_tests;
 pub mod tools;
+#[cfg(test)]
+mod tools_cancel_tests;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;

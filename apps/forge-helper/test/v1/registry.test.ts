@@ -220,3 +220,13 @@ test("generation disposal aborts a shared in-progress GitLab construction probe"
     assert.equal(disposed, 1);
   } finally { controller.abort(); release(); await driver.dispose(); await cancelledOutcome; await waitingOutcome; }
 });
+
+test("v1 settings carry the host's credential context folder, absolute only", () => {
+  const folder = process.platform === "win32" ? "C:\\goat\\data" : "/goat/data";
+  const parsed = parseV1Settings({ credentialContext: folder }) as unknown as Record<string, unknown>;
+  assert.equal(parsed.credentialContext, folder);
+  assert.equal((parseV1Settings(undefined) as unknown as Record<string, unknown>).credentialContext, undefined);
+  for (const bad of ["relative/data", "", 7, null]) {
+    assert.throws(() => parseV1Settings({ credentialContext: bad }), errorCode("bad_request"));
+  }
+});
