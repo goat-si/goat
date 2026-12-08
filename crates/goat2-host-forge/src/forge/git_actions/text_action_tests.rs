@@ -58,6 +58,7 @@ fn input(cwd: PathBuf) -> StackedActionInput {
         pr_title: None,
         pr_body: None,
         pr_base_branch: None,
+        pr_template_path: None,
         pr_draft: false,
     }
 }
@@ -147,6 +148,89 @@ impl GitTextGenerator for FakeText {
 #[derive(Default)]
 struct FakePr {
     created: Mutex<Vec<CreatePrInput>>,
+}
+
+fn prepare_template_base(cwd: &Path) {
+    std::fs::create_dir_all(cwd.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+    std::fs::write(
+        cwd.join(".github/PULL_REQUEST_TEMPLATE/bug.md"),
+        "BUG TEMPLATE",
+    )
+    .unwrap();
+    std::fs::write(
+        cwd.join(".github/PULL_REQUEST_TEMPLATE/feature.md"),
+        "FEATURE TEMPLATE",
+    )
+    .unwrap();
+    git(cwd, &["add", ".github"]);
+    git(cwd, &["commit", "-m", "templates"]);
+    git(cwd, &["push"]);
+    git(cwd, &["checkout", "-b", "feature"]);
+    git(cwd, &["push", "-u", "origin", "feature"]);
+}
+
+#[tokio::test]
+async fn selected_pr_template_seeds_manual_body() {
+    let (_dir, cwd) = repo();
+    prepare_template_base(&cwd);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Title".into());
+    action.pr_template_path = Some(".github/PULL_REQUEST_TEMPLATE/bug.md".into());
+    run_stacked_action_with_text(&Git::default(), &driver, None, action)
+        .await
+        .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].body, "BUG TEMPLATE");
+}
+
+#[tokio::test]
+async fn explicit_empty_body_overrides_selected_pr_template() {
+    let (_dir, cwd) = repo();
+    prepare_template_base(&cwd);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Title".into());
+    action.pr_body = Some(String::new());
+    action.pr_template_path = Some(".github/PULL_REQUEST_TEMPLATE/bug.md".into());
+    run_stacked_action_with_text(&Git::default(), &driver, None, action)
+        .await
+        .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].body, "");
+}
+
+#[tokio::test]
+async fn selected_pr_template_seeds_generated_prompt() {
+    let (_dir, cwd) = repo();
+    prepare_template_base(&cwd);
+    let driver = FakePr::default();
+    let generator = FakeText::new(vec![Ok(json!({"title":"Title","body":"Generated"}))]);
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_template_path = Some(".github/PULL_REQUEST_TEMPLATE/feature.md".into());
+    run_stacked_action_with_text(&Git::default(), &driver, Some(&generator), action)
+        .await
+        .unwrap();
+    assert!(generator.prompts.lock().unwrap()[0].contains("FEATURE TEMPLATE"));
+    assert_eq!(driver.created.lock().unwrap()[0].body, "Generated");
+}
+
+#[tokio::test]
+async fn selected_pr_template_rejects_paths_outside_base_tree() {
+    let (_dir, cwd) = repo();
+    prepare_template_base(&cwd);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Title".into());
+    action.pr_template_path = Some("../../secret".into());
+    assert!(
+        run_stacked_action_with_text(&Git::default(), &driver, None, action)
+            .await
+            .is_err()
+    );
+    assert!(driver.created.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

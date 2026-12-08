@@ -133,6 +133,7 @@ pub(super) type GitStatusFields = (
     Option<bool>,
     Option<bool>,
     Option<bool>,
+    Option<String>,
     Option<crate::MachineRef>,
 );
 pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
@@ -154,10 +155,18 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         include_branch_changes: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         refresh_upstream: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_templates_base: Option<String>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if r.pr_templates_base
+        .as_ref()
+        .is_some_and(|base| base.contains('\0') || base.len() > 256)
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
     Ok((
         r.req_id,
         r.client_request_id,
@@ -166,6 +175,7 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         r.include_pr,
         r.include_branch_changes,
         r.refresh_upstream,
+        r.pr_templates_base,
         r.machine,
     ))
 }
@@ -225,6 +235,7 @@ pub(super) type GitRunActionFields = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     Option<bool>,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
@@ -256,6 +267,8 @@ pub(super) fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_body: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_base_branch: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_template_path: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_draft: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -304,6 +317,19 @@ pub(super) fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         Some(v) => Some(trimmed_bounded(v, 1, 256, false).ok_or_else(invalid)?),
         None => None,
     };
+    let pr_template_path = match r.pr_template_path {
+        Some(v)
+            if valid_workspace_file_path(&v)
+                && v.len() <= 4096
+                && !v.contains(['\\', ':'])
+                && v.split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..") =>
+        {
+            Some(v)
+        }
+        Some(_) => return Err(invalid()),
+        None => None,
+    };
     Ok((
         r.req_id,
         r.client_request_id,
@@ -316,6 +342,7 @@ pub(super) fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_title,
         pr_body,
         pr_base_branch,
+        pr_template_path,
         r.pr_draft,
         r.thread_id,
         r.cwd_only_intent,

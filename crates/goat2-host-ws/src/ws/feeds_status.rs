@@ -454,6 +454,7 @@ pub(super) async fn host_status(
                                 "pull_request_list_involvement",
                                 "issue_comments",
                                 "issue_search",
+                                "git_create_pr_templates",
                             ]
                             .into_iter()
                             .map(str::to_owned)

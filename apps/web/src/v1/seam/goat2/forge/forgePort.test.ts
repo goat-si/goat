@@ -167,6 +167,26 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     await local;
     stop();
   });
+  it("requests template choices only when the host advertises the capability", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    expect(port.supportsPrTemplates?.()).toBe(false);
+    await expect(port.getPrTemplates?.({ cwd: "/repo", threadId: "t1" })).rejects.toThrow();
+    expect(h.sent.some((frame) => frame.type === "git_status")).toBe(false);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["git_create_pr_templates"] } as HostFrame);
+    expect(port.supportsPrTemplates?.()).toBe(true);
+    const pending = port.getPrTemplates?.({ cwd: "/repo", threadId: "t1", baseBranch: "main" });
+    const frame = h.sent.find((entry) => entry.type === "git_status");
+    if (frame?.type !== "git_status") throw new Error("missing template read");
+    expect(frame.prTemplatesBase).toBe("main");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, prTemplates: [[".github/pull_request_template.md", "Body"]] } } });
+    await expect(pending).resolves.toEqual([{ path: ".github/pull_request_template.md", body: "Body" }]);
+    stop();
+  });
   it("does not let an old PR detail read overwrite a live update", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

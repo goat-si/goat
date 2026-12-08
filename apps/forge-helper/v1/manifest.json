@@ -320,21 +320,21 @@
       "path": "packages/source-control-azure-devops/src/shared/definition.ts",
       "upstream": "packages/source-control-azure-devops/src/shared/definition.ts",
       "upstreamSha256": "50cf0e5566be9cf66e27fe0f67cc1f61daf0c82d447304dd7d950d0551072908",
-      "sha256": "374afdfdfcd96c0d00dd989304f43bbc2ee41f27426b24a963d7395c9ee2da2b",
+      "sha256": "4961b6be7adeec6e1e6c6f1a7f688330a68dbe99c6d54aeb80a35e84ebce1596",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts",
+      "target": "packages/v1/source-control-azure-devops/src/shared/definition.ts",
       "targetSha256": "50cf0e5566be9cf66e27fe0f67cc1f61daf0c82d447304dd7d950d0551072908",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-azure-devops/src/shared/icon.ts",
       "upstream": "packages/source-control-azure-devops/src/shared/icon.ts",
       "upstreamSha256": "8fe8dbed1fb8948f319f7853080df102fc202039ece17d91b2632fd895d18414",
-      "sha256": "9756c5a2a464a4eb2fde3424260d1992b455bdec7e0e8c4a4aa45f39d92196ec",
+      "sha256": "691db0a071889356ef6e468b4898414e36b8b3c39f75c7c5c04ea45792c6378a",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-azure-devops/src/shared/icon.ts",
+      "target": "packages/v1/source-control-azure-devops/src/shared/icon.ts",
       "targetSha256": "8fe8dbed1fb8948f319f7853080df102fc202039ece17d91b2632fd895d18414",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-bitbucket/src/server/BitbucketApi.test.ts",
@@ -478,21 +478,21 @@
       "path": "packages/source-control-bitbucket/src/shared/definition.ts",
       "upstream": "packages/source-control-bitbucket/src/shared/definition.ts",
       "upstreamSha256": "4dbc7831c2dc9c37fa09ac5cd03bc6603878654df32811515316fc6e13ef95dc",
-      "sha256": "c4e94d712473cd0270d9a1a4a12ab08961a8f3a454da42e23e17c866c4ab25fd",
+      "sha256": "03161b2f5ba442a127a77633617912d0bf37adaf640d92689249d6f05152dd4c",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-bitbucket/src/shared/definition.ts",
+      "target": "packages/v1/source-control-bitbucket/src/shared/definition.ts",
       "targetSha256": "4dbc7831c2dc9c37fa09ac5cd03bc6603878654df32811515316fc6e13ef95dc",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-bitbucket/src/shared/icon.ts",
       "upstream": "packages/source-control-bitbucket/src/shared/icon.ts",
       "upstreamSha256": "e007955cca990e566ec449680a5d7686bf909e73d10fc956826095598112c9f3",
-      "sha256": "51c85e44ed2f2b1ad921661ecfcbcc57d45c23ce72bc73d2042e2c6b2c50bf4c",
+      "sha256": "c27ced72380ee5f967ac7e60ccc54a434dbe28289a5cc7d5ba4d8afce8f005c3",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-bitbucket/src/shared/icon.ts",
+      "target": "packages/v1/source-control-bitbucket/src/shared/icon.ts",
       "targetSha256": "e007955cca990e566ec449680a5d7686bf909e73d10fc956826095598112c9f3",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-core/src/server/PullRequestProvider.ts",
@@ -626,21 +626,21 @@
       "path": "packages/source-control-core/src/shared/definition.ts",
       "upstream": "packages/source-control-core/src/shared/definition.ts",
       "upstreamSha256": "bea876879ea459c0086b36028fd5d4155ccf53ea95b753c38efd4a2ebe9c8107",
-      "sha256": "db3ae8a05defe5f8147cde85b76551af1363c1499716554b59c222f57a9d5815",
+      "sha256": "4112fd2458cc1f5e047d08bff0cd8c179728c1b9333ee23350e5ce16453a5736",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-core/src/shared/definition.ts",
+      "target": "packages/v1/source-control-core/src/shared/definition.ts",
       "targetSha256": "bea876879ea459c0086b36028fd5d4155ccf53ea95b753c38efd4a2ebe9c8107",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-core/src/shared/threadPullRequests.ts",
       "upstream": "packages/source-control-core/src/shared/threadPullRequests.ts",
       "upstreamSha256": "0fa83cfb6265f98e828a4de600d68110bb78b546492333157858a8db826bde96",
-      "sha256": "a3848ee7c94689a5d550960a39539c56efbd3722b3c1e62d8fc58da5061aeee6",
+      "sha256": "864d99510628eedfcb5a14de783e5df9dcf796d2bd1cd7d5224296e5c78b5bdb",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-core/src/shared/threadPullRequests.ts",
+      "target": "packages/v1/source-control-core/src/shared/threadPullRequests.ts",
       "targetSha256": "0fa83cfb6265f98e828a4de600d68110bb78b546492333157858a8db826bde96",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-cursor-origin/src/server/OriginCli.ts",
@@ -715,21 +715,21 @@
       "path": "packages/source-control-cursor-origin/src/shared/definition.ts",
       "upstream": "packages/source-control-cursor-origin/src/shared/definition.ts",
       "upstreamSha256": "a3b898fcf0c1850b9597053edc914c9fbfeab0ee355ff48293dfcdd66e66cec6",
-      "sha256": "8af36640af046062ad5526f04fdf1367dcc522cd1ab6642940783d9650c14f46",
+      "sha256": "e4aa77083e07b9d17fb26cf7d810f2ae78567eef07331b86dd9be3ac2a4ba27f",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-cursor-origin/src/shared/definition.ts",
+      "target": "packages/v1/source-control-cursor-origin/src/shared/definition.ts",
       "targetSha256": "a3b898fcf0c1850b9597053edc914c9fbfeab0ee355ff48293dfcdd66e66cec6",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-cursor-origin/src/shared/icon.ts",
       "upstream": "packages/source-control-cursor-origin/src/shared/icon.ts",
       "upstreamSha256": "67a4c6399d75b97558a7a134c0254686a695a3df5bb12265f7347a738b6579c0",
-      "sha256": "a83f4d1bc16b192e5fd18801c145e5763a911d489fa25febcdf2eb1029efdc26",
+      "sha256": "aeee16fb6793e169b4075f42c350ebfd9e9a9d6be0eb54f416db7fa77c75109d",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-cursor-origin/src/shared/icon.ts",
+      "target": "packages/v1/source-control-cursor-origin/src/shared/icon.ts",
       "targetSha256": "67a4c6399d75b97558a7a134c0254686a695a3df5bb12265f7347a738b6579c0",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-forgejo/src/server/ForgejoCheckout.test.ts",
@@ -895,21 +895,21 @@
       "path": "packages/source-control-forgejo/src/shared/definition.ts",
       "upstream": "packages/source-control-forgejo/src/shared/definition.ts",
       "upstreamSha256": "9f80214fd4bf36da342b543c9291bca5155ec8ffb7ca937e8e26b1c75f34152d",
-      "sha256": "27d6e4a5a3f6bf65921ed5bb9908505e2607ae1d77520dff5c7af786f07dd1ab",
+      "sha256": "2359c64087f3a09f5ff31bcc1a700005763777484a44e1fe12efded0d9000cba",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-forgejo/src/shared/definition.ts",
+      "target": "packages/v1/source-control-forgejo/src/shared/definition.ts",
       "targetSha256": "9f80214fd4bf36da342b543c9291bca5155ec8ffb7ca937e8e26b1c75f34152d",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-forgejo/src/shared/icon.ts",
       "upstream": "packages/source-control-forgejo/src/shared/icon.ts",
       "upstreamSha256": "1a171d081e98b77ef8847765adb8e38315215d7730d1cd5ccdf6aa006d30c406",
-      "sha256": "8c550c57002de5205ce3540cd7ed0bcd18951473de7333db9a48352c206a1ae8",
+      "sha256": "bf3fe9a12abdb03d460ce1e1e392335aea814239c63eb15725ece835d5b33a70",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-forgejo/src/shared/icon.ts",
+      "target": "packages/v1/source-control-forgejo/src/shared/icon.ts",
       "targetSha256": "1a171d081e98b77ef8847765adb8e38315215d7730d1cd5ccdf6aa006d30c406",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-gitcafe/src/server/GitCafeApi.ts",
@@ -1036,21 +1036,21 @@
       "path": "packages/source-control-gitcafe/src/shared/definition.ts",
       "upstream": "packages/source-control-gitcafe/src/shared/definition.ts",
       "upstreamSha256": "2bfbb8ae2c39d6746c3b33f64e2979acbc3f111d9e3e3b654520e7a819eeb337",
-      "sha256": "666dc2b065b47623824fb1314a4da6ed5e0c9515222f00e616d432b5c07c8dba",
+      "sha256": "fc6e3a5695554a67e0c9923cc812806951c1e6d93572d52ac5ab48fb84448ebb",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-gitcafe/src/shared/definition.ts",
+      "target": "packages/v1/source-control-gitcafe/src/shared/definition.ts",
       "targetSha256": "2bfbb8ae2c39d6746c3b33f64e2979acbc3f111d9e3e3b654520e7a819eeb337",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-gitcafe/src/shared/icon.ts",
       "upstream": "packages/source-control-gitcafe/src/shared/icon.ts",
       "upstreamSha256": "8151818b485ca1d7c46dc256c91bafd686c77b361a942ed1a8c138f86e034353",
-      "sha256": "50adcf7c72bfb1cb2c96107ab54221c3cb6ae9b394d3f39d89a6d85b05f9756f",
+      "sha256": "a1e7ef8abe08649e86e4f5d18141007807c65d90c8d2b77a45d890583e8dd885",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-gitcafe/src/shared/icon.ts",
+      "target": "packages/v1/source-control-gitcafe/src/shared/icon.ts",
       "targetSha256": "8151818b485ca1d7c46dc256c91bafd686c77b361a942ed1a8c138f86e034353",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-github/schema/github.graphql.ts",
@@ -1842,41 +1842,41 @@
       "path": "packages/source-control-github/src/shared/definition.ts",
       "upstream": "packages/source-control-github/src/shared/definition.ts",
       "upstreamSha256": "a44e403aa430cb653d45eab13e284660855df44b231a3ae44516ed3063a9f73d",
-      "sha256": "4c10f686e0a2674a6b5dde9f3a2627d56798181f54d5b40fb6944e7d4ced84b1",
+      "sha256": "46c0dd50760e91b76dd047b078aaf0b6523d15ded6c72641ca8cf76614d4d680",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/definition.ts",
+      "target": "packages/v1/source-control-github/src/shared/definition.ts",
       "targetSha256": "a44e403aa430cb653d45eab13e284660855df44b231a3ae44516ed3063a9f73d",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-github/src/shared/gitHubMedia.ts",
       "upstream": "packages/source-control-github/src/shared/gitHubMedia.ts",
       "upstreamSha256": "d18f28812db65725cced23eb285e7219a5db1af95c748975e1e46e9bc71097d1",
-      "sha256": "1777fcf98632b6507b0fffdfbfe6d951b4c6c890fde9835c6ebbd65dc99405c8",
+      "sha256": "32d8cd0feef19926926a7997b171bfbe8a1c62d432631bcda67bd4604ab3e1c2",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/gitHubMedia.ts",
+      "target": "packages/v1/source-control-github/src/shared/gitHubMedia.ts",
       "targetSha256": "d18f28812db65725cced23eb285e7219a5db1af95c748975e1e46e9bc71097d1",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-github/src/shared/icon.ts",
       "upstream": "packages/source-control-github/src/shared/icon.ts",
       "upstreamSha256": "c80d482294164d94bb96f4c8ab8f0367bab2d019c4ca0dc365f1188cd201c8f4",
-      "sha256": "a0088db8767de4a9f743691f7fd3ce69eda1f160ed4b800a74a752a053bb9f1f",
+      "sha256": "1a8555ba602fc787e77515f336a2726fd79bfd7506e3f0a7de5d6018a5f591b5",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/icon.ts",
+      "target": "packages/v1/source-control-github/src/shared/icon.ts",
       "targetSha256": "c80d482294164d94bb96f4c8ab8f0367bab2d019c4ca0dc365f1188cd201c8f4",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-github/src/shared/referenceAutolinks.ts",
       "upstream": "packages/source-control-github/src/shared/referenceAutolinks.ts",
       "upstreamSha256": "a37ece463ace3f1f3f24d7c0e4194a55a1ee31dd06fe3d064509224010b2130c",
-      "sha256": "58b460ed3a24cf221d208dacbc15fc4e7e63a861bb5ab58dffdc09f03bfb4a6d",
+      "sha256": "10b3fcfa3a280750cee7e712b53cb03b2195a65d3e7c9ee2f069fb490e5b34f2",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/referenceAutolinks.ts",
+      "target": "packages/v1/source-control-github/src/shared/referenceAutolinks.ts",
       "targetSha256": "a37ece463ace3f1f3f24d7c0e4194a55a1ee31dd06fe3d064509224010b2130c",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-gitlab/src/server/GitLabActivity.test.ts",
@@ -2367,31 +2367,31 @@
       "path": "packages/source-control-gitlab/src/shared/definition.ts",
       "upstream": "packages/source-control-gitlab/src/shared/definition.ts",
       "upstreamSha256": "d546e04d0047b79b6b0ba8b211acc0f713473b83a1e90c5b3f371841a224e14a",
-      "sha256": "8da82686afe86d3dd54e862e102f65864165563ca59a0c9328a576ee3793cef0",
+      "sha256": "ef39eb9ef3c81a5d66c705bff8d12c1db1e2884a7772ba1294b2d069469d2345",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/definition.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/definition.ts",
       "targetSha256": "d546e04d0047b79b6b0ba8b211acc0f713473b83a1e90c5b3f371841a224e14a",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-gitlab/src/shared/icon.ts",
       "upstream": "packages/source-control-gitlab/src/shared/icon.ts",
       "upstreamSha256": "10545f2c60a59a9097032bebe150a59e9cdeb4d1d8d3784860c94771957b2c75",
-      "sha256": "bf8f0f3ac9b9a88a74589aa020513fbb9bed5c330e4f20c4dd524c2c13922647",
+      "sha256": "1dea5ff4db9b21bddaafbad07e25f50b1b5898e9e8bde206d6353276ac320b80",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/icon.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/icon.ts",
       "targetSha256": "10545f2c60a59a9097032bebe150a59e9cdeb4d1d8d3784860c94771957b2c75",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-gitlab/src/shared/referenceAutolinks.ts",
       "upstream": "packages/source-control-gitlab/src/shared/referenceAutolinks.ts",
       "upstreamSha256": "7e49b4b9fb56d5a6efdc1d5310488008ec58f23de9711b1aca5253986b1d3874",
-      "sha256": "7e1ea8fa7e5f02191a62d618bb56b89dfe179a942bf662695e86b6b74f92ab73",
+      "sha256": "388ca0cff0f7b9221c99d0c170adf37f2dda44fa3264f33b486b4b9ffef6d648",
       "kind": "bridge",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/referenceAutolinks.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/referenceAutolinks.ts",
       "targetSha256": "7e49b4b9fb56d5a6efdc1d5310488008ec58f23de9711b1aca5253986b1d3874",
-      "adaptation": "Re-export existing web v1 module to preserve its identity and resolve upstream relative imports."
+      "adaptation": "Re-export the GOAT 2 workspace package module the web lift also uses, to preserve its identity and resolve upstream relative imports."
     },
     {
       "path": "packages/source-control-testing/src/TestSourceControlHost.ts",
@@ -2414,7 +2414,7 @@
     {
       "upstream": "packages/source-control-definitions/src/registry.ts",
       "upstreamSha256": "04c1f814e667215c301efd99129ca55dd91f2d81c948ac3c0e33c0de99eee46d",
-      "target": "apps/web/src/v1/packages/source-control-definitions/src/registry.ts",
+      "target": "packages/v1/source-control-definitions/src/registry.ts",
       "targetSha256": "04c1f814e667215c301efd99129ca55dd91f2d81c948ac3c0e33c0de99eee46d",
       "reason": "Use the existing web registry; do not duplicate it."
     },
@@ -4728,121 +4728,121 @@
     {
       "upstream": "packages/source-control-azure-devops/src/shared/definition.ts",
       "upstreamSha256": "50cf0e5566be9cf66e27fe0f67cc1f61daf0c82d447304dd7d950d0551072908",
-      "target": "apps/web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts",
+      "target": "packages/v1/source-control-azure-devops/src/shared/definition.ts",
       "targetSha256": "50cf0e5566be9cf66e27fe0f67cc1f61daf0c82d447304dd7d950d0551072908"
     },
     {
       "upstream": "packages/source-control-azure-devops/src/shared/icon.ts",
       "upstreamSha256": "8fe8dbed1fb8948f319f7853080df102fc202039ece17d91b2632fd895d18414",
-      "target": "apps/web/src/v1/packages/source-control-azure-devops/src/shared/icon.ts",
+      "target": "packages/v1/source-control-azure-devops/src/shared/icon.ts",
       "targetSha256": "8fe8dbed1fb8948f319f7853080df102fc202039ece17d91b2632fd895d18414"
     },
     {
       "upstream": "packages/source-control-bitbucket/src/shared/definition.ts",
       "upstreamSha256": "4dbc7831c2dc9c37fa09ac5cd03bc6603878654df32811515316fc6e13ef95dc",
-      "target": "apps/web/src/v1/packages/source-control-bitbucket/src/shared/definition.ts",
+      "target": "packages/v1/source-control-bitbucket/src/shared/definition.ts",
       "targetSha256": "4dbc7831c2dc9c37fa09ac5cd03bc6603878654df32811515316fc6e13ef95dc"
     },
     {
       "upstream": "packages/source-control-bitbucket/src/shared/icon.ts",
       "upstreamSha256": "e007955cca990e566ec449680a5d7686bf909e73d10fc956826095598112c9f3",
-      "target": "apps/web/src/v1/packages/source-control-bitbucket/src/shared/icon.ts",
+      "target": "packages/v1/source-control-bitbucket/src/shared/icon.ts",
       "targetSha256": "e007955cca990e566ec449680a5d7686bf909e73d10fc956826095598112c9f3"
     },
     {
       "upstream": "packages/source-control-core/src/shared/definition.ts",
       "upstreamSha256": "bea876879ea459c0086b36028fd5d4155ccf53ea95b753c38efd4a2ebe9c8107",
-      "target": "apps/web/src/v1/packages/source-control-core/src/shared/definition.ts",
+      "target": "packages/v1/source-control-core/src/shared/definition.ts",
       "targetSha256": "bea876879ea459c0086b36028fd5d4155ccf53ea95b753c38efd4a2ebe9c8107"
     },
     {
       "upstream": "packages/source-control-core/src/shared/threadPullRequests.ts",
       "upstreamSha256": "0fa83cfb6265f98e828a4de600d68110bb78b546492333157858a8db826bde96",
-      "target": "apps/web/src/v1/packages/source-control-core/src/shared/threadPullRequests.ts",
+      "target": "packages/v1/source-control-core/src/shared/threadPullRequests.ts",
       "targetSha256": "0fa83cfb6265f98e828a4de600d68110bb78b546492333157858a8db826bde96"
     },
     {
       "upstream": "packages/source-control-cursor-origin/src/shared/definition.ts",
       "upstreamSha256": "a3b898fcf0c1850b9597053edc914c9fbfeab0ee355ff48293dfcdd66e66cec6",
-      "target": "apps/web/src/v1/packages/source-control-cursor-origin/src/shared/definition.ts",
+      "target": "packages/v1/source-control-cursor-origin/src/shared/definition.ts",
       "targetSha256": "a3b898fcf0c1850b9597053edc914c9fbfeab0ee355ff48293dfcdd66e66cec6"
     },
     {
       "upstream": "packages/source-control-cursor-origin/src/shared/icon.ts",
       "upstreamSha256": "67a4c6399d75b97558a7a134c0254686a695a3df5bb12265f7347a738b6579c0",
-      "target": "apps/web/src/v1/packages/source-control-cursor-origin/src/shared/icon.ts",
+      "target": "packages/v1/source-control-cursor-origin/src/shared/icon.ts",
       "targetSha256": "67a4c6399d75b97558a7a134c0254686a695a3df5bb12265f7347a738b6579c0"
     },
     {
       "upstream": "packages/source-control-definitions/src/registry.ts",
       "upstreamSha256": "04c1f814e667215c301efd99129ca55dd91f2d81c948ac3c0e33c0de99eee46d",
-      "target": "apps/web/src/v1/packages/source-control-definitions/src/registry.ts",
+      "target": "packages/v1/source-control-definitions/src/registry.ts",
       "targetSha256": "04c1f814e667215c301efd99129ca55dd91f2d81c948ac3c0e33c0de99eee46d"
     },
     {
       "upstream": "packages/source-control-forgejo/src/shared/definition.ts",
       "upstreamSha256": "9f80214fd4bf36da342b543c9291bca5155ec8ffb7ca937e8e26b1c75f34152d",
-      "target": "apps/web/src/v1/packages/source-control-forgejo/src/shared/definition.ts",
+      "target": "packages/v1/source-control-forgejo/src/shared/definition.ts",
       "targetSha256": "9f80214fd4bf36da342b543c9291bca5155ec8ffb7ca937e8e26b1c75f34152d"
     },
     {
       "upstream": "packages/source-control-forgejo/src/shared/icon.ts",
       "upstreamSha256": "1a171d081e98b77ef8847765adb8e38315215d7730d1cd5ccdf6aa006d30c406",
-      "target": "apps/web/src/v1/packages/source-control-forgejo/src/shared/icon.ts",
+      "target": "packages/v1/source-control-forgejo/src/shared/icon.ts",
       "targetSha256": "1a171d081e98b77ef8847765adb8e38315215d7730d1cd5ccdf6aa006d30c406"
     },
     {
       "upstream": "packages/source-control-gitcafe/src/shared/definition.ts",
       "upstreamSha256": "2bfbb8ae2c39d6746c3b33f64e2979acbc3f111d9e3e3b654520e7a819eeb337",
-      "target": "apps/web/src/v1/packages/source-control-gitcafe/src/shared/definition.ts",
+      "target": "packages/v1/source-control-gitcafe/src/shared/definition.ts",
       "targetSha256": "2bfbb8ae2c39d6746c3b33f64e2979acbc3f111d9e3e3b654520e7a819eeb337"
     },
     {
       "upstream": "packages/source-control-gitcafe/src/shared/icon.ts",
       "upstreamSha256": "8151818b485ca1d7c46dc256c91bafd686c77b361a942ed1a8c138f86e034353",
-      "target": "apps/web/src/v1/packages/source-control-gitcafe/src/shared/icon.ts",
+      "target": "packages/v1/source-control-gitcafe/src/shared/icon.ts",
       "targetSha256": "8151818b485ca1d7c46dc256c91bafd686c77b361a942ed1a8c138f86e034353"
     },
     {
       "upstream": "packages/source-control-github/src/shared/definition.ts",
       "upstreamSha256": "a44e403aa430cb653d45eab13e284660855df44b231a3ae44516ed3063a9f73d",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/definition.ts",
+      "target": "packages/v1/source-control-github/src/shared/definition.ts",
       "targetSha256": "a44e403aa430cb653d45eab13e284660855df44b231a3ae44516ed3063a9f73d"
     },
     {
       "upstream": "packages/source-control-github/src/shared/gitHubMedia.ts",
       "upstreamSha256": "d18f28812db65725cced23eb285e7219a5db1af95c748975e1e46e9bc71097d1",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/gitHubMedia.ts",
+      "target": "packages/v1/source-control-github/src/shared/gitHubMedia.ts",
       "targetSha256": "d18f28812db65725cced23eb285e7219a5db1af95c748975e1e46e9bc71097d1"
     },
     {
       "upstream": "packages/source-control-github/src/shared/icon.ts",
       "upstreamSha256": "c80d482294164d94bb96f4c8ab8f0367bab2d019c4ca0dc365f1188cd201c8f4",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/icon.ts",
+      "target": "packages/v1/source-control-github/src/shared/icon.ts",
       "targetSha256": "c80d482294164d94bb96f4c8ab8f0367bab2d019c4ca0dc365f1188cd201c8f4"
     },
     {
       "upstream": "packages/source-control-github/src/shared/referenceAutolinks.ts",
       "upstreamSha256": "a37ece463ace3f1f3f24d7c0e4194a55a1ee31dd06fe3d064509224010b2130c",
-      "target": "apps/web/src/v1/packages/source-control-github/src/shared/referenceAutolinks.ts",
+      "target": "packages/v1/source-control-github/src/shared/referenceAutolinks.ts",
       "targetSha256": "a37ece463ace3f1f3f24d7c0e4194a55a1ee31dd06fe3d064509224010b2130c"
     },
     {
       "upstream": "packages/source-control-gitlab/src/shared/definition.ts",
       "upstreamSha256": "d546e04d0047b79b6b0ba8b211acc0f713473b83a1e90c5b3f371841a224e14a",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/definition.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/definition.ts",
       "targetSha256": "d546e04d0047b79b6b0ba8b211acc0f713473b83a1e90c5b3f371841a224e14a"
     },
     {
       "upstream": "packages/source-control-gitlab/src/shared/icon.ts",
       "upstreamSha256": "10545f2c60a59a9097032bebe150a59e9cdeb4d1d8d3784860c94771957b2c75",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/icon.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/icon.ts",
       "targetSha256": "10545f2c60a59a9097032bebe150a59e9cdeb4d1d8d3784860c94771957b2c75"
     },
     {
       "upstream": "packages/source-control-gitlab/src/shared/referenceAutolinks.ts",
       "upstreamSha256": "7e49b4b9fb56d5a6efdc1d5310488008ec58f23de9711b1aca5253986b1d3874",
-      "target": "apps/web/src/v1/packages/source-control-gitlab/src/shared/referenceAutolinks.ts",
+      "target": "packages/v1/source-control-gitlab/src/shared/referenceAutolinks.ts",
       "targetSha256": "7e49b4b9fb56d5a6efdc1d5310488008ec58f23de9711b1aca5253986b1d3874"
     }
   ]

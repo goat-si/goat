@@ -854,6 +854,15 @@ pub struct GitStatusResult {
     pub ahead_of_default_count: u32,
     pub has_working_tree_changes: bool,
     pub working_tree: GitWorkingTreeStatus,
+    /// On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<[String; 2]>")]
+    #[ts(optional)]
+    pub pr_templates: Option<Vec<[String; 2]>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

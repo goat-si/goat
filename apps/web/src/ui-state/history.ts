@@ -29,12 +29,22 @@ const isDraftToStarted = (from: Place, to: Place) =>
   from.mode === "threads" && to.mode === "threads" && from.threadId === null && to.threadId !== null;
 
 let replaceNext = false;
+let redirectNext = false;
 let currentHistoryIndex = 0;
 
 /** The next change of place replaces the current history entry (a thread just started from the New thread draft). */
 export function replaceNextPlace(): void {
   replaceNext = true;
 }
+
+/** The next move from one open thread to another replaces the current history entry: an open thread found to run on
+ * another machine (RemoteThreadPending's locate_thread answer), so Back never lands on the place that redirects again. */
+export function replaceNextThreadRedirect(): void {
+  redirectNext = true;
+}
+
+const isThreadRedirect = (from: Place, to: Place) =>
+  from.mode === "threads" && to.mode === "threads" && from.threadId !== null && to.threadId !== null;
 
 /** True when `window.history.back()` will land on an earlier in-app `goat2Place` entry rather than leaving the app. */
 export function canGoBackInUiHistory(): boolean {
@@ -64,8 +74,10 @@ export function bindUiHistory(store: UiStore): () => void {
     current = place;
     const replace = replaceNext;
     replaceNext = false;
+    const redirect = redirectNext;
+    redirectNext = false;
     if (restoring) return;
-    if ((replace && isDraftToStarted(previous, place)) || onlyPanelOpenChanged(previous, place)) {
+    if ((replace && isDraftToStarted(previous, place)) || (redirect && isThreadRedirect(previous, place)) || onlyPanelOpenChanged(previous, place)) {
       window.history.replaceState(
         { goat2Place: place, goat2HistoryIndex: currentHistoryIndex },
         "",

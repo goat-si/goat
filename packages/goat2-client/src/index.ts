@@ -78,6 +78,29 @@ export {
   type MachineLiveHeads,
 } from "./liveHeads.ts";
 export {
+  COUNTER_LIVE_MS,
+  COUNTER_RECENT_MS,
+  MACHINE_COUNTER_FIELDS,
+  RETIRED_EPOCHS_KEPT,
+  aggregateFleetCounts,
+  applyMachineCounterUpdate,
+  counterFreshness,
+  createMachineCounterStore,
+  isCurrentCounterUpdate,
+  machineCounterFields,
+  machineCountsOfWork,
+  orderFleetMachines,
+  resolveAuthoritativeMachineCounts,
+  type CounterFreshness,
+  type FleetCounterAggregate,
+  type MachineCounterEntry,
+  type MachineCounterFields,
+  type MachineCounterStore,
+  type MachineCountsSource,
+  type MachineThreadCounts,
+  type ResolvedMachineCounts,
+} from "./fleetCounters.ts";
+export {
   MachineInterestCoordinator,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,
@@ -105,6 +128,25 @@ export {
 export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
+  droppedProviderFieldsWarning,
+  formatProviderInstanceIdForLog,
+  isProviderRecord,
+  providerSchemaErrorField,
+  sanitizeNullableString,
+  sanitizeOptionalString,
+  sanitizeProviderAuthFields,
+  sanitizeProviderCli,
+  sanitizeProviderList,
+  sanitizeProviderModel,
+  sanitizeProviderOptionDescriptor,
+  sanitizeProviderSetup,
+  sanitizeProviderSkill,
+  sanitizeProviderSlashCommand,
+  sanitizeProviderWorkspaceSnapshot,
+  trimNonEmpty,
+  type DroppedProviderFields,
+} from "./providerSanitize.ts";
+export {
   applyQueueFoldLine,
   createQueueReplay,
   emptyFold,
@@ -124,6 +166,7 @@ export {
   type QueueInputFactory,
   type QueueTracker,
 } from "./queueTracker.ts";
+export { safeHttpUrl } from "./safeHttpUrl.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
 export {
   applyChildReportedDraft,

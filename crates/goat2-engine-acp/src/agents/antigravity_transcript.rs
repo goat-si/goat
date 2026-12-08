@@ -595,6 +595,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
     const CHILD: &str = "1bd56ad6-8454-440f-8cd8-e7a90e0bc654";
 
     fn lines(steps: &[Value]) -> Vec<u8> {

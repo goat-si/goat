@@ -2722,7 +2722,19 @@ mod dialog_lifecycle_tests {
         mpsc::UnboundedReceiver<Inbound>,
         mpsc::UnboundedReceiver<EngineEvent>,
     ) {
-        test_session_with_launch(Launch::new("/bin/cat"))
+        test_session_with_launch(echo_pi())
+    }
+
+    // Run the fixtures directly through Node on PATH, as the SDK helper tests do.
+    fn fake_pi(script: &str) -> Launch {
+        Launch::new("node")
+            .arg("--eval")
+            .arg(script)
+            .without_host_identity()
+    }
+
+    fn echo_pi() -> Launch {
+        fake_pi("process.stdin.pipe(process.stdout);")
     }
 
     fn test_session_with_launch(
@@ -3210,7 +3222,7 @@ mod dialog_lifecycle_tests {
 
     #[tokio::test]
     async fn uncertain_steer_releases_settlement_after_idle_probe() {
-        let launch = Launch::new("/bin/cat");
+        let launch = echo_pi();
         let (child, client, mut outbound) = spawn(&launch).unwrap();
         let child = Arc::new(Mutex::new(child));
         let (probe_tx, _) = mpsc::unbounded_channel();
@@ -3375,7 +3387,8 @@ mod dialog_lifecycle_tests {
     // The start watchdog stops Pi; an accepted compact steer is settled before Exited.
     #[tokio::test]
     async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
-        let (session, _outbound, mut events) = test_session_with_events();
+        let (session, mut outbound, mut events) = test_session_with_events();
+        wait_for_echo_pi(&session, &mut outbound).await;
         session
             .shared
             .lock()
@@ -3392,16 +3405,11 @@ mod dialog_lifecycle_tests {
             session.events.clone(),
             "start".into(),
         );
-        tokio::time::advance(TIMEOUT).await;
-        let mut seen = Vec::new();
-        while let Some(event) = events.recv().await {
-            let exited = matches!(event, EngineEvent::Exited { .. });
-            seen.push(event);
-            if exited {
-                break;
-            }
-        }
+        advance_start_watchdog().await;
+        tokio::time::resume();
+        let seen = drain(&mut events);
         assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+        assert!(matches!(seen.last(), Some(EngineEvent::Exited { .. })));
         session.shutdown().await;
     }
 
@@ -3443,9 +3451,25 @@ mod dialog_lifecycle_tests {
     // settled before Exited.
     #[tokio::test]
     async fn config_check_settles_an_accepted_compact_steer_before_exit() {
-        let answer = r#"$|=1; while (<STDIN>) { print "{\"type\":\"response\",\"id\":\"$1\",\"success\":true,\"data\":{\"sessionFile\":\"/tmp/other\"}}\n" if /"type":"get_state"/ && /"id":"([^"]+)"/; }"#;
-        let (session, _outbound, mut events) =
-            test_session_with_launch(Launch::new("/usr/bin/perl").arg("-e").arg(answer));
+        let (session, mut outbound, mut events) = test_session_with_launch(fake_pi(
+            r#"
+            const { createInterface } = require('node:readline');
+            const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+            lines.on('line', (line) => {
+                const request = JSON.parse(line);
+                if (request.type === 'get_state') {
+                    console.log(JSON.stringify({
+                        type: 'response',
+                        id: request.id,
+                        success: true,
+                        data: { sessionFile: '/tmp/other' },
+                    }));
+                }
+            });
+            console.log(JSON.stringify({ type: 'test_ready' }));
+            "#,
+        ));
+        wait_for_fake_pi(&mut outbound).await;
         assert_eq!(
             session.steer("turn", compact_input("compact-steer")).await,
             SteerResult::Accepted
@@ -3458,7 +3482,10 @@ mod dialog_lifecycle_tests {
             },
             RuntimeMode::FullAccess,
         );
-        assert!(session.set_config(&settings).await.is_err());
+        assert!(matches!(
+            session.set_config(&settings).await,
+            Err(EngineError::Transport(reason)) if reason.contains("Pi session file changed")
+        ));
         let seen = drain(&mut events);
         assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
         session.shutdown().await;
@@ -3577,7 +3604,8 @@ mod dialog_lifecycle_tests {
     // is declined without writing to Pi and nothing is emitted after Exited.
     #[tokio::test]
     async fn steer_after_exited_declines_and_nothing_follows_exited() {
-        let (session, _outbound, mut events) = test_session_with_events();
+        let (session, mut outbound, mut events) = test_session_with_events();
+        wait_for_echo_pi(&session, &mut outbound).await;
         session
             .shared
             .lock()
@@ -3592,15 +3620,8 @@ mod dialog_lifecycle_tests {
             session.events.clone(),
             "start".into(),
         );
-        tokio::time::advance(TIMEOUT).await;
-        let mut seen = Vec::new();
-        while let Some(event) = events.recv().await {
-            let exited = matches!(event, EngineEvent::Exited { .. });
-            seen.push(event);
-            if exited {
-                break;
-            }
-        }
+        advance_start_watchdog().await;
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Exited { .. })));
         tokio::time::resume();
         assert!(matches!(
             session.steer("turn", compact_input("compact-steer")).await,
@@ -3616,7 +3637,8 @@ mod dialog_lifecycle_tests {
     // events after Exited, and the later stream close sends no second Exited.
     #[tokio::test]
     async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
-        let (session, _outbound, mut events) = test_session_with_events();
+        let (session, mut outbound, mut events) = test_session_with_events();
+        wait_for_echo_pi(&session, &mut outbound).await;
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(pump(
             in_rx,
@@ -3637,12 +3659,8 @@ mod dialog_lifecycle_tests {
             session.events.clone(),
             "start".into(),
         );
-        tokio::time::advance(TIMEOUT).await;
-        loop {
-            if matches!(events.recv().await, Some(EngineEvent::Exited { .. })) {
-                break;
-            }
-        }
+        advance_start_watchdog().await;
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Exited { .. })));
         tokio::time::resume();
         for record in [
             json!({"type":"message_start","message":{"role":"assistant"}}),
@@ -3661,9 +3679,43 @@ mod dialog_lifecycle_tests {
     /// A stand-in Pi that never reads stdin or exits by itself: its output closes only when it
     /// is killed.
     fn idle_pi() -> Launch {
-        Launch::new("/usr/bin/perl")
-            .arg("-e")
-            .arg("$SIG{PIPE}='IGNORE'; sleep 1000000;")
+        fake_pi(
+            r#"
+            setInterval(() => {}, 60_000);
+            console.log(JSON.stringify({ type: 'test_ready' }));
+            "#,
+        )
+    }
+
+    async fn wait_for_fake_pi(outbound: &mut mpsc::UnboundedReceiver<Inbound>) {
+        let ready = tokio::time::timeout(Duration::from_secs(10), outbound.recv())
+            .await
+            .expect("fake Pi did not start");
+        assert!(
+            matches!(ready, Some(Inbound::Record(record)) if record["type"] == "test_ready"),
+            "expected a ready record from fake Pi"
+        );
+    }
+
+    async fn wait_for_echo_pi(
+        session: &PiSession,
+        outbound: &mut mpsc::UnboundedReceiver<Inbound>,
+    ) {
+        session
+            .client
+            .conn
+            .send(&json!({"type":"test_ready"}))
+            .await
+            .unwrap();
+        wait_for_fake_pi(outbound).await;
+    }
+
+    async fn advance_start_watchdog() {
+        // A clock paused after runtime startup can land between Tokio's millisecond ticks.
+        // Advance past the rounded deadline explicitly since Windows pipe reads can block
+        // the paused clock's auto-advance.
+        tokio::time::advance(TIMEOUT + Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
     }
 
     async fn killed(outbound: &mut mpsc::UnboundedReceiver<Inbound>) -> bool {
@@ -3738,6 +3790,7 @@ mod dialog_lifecycle_tests {
     async fn pump_write_failure_stops_pi() {
         for cached in ["custom", "approval"] {
             let (session, mut outbound, mut events) = test_session_with_launch(idle_pi());
+            wait_for_fake_pi(&mut outbound).await;
             {
                 let mut state = session.shared.lock().await;
                 if cached == "custom" {

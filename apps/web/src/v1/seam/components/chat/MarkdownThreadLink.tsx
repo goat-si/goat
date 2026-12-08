@@ -46,7 +46,9 @@ function MarkdownStandardThreadLink(props: {
   const client = useOptionalHostClient();
   const scoped = parseScopedThreadLinkToken(props.threadId);
   const rawThreadId = scoped ? ThreadId.make(scoped.threadId) : props.threadId;
-  const decodedId = percentDecodedThreadLinkId(rawThreadId);
+  // A scoped link's id is already decoded once from its URI-encoded form (parseComposerThreadLinkHref); decoding it
+  // again would turn an id holding a percent escape into another id.
+  const decodedId = scoped ? null : percentDecodedThreadLinkId(rawThreadId);
   // The message's own machine (null: this one). A scoped link names its machine itself.
   const contextNodeId = scoped ? scoped.host : props.environmentId === GOAT2_ENVIRONMENT_ID ? null : String(props.environmentId);
   // GOAT 1 (MarkdownThreadLink.tsx:20-41 @916b5ccc, threadLinks.ts:171 resolveThreadLinkRef) and the phone

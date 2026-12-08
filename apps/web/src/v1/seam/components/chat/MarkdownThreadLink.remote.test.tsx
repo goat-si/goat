@@ -16,6 +16,8 @@ import type { Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { threadLinkMarkdown } from "../../goat2/sidebar/threadMenu.ts";
 import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,6 +102,23 @@ async function answer(emit: (frame: HostFrame) => void, reqId: string, threadLoc
 }
 
 describe("goat-thread links to a thread on another machine", () => {
+  // A remote row's Copy > Thread (threadLinkMarkdown) pasted anywhere: the scoped link names its machine and its id is
+  // decoded once, so an id holding a percent escape opens as written (review round 1 P2).
+  it("opens a copied scoped link on its machine with its id as written, card or not", () => {
+    const markdown = threadLinkMarkdown({ id: "x%2Fy", title: "Escaped id", machine: STUDIO });
+    const token = parseThreadLinkHref(/\]\((.+)\)$/.exec(markdown)?.[1] ?? "");
+    expect(token).not.toBeNull();
+    const unheld = renderLink([], token!);
+    act(() => unheld.button().click());
+    expect(locates(unheld.sent)).toHaveLength(0);
+    expect(unheld.navigated).toEqual(["/peer-b/" + encodeURIComponent("x%2Fy")]);
+    cleanup?.();
+    const held = renderLink([card("x%2Fy", "Escaped id on the studio", { machine: STUDIO }), card("x/y", "Other id", { machine: STUDIO })], token!);
+    expect(held.button().textContent).toBe("Escaped id on the studio");
+    act(() => held.button().click());
+    expect(held.navigated).toEqual(["/peer-b/" + encodeURIComponent("x%2Fy")]);
+  });
+
   it("opens a held depth-2 card on its own machine, never this machine's route", () => {
     const lane = card("t-lane", "Lane on the studio", { machine: STUDIO });
     const review = card("t-review", "Review round 1", { machine: STUDIO, parent: { threadId: "t-lane", byItemId: "call-1" } as never });

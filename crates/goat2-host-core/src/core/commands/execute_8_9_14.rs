@@ -636,6 +636,7 @@ pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
             pr_title,
             pr_body,
             pr_base_branch,
+            pr_template_path,
             pr_draft,
             thread_id,
             cwd_only_intent,
@@ -673,6 +674,7 @@ pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
                 pr_title,
                 pr_body,
                 pr_base_branch,
+                pr_template_path,
                 pr_draft: pr_draft == Some(true),
             };
             let record_root = if thread_id.is_some() {
