@@ -810,7 +810,7 @@ for line in sys.stdin:
             gate = os.environ.get("PROBE_GATE")
             deadline = time.time() + 5.0
             while gate and not os.path.exists(gate) and time.time() < deadline:
-                time.sleep(0.02)
+                time.sleep(0.02)  # discipline-allow: test-fixed-sleep bounded gate poll, moved unchanged from engine.rs
             resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
                 "rate_limits_available": True,
                 "rate_limits": {
@@ -903,6 +903,7 @@ for line in sys.stdin:
     });
 
     // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
+    // discipline-allow: test-fixed-sleep moved unchanged from engine.rs
     tokio::time::sleep(Duration::from_millis(50)).await;
     let settings = TurnSettings::new(
         goat2_contracts::ModelSelection {
