@@ -61,7 +61,7 @@ goat2-host-core, goat2-host-ws, goat2-engine-acp (mock agent), goat2-host (`--te
   answers the frame (`fakeProviders.ts`, `commands-start.ts`); the agent's own page errors (`CursorTooLong`,
   `RepeatedCursor`) are `driver_unavailable`, only `ContinuationExpired` is `invalid_request`; a disabled instance
   is a passing `not_available` before any process starts; an empty `""` cursor is forwarded; the command is not in
-  the read-only replay list (a retry asks the agent again) and runs outside the command lock; the seam command is in
+  the read-only rerun list (a retry with the same request id replays the answer and starts no second agent) and runs outside the command lock; the seam command is in
   `apps/web/src/v1/seam/state/server.ts`. An unknown project is `invalid_request` "Project <id> was not found.",
   as `projects/scripts.rs` answers it (the host API has no `not_found` reason).
 - Not in this PR: a Settings screen that calls `server.listAcpRegistrySessions`, and session import/delete
