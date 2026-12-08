@@ -17,3 +17,7 @@ NOT RUN: final current-tree policy/watch suites, forge_wiring, host-forge suite,
 The expanded 20-thread integration test passed with exactly one initial lookup, a second after an external commit, a third after an external push, and an immediate lookup after the host mutation signal. `pr_sync` unit tests passed (3), `pr_watch` unit tests passed (40), host `forge_wiring` passed (72), the full host-forge suite passed (436), host/core `cargo check --tests` passed, and host/core/forge clippy passed on the pre-rebase tree. The feature branch is being rebased onto the integration tip that split the forge host module; the expanded integration test and affected gates need to be rerun after conflict resolution.
 
 NOT RUN: post-rebase verification.
+
+After the forge-host split, the branch was rebased onto `f611966c95242bd9c735ff722a68915d5f6aa3f4`; discovery APIs moved to `host/discovery.rs`, mutation hooks to `host/git_ops.rs`, and the explicit refresh hook to `host/vcs_status.rs`. The expanded 20-thread request-count, external commit, external push and host invalidation test passed on this rebased tree. Formatting was applied.
+
+NOT RUN: rebased-tree pr_sync/pr_watch, forge_wiring, host-forge, host/core/forge clippy and host/core checks.
