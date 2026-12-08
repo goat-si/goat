@@ -59,7 +59,8 @@ fn valid_run_id(run_id: &str) -> bool {
 
 /// The POSIX activation of an upgrade: starts [ACTIVATE_SCRIPT] detached, waits for its exit code,
 /// prints its output on stderr and exits with its code. When the session survives this is an ordinary
-/// command; when it closes, the detached script carries on and its result stays in the run folder.
+/// command; when it closes, the detached script carries on. Either way the run folder (the receipt)
+/// stays until [build_activation_result_command] reads it, so a closed session never loses the proof.
 pub(super) fn build_activation_command(data_dir: &str, run_id: &str) -> Result<String, String> {
     if !valid_run_id(run_id) {
         return Err("invalid activation run id".into());
@@ -86,13 +87,11 @@ while [ ! -f \"$RUN/code\" ]; do\n\
   sleep 1\n\
 done\n\
 cat \"$RUN/out\" >&2\n\
-code=$(cat \"$RUN/code\")\n\
-rm -rf \"$RUN\"\n\
-exit \"$code\""
+exit \"$(cat \"$RUN/code\")\""
     ))
 }
 
-/// Reads (and removes) the result of a detached activation whose session closed: waits up to
+/// Reads (and removes) the receipt of an activation: waits up to
 /// `wait_secs` for its exit code, then prints `ACTIVATION_CODE=<code>`, `running` or `gone`, with its
 /// output on stderr.
 pub(super) fn build_activation_result_command(

@@ -56,6 +56,18 @@ leaves every host running the new version, on macOS (launchd), Linux with a syst
   `bash scripts/test-install-goat2-server.sh`, `pnpm run check:ratchets` and `node scripts/check-discipline.ts` passed
   (counts in the lane report).
 
+## Review round 1 (Terra xhigh, REQUEST_CHANGES on 3c1da66cf1)
+
+- P1 versionless health: an upgrade now needs both the /health running version and the launcher version, equal.
+- P1 unproved success after a closed session: the activation's receipt is kept until GOAT reads it (the waiter no
+  longer deletes it); after a closed session only a receipt with exit code 0 passes. Missing, unfinished or
+  unreadable receipts and Windows (no receipt) fail at ServiceStart naming the case. The teardown test now hangs up
+  the session's process group while the restart is in progress.
+- P2 budget: the fleet remote update config is `remote_update_prepare_config()` with a worst case of 296 s, checked
+  against `FleetUpdaterConfig::apply_timeout` by a test.
+- Red first: the round-1 tests failed on 3c1da66cf1 (4 failures), then passed; the upgrade tests passed 20
+  repeated runs.
+
 NOT RUN: a live upgrade of the six hosts; Linux and Windows runs of the crate tests (macOS only); real `flock`/`setsid`
 and logind `KillUserProcesses=yes` behaviour on a Linux host; Windows activation surviving a Pen route drop (it runs
 in the session; the health wait then decides).

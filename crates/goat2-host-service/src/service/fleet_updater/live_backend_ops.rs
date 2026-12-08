@@ -685,7 +685,7 @@ impl FleetBackend for LiveFleetBackend {
 /// back, and a keepalive host (Linux without a systemd user manager) restarting within its 30 s.
 pub(crate) fn remote_update_prepare_config() -> crate::ssh::host_prepare::SshHostPrepareConfig {
     crate::ssh::host_prepare::SshHostPrepareConfig {
-        command_timeout: Duration::from_secs(15),
+        command_timeout: Duration::from_secs(14),
         transfer_timeout: Duration::from_secs(20),
         install_timeout: Duration::from_secs(90),
         health_wait_timeout: Duration::from_secs(60),

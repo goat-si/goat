@@ -789,6 +789,8 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         // Set when the SSH session closed while the activation ran (its Pen 2 route ends with the
         // host): the activation's run id and the transport error.
         let mut detached: Option<(String, String)> = None;
+        // The run id of an activation that answered in the session and left a receipt to remove.
+        let mut receipt: Option<String> = None;
 
         if is_upgrade {
             let run_id = uuid::Uuid::new_v4().simple().to_string();
@@ -806,7 +808,9 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 Err(msg) => Err(SshTransportError::Io(msg)),
             };
             match activation {
-                Ok(out) if out.exit_code == 0 => {}
+                Ok(out) if out.exit_code == 0 => {
+                    receipt = Some(run_id);
+                }
                 Ok(out) => {
                     state.server_healthy = false;
                     return state.fail(
@@ -875,38 +879,35 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             is_upgrade,
         )
         .await;
-        // After a closed session the activation's own result still decides: a recorded non-zero
-        // exit fails the update even when a host answers.
-        let activation = match &detached {
-            Some((run_id, _)) => {
-                read_activation_result(
-                    transport,
-                    &validated.host,
-                    platform,
-                    run_id,
-                    config,
-                    validated.join_code.as_deref(),
-                )
-                .await
+        // A closed session proves nothing: only the activation's receipt with exit code 0 does.
+        if let Some((run_id, drop)) = &detached {
+            if let Err(why) = prove_detached_activation(
+                transport,
+                &validated.host,
+                platform,
+                run_id,
+                drop,
+                &health,
+                config,
+                validated.join_code.as_deref(),
+            )
+            .await
+            {
+                state.server_healthy = false;
+                return state.fail(SshHostPrepareStage::ServiceStart, why);
             }
-            None => None,
-        };
-        if let (Some((_, drop)), Some((upgrade::ActivationResult::Exited(code), detail))) =
-            (&detached, &activation)
-            && *code != 0
-        {
-            state.server_healthy = false;
-            let detail = if detail.is_empty() {
-                String::new()
-            } else {
-                format!(": {detail}")
-            };
-            return state.fail(
-                SshHostPrepareStage::ServiceStart,
-                format!(
-                    "remote service activation failed (exit {code}) after the SSH session closed ({drop}){detail}"
-                ),
-            );
+        } else if let Some(run_id) = &receipt {
+            // The activation answered in the session; its receipt only needs removing.
+            let _ = read_activation_result(
+                transport,
+                &validated.host,
+                platform,
+                run_id,
+                0,
+                config,
+                validated.join_code.as_deref(),
+            )
+            .await;
         }
         match health {
             Ok(reported_version) => {
@@ -921,20 +922,6 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             }
             Err(msg) => {
                 state.server_healthy = false;
-                let msg = match (&detached, &activation) {
-                    (Some((_, drop)), Some((result, _))) => format!(
-                        "{msg} (the SSH session closed during the service activation: {drop}; activation {})",
-                        match result {
-                            upgrade::ActivationResult::Exited(code) => format!("exited {code}"),
-                            upgrade::ActivationResult::Running => "still running".into(),
-                            upgrade::ActivationResult::Gone => "left no result".into(),
-                        }
-                    ),
-                    (Some((_, drop)), None) => format!(
-                        "{msg} (the SSH session closed during the service activation: {drop})"
-                    ),
-                    _ => msg,
-                };
                 return state.fail(SshHostPrepareStage::HealthWait, msg);
             }
         }
@@ -1769,8 +1756,8 @@ fn parse_health_output(stdout: &str, join_code: Option<&str>) -> HealthReading {
 }
 
 /// Waits for /health. With `require_installed` (an upgrade) a server still running another version
-/// than the installed launcher's is not ready yet; a /health without a version (an older build) is
-/// taken as it is. Returns the running version, else the launcher's.
+/// than the installed launcher's, or one where either version is missing (a legacy /health), is not
+/// ready yet. Returns the running version, else the launcher's.
 async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
@@ -1792,21 +1779,25 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
         match exec_on(transport, host, health_cmd, attempt_timeout, join_code).await {
             Ok(out) if out.exit_code == 0 => {
                 let reading = parse_health_output(&out.stdout, join_code);
+                // An upgrade is proved only by both versions, equal.
                 let stale = match (&reading.running, &reading.installed) {
-                    (Some(running), Some(installed))
-                        if require_installed && running != installed =>
-                    {
-                        Some(format!(
-                            "the host still runs {running}, not the installed {installed}"
-                        ))
+                    _ if !require_installed => None,
+                    (Some(running), Some(installed)) if running != installed => Some(format!(
+                        "the host still runs {running}, not the installed {installed}"
+                    )),
+                    (Some(_), Some(_)) => None,
+                    (None, _) => {
+                        Some("the host does not report the version it runs in /health".to_owned())
                     }
-                    _ => None,
+                    (Some(_), None) => {
+                        Some("the installed goat2-host does not report its version".to_owned())
+                    }
                 };
                 if reading.healthy && stale.is_none() {
                     return Ok(reading.running.or(reading.installed));
                 }
                 let trimmed = out.stdout.trim();
-                if let Some(stale) = stale {
+                if let Some(stale) = stale.filter(|_| reading.healthy) {
                     last_reason = stale;
                 } else if !trimmed.is_empty() {
                     last_reason = format!(
@@ -1846,21 +1837,17 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     ))
 }
 
-/// The result of a detached activation whose SSH session closed, with its output (redacted and
-/// bounded), or None when this platform keeps none or it cannot be read.
+/// Reads (and removes) an activation's receipt, waiting up to `wait_secs` for its exit code, with
+/// its output (redacted and bounded); None when this platform keeps none or it cannot be read.
 async fn read_activation_result<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
     platform: Platform,
     run_id: &str,
+    wait_secs: u64,
     config: &SshHostPrepareConfig,
     join_code: Option<&str>,
 ) -> Option<(upgrade::ActivationResult, String)> {
-    let wait_secs = config
-        .command_timeout
-        .saturating_sub(Duration::from_secs(2))
-        .as_secs()
-        .min(15);
     let cmd = platform
         .activation_result_command(run_id, wait_secs)?
         .ok()?;
@@ -1872,6 +1859,72 @@ async fn read_activation_result<T: SshTransport + ?Sized>(
     }
     let result = upgrade::parse_activation_result(&out.stdout)?;
     Some((result, command_output_detail(&out.stderr, join_code)))
+}
+
+/// Proves an activation whose SSH session closed (the restarted host may have ended its Pen 2
+/// route, or the session timed out): Ok only for a receipt with exit code 0. A failed, unfinished,
+/// missing or unreadable receipt, or a platform that keeps none (Windows), is an error naming it,
+/// with what the health wait saw.
+#[allow(clippy::too_many_arguments)]
+async fn prove_detached_activation<T: SshTransport + ?Sized>(
+    transport: &T,
+    host: &str,
+    platform: Platform,
+    run_id: &str,
+    drop: &str,
+    health: &Result<Option<String>, String>,
+    config: &SshHostPrepareConfig,
+    join_code: Option<&str>,
+) -> Result<(), String> {
+    let seen = match health {
+        Ok(Some(version)) => format!("the host now answers running {version}"),
+        Ok(None) => "the host now answers".to_owned(),
+        Err(msg) => msg.clone(),
+    };
+    if platform.activation_result_command(run_id, 0).is_none() {
+        return Err(format!(
+            "the SSH session closed during the service activation ({drop}) and this platform keeps no record of its result, so the outcome is unknown ({seen}); check goat2-host service status on the host"
+        ));
+    }
+    let wait_secs = config
+        .command_timeout
+        .saturating_sub(Duration::from_secs(2))
+        .as_secs()
+        .min(15);
+    let mut read = None;
+    for _ in 0..2 {
+        read = read_activation_result(
+            transport, host, platform, run_id, wait_secs, config, join_code,
+        )
+        .await;
+        if read.is_some() {
+            break;
+        }
+    }
+    let detail = |d: &str| {
+        if d.is_empty() {
+            String::new()
+        } else {
+            format!(": {d}")
+        }
+    };
+    match read {
+        Some((upgrade::ActivationResult::Exited(0), _)) => Ok(()),
+        Some((upgrade::ActivationResult::Exited(code), out)) => Err(format!(
+            "remote service activation failed (exit {code}) after the SSH session closed ({drop}){}",
+            detail(&out)
+        )),
+        Some((upgrade::ActivationResult::Running, out)) => Err(format!(
+            "the service activation has not finished after the SSH session closed ({drop}); {seen}{}",
+            detail(&out)
+        )),
+        Some((upgrade::ActivationResult::Gone, _)) => Err(format!(
+            "the service activation left no result after the SSH session closed ({drop}); it may never have started; {seen}"
+        )),
+        None => Err(format!(
+            "the service activation's result could not be read after the SSH session closed ({drop}); {seen}"
+        )),
+    }
 }
 
 /// Joins the remote host's Pen node: the one goat2-host supervises at <data dir>/pen
@@ -2397,8 +2450,11 @@ mod tests {
             transport.push_exec_ok("/tmp/goat2-prepare.upg01\n");
             transport.push_exec_ok("Service was registered but not started\n");
             transport.push_exec_ok(""); // cleanup
-            transport.push_exec_ok("service restarted\n");
-            transport.push_exec_ok("HTTP_STATUS=200\nVERSION={\"version\":\"0.5.0\"}\n");
+            transport.push_exec_ok("{\"running\":true}\n"); // activation
+            transport.push_exec_ok(
+                "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
+            );
+            transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
             transport.push_exec_ok(sample_provider_diag_stdout());
 
             let req = SshHostPrepareRequest {
@@ -2434,8 +2490,11 @@ mod tests {
             transport.push_exec_ok("/tmp/goat2-prepare.force01\n");
             transport.push_exec_ok("Installed 0.5.0\n");
             transport.push_exec_ok(""); // cleanup
-            transport.push_exec_ok("service restarted\n");
-            transport.push_exec_ok("HTTP_STATUS=200\nVERSION={\"version\":\"0.5.0\"}\n");
+            transport.push_exec_ok("{\"running\":true}\n"); // activation
+            transport.push_exec_ok(
+                "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
+            );
+            transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
             transport.push_exec_ok(sample_provider_diag_stdout());
 
             let req = SshHostPrepareRequest {
