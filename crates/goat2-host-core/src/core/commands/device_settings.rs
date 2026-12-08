@@ -6,8 +6,23 @@ use serde_json::Value;
 
 use crate::api::{Reason, command_error};
 use crate::core::Host;
-use crate::device::DeviceConfigureInput;
 use crate::device::toolchain::DeviceToolKind;
+use crate::device::{DeviceConfigureInput, DeviceError};
+
+/// A phone relay refusal keeps the device service's reason (`device_locked`,
+/// `secure_screen_active`, `input_unavailable`, `invalid_input`, ...) so the asking window can
+/// latch its secure-screen state on it.
+fn relay_error(err: DeviceError) -> CommandError {
+    let reason = if err.code == "invalid_input" {
+        Reason::InvalidRequest
+    } else {
+        Reason::NotAvailable
+    };
+    let mut error = command_error(reason, err.message);
+    error.reason = err.reason;
+    error.retryable = err.retryable;
+    error
+}
 
 pub(crate) async fn run(
     host: &Host,
@@ -68,8 +83,18 @@ pub(crate) async fn run(
             .settings_physical_ios_control_mode(udid, *allow_control)
             .await
             .map_err(unavailable),
-        DeviceSettingsRequest::PhoneFrame { .. } | DeviceSettingsRequest::PhoneInput { .. } => {
-            Err(unavailable("phone relay not wired".into()))
+        DeviceSettingsRequest::PhoneFrame { host_id, device_id } => {
+            let frame = Box::pin(devices.relay_phone_frame(host_id.as_deref(), device_id))
+                .await
+                .map_err(relay_error)?;
+            serde_json::to_value(frame).map_err(|e| internal(e.to_string()))
         }
+        DeviceSettingsRequest::PhoneInput {
+            host_id,
+            device_id,
+            input,
+        } => Box::pin(devices.relay_phone_input(host_id.as_deref(), device_id, input))
+            .await
+            .map_err(relay_error),
     }
 }

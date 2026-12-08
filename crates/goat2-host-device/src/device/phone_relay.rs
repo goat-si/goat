@@ -217,15 +217,13 @@ fn android_key_message(key: &str) -> Option<Value> {
 }
 
 fn swipe_points(x1: u16, y1: u16, x2: u16, y2: u16) -> Vec<(f64, f64)> {
-    const STEPS: u16 = 8;
+    const STEPS: i32 = 8;
+    let lerp = |a: u16, b: u16, i: i32| {
+        let (a, b) = (i32::from(a), i32::from(b));
+        u16::try_from(a + (b - a) * i / STEPS).unwrap_or(PhoneRelayInput::SCALE)
+    };
     (1..STEPS)
-        .map(|i| {
-            let t = f64::from(i) / f64::from(STEPS);
-            (
-                unit(x1) + (unit(x2) - unit(x1)) * t,
-                unit(y1) + (unit(y2) - unit(y1)) * t,
-            )
-        })
+        .map(|i| (unit(lerp(x1, x2, i)), unit(lerp(y1, y2, i))))
         .collect()
 }
 
@@ -496,8 +494,7 @@ impl DeviceService {
         }
         let (messages, gap) = hub_messages(device.platform, input)?;
         if !messages.is_empty() {
-            self.send_hub_input(&ready.origin, &device, messages, gap)
-                .await?;
+            Box::pin(self.send_hub_input(&ready.origin, &device, messages, gap)).await?;
         }
         Ok(json!({ "accepted": true }))
     }
@@ -570,7 +567,13 @@ impl DeviceService {
                 tokio::time::sleep(gap).await;
             }
         }
+        // Close and wait for the hub's close answer: it reads in order, so once it answers every
+        // input above has reached it.
         let _ = ws.close(None).await;
+        let _ = tokio::time::timeout(RELAY_INPUT_CONNECT, async {
+            while let Some(Ok(_)) = ws.next().await {}
+        })
+        .await;
         Ok(())
     }
 }
@@ -579,5 +582,86 @@ fn secure_or_unknown(state: Option<bool>) -> PhoneRelayFrame {
     match state {
         Some(true) => withheld("secure_screen_active"),
         _ => withheld("secure_state_unknown"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_secure_windows_are_seen_in_symbolic_and_hex_flags() {
+        let plain = "  Window #3 Window{a u0 com.example/.Main}:\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fmt=TRANSLUCENT\n      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED\n      pfl=FORCE_DRAW_STATUS_BAR_BACKGROUND}\n";
+        assert_eq!(android_windows_secure(plain), Some(false));
+        let secure = "    fl=LAYOUT_IN_SCREEN SECURE HARDWARE_ACCELERATED pfl=0x0\n";
+        assert_eq!(
+            android_windows_secure(&format!("{plain}{secure}")),
+            Some(true)
+        );
+        assert_eq!(
+            android_windows_secure("    fl=#81812100 pfl=0x0"),
+            Some(true)
+        );
+        assert_eq!(
+            android_windows_secure("    fl=#81810100 pfl=0x0"),
+            Some(false)
+        );
+        // Nothing listed (adb missing, a device that answered something else): unknown.
+        assert_eq!(android_windows_secure(""), None);
+        assert_eq!(android_windows_secure("error: device offline"), None);
+        // A secure token after the flag list belongs to another field, not the flags.
+        assert_eq!(
+            android_windows_secure("    fl=LAYOUT_IN_SCREEN pfl=SECURE"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn hub_messages_match_the_web_client_protocols() {
+        let text = |m: &Message| match m {
+            Message::Text(t) => t.to_string(),
+            Message::Binary(b) => format!("bin:{:02x}:{}", b[0], String::from_utf8_lossy(&b[1..])),
+            _ => String::new(),
+        };
+        let escape = PhoneRelayInput::PressKey {
+            key: "Escape".into(),
+        };
+        let (ios, _) = hub_messages(DevicePlatform::Ios, &escape).unwrap();
+        assert_eq!(
+            ios.iter().map(text).collect::<Vec<_>>(),
+            [
+                r#"bin:06:{"type":"down","usage":41}"#,
+                r#"bin:06:{"type":"up","usage":41}"#
+            ]
+        );
+        let (android, _) = hub_messages(DevicePlatform::Android, &escape).unwrap();
+        assert_eq!(text(&android[0]), r#"{"type":"back"}"#);
+        let upper = PhoneRelayInput::PressKey { key: "A".into() };
+        let (shifted, _) = hub_messages(DevicePlatform::Ios, &upper).unwrap();
+        assert_eq!(shifted.len(), 4, "Shift down, A down, A up, Shift up");
+        assert!(text(&shifted[0]).contains("225"));
+        let back = PhoneRelayInput::Button {
+            name: PhoneRelayButton::Back,
+        };
+        assert!(hub_messages(DevicePlatform::Ios, &back).is_err());
+        let (release, _) = hub_messages(DevicePlatform::Ios, &PhoneRelayInput::ReleaseHid).unwrap();
+        assert!(release.is_empty(), "nothing is held between relayed inputs");
+        let unknown = PhoneRelayInput::PressKey { key: "F13".into() };
+        assert!(hub_messages(DevicePlatform::Ios, &unknown).is_err());
+    }
+
+    #[test]
+    fn reencode_keeps_pixels_only_and_refuses_unreadable_pictures() {
+        let png = crate::device::test_support::real_png(12, 24, "secret-in-metadata");
+        let image = reencode_frame(&png).unwrap();
+        assert_eq!((image.width, image.height), (12, 24));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&image.data_base64)
+            .unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        assert!(!bytes.windows(6).any(|w| w == b"secret"));
+        // A header-only PNG (no pixel data) and plain text never become a frame.
+        assert!(reencode_frame(&crate::device::test_support::fake_png(10, 10)).is_err());
+        assert!(reencode_frame(b"Device is locked").is_err());
     }
 }

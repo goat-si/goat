@@ -364,6 +364,11 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
+        supports_ui_remote_phone_relay: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
         supports_ui_remote_fleet_routing: hello
             .hello
             .capabilities

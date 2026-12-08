@@ -478,6 +478,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::RevokeComputerUseApp {
         client_request_id, ..
     }
+    | ClientFrame::DeviceSettings {
+        client_request_id, ..
+    }
     | ClientFrame::MemoryListFiles {
         client_request_id, ..
     }
@@ -735,8 +738,37 @@ pub(crate) async fn execute_peer_settings_frame(
             // helper and readiness, every string through the filter. Granting them stays at its screen.
             own @ (ClientFrame::ComputerUsePermissions { .. }
             | ClientFrame::ListComputerUseApps { .. }
-            | ClientFrame::RevokeComputerUseApp { .. }
-            | ClientFrame::DeviceSettings { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeComputerUseApp { .. }) => run_filtered(host, &filter, own).await,
+            // Settings > Devices and the phone relay: every string passes the filter except a phone
+            // picture, which is pixels the device service decoded and re-encoded as a bare JPEG
+            // (`phone_relay::reencode_frame`), not text.
+            own @ ClientFrame::DeviceSettings { .. } => {
+                let picture = matches!(
+                    &own,
+                    ClientFrame::DeviceSettings {
+                        request: goat2_contracts::DeviceSettingsRequest::PhoneFrame { .. },
+                        ..
+                    }
+                );
+                if !picture {
+                    return run_filtered(host, &filter, own).await;
+                }
+                let value = Box::pin(WsHost::command(host, own)).await?;
+                let mut value_json = serde_json::to_value(value)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+                let pixels = value_json
+                    .pointer_mut("/deviceSettings/frame/dataBase64")
+                    .map(Value::take);
+                crate::control::redact_host_value(host, &mut value_json);
+                filter.redact_value_strings(&mut value_json);
+                if let (Some(pixels), Some(slot)) = (
+                    pixels,
+                    value_json.pointer_mut("/deviceSettings/frame/dataBase64"),
+                ) {
+                    *slot = pixels;
+                }
+                Ok(value_json)
+            }
             // Fleet > Routing's Remote MCP Connect (MESH_CAP_UI_REMOTE_FLEET_ROUTING): every string of the
             // answer passes the filter except a new client token, which goes to the person once.
             ClientFrame::FleetRouting { request, .. } => {

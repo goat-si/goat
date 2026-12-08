@@ -382,6 +382,9 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::ProviderSetup
     } else if goat2_host_peer::remote_settings::is_source_control_frame(&frame) {
         RemoteMachineSurface::SourceControl
+    } else if goat2_host_peer::remote_settings::is_phone_relay_frame(&frame) {
+        // Before the generic Devices surface: an owner with Devices but no phone relay is older.
+        RemoteMachineSurface::PhoneRelay
     } else if goat2_host_peer::remote_settings::is_devices_frame(&frame) {
         RemoteMachineSurface::Devices
     } else if goat2_host_peer::remote_settings::is_fleet_routing_frame(&frame) {
@@ -638,6 +641,9 @@ pub(super) enum RemoteMachineSurface {
     ComputerUse,
     /// Settings > Devices (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES]).
     Devices,
+    /// A device's picture and input for the remote Device tab (`UiSettings`,
+    /// [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY]).
+    PhoneRelay,
     /// Fleet > Routing's Remote MCP Connect (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING]).
     FleetRouting,
     /// Settings > Memory (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY]).
@@ -666,6 +672,9 @@ impl RemoteMachineSurface {
             ),
             Self::Devices => format!(
                 "{label} runs an older GOAT 2; update it to set up its devices from this machine"
+            ),
+            Self::PhoneRelay => format!(
+                "{label} runs an older GOAT 2; update it to see and control its phones from this machine"
             ),
             Self::FleetRouting => format!(
                 "{label} runs an older GOAT 2; update it to set up its Remote MCP Connect from this machine"
@@ -708,6 +717,11 @@ impl RemoteMachineSurface {
             }
             Self::Devices => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_devices
+            }
+            Self::PhoneRelay => {
+                client.supports_ui_remote_settings
+                    && client.supports_ui_remote_devices
+                    && client.supports_ui_remote_phone_relay
             }
             Self::FleetRouting => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_fleet_routing

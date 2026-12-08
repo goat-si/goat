@@ -448,6 +448,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DecisionItem>(&cfg)?;
         export::<DecisionRequestInput>(&cfg)?;
         export::<DeviceSettings>(&cfg)?;
+        export::<PhoneRelayFrame>(&cfg)?;
         export::<ProviderProbeResult>(&cfg)?;
         export::<ServerProviderEntry>(&cfg)?;
         export::<ClientFrame>(&cfg)?;
