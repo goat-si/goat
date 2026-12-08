@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import { WritePreconditionError } from "../pr-writes.ts";
 import type { GraphqlCall, RestCall, AssigneeKey } from "./github-assignees.ts";
-import type { GitHubRestResponse } from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
-import { gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
+import type { GitHubRestResponse } from "../../../../packages/v1/source-control-github/src/server/GitHubRest.ts";
+import { gitHubApiUrls } from "../../../../packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts";
 
 export interface Milestone { readonly number: number; readonly title: string; readonly description: string | null; readonly dueOn: string | null }
 

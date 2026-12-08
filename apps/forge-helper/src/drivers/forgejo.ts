@@ -1,10 +1,10 @@
 import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { driver } from "../../v1/packages/source-control-forgejo/src/server/driver.ts";
-import * as ForgejoCli from "../../v1/packages/source-control-forgejo/src/server/ForgejoCli.ts";
-import { forgejoChangeRequest } from "../../v1/packages/source-control-forgejo/src/server/forgejoPullRequestJson.ts";
-import { withOwnServices } from "../../v1/packages/source-control-core/src/server/driver.ts";
+import { driver } from "../../../../packages/v1/source-control-forgejo/src/server/driver.ts";
+import * as ForgejoCli from "../../../../packages/v1/source-control-forgejo/src/server/ForgejoCli.ts";
+import { forgejoChangeRequest } from "../../../../packages/v1/source-control-forgejo/src/server/forgejoPullRequestJson.ts";
+import { withOwnServices } from "../../../../packages/v1/source-control-core/src/server/driver.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential } from "./runtime.ts";

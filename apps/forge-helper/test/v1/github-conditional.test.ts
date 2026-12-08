@@ -66,7 +66,7 @@ for (const status of [404, 500, 302]) {
 
 test("watch activity revalidates each check-run page", async () => {
   const { readFileSync } = await import("node:fs");
-  const { coreResponse } = await import("../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts");
+  const { coreResponse } = await import("../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts");
   const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
   const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
   for (const thread of threads.data.repository.pullRequest.reviewThreads.nodes) for (const comment of thread.comments.nodes) Object.assign(comment, { diffHunk: "", originalStartLine: null, originalLine: null });

@@ -6,11 +6,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import * as Rate from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import * as Credentials from "../../v1/packages/source-control-github/src/server/GitHubCredentials.ts";
-import * as Quota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
-import * as Rest from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
-import * as Graph from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import * as Rate from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
+import * as Credentials from "../../../../packages/v1/source-control-github/src/server/GitHubCredentials.ts";
+import * as Quota from "../../../../packages/v1/source-control-github/src/server/GitHubQuota.ts";
+import * as Rest from "../../../../packages/v1/source-control-github/src/server/GitHubRest.ts";
+import * as Graph from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
 import { makeCommentWriteClient } from "../../src/drivers/github-comment-graphql.ts";
 
 test("comment mutations use the authenticated GitHub GraphQL transport", async () => {

@@ -387,7 +387,7 @@
         "../../packages/v1/shared/src/Array.ts"
       ],
       "@goat/shared/HostProcess": [
-        "v1/packages/shared/src/HostProcess.ts"
+        "../../packages/v1/shared/src/HostProcess.ts"
       ],
       "@goat/shared/advertisedEndpoint": [
         "../../packages/v1/shared/src/advertisedEndpoint.ts"
@@ -414,7 +414,7 @@
         "../../packages/v1/shared/src/codexMarkdownDirectives.ts"
       ],
       "@goat/shared/collectStreamText": [
-        "v1/packages/shared/src/collectStreamText.ts"
+        "../../packages/v1/shared/src/collectStreamText.ts"
       ],
       "@goat/shared/commandOutput": [
         "../../packages/v1/shared/src/commandOutput.ts"
@@ -435,7 +435,7 @@
         "../../packages/v1/shared/src/delimitedPreview.ts"
       ],
       "@goat/shared/diffCutLines": [
-        "v1/packages/shared/src/diffCutLines.ts"
+        "../../packages/v1/shared/src/diffCutLines.ts"
       ],
       "@goat/shared/favicon": [
         "../../packages/v1/shared/src/favicon.ts"
@@ -450,7 +450,7 @@
         "../../packages/v1/shared/src/git.ts"
       ],
       "@goat/shared/gitPatchPath": [
-        "v1/packages/shared/src/gitPatchPath.ts"
+        "../../packages/v1/shared/src/gitPatchPath.ts"
       ],
       "@goat/shared/goatBotPreviewText": [
         "../../packages/v1/shared/src/goatBotPreviewText.ts"
@@ -561,7 +561,7 @@
         "../../packages/v1/shared/src/quotaVerdict.ts"
       ],
       "@goat/shared/randomUuid": [
-        "v1/packages/shared/src/randomUuid.ts"
+        "../../packages/v1/shared/src/randomUuid.ts"
       ],
       "@goat/shared/schemaJson": [
         "../../packages/v1/shared/src/schemaJson.ts"
@@ -576,7 +576,7 @@
         "../../packages/v1/shared/src/serverSettings.ts"
       ],
       "@goat/shared/shell": [
-        "v1/packages/shared/src/shell.ts"
+        "../../packages/v1/shared/src/shell.ts"
       ],
       "@goat/shared/sourceControl": [
         "../../packages/v1/shared/src/sourceControl.ts"
@@ -591,7 +591,7 @@
         "../../packages/v1/shared/src/terminalOutput.ts"
       ],
       "@goat/shared/testing/symlinks": [
-        "v1/packages/shared/src/testing/symlinks.ts"
+        "../../packages/v1/shared/src/testing/symlinks.ts"
       ],
       "@goat/shared/textDirection": [
         "../../packages/v1/shared/src/textDirection.ts"
@@ -642,46 +642,46 @@
         "../../packages/v1/shared/src/video.ts"
       ],
       "@goat/source-control-azure-devops/server/driver": [
-        "v1/packages/source-control-azure-devops/src/server/driver.ts"
+        "../../packages/v1/source-control-azure-devops/src/server/driver.ts"
       ],
       "@goat/source-control-azure-devops/shared/definition": [
         "../../packages/v1/source-control-azure-devops/src/shared/definition.ts"
       ],
       "@goat/source-control-bitbucket/server/driver": [
-        "v1/packages/source-control-bitbucket/src/server/driver.ts"
+        "../../packages/v1/source-control-bitbucket/src/server/driver.ts"
       ],
       "@goat/source-control-bitbucket/shared/definition": [
         "../../packages/v1/source-control-bitbucket/src/shared/definition.ts"
       ],
       "@goat/source-control-core/server/PullRequestProvider": [
-        "v1/packages/source-control-core/src/server/PullRequestProvider.ts"
+        "../../packages/v1/source-control-core/src/server/PullRequestProvider.ts"
       ],
       "@goat/source-control-core/server/SourceControlHost": [
-        "v1/packages/source-control-core/src/server/SourceControlHost.ts"
+        "../../packages/v1/source-control-core/src/server/SourceControlHost.ts"
       ],
       "@goat/source-control-core/server/SourceControlProvider": [
-        "v1/packages/source-control-core/src/server/SourceControlProvider.ts"
+        "../../packages/v1/source-control-core/src/server/SourceControlProvider.ts"
       ],
       "@goat/source-control-core/server/SourceControlRateLimit": [
-        "v1/packages/source-control-core/src/server/SourceControlRateLimit.ts"
+        "../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts"
       ],
       "@goat/source-control-core/server/diffFileRevisions": [
-        "v1/packages/source-control-core/src/server/diffFileRevisions.ts"
+        "../../packages/v1/source-control-core/src/server/diffFileRevisions.ts"
       ],
       "@goat/source-control-core/server/discovery": [
-        "v1/packages/source-control-core/src/server/discovery.ts"
+        "../../packages/v1/source-control-core/src/server/discovery.ts"
       ],
       "@goat/source-control-core/server/driver": [
-        "v1/packages/source-control-core/src/server/driver.ts"
+        "../../packages/v1/source-control-core/src/server/driver.ts"
       ],
       "@goat/source-control-core/server/firstFetchUrl": [
-        "v1/packages/source-control-core/src/server/firstFetchUrl.ts"
+        "../../packages/v1/source-control-core/src/server/firstFetchUrl.ts"
       ],
       "@goat/source-control-core/server/mergeMessage": [
-        "v1/packages/source-control-core/src/server/mergeMessage.ts"
+        "../../packages/v1/source-control-core/src/server/mergeMessage.ts"
       ],
       "@goat/source-control-core/server/pullRequestChecks": [
-        "v1/packages/source-control-core/src/server/pullRequestChecks.ts"
+        "../../packages/v1/source-control-core/src/server/pullRequestChecks.ts"
       ],
       "@goat/source-control-core/shared/definition": [
         "../../packages/v1/source-control-core/src/shared/definition.ts"
@@ -690,7 +690,7 @@
         "../../packages/v1/source-control-core/src/shared/threadPullRequests.ts"
       ],
       "@goat/source-control-cursor-origin/server/driver": [
-        "v1/packages/source-control-cursor-origin/src/server/driver.ts"
+        "../../packages/v1/source-control-cursor-origin/src/server/driver.ts"
       ],
       "@goat/source-control-cursor-origin/shared/definition": [
         "../../packages/v1/source-control-cursor-origin/src/shared/definition.ts"
@@ -699,37 +699,37 @@
         "../../packages/v1/source-control-definitions/src/registry.ts"
       ],
       "@goat/source-control-forgejo/server/driver": [
-        "v1/packages/source-control-forgejo/src/server/driver.ts"
+        "../../packages/v1/source-control-forgejo/src/server/driver.ts"
       ],
       "@goat/source-control-forgejo/shared/definition": [
         "../../packages/v1/source-control-forgejo/src/shared/definition.ts"
       ],
       "@goat/source-control-gitcafe/server/driver": [
-        "v1/packages/source-control-gitcafe/src/server/driver.ts"
+        "../../packages/v1/source-control-gitcafe/src/server/driver.ts"
       ],
       "@goat/source-control-gitcafe/shared/definition": [
         "../../packages/v1/source-control-gitcafe/src/shared/definition.ts"
       ],
       "@goat/source-control-github/server/driver": [
-        "v1/packages/source-control-github/src/server/driver.ts"
+        "../../packages/v1/source-control-github/src/server/driver.ts"
       ],
       "@goat/source-control-github/server/gitHubMediaFetch.testkit": [
-        "v1/packages/source-control-github/src/server/gitHubMediaFetch.testkit.ts"
+        "../../packages/v1/source-control-github/src/server/gitHubMediaFetch.testkit.ts"
       ],
       "@goat/source-control-github/shared/definition": [
         "../../packages/v1/source-control-github/src/shared/definition.ts"
       ],
       "@goat/source-control-gitlab/server/driver": [
-        "v1/packages/source-control-gitlab/src/server/driver.ts"
+        "../../packages/v1/source-control-gitlab/src/server/driver.ts"
       ],
       "@goat/source-control-gitlab/shared/definition": [
         "../../packages/v1/source-control-gitlab/src/shared/definition.ts"
       ],
       "@goat/source-control-testing/TestSourceControlHost": [
-        "v1/packages/source-control-testing/src/TestSourceControlHost.ts"
+        "../../packages/v1/source-control-testing/src/TestSourceControlHost.ts"
       ],
       "@goat/source-control-testing/fakeSourceControlDriver": [
-        "v1/packages/source-control-testing/src/fakeSourceControlDriver.ts"
+        "../../packages/v1/source-control-testing/src/fakeSourceControlDriver.ts"
       ]
     }
   },
@@ -738,13 +738,6 @@
     "test/host",
     "test/v1",
     "scripts",
-    "vite.config.ts",
-    "v1/packages/**/*.ts"
-  ],
-  "exclude": [
-    "v1/packages/**/*.test.ts",
-    "v1/packages/**/*.testkit.ts",
-    "v1/packages/source-control-testing",
-    "v1/packages/shared/src/testing"
+    "vite.config.ts"
   ]
 }

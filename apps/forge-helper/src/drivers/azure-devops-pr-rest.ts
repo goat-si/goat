@@ -1,7 +1,7 @@
 // REST implementation of the AzureDevOpsPullRequestCli service from T3 Code
 // packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts @ 1516df5c74da
 // (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.; pinned GOAT 1 copy at
-// apps/forge-helper/v1/packages/source-control-azure-devops). T3 reaches each route through
+// packages/v1/source-control-azure-devops). T3 reaches each route through
 // 'az repos pr ...' or 'az devops invoke --area git --resource <name>' with the checkout's ambient
 // login; here every route is the same REST resource, called with the request's admitted snapshot
 // through azure-devops-rest.ts, so the pinned decoders and provider run unchanged on its answers.
@@ -11,21 +11,21 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
-import { sortChecks } from "../../v1/packages/source-control-core/src/server/pullRequestChecks.ts";
+import { sortChecks } from "../../../../packages/v1/source-control-core/src/server/pullRequestChecks.ts";
 import {
   AzureDevOpsCliAuthenticationError, AzureDevOpsCliRateLimitError, AzureDevOpsCommandFailedError,
   AzureDevOpsPullRequestNotFoundError,
-} from "../../v1/packages/source-control-azure-devops/src/server/AzureDevOpsCli.ts";
+} from "../../../../packages/v1/source-control-azure-devops/src/server/AzureDevOpsCli.ts";
 import {
   AzureDevOpsPullRequestCli, AzureDevOpsPullRequestIncompleteError, AzureDevOpsPullRequestReadError,
   type AzureDevOpsIterationChanges, type AzureDevOpsPullRequestCliError,
-} from "../../v1/packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts";
-import { blobContent, readBlobZip } from "../../v1/packages/source-control-azure-devops/src/server/azureDevOpsBlobZip.ts";
+} from "../../../../packages/v1/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts";
+import { blobContent, readBlobZip } from "../../../../packages/v1/source-control-azure-devops/src/server/azureDevOpsBlobZip.ts";
 import {
   decodeItemContentJson, decodeIterationChangesJson, decodeIterationsJson, decodeLabelsJson, decodePolicyChecksJson,
   decodePullRequestJson, decodePullRequestListJson, decodeThreadsJson,
   type AzureDevOpsChangeEntry, type AzureDevOpsItemContent, type AzureDevOpsPullRequest, type AzureDevOpsRepositoryLocation,
-} from "../../v1/packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.ts";
+} from "../../../../packages/v1/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.ts";
 import type { AzureDevOpsRepoRef } from "./azure-devops-ref.ts";
 import { AzureRestError, azureRequest, type AzureCredential, type AzureRequestOptions, type AzureRoute } from "./azure-devops-rest.ts";
 

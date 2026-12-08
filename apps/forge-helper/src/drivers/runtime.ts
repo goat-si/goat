@@ -6,8 +6,8 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
 
-import type { SourceControlDriverServices } from "../../v1/packages/source-control-core/src/server/driver.ts";
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import type { SourceControlDriverServices } from "../../../../packages/v1/source-control-core/src/server/driver.ts";
+import * as SourceControlRateLimit from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
 import { HostRequestContext, hostLayer, httpLayer, type RequestCredential, type SettingsProvider } from "../host/index.ts";
 import type { CredentialSnapshot } from "../protocol.ts";
 

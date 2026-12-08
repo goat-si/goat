@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Effect from "effect/Effect";
-import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import * as GitHubQuota from "../../../../packages/v1/source-control-github/src/server/GitHubQuota.ts";
+import * as SourceControlRateLimit from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
 
@@ -200,7 +200,7 @@ test("GraphQL RATE_LIMITED with no quota headers pauses GraphQL rather than core
 });
 
 test("ambiguous rate-limit text remains secondary, but explicit secondary text wins over a GraphQL type", async () => {
-  const { rateLimitKind } = await import("../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts");
+  const { rateLimitKind } = await import("../../../../packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts");
   assert.equal(rateLimitKind({ headers: {}, graphqlErrors: [{ message: "rate limit" }] }), "secondary");
   assert.equal(rateLimitKind({ headers: {}, graphqlErrors: [{ message: "API rate limit already exceeded" }] }), "primary");
   assert.equal(rateLimitKind({ headers: { "x-ratelimit-remaining": "0" }, body: "secondary rate limit", graphqlErrors: [{ type: "RATE_LIMITED" }] }), "secondary");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
+import { coreResponse } from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
 import { credential, harness, signal } from "./github-harness.ts";
 

@@ -9,7 +9,7 @@
 // completed. Anything else is skipped.
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type { GitHubRestInput, GitHubRestResponse } from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
+import type { GitHubRestInput, GitHubRestResponse } from "../../../../packages/v1/source-control-github/src/server/GitHubRest.ts";
 
 /** Workflow runs re-run in one request. */
 export const RUN_LIMIT = 50;

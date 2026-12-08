@@ -8,7 +8,7 @@ import {
   VcsProcessOutputLimitError, VcsProcessOutputReadError, VcsProcessStdinWriteError,
   VcsProcessMissingExitCodeError,
 } from "../../../../packages/v1/contracts/src/vcs.ts";
-import type { SourceControlProcessInput, SourceControlProcessOutput } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import type { SourceControlProcessInput, SourceControlProcessOutput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import type { ChildProcessSpawner } from "effect/process";
 
 // Adapted from v1 apps/server/src/vcs/VcsProcess.ts:91-190, 209-430 at 25cd07b7.

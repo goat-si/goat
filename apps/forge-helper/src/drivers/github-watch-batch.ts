@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { GraphQL, GraphQLClient, GraphQLGroup } from "effect/graphql";
-import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import * as GitHubGraphQlClient from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
 
 export const WATCH_BATCH_MAX = 10;
 export interface WatchKey { readonly host: string; readonly repository: string; readonly number: number }

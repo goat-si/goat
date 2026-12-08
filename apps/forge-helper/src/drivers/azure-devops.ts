@@ -5,9 +5,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 
-import { AzureDevOpsPullRequestCli } from "../../v1/packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts";
-import * as AzureDevOpsPullRequestProvider from "../../v1/packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestProvider.ts";
-import type { PullRequestProviderApi } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+import { AzureDevOpsPullRequestCli } from "../../../../packages/v1/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts";
+import * as AzureDevOpsPullRequestProvider from "../../../../packages/v1/source-control-azure-devops/src/server/AzureDevOpsPullRequestProvider.ts";
+import type { PullRequestProviderApi } from "../../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import { azureDevOpsRepoRefForKey, isAzureDevOpsPullRequestLink, type AzureDevOpsRepoRef } from "./azure-devops-ref.ts";

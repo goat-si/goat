@@ -8,9 +8,9 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import { rowDefaults } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
+import { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
+import * as SourceControlRateLimit from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
+import { rowDefaults } from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
 import {
   SearchCoverageCache, crossRepositorySearchQuery, isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt, searchScopeHash,

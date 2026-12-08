@@ -1,6 +1,6 @@
 import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
-import { driver } from "../../v1/packages/source-control-gitcafe/src/server/driver.ts";
+import { driver } from "../../../../packages/v1/source-control-gitcafe/src/server/driver.ts";
 import { normalizeDestination } from "../host/settings.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";

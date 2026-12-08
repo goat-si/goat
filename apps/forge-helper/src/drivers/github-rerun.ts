@@ -10,7 +10,7 @@
 // completed and failed. Anything else is skipped.
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type { GitHubRestInput, GitHubRestResponse } from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
+import type { GitHubRestInput, GitHubRestResponse } from "../../../../packages/v1/source-control-github/src/server/GitHubRest.ts";
 
 /** Conclusions GitHub can re-run with "Re-run failed jobs". */
 const RERUNNABLE = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
