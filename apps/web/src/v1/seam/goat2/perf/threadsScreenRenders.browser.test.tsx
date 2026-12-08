@@ -127,17 +127,14 @@ it('a running thread\'s card change re-renders only its own sidebar row', async 
   expect(counts.total, topRenders(counts, 30)).toBeLessThan(80)
 })
 
-// goat2 eae221da8: 3 commits, 571 renders for a thread nobody can see. Now the list container decides, no row renders.
-// The rest (about 30 list-level renders) goes away only when the host stops sending a folded thread's routine frames:
-// the host-side fold summary (docs/lanes/goat2_perf_renderer.md, proposal).
-it('a folded launched thread\'s card change renders no row and nothing outside the sidebar list', async () => {
+// goat2 eae221da8: 3 commits, 571 renders for a thread nobody can see; 124cbe6f24: 1 commit, 32 renders (the list
+// container). PERF-P0-05: the list tells its cards store which launched threads it folds out of sight, and a running
+// one's routine frame (the host fold's ROUTINE_CARD_FIELDS) keeps the cards the sidebar has: nothing renders.
+it('a folded launched thread\'s routine card change renders nothing', async () => {
   const counts = await measure('folded launched card change', () => fake.setCardContextUsage(perfLaunchedId(0, 0), { usedTokens: 4321 }))
   expect(client.getSnapshot().state.cards[perfLaunchedId(0, 0)]?.contextUsage?.usedTokens).toBe(4321)
-  expect(counts.commits).toBe(1)
-  expect([...counts.origins.keys()].filter((name) => !ALLOWED_ORIGINS.has(name)), counts.causes.join(' ; ')).toEqual([])
-  expect(rendered(counts, THREAD_SCREEN)).toBe(0)
-  expect(rendered(counts, ROWS), topRenders(counts, 30)).toBe(0)
-  expect(counts.total, topRenders(counts, 30)).toBeLessThan(50)
+  expect(counts.commits, counts.causes.join(' ; ')).toBe(0)
+  expect(counts.total, topRenders(counts, 30)).toBe(0)
 })
 
 it('measures the open settled shelf', async () => {
@@ -177,4 +174,22 @@ it('keeps the new-thread draft quiet while the sidebar updates and can open a th
   row!.click()
   await vi.waitFor(() => expect(ui.get().threadId).toBe(running.id))
   await vi.waitFor(() => expect(document.querySelector(`[data-timeline="${running.id}"]`)).not.toBeNull())
+})
+
+// PERF-P0-05: opening the group draws the folded thread's row; its held routine frame does not hide it.
+it('opens a folded launch group after a held routine frame and draws its launched rows', async () => {
+  ui.set({ threadId: 'perf-thread-40' })
+  await quiet()
+  const childRow = () => document.querySelector('[data-sidebar-row$=":' + perfLaunchedId(0, 0) + '"]')
+  const toggle = () => document.querySelector<HTMLButtonElement>('[data-launch-group$="perf-launcher-1"] button[aria-expanded]')
+  await vi.waitFor(() => expect(toggle()).not.toBeNull())
+  expect(childRow()).toBeNull()
+  fake.setCardContextUsage(perfLaunchedId(0, 0), { usedTokens: 5555 })
+  await quiet()
+  toggle()!.click()
+  await vi.waitFor(() => expect(childRow()).not.toBeNull())
+  expect(childRow()!.textContent).toContain('Launched 1.1')
+  toggle()!.click()
+  await vi.waitFor(() => expect(childRow()).toBeNull())
+  localStorage.removeItem('goat:sidebar:launch-groups-expanded')
 })

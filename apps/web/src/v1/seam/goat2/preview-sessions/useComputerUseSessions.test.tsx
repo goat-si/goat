@@ -528,3 +528,29 @@ it("suppresses completed ghost prior-domain browser cards without tabId and disa
     });
   }
 });
+
+// PERF-P0-05 (docs/lanes/goat2_mac_measure.md, real-host folded-child proof): a running local thread's routine card
+// frame (updatedAt, seqs, latest answer, context usage) changes nothing the preview stack or the emergency stop reads,
+// so the projection keeps its result and PreviewSessionStack, its surface, its cards and AgentScreenCardsToggle stay quiet.
+it("keeps the projection through a routine frame of an active card and changes it for a field the sessions read", () => {
+  const project = createActiveProjection();
+  const at = "2026-12-08T00:00:00.000Z";
+  const base = { ...thread_card__example, id: "t", status: "running", activeRunId: "r", archivedAt: null, fenced: null, machine: null, title: "Task" } as never as ReturnType<typeof emptyState>["cards"][string];
+  let state = emptyState();
+  state.cards.t = base;
+  state.threads.t = { ...emptyThread("t", null), lines: [] };
+  const publish = (card: typeof base) => {
+    const cards = { ...state.cards, t: card };
+    publishCardRevision(state.cards, cards, new Set(["t"]));
+    state = { ...state, cards };
+    return project({ state });
+  };
+  const first = project({ state });
+  const routine = JSON.parse(JSON.stringify({ ...base, updatedAt: at, appliedSeq: base.appliedSeq + 3, cardSeq: base.cardSeq + 3, latestAnswerExcerpt: "Next answer.", contextUsage: { usedTokens: 4321 } })) as typeof base;
+  expect(publish(routine)).toBe(first);
+  const renamed = publish({ ...routine, title: "Renamed" });
+  expect(renamed).not.toBe(first);
+  expect(renamed.cards[0]?.title).toBe("Renamed");
+  const archived = publish({ ...state.cards.t!, archivedAt: at });
+  expect(archived.cards).toEqual([]);
+});

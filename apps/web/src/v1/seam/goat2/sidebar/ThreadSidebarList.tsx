@@ -7,6 +7,7 @@ import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
@@ -437,6 +438,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // they stay open), a collapse on the open thread's path held until the route changes; "+N more" until a collapse.
   const groups = useLaunchGroupShowMore(fold, activeKey);
   const shownChildrenOf = (parentKey: string) => shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
+  // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
+  usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
   const canStopTaskChild = (card: Goat2SidebarCard) => card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
   const navigate = useNavigate();
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);

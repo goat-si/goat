@@ -31,7 +31,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { CommandResult, ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
-import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
+import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "./useSidebarCards.ts";
 import { listCardOf, marksOf } from "./listCards.ts";
 export { listCardsOf } from "./listCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
@@ -1030,10 +1030,10 @@ function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKey
   for (const [key, value] of Object.entries(props)) {
     if (typeof value !== "function") visualInputs.push(key, value);
   }
-  const { cards, flush, project } = useSidebarCards(client, visualInputs);
+  const { cards, flush, setFolded, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
   const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys]);
-  return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
+  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={listCards} {...props} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
 }
 
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {

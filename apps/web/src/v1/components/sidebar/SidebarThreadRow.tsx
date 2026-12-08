@@ -835,6 +835,27 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
   };
 
+  // GOAT 2 PERF-P0-04 (docs/parity/sidebar-row-recede.md): v1 dims a receding working row with one opacity on the whole
+  // row. Its spinner is a composited animation, so that opacity made the compositor draw every such row through an
+  // offscreen surface each frame (5 rows: 20 of the threads screen's 83 GPU IOSurfaces on macOS). A card row whose
+  // drawn parts are only its text lines and status icons dims those parts instead (the first line's leading cluster,
+  // the spinner, the worktree mark, the second line), which draws the same pixels on its transparent surface. Rows that
+  // also draw something else (draft tint, file drop ring, jump hint, drag badges, a regenerating title, a snoozed row's
+  // wake label in the status slot) keep v1's.
+  const recedesWorking = shouldRecede && status === "working";
+  const recedeByParts =
+    recedesWorking &&
+    variant === "card" &&
+    variantAction !== "unsnooze" &&
+    !hasUnsentDraft &&
+    !isFileDragOver &&
+    !isRegeneratingTitle &&
+    !props.jumpLabel &&
+    props.sweepAction === null &&
+    !props.sortable?.isDragging;
+  const recedePartClassName = recedeByParts
+    ? "opacity-(--sidebar-row-recede) transition-opacity motion-reduce:transition-none"
+    : undefined;
   const rowSurfaceClassName = cn(
     "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
@@ -849,9 +870,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           : shouldRecede
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    shouldRecede &&
-      status === "working" &&
+    recedesWorking &&
+      !recedeByParts &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
+    recedeByParts &&
+      "[--sidebar-row-recede:0.7] hover:[--sidebar-row-recede:1] focus-within:[--sidebar-row-recede:1]",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
@@ -1293,29 +1316,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
             <div className="flex h-5 min-w-0 items-center gap-1.5">
-              {providerEntry ? (
-                <ProviderInstanceIcon
-                  driverKind={providerEntry.driverKind}
-                  displayName={providerEntry.displayName}
-                  accentColor={providerEntry.accentColor}
-                  acpRegistryAgentId={providerEntry.acpRegistryAgentId}
-                  acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
-                  showBadge={showInstanceBadge}
-                  badgeContent="none"
-                  badgeClassName="h-2 min-w-2 px-0"
-                  iconClassName="size-3.5 shrink-0 opacity-60"
-                />
-              ) : null}
-              {draftIndicator}
-              {title}
-              {historyArchiveHint}
-              {pinIndicator}
-              {terminalStatusIcon}
-              {isRegeneratingTitle ? (
-                <span role="status" className="sr-only">
-                  Regenerating title
-                </span>
-              ) : null}
+              {/* GOAT 2 PERF-P0-04: the leading cluster in one box (same flex layout: it grows like the title did),
+                so a receding row dims it as one part without the status slot's spinner. */}
+              <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", recedePartClassName)}>
+                {providerEntry ? (
+                  <ProviderInstanceIcon
+                    driverKind={providerEntry.driverKind}
+                    displayName={providerEntry.displayName}
+                    accentColor={providerEntry.accentColor}
+                    acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+                    acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+                    showBadge={showInstanceBadge}
+                    badgeContent="none"
+                    badgeClassName="h-2 min-w-2 px-0"
+                    iconClassName="size-3.5 shrink-0 opacity-60"
+                  />
+                ) : null}
+                {draftIndicator}
+                {title}
+                {historyArchiveHint}
+                {pinIndicator}
+                {terminalStatusIcon}
+                {isRegeneratingTitle ? (
+                  <span role="status" className="sr-only">
+                    Regenerating title
+                  </span>
+                ) : null}
+              </div>
               {/* The title runs to the status cluster; hover or keyboard focus swaps the
                 cluster for the row actions, so no width sits reserved for them. */}
               {sortable?.isDragging ? (
@@ -1325,6 +1352,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   className={cn(
                     "group/sidebar-status-slot ml-auto flex h-5 shrink-0 items-center justify-end gap-1.5 text-xs",
                     props.sweepAction !== null && "hidden",
+                    // GOAT 2 PERF-P0-04: the worktree mark dims as its own part (the spinner beside it does too).
+                    recedeByParts &&
+                      "[&>[data-testid^=thread-worktree-]]:opacity-(--sidebar-row-recede) [&>[data-testid^=thread-worktree-]]:transition-opacity motion-reduce:[&>[data-testid^=thread-worktree-]]:transition-none",
                   )}
                 >
                   {/* Stays put through hover so its path tooltip remains reachable. */}
@@ -1376,6 +1406,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                               className={cn(
                                 "inline-flex items-center gap-1 font-medium",
                                 topStatus.className,
+                                // GOAT 2 PERF-P0-04: the spinner's paint stays in this box (it never leaves it: a
+                                // circle), so the dimmed second line painted after it needs no layer of its own.
+                                recedeByParts && "contain-paint",
                               )}
                             />
                           }
@@ -1389,20 +1422,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                               onAnimationStart={synchronizeSidebarSpinner}
                               fill="none"
                             >
-                              <circle
-                                cx="8"
-                                cy="8"
-                                r="6"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                opacity="0.25"
-                              />
-                              <path
-                                d="M8 2a6 6 0 0 1 6 6"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                              />
+                              {/* GOAT 2 PERF-P0-04: dimmed inside the spinner's own drawing (raster once, then only
+                                rotated), not on the rotating element. */}
+                              <g className={recedePartClassName}>
+                                <circle
+                                  cx="8"
+                                  cy="8"
+                                  r="6"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  opacity="0.25"
+                                />
+                                <path
+                                  d="M8 2a6 6 0 0 1 6 6"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                />
+                              </g>
                             </svg>
                           ) : topStatus.icon === "waiting" ? (
                             <CircleDotIcon aria-hidden className="size-3.5 shrink-0" />
@@ -1508,7 +1545,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
               {props.sweepAction !== null ? dragDestination : null}
             </div>
-            <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
+            <div
+              className={cn(
+                "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label",
+                recedePartClassName,
+              )}
+            >
               <span className="min-w-0 flex-1 truncate">
                 {sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
               </span>

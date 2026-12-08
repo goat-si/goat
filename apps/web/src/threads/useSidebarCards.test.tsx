@@ -211,3 +211,48 @@ it("reads unannounced cards for a read action or changed selection", () => {
     act(() => root.unmount());
   }
 });
+
+// PERF-P0-05: the list names the launched threads it folds out of sight; their routine frames keep the sidebar's cards.
+it("holds a folded running thread's routine frame and takes it when its group opens", () => {
+  vi.useFakeTimers();
+  const make = (id: string) => ({ ...blankCard(id, "user", id, "2026-01-01", { botId: null, parent: null, model: "m", cwd: "/w" }), status: "running" as const, latestAnswerExcerpt: "answer" });
+  let snapshot = { state: { cards: { child: make("child"), row: make("row") } as Record<string, ThreadCard> } };
+  const listeners = new Set<() => void>();
+  const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } } as unknown as HostClient;
+  let renders = 0;
+  let setFolded: (keys: ReadonlySet<string>) => void = () => {};
+  let shown: Readonly<Record<string, ThreadCard>> = {};
+  function Parent() {
+    renders++;
+    const result = useSidebarCards(client, []);
+    setFolded = result.setFolded;
+    shown = result.cards;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(Parent)));
+  act(() => setFolded(new Set(["child"])));
+  const change = (key: string, patch: Partial<ThreadCard>) => {
+    const old = snapshot.state.cards[key]!;
+    snapshot = { state: { cards: { ...snapshot.state.cards, [key]: { ...old, updatedAt: "2026-01-02", cardSeq: old.cardSeq + 1, ...patch } } } };
+    act(() => listeners.forEach((fn) => fn()));
+    act(() => vi.advanceTimersByTime(100));
+  };
+  const before = renders;
+  change("child", { contextUsage: { usedTokens: 10 } as NonNullable<ThreadCard["contextUsage"]> });
+  expect(renders).toBe(before);
+  expect(shown.child?.contextUsage ?? null).toBeNull();
+  // Opening the group takes the held card at once, without waiting for the next frame.
+  act(() => setFolded(new Set()));
+  expect(renders).toBe(before + 1);
+  expect(shown.child?.contextUsage?.usedTokens).toBe(10);
+  // The same frame for a thread with a row of its own is taken.
+  act(() => setFolded(new Set(["child"])));
+  change("row", { contextUsage: { usedTokens: 11 } as NonNullable<ThreadCard["contextUsage"]> });
+  expect(renders).toBe(before + 2);
+  expect(shown.row?.contextUsage?.usedTokens).toBe(11);
+  // A folded thread's status change is never held.
+  change("child", { status: "needs_you" });
+  expect(shown.child?.status).toBe("needs_you");
+  act(() => root.unmount());
+});
