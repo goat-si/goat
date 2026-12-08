@@ -479,12 +479,8 @@ impl Host {
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.html_renders.end_run(id, &done.run_id);
-                self.inner.cell_recovery.end_run(id, &done.run_id);
-                self.inner
-                    .turn_code_task_counts
-                    .lock()
-                    .expect("turn_code_task_counts")
-                    .remove(id);
+                self.inner.mcp.cell_recovery().end_run(id, &done.run_id);
+                self.inner.mcp.end_turn_code_tasks(id);
             }
             if let LogEvent::RequestResolved(resolved) = &line.event {
                 self.inner

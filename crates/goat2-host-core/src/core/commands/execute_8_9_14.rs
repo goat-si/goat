@@ -485,7 +485,7 @@ pub(super) async fn execute_9(
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
-            let mcp_servers = match &host.inner.mcp_servers {
+            let mcp_servers = match host.inner.mcp.mcp_servers() {
                 Ok(store) => store.clone(),
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
             };
@@ -502,7 +502,7 @@ pub(super) async fn execute_9(
             })
         }
         Command::RemoveMcpServer { name, .. } => {
-            let mcp_servers = match &host.inner.mcp_servers {
+            let mcp_servers = match host.inner.mcp.mcp_servers() {
                 Ok(store) => store.clone(),
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
             };
@@ -521,7 +521,7 @@ pub(super) async fn execute_9(
             remove_keys,
             ..
         } => {
-            let mcp_servers = match &host.inner.mcp_servers {
+            let mcp_servers = match host.inner.mcp.mcp_servers() {
                 Ok(store) => store.clone(),
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
             };

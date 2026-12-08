@@ -596,17 +596,7 @@ impl McpHost for Host {
     }
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
-        let matched = {
-            let tokens = self.inner.tokens.lock().expect("tokens");
-            // Scan all registered tokens without short-circuiting so map position does not leak via timing.
-            let mut matched: Option<McpGrant> = None;
-            for (expected, grant) in tokens.iter() {
-                if crate::util::token_eq(token, expected) {
-                    matched = Some(grant.clone());
-                }
-            }
-            matched
-        };
+        let matched = self.inner.mcp.grant(token);
         if matched.is_some() {
             return matched;
         }
@@ -792,7 +782,8 @@ impl McpHost for Host {
         let now_ms = crate::core::external_mailbox::now_unix_ms();
         match self
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .close_async(
                 client.token_id.clone(),
                 args.peer_id,
@@ -1782,7 +1773,8 @@ impl McpHost for Host {
         }
         let gate_reason = self.inner.screen.sandbox_probe().gate_reason();
         self.inner
-            .code_mode_probes
+            .mcp
+            .code_mode_probes()
             .resolve_exposed_with_sandbox(
                 grant,
                 crate::mcp::code_mode::DEFAULT_PROBE_WAIT,
@@ -1837,7 +1829,7 @@ impl McpHost for Host {
         if grant.client.is_some() {
             return;
         }
-        self.inner.code_mode_probes.record_mcp_initialize(
+        self.inner.mcp.code_mode_probes().record_mcp_initialize(
             &grant.thread_id,
             grant.process_generation,
             client_name,
@@ -1863,13 +1855,7 @@ impl McpHost for Host {
         &self,
         caller: &Caller,
     ) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
-        self.inner
-            .turn_code_task_counts
-            .lock()
-            .expect("turn_code_task_counts")
-            .entry(caller.thread_id.clone())
-            .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)))
-            .clone()
+        self.inner.mcp.turn_code_task_count(&caller.thread_id)
     }
 
     fn redact_text(&self, text: &str) -> String {
@@ -1908,7 +1894,7 @@ impl McpHost for Host {
             inner_calls_total: total,
             tool_summary,
         };
-        self.inner.cell_recovery.set_active_code(
+        self.inner.mcp.cell_recovery().set_active_code(
             &caller.thread_id,
             &caller.run_id,
             snapshot.clone(),
@@ -1934,9 +1920,10 @@ impl McpHost for Host {
             tool_summary,
         };
         self.inner
-            .cell_recovery
+            .mcp
+            .cell_recovery()
             .clear_active_code(&caller.thread_id, &caller.run_id);
-        self.inner.cell_recovery.record_completed_code(
+        self.inner.mcp.cell_recovery().record_completed_code(
             &caller.thread_id,
             &caller.run_id,
             snapshot.clone(),

@@ -806,7 +806,7 @@ fn mcp_server_entry_json(host: &Host, name: &str, config: &McpServerConfig) -> V
 /// Lists stored secret filenames via `SecretStore::names()` ONLY.
 /// NEVER calls `SecretStore::get()` and NEVER returns raw filenames to callers.
 async fn list_secret_store_names(host: &Host) -> Result<HashSet<String>, String> {
-    let store = match &host.inner.mcp_servers {
+    let store = match host.inner.mcp.mcp_servers() {
         Ok(store) => Arc::clone(store),
         Err(err) => return Err(err.clone()),
     };

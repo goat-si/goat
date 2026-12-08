@@ -25,7 +25,8 @@ pub(super) async fn run_remote_external_mailbox_watch_loop<F, Fut>(
         }
         if !host
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .has_live_peer_async(
                 target.peer_id.to_owned(),
                 crate::core::external_mailbox::now_unix_ms(),
@@ -68,7 +69,8 @@ pub(super) async fn run_remote_external_mailbox_watch_loop<F, Fut>(
                         );
                         match host
                             .inner
-                            .external_mailboxes
+                            .mcp
+                            .external_mailboxes()
                             .send_async(
                                 target.peer_id.to_owned(),
                                 target.remote_thread.as_str().to_owned(),
@@ -153,10 +155,8 @@ impl Host {
         let owner = owner.as_str().to_owned();
         let state = self
             .inner
-            .reply_inbox
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .watch(&owner, thread, input, self.inbox_now())?;
+            .mcp
+            .with_reply_inbox(|inbox| inbox.watch(&owner, thread, input, self.inbox_now()))?;
         if state != crate::api::InboxWatch::Started {
             return Ok(state);
         }
@@ -235,12 +235,7 @@ impl Host {
                 }
             };
             let now = host.inbox_now();
-            let mut inbox = host
-                .inner
-                .reply_inbox
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            match filed {
+            host.inner.mcp.with_reply_inbox(|inbox| match filed {
                 Some((outcome, run_id, reply_seq, text)) => {
                     let summary: String = text
                         .chars()
@@ -262,16 +257,14 @@ impl Host {
                 }
                 // The inbox's hour passed or host is shutting down: forget the pending watch.
                 None => inbox.forget(&owner_for_task, &thread_for_task, &input_for_task),
-            }
+            })
         });
         self.track(&task);
         if self.is_shutting_down() {
             task.abort();
             self.inner
-                .reply_inbox
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .forget(&owner, thread, input);
+                .mcp
+                .with_reply_inbox(|inbox| inbox.forget(&owner, thread, input));
             return Err(crate::api::InboxFull::Pending);
         }
         Ok(state)
@@ -291,7 +284,7 @@ impl Host {
         if self.is_shutting_down() {
             return;
         }
-        let watcher_guard = match self.inner.external_mailboxes.acquire_watcher(
+        let watcher_guard = match self.inner.mcp.external_mailboxes().acquire_watcher(
             peer_id.clone(),
             "local",
             thread.as_str(),
@@ -322,7 +315,8 @@ impl Host {
                 }
                 if !host
                     .inner
-                    .external_mailboxes
+                    .mcp
+                    .external_mailboxes()
                     .has_live_peer_async(
                         peer_id.clone(),
                         crate::core::external_mailbox::now_unix_ms(),
@@ -399,7 +393,8 @@ impl Host {
                 );
                 match host
                     .inner
-                    .external_mailboxes
+                    .mcp
+                    .external_mailboxes()
                     .send_async(
                         peer_id.clone(),
                         thread.as_str().to_owned(),
@@ -446,7 +441,7 @@ impl Host {
         if self.is_shutting_down() {
             return;
         }
-        let watcher_guard = match self.inner.external_mailboxes.acquire_watcher(
+        let watcher_guard = match self.inner.mcp.external_mailboxes().acquire_watcher(
             peer_id.clone(),
             peer_host.clone(),
             remote_thread.as_str(),

@@ -34,6 +34,7 @@ mod host_adapters;
 mod host_background;
 mod host_lifecycle;
 mod host_maintenance;
+mod host_mcp;
 mod host_open;
 mod host_options;
 mod host_pressure;
@@ -777,7 +778,6 @@ pub struct Inner {
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
     pub(crate) identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub(crate) stall: StallRecorder,
-    mcp_url: OnceLock<String>,
     pub(crate) cards_tx: broadcast::Sender<CardUpdate>,
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
     card_forward: card_forward::CardForward,
@@ -793,16 +793,13 @@ pub struct Inner {
     /// Running workspace preparation tasks (P5-W); shutdown aborts and awaits them, so no git
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
-    tokens: Mutex<HashMap<String, McpGrant>>,
-    /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
-    remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
+    /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,
+    /// telemetry and the keyed-record store (core/host_mcp.rs); its locks are private to that
+    /// module.
+    pub(crate) mcp: host_mcp::McpState,
     /// Screen cells, browser tabs, devices, the agent cursor and the computer-use emergency stop
     /// (core/host_screen.rs); its locks are private to that module.
     pub(crate) screen: host_screen::ScreenState,
-    /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
-    code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
-    /// Per-turn shared `goat.task` counters enforcing `CODE_TASKS_PER_TURN_MAX` (8).
-    turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
     waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
@@ -876,17 +873,9 @@ pub struct Inner {
     pub(crate) assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
     pub(crate) uploads: Arc<crate::assets::uploads::AttachmentUploads>,
-    /// Outside MCP clients' reply inboxes (lane goat2_mcp_reply_delivery S3), on the clock started at
-    /// [Inner::reply_inbox_clock]; its delivery ids carry an epoch chosen at each start.
-    pub(crate) reply_inbox: Mutex<crate::api::ReplyInbox>,
-    pub(crate) reply_inbox_clock: Instant,
-    /// Durable per-session external MCP bidirectional mailboxes (`<data_dir>/external_mailboxes.sqlite`).
-    pub(crate) external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     html_renders: crate::html_render::recover::Recorded,
-    /// Live hydration and FIFO recovery for `goat_run` and `goat_screen_run` timeline rows.
-    cell_recovery: crate::mcp::cell_recover::CellRecovery,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -906,8 +895,6 @@ pub struct Inner {
     pub(crate) appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
     pub(crate) skills: crate::skills::GlobalSkills,
-    /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
-    pub(crate) mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
     /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
     /// before start or when its state could not open.
     pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
@@ -925,9 +912,6 @@ pub struct Inner {
     /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
     /// consent guard (CORE-P6-H1).
     diagnostics: Option<crate::diagnostics::HostDiagnostics>,
-    /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
-    /// servers' processes. Read-only; shown in the diagnostics snapshot.
-    mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -942,11 +926,6 @@ pub struct Inner {
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
     publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
-    /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
-    /// MCP router and the host's commands.
-    keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
-    /// The last reason the keys store was refused, so the host reports each reason once.
-    keys_refusal: Mutex<Option<String>>,
     /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
     pub(crate) dev_import_lock: Mutex<()>,
 }
@@ -1062,11 +1041,6 @@ impl ToolOutput {
 
 #[cfg(test)]
 mod tool_output_seal_tests;
-
-/// R2 P1: a keys store that is no longer private is refused, and the host says so once in its
-/// diagnostics log with what the person can do (Windows: the permissions are what is checked).
-#[cfg(all(test, windows))]
-mod keys_status_tests;
 
 #[cfg(test)]
 mod host_tokens_tests;

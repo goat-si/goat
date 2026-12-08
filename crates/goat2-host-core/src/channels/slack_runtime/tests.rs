@@ -542,7 +542,8 @@ async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_contex
     h.host.inner.secrets.memory().rebuild_index().await.unwrap();
     h.host
         .inner
-        .mcp_servers
+        .mcp
+        .mcp_servers()
         .as_ref()
         .unwrap()
         .upsert(

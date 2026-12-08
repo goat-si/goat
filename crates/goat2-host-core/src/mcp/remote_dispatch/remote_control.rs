@@ -102,7 +102,7 @@ pub async fn thread_send_remote(
                 false,
             );
         };
-        match host.inner.external_mailboxes.verify_peer_for_token(
+        match host.inner.mcp.external_mailboxes().verify_peer_for_token(
             &outside_client.token_id,
             peer_id,
             crate::core::external_mailbox::now_unix_ms(),

@@ -85,7 +85,7 @@ impl Actor {
                     return;
                 }
                 if let Some(config) = capabilities.mcp_config.clone() {
-                    self.host.inner.mcp_telemetry.session_registered(
+                    self.host.inner.mcp.mcp_telemetry().session_registered(
                         self.id.as_str(),
                         pgen,
                         config,

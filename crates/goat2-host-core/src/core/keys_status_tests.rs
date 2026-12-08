@@ -27,7 +27,7 @@ fn an_untrusted_keys_store_is_refused_and_reported_once() {
     let host = test_host(dir.path());
     assert!(host.keys().durable().is_some());
     // Closed (its pins released), as a stopped host's is; reopened on the next use.
-    host.inner.keys.lock().unwrap().take();
+    host.inner.mcp.keys.lock().unwrap().take();
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let out = std::process::Command::new("icacls")
         .no_console_window()

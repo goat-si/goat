@@ -453,7 +453,6 @@ impl Host {
                 store,
                 gate_logs: Default::default(),
                 stall,
-                mcp_url: OnceLock::new(),
                 cards_tx,
                 card_forward: Default::default(),
                 live: Mutex::new(HashMap::new()),
@@ -464,10 +463,13 @@ impl Host {
                 runtime: Mutex::new(HashMap::new()),
                 read_refreshes: Mutex::new(HashMap::new()),
                 repository_keys: repository_keys::RepositoryKeys::default(),
-                tokens: Mutex::new(HashMap::new()),
-                remote_mcp: Arc::new(remote_mcp_tunnel::RemoteMcpController::new(
-                    data_dir_for_remote_mcp,
-                )),
+                mcp: host_mcp::McpState::new(
+                    Arc::new(remote_mcp_tunnel::RemoteMcpController::new(
+                        data_dir_for_remote_mcp,
+                    )),
+                    external_mailboxes,
+                    mcp_servers,
+                ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(
                         crate::screen::supervisor::Supervisor::with_app_engine(
@@ -515,8 +517,6 @@ impl Host {
                     cursor_phases,
                     computer_use_state,
                 ),
-                code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
-                turn_code_task_counts: Mutex::new(HashMap::new()),
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
                 promoted_waits: Mutex::new(HashMap::new()),
@@ -568,13 +568,7 @@ impl Host {
                 pr_watch_flushing: Mutex::new(HashMap::new()),
                 assets,
                 uploads,
-                reply_inbox: Mutex::new(crate::api::ReplyInbox::new(
-                    uuid::Uuid::new_v4().simple().to_string()[..16].to_owned(),
-                )),
-                reply_inbox_clock: Instant::now(),
-                external_mailboxes,
                 html_renders: Default::default(),
-                cell_recovery: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -584,7 +578,6 @@ impl Host {
                 lan: Default::default(),
                 appearance,
                 skills,
-                mcp_servers,
                 slack: Mutex::new(None),
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
@@ -599,7 +592,6 @@ impl Host {
                 usage_ledger,
                 scheduled_tasks,
                 diagnostics,
-                mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -609,8 +601,6 @@ impl Host {
                 #[cfg(test)]
                 adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
-                keys: Mutex::new(None),
-                keys_refusal: Mutex::new(None),
                 dev_import_lock: Mutex::new(()),
             }),
         };

@@ -52,9 +52,8 @@ impl Host {
         // changed setting reaches the next process.
         let agent_tool_listing = self.inner.settings.get().agent_tool_listing;
         let token = crate::util::new_token();
-        let mut tokens = self.inner.tokens.lock().expect("tokens");
-        tokens.retain(|_, g| &g.thread_id != id);
-        tokens.insert(
+        self.inner.mcp.register_grant(
+            id,
             token.clone(),
             McpGrant {
                 thread_id: id.clone(),
@@ -73,12 +72,8 @@ impl Host {
     }
 
     pub(crate) fn revoke_tokens(&self, id: &ThreadId) {
-        self.inner
-            .tokens
-            .lock()
-            .expect("tokens")
-            .retain(|_, g| &g.thread_id != id);
-        self.inner.code_mode_probes.clear_thread(id);
+        self.inner.mcp.revoke_grants(id);
+        self.inner.mcp.code_mode_probes().clear_thread(id);
         self.inner
             .screen
             .ephemeral_scripts()

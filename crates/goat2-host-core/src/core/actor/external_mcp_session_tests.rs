@@ -40,7 +40,8 @@ async fn revocation_host() -> (
     host.start(&[]).await.unwrap();
     host.inner.secrets.memory().update_settings(false, false);
     host.inner
-        .mcp_servers
+        .mcp
+        .mcp_servers()
         .as_ref()
         .unwrap()
         .upsert(
@@ -268,7 +269,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     host.start(&[]).await.unwrap();
 
     // Configure one stored-secret stdio server and one reference-backed HTTP server.
-    let mcp_store = host.inner.mcp_servers.as_ref().unwrap();
+    let mcp_store = host.inner.mcp.mcp_servers().as_ref().unwrap();
     mcp_store
         .upsert(
             &host.inner.settings,

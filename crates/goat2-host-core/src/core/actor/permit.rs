@@ -327,7 +327,14 @@ impl Actor {
                 card.engine_ref.clone()
             },
             mcp: McpEndpoint {
-                url: self.host.inner.mcp_url.get().cloned().unwrap_or_default(),
+                url: self
+                    .host
+                    .inner
+                    .mcp
+                    .mcp_url()
+                    .get()
+                    .cloned()
+                    .unwrap_or_default(),
                 bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,
@@ -664,7 +671,7 @@ impl Actor {
                     // already-authenticated account. Do not resolve or attach them to a session
                     // whose capability ceiling excludes personal vaults.
                     if session_caps.personal_vaults
-                        && let Ok(store) = &host.inner.mcp_servers
+                        && let Ok(store) = host.inner.mcp.mcp_servers()
                     {
                         let resolved = store
                             .resolve_for_driver_kind(
@@ -708,7 +715,7 @@ impl Actor {
                         approval_guards.clear();
                     }
                     started_caps.mcp_config = Some(mcp_telemetry_config(
-                        &host.inner.mcp_telemetry,
+                        host.inner.mcp.mcp_telemetry(),
                         &driver,
                         has_goat_tools,
                         &spec.external_mcp_servers,
@@ -851,7 +858,7 @@ impl Actor {
                                         spec.skills = crate::engine::SessionSkills::default();
                                     }
                                     if caps.personal_vaults
-                                        && let Ok(store) = &host.inner.mcp_servers
+                                        && let Ok(store) = host.inner.mcp.mcp_servers()
                                     {
                                         let resolved = store
                                             .resolve_for_driver_kind(

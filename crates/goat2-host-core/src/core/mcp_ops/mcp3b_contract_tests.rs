@@ -5239,7 +5239,8 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
     let now = crate::core::external_mailbox::now_unix_ms();
     let reg = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .register(&grant.token_id, Some("replay-peer"), None, Some(3600), now)
         .unwrap();
 
@@ -5337,7 +5338,8 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
     for _ in 0..40 {
         let page = host
             .inner
-            .external_mailboxes
+            .mcp
+            .external_mailboxes()
             .read(
                 &grant.token_id,
                 &reg.peer_id,
@@ -5445,7 +5447,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
     let now = crate::core::external_mailbox::now_unix_ms();
     let reg = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .register(
             &owner_grant.token_id,
             Some("remote-replay"),
@@ -5482,7 +5485,8 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
     //    refresh_send_inbox must deduplicate and spawn 0 extra tasks.
     let pre_guard = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .acquire_watcher(
             reg.peer_id.clone(),
             "peer-remote-alpha",
@@ -5549,7 +5553,8 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
     let now = crate::core::external_mailbox::now_unix_ms();
     let reg = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .register("tok_remote_w", Some("remote-w"), None, Some(3600), now)
         .unwrap();
     let thread = ThreadId::new("thr_remote_backoff");
@@ -5661,7 +5666,8 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
     .await;
     let page = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .read(
             "tok_remote_w",
             &reg.peer_id,
@@ -5704,7 +5710,7 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
             let t = tok_for_close.clone();
             async move {
                 if c.fetch_add(1, Ordering::SeqCst) == 0 {
-                    let _ = h.inner.external_mailboxes.close(
+                    let _ = h.inner.mcp.external_mailboxes().close(
                         "tok_remote_w",
                         &p,
                         &t,
@@ -5726,7 +5732,8 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
     // 5. After host.shutdown(), remote watch loop exits immediately with 0 polls.
     let reg2 = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .register("tok_remote_w", Some("remote-w2"), None, Some(3600), now)
         .unwrap();
     host.shutdown().await;
@@ -5809,7 +5816,8 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
     let now = crate::core::external_mailbox::now_unix_ms();
     let reg = host
         .inner
-        .external_mailboxes
+        .mcp
+        .external_mailboxes()
         .register("tok_dedup_w", Some("dedup"), None, Some(3600), now)
         .unwrap();
     let input = InputId::new("in_dedup_1");
@@ -5817,21 +5825,30 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
     let tasks_before = host.tracked_tasks();
     host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
     assert_eq!(host.tracked_tasks(), tasks_before + 1);
-    assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 1);
+    assert_eq!(
+        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        1
+    );
 
     // Duplicate call for identical (peer_id, "local", thread, input) MUST NOT spawn a 2nd task!
     host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
     assert_eq!(host.tracked_tasks(), tasks_before + 1);
-    assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 1);
+    assert_eq!(
+        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        1
+    );
 
     host.shutdown().await;
     // Wait briefly for aborted task to unwind and drop MailboxWatcherGuard.
     for _ in 0..40 {
-        if host.inner.external_mailboxes.active_watcher_count() == 0 {
+        if host.inner.mcp.external_mailboxes().active_watcher_count() == 0 {
             break;
         }
         // discipline-allow: test-fixed-sleep moved unchanged from core/mcp_ops.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 0);
+    assert_eq!(
+        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        0
+    );
 }

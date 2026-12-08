@@ -137,7 +137,7 @@ async fn diagnostics_show_a_sessions_servers_processes_and_calls() {
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    let mcp_store = host.inner.mcp_servers.as_ref().unwrap();
+    let mcp_store = host.inner.mcp.mcp_servers().as_ref().unwrap();
     mcp_store
         .upsert(
             &host.inner.settings,
