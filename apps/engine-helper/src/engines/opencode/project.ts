@@ -1,13 +1,26 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineHost } from "../../engine.ts";
-import { item, toolOutputFields } from "../../items.ts";
+import { item, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
+import { imageBlockFromBase64, MAX_TOOL_IMAGES, withToolImages } from "../../toolImages.ts";
 
 /** v1 toolItems.ts:63-70: a completed tool's output, a failed tool's error text. */
 function toolOutput(part: ToolPart): string | undefined {
   const output = part.state.status === "completed" ? part.state.output : part.state.status === "error" ? part.state.error : undefined;
   if (typeof output !== "string" || output.length === 0) return undefined;
   return output;
+}
+
+/**
+ * The images OpenCode 1 attaches to a completed tool (a read of an image file, an MCP tool's
+ * screenshot) as base64 data URLs beside the text output; a path or remote URL is never fetched
+ * (v1 openCodeToolOutputWithImages, packages/provider-opencode/src/server/toolItems.ts:56-79).
+ */
+function attachmentImages(part: ToolPart) {
+  if (part.state.status !== "completed") return [];
+  return (part.state.attachments ?? [])
+    .flatMap((file) => (typeof file.url === "string" && file.url.startsWith("data:") ? imageBlockFromBase64(file.url) ?? [] : []))
+    .slice(0, MAX_TOOL_IMAGES);
 }
 
 // Adapted from toolItems.ts:96-135, 200-250 at 916b5ccc1b2.
@@ -47,6 +60,9 @@ export function projectTool(part: ToolPart, turnId: string, host: EngineHost, in
   }
   // Inputs may contain credentials: keep tool identity and title, not arbitrary input. The output is
   // kept as v1 did (toolItems.ts:262-279); the helper's redaction and the store's blob rule cover it.
-  return item(base, "dynamic_tool", { toolName: name, input: null, ...toolOutputFields(output),
+  // Attached images follow the text as image blocks (lane ENG-MEDIA).
+  const images = attachmentImages(part);
+  return item(base, "dynamic_tool", { toolName: name, input: null,
+    ...(images.length ? toolValueFields(withToolImages(output, images)) : toolOutputFields(output)),
     ...(base.title ? { toolSummary: base.title } : {}) });
 }
