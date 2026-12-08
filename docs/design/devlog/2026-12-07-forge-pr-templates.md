@@ -148,3 +148,5 @@ by the load gate at 17.12. Earlier full clippy and Rust suites passed on `8d524e
 
 Rebased onto `3e5939bfeb`. Formatting, workspace typecheck, ratchets, v1-lift, 55
 fake-host/port tests and 14 picker browser tests passed; contract and Rust gates are refreshing.
+Contract generation passed six tests, round trips passed 44, and the host-core/host
+test-target check passed on `3e5939bfeb`.
