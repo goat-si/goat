@@ -919,6 +919,15 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "nativeTurnId",
         ],
         Some("goal_control") => &["type", "reqId", "clientRequestId", "threadId", "action"],
+        // ui_thread_control.mcp_apps/1: never `machine` (no second hop).
+        Some("mcp_app_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "itemId",
+            "request",
+        ],
         Some("fork_thread") => &[
             "type",
             "reqId",
@@ -948,6 +957,11 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
         // A serde type error quotes the offending value, which may be the secret itself.
         return serde_json::from_value(value)
             .map_err(|_| D::Error::custom("invalid answer_secret_request"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("mcp_app_request") {
+        // Never quote the app's tool arguments or model context in an error.
+        return serde_json::from_value(value)
+            .map_err(|_| D::Error::custom("invalid mcp_app_request"));
     }
     serde_json::from_value(value).map_err(D::Error::custom)
 }
@@ -1819,6 +1833,35 @@ mod tests {
                     "peer RPC must reject {field} on {valid}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_mcp_app_request_is_closed_and_never_quotes_its_arguments() {
+        // ui_thread_control.mcp_apps/1: the sending host cleared `machine`.
+        let frame = json!({"type":"mcp_app_request", "reqId":"r", "clientRequestId":"c", "threadId":"t",
+            "itemId":"i", "request": {"op":"call_tool", "name":"n", "arguments": {"k":"CANARY-ARG"}}});
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            let error = serde_json::from_value::<PeerRpcRequest>(invalid)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("CANARY"), "{field}: {error}");
+        }
+        for request in [
+            json!({"op":"call_tool", "name":"n", "arguments": ["CANARY-ARG"]}),
+            json!({"op":"CANARY-ARG"}),
+            json!({"op":"call_tool", "name":"n", "arguments": {}, "CANARY-FIELD": "CANARY-ARG"}),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"]["request"] = request;
+            let error = serde_json::from_value::<PeerRpcRequest>(invalid)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("CANARY"), "{error}");
         }
     }
 

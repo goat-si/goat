@@ -37,6 +37,9 @@ pub enum ThreadCommandKind {
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
     /// sender to have ManageThreads (full peers only), since an approval lets repository code run there.
     WorktreeScript,
+    /// mcp_app_request: `ui_thread_control.mcp_apps/1`. The owner answers it as its own command,
+    /// under a request key scoped to the sending peer.
+    McpApp,
 }
 
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
@@ -131,6 +134,7 @@ macro_rules! forwarded {
             | ClientFrame::MemoryTurnReceipt { machine: $bind, .. } => {
                 $body(ThreadCommandKind::MergeReceipts)
             }
+            ClientFrame::McpAppRequest { machine: $bind, .. } => $body(ThreadCommandKind::McpApp),
             _ => $none,
         }
     };
@@ -250,6 +254,10 @@ mod tests {
             (
                 serde_json::json!({"type":"approve_worktree_script","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"expectedRunId":"prep-1","expectedDigest":"a".repeat(64)}),
                 ThreadCommandKind::WorktreeScript,
+            ),
+            (
+                serde_json::json!({"type":"mcp_app_request","reqId":"r","clientRequestId":"c","threadId":"t","itemId":"i","machine":machine,"request":{"op":"call_tool","name":"n","arguments":{}}}),
+                ThreadCommandKind::McpApp,
             ),
         ] {
             let mut f = frame(json);

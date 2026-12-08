@@ -174,6 +174,17 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        // An older owner refuses the frame shape: say so before anything is sent.
+        Some(ThreadCommandKind::McpApp) if !client.supports_ui_mcp_apps => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to use the app views of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(_) => {}
         None => {
             return Err(crate::api::command_error(

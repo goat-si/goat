@@ -739,7 +739,10 @@ closed_frame!(closed_remove_phones, (String, String, Vec<String>), {
     #[serde(deserialize_with = "crate::phone::read_phone_ids")] phone_ids: Vec<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.phone_ids));
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
-closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_projects, (String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] sub_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.sub_id, r.machine));
 closed_frame!(closed_subscribe_project_clones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_keybindings_get, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,

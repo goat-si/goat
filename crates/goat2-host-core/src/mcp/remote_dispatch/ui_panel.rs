@@ -443,7 +443,9 @@ pub(crate) async fn ui_remote_projects(
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<Value, goat2_contracts::CommandError> {
     let mutating = crate::ws::remote_projects::is_mutating_projects_frame(&frame);
-    if !crate::ws::remote_projects::clear_projects_machine(&mut frame) {
+    // A projects feed reads one snapshot per request (ui_remote_panels.projects/1).
+    let feed = goat2_host_peer::remote_projects::clear_projects_feed_machine(&mut frame);
+    if !feed && !crate::ws::remote_projects::clear_projects_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
             "Unsupported remote project request",
@@ -464,9 +466,15 @@ pub(crate) async fn ui_remote_projects(
     let outdated = || goat2_contracts::CommandError {
         code: ErrorCode::FailedPrecondition,
         reason: "remote_outdated".into(),
-        message: format!(
-            "{label} runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet"
-        ),
+        message: if feed {
+            format!(
+                "{label} runs an older GOAT 2 that cannot show its projects on another machine; update it from Fleet"
+            )
+        } else {
+            format!(
+                "{label} runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet"
+            )
+        },
         retryable: false,
         details: None,
     };
@@ -492,7 +500,11 @@ pub(crate) async fn ui_remote_projects(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_remote_add_project {
+    if !(if feed {
+        client.supports_ui_remote_projects
+    } else {
+        client.supports_ui_remote_add_project
+    }) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(outdated());
     }

@@ -7,8 +7,13 @@
 use goat2_contracts::{ClientFrame, MachineRef};
 use serde_json::Value;
 
-const ALLOWED_PROJECT_TYPES: &[&str] =
-    &["browse_directory", "open_project_folder", "create_project"];
+/// `subscribe_projects` is a one-snapshot read here ([crate::peer::MESH_CAP_UI_REMOTE_PROJECTS]).
+const ALLOWED_PROJECT_TYPES: &[&str] = &[
+    "browse_directory",
+    "open_project_folder",
+    "create_project",
+    "subscribe_projects",
+];
 
 /// Closed deserializer for `PeerRpcBody::UiProjects`: accepts only the allowlisted Add project
 /// frames and refuses any frame carrying `machine` (no two-hop forwarding).
@@ -61,6 +66,25 @@ pub fn clear_projects_machine(frame: &mut ClientFrame) -> bool {
     }
 }
 
+/// The target `machine` of a `subscribe_projects` (another machine's project list), if present.
+pub fn projects_feed_machine(frame: &ClientFrame) -> Option<&MachineRef> {
+    match frame {
+        ClientFrame::SubscribeProjects { machine, .. } => machine.as_ref(),
+        _ => None,
+    }
+}
+
+/// Clears `machine` on a `subscribe_projects` before it is forwarded. Returns `false` for any other frame.
+pub fn clear_projects_feed_machine(frame: &mut ClientFrame) -> bool {
+    match frame {
+        ClientFrame::SubscribeProjects { machine, .. } => {
+            *machine = None;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// True for the frames that change the owning host's projects (a transport drop mid-flight is an
 /// `unknown_outcome`, and the receiving peer finishes them even if the stream closes).
 pub fn is_mutating_projects_frame(frame: &ClientFrame) -> bool {
@@ -91,11 +115,13 @@ mod tests {
             json!({"type":"browse_directory","reqId":"r","clientRequestId":"c","partialPath":"~/"}),
             json!({"type":"open_project_folder","reqId":"r","clientRequestId":"c","workspaceRoot":"/a"}),
             json!({"type":"create_project","reqId":"r","clientRequestId":"c","title":"a","workspaceRoot":"/a","createWorkspaceRootIfMissing":true}),
+            json!({"type":"subscribe_projects","subId":"s"}),
         ] {
             let parsed = body(frame.clone())
                 .unwrap_or_else(|e| panic!("{frame}: {e}"))
                 .frame;
             assert!(projects_machine(&parsed).is_none());
+            assert!(projects_feed_machine(&parsed).is_none());
             let mut with_machine = frame.clone();
             with_machine["machine"] = json!({"nodeId":"n","name":"n"});
             assert!(
@@ -131,5 +157,19 @@ mod tests {
         let mut other: ClientFrame =
             serde_json::from_value(json!({"type":"unsubscribe","subId":"s"})).unwrap();
         assert!(!clear_projects_machine(&mut other));
+        assert!(!clear_projects_feed_machine(&mut other));
+        // The feed has its own pair: the Add project command route never takes a subscription.
+        let mut feed: ClientFrame = serde_json::from_value(
+            json!({"type":"subscribe_projects","subId":"s","machine":{"nodeId":"n","name":"N"}}),
+        )
+        .unwrap();
+        assert!(projects_machine(&feed).is_none());
+        assert!(!is_mutating_projects_frame(&feed));
+        assert_eq!(
+            projects_feed_machine(&feed).map(|m| m.node_id.as_str()),
+            Some("n")
+        );
+        assert!(clear_projects_feed_machine(&mut feed));
+        assert!(projects_feed_machine(&feed).is_none());
     }
 }

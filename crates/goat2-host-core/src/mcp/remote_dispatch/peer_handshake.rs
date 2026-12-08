@@ -324,6 +324,16 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
+        supports_ui_remote_projects: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS),
+        supports_ui_mcp_apps: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS),
         supports_ui_remote_provider_setup: hello
             .hello
             .capabilities

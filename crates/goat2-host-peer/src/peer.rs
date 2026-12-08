@@ -117,6 +117,13 @@ pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_vi
 /// Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so it is sent only to a peer that
 /// advertises this; the sender answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_ADD_PROJECT: &str = "ui_remote_panels.add_project/1";
+/// Peer answers `subscribe_projects` (one snapshot of its live projects and their scripts, secrets redacted) as
+/// `PeerRpcBody::UiProjects` on `/mesh/rpc`; the asking host turns the snapshots into a `projects` feed
+/// (Remote 9-Surface P1, project scripts on a remote thread).
+pub const MESH_CAP_UI_REMOTE_PROJECTS: &str = "ui_remote_panels.projects/1";
+/// Peer accepts `mcp_app_request` for its own threads through [MESH_CAP_UI_THREAD_CONTROL] and answers it as
+/// its own command (Remote 9-Surface P1, MCP app views of a remote thread).
+pub const MESH_CAP_UI_MCP_APPS: &str = "ui_thread_control.mcp_apps/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
@@ -332,6 +339,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
     MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
     MESH_CAP_UI_REMOTE_ADD_PROJECT,
+    MESH_CAP_UI_REMOTE_PROJECTS,
+    MESH_CAP_UI_MCP_APPS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

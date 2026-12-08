@@ -6803,8 +6803,11 @@
     },
     {
       "additionalProperties": false,
-      "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
+      "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.\nWith `machine` (another Pen-linked machine, `ui_remote_panels.projects/1`) the list is that\nmachine's own, read by the connected host; an older machine is refused with `remote_outdated`.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8836,7 +8839,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.",
+      "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.\nWith `machine` the request goes to the thread's own machine over Pen 2\n(`ui_thread_control.mcp_apps/1`); an older machine is refused with `remote_outdated`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -8845,6 +8848,9 @@
         },
         "itemId": {
           "$ref": "#/$defs/ItemId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,

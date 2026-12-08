@@ -141,12 +141,18 @@ macro_rules! client_frame_settings_projects {
                 custom_themes: Option<Vec<crate::EnvironmentThemeRecord>>,
             },
             /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
+            /// With `machine` (another Pen-linked machine, `ui_remote_panels.projects/1`) the list is that
+            /// machine's own, read by the connected host; an older machine is refused with `remote_outdated`.
             #[serde(deserialize_with = "closed_subscribe_projects")]
             #[schemars(extend("additionalProperties" = false))]
             SubscribeProjects {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             #[serde(deserialize_with = "closed_subscribe_project_clones")]
             #[schemars(extend("additionalProperties" = false))]

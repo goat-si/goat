@@ -11,6 +11,17 @@ pub(super) async fn execute_10(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        // No MCP app backend on this host yet (P3-R): say so for one of this host's threads, never "not a command
+        // frame". Not a McpAppRequestErrorReason: the UI would show that as a fault of the thread's provider.
+        Command::McpAppRequest { thread_id, .. } => {
+            if store.card(&thread_id).is_none() {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            }
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "MCP app requests are not served on this host yet",
+            ))
+        }
         Command::RemoveGlobalSkill { name, .. } => {
             let skills = host.inner.skills.clone();
             let target = name.clone();

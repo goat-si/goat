@@ -212,6 +212,10 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
     supports_ui_remote_add_project: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS] (its project list as a feed).
+    supports_ui_remote_projects: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS] (its threads' MCP app requests).
+    supports_ui_mcp_apps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
     supports_ui_remote_provider_setup: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].

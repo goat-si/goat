@@ -236,6 +236,11 @@ pub(super) async fn handle_merge_back_pre_lock(
         Ok(reply) => return Ok(Box::new(reply)),
         Err(frame) => frame,
     };
+    // ui_thread_control.mcp_apps/1: a remote thread's app request goes to its machine before the dedupe cache.
+    frame = match box_remote_mcp_app_request(host, frame, caller_run.is_some()).await {
+        Ok(reply) => return Ok(Box::new(reply)),
+        Err(frame) => frame,
+    };
     // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
     if let Command::CreateAssetUrl {
         machine: Some(machine),
