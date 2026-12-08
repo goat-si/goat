@@ -111,6 +111,55 @@ struct FingerprintCadence {
 pub(crate) struct SweepPolicy {
     no_pr: NoPrRechecks,
     fingerprints: FingerprintCadence,
+    probes: ProbeCursor,
+}
+
+#[derive(Default)]
+struct ProbeCursor {
+    next: usize,
+}
+impl ProbeCursor {
+    fn select(&mut self, keys: &[String]) -> Vec<String> {
+        if keys.is_empty() {
+            self.next = 0;
+            return Vec::new();
+        }
+        let count = keys.len().min(4);
+        let selected = (0..count)
+            .map(|n| keys[(self.next + n) % keys.len()].clone())
+            .collect();
+        self.next = (self.next + count) % keys.len();
+        selected
+    }
+}
+
+#[derive(Default)]
+struct BackfillQueue {
+    groups: std::collections::BTreeMap<String, Vec<ThreadId>>,
+}
+impl BackfillQueue {
+    fn insert(&mut self, key: String, id: ThreadId) {
+        self.groups.entry(key).or_default().push(id);
+    }
+    fn take(&mut self, count: usize) -> Vec<(String, Vec<ThreadId>)> {
+        let keys: Vec<_> = self.groups.keys().take(count).cloned().collect();
+        keys.into_iter()
+            .filter_map(|key| self.groups.remove(&key).map(|ids| (key, ids)))
+            .collect()
+    }
+}
+
+fn event_refresh(old: Option<&SeenCard>, next: &SeenCard) -> Option<bool> {
+    let Some(old) = old else { return Some(false) };
+    let run_finished = !matches!(old.status, ThreadStatus::Idle | ThreadStatus::Failed)
+        && matches!(next.status, ThreadStatus::Idle | ThreadStatus::Failed);
+    if run_finished || old.settled && !next.settled {
+        Some(true)
+    } else if old.archived && !next.archived || old.cwd != next.cwd || old.branch != next.branch {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 impl FingerprintCadence {
@@ -397,7 +446,7 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
             continue;
         }
         if let Some(card) = host.inner.store.card(&tid)
-            && is_periodic_card(&card)
+            && is_syncable_card(&card)
             && host
                 .forge()
                 .linked_thread_prs(&tid)
@@ -463,7 +512,7 @@ async fn periodic_plan(
         let Some(card) = host.inner.store.card(&id) else {
             continue;
         };
-        if !is_periodic_card(&card) {
+        if !is_syncable_card(&card) {
             continue;
         }
         let key = discovery_key(&card);
@@ -485,7 +534,7 @@ async fn periodic_plan(
         if key.is_none() && !linked {
             continue;
         }
-        let can_discover = key.is_some();
+        let can_discover = key.is_some() && is_periodic_card(&card);
         let key = key.unwrap_or_else(|| format!("missing-cwd:{}", id.as_str()));
         groups.entry(key).or_default().push(SweepMember {
             id,
@@ -498,10 +547,12 @@ async fn periodic_plan(
     }
     // Read HEAD/upstream locally once per empty group. A commit or push made outside GOAT can
     // otherwise leave a negative result hidden until its long backoff expires.
-    let probes: Vec<_> = groups
+    let mut probes: Vec<_> = groups
         .iter()
         .filter_map(|(key, members)| {
-            if members.iter().any(|member| member.matching) {
+            if members.iter().any(|member| member.matching)
+                || !members.iter().any(|member| member.can_discover)
+            {
                 return None;
             }
             let card = host.inner.store.card(&members.first()?.id)?;
@@ -511,6 +562,18 @@ async fn periodic_plan(
             ))
         })
         .collect();
+    probes.sort_by(|a, b| a.0.cmp(&b.0));
+    let keys: Vec<_> = probes.iter().map(|(key, _)| key.clone()).collect();
+    let chosen: HashSet<_> = host
+        .inner
+        .pr_sync_policy
+        .lock()
+        .expect("PR sync policy")
+        .probes
+        .select(&keys)
+        .into_iter()
+        .collect();
+    probes.retain(|(key, _)| chosen.contains(key));
     let revisions: Vec<_> = stream::iter(probes.into_iter().map(|(key, cwd)| async move {
         let revision = host.forge().discovery_revision(&cwd).await;
         (key, cwd, revision)
@@ -664,7 +727,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 async fn run_loop(weak: Weak<Inner>) {
-    let (mut card_rx, mut inv_rx, mut discovery_rx, mut seen, backfill_targets) = {
+    let (mut card_rx, mut inv_rx, mut discovery_rx, mut seen, mut backfill) = {
         let Some(inner) = weak.upgrade() else {
             return;
         };
@@ -674,33 +737,39 @@ async fn run_loop(weak: Weak<Inner>) {
         let discovery_rx = host.forge().subscribe_discovery_invalidations();
         let mut seen = HashMap::new();
         for card in host.inner.store.cards() {
-            if is_periodic_card(&card) {
+            if is_syncable_card(&card) {
                 seen.insert(card.id.clone(), SeenCard::of(&card));
             }
         }
-        let targets = collect_backfill_targets(&host);
-        (rx, inv_rx, discovery_rx, seen, targets)
+        let mut queue = BackfillQueue::default();
+        for id in collect_backfill_targets(&host) {
+            if let Some(card) = host.inner.store.card(&id)
+                && is_settled_card(&card)
+                && let Some(key) = discovery_key(&card)
+            {
+                queue.insert(key, id);
+            }
+        }
+        (rx, inv_rx, discovery_rx, seen, queue)
     };
 
     let mut backoff = BackoffState::default();
-    if let Some(inner) = weak.upgrade() {
-        let host = Host { inner };
-        let _ = run_batch(&host, backfill_targets, false, Some(&mut backoff), false).await;
-    } else {
-        return;
-    }
+    let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
 
     let mut interval = tokio::time::interval(SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    interval.tick().await; // consume initial immediate tick
-
     loop {
         tokio::select! {
             _ = interval.tick() => {
                 let Some(inner) = weak.upgrade() else { break };
+                if sweep.as_ref().is_some_and(|task| !task.is_finished()) { continue; }
                 let host = Host { inner };
                 let targets = collect_sweep_targets(&host);
-                let _ = run_batch(&host, targets, false, Some(&mut backoff), false).await;
+                let pending: Vec<_> = backfill.take(4).into_iter().flat_map(|(_, ids)| ids).collect();
+                sweep = Some(tokio::spawn(async move {
+                    if pending.is_empty() { let _ = run_batch(&host, targets, false, None, false).await; }
+                    else { let _ = run_batch(&host, pending, false, None, true).await; }
+                }));
             }
             invalidated = discovery_rx.recv() => {
                 if let Ok(cwd) = invalidated && let Some(inner) = weak.upgrade() {
@@ -741,29 +810,14 @@ async fn run_loop(weak: Weak<Inner>) {
             msg = card_rx.recv() => {
                 match msg {
                     Ok(CardUpdate::Changed(card)) => {
-                        if !is_periodic_card(&card) {
+                        if !is_syncable_card(&card) {
                             seen.remove(&card.id);
                             continue;
                         }
                         let next = SeenCard::of(&card);
                         let prev = seen.insert(card.id.clone(), next.clone());
-                        let should_sync = match prev {
-                            None => Some(false),
-                            Some(old) => {
-                                let run_finished = !matches!(old.status, ThreadStatus::Idle | ThreadStatus::Failed)
-                                    && matches!(next.status, ThreadStatus::Idle | ThreadStatus::Failed);
-                                let unsettled = old.settled && !next.settled;
-                                let unarchived = old.archived && !next.archived;
-                                let workspace_moved = old.cwd != next.cwd || old.branch != next.branch;
-                                if run_finished || unsettled {
-                                    Some(true)
-                                } else if unarchived || workspace_moved {
-                                    Some(false)
-                                } else {
-                                    None
-                                }
-                            }
-                        };
+                        let should_sync = event_refresh(prev.as_ref(), &next)
+                            .filter(|refresh| is_periodic_card(&card) || *refresh);
                         if let Some(refresh) = should_sync
                             && let Some(inner) = weak.upgrade()
                         {
@@ -796,7 +850,7 @@ async fn run_loop(weak: Weak<Inner>) {
                         let host = Host { inner };
                         seen.clear();
                         for card in host.inner.store.cards() {
-                            if is_periodic_card(&card) {
+                            if is_syncable_card(&card) {
                                 seen.insert(card.id.clone(), SeenCard::of(&card));
                             }
                         }
@@ -806,11 +860,63 @@ async fn run_loop(weak: Weak<Inner>) {
             }
         }
     }
+    if let Some(task) = sweep {
+        task.abort();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_completion_is_targeted_but_not_periodic() {
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.kind = ThreadKind::Worker;
+        card.parent = Some(goat2_contracts::ParentRef {
+            thread_id: ThreadId::new("parent"),
+            by_item_id: goat2_contracts::ItemId::new("item"),
+        });
+        assert!(!is_periodic_card(&card));
+        let mut before = SeenCard::of(&card);
+        before.status = ThreadStatus::Running;
+        let mut after = before.clone();
+        after.status = ThreadStatus::Idle;
+        assert_eq!(event_refresh(Some(&before), &after), Some(true));
+        assert_eq!(event_refresh(Some(&after), &after), None);
+    }
+
+    #[test]
+    fn settled_backfill_drains_all_groups_in_bounded_batches() {
+        let mut queue = BackfillQueue::default();
+        for n in 0..11 {
+            queue.insert(format!("branch-{n}"), ThreadId::new(format!("thread-{n}")));
+        }
+        let mut seen = HashSet::new();
+        for expected in [4, 4, 3] {
+            let batch = queue.take(4);
+            assert_eq!(batch.len(), expected);
+            for (key, _) in batch {
+                assert!(seen.insert(key));
+            }
+        }
+        assert_eq!(seen.len(), 11);
+        assert!(queue.take(4).is_empty());
+    }
+
+    #[test]
+    fn revision_probe_budget_is_bounded_and_rotates() {
+        let mut cursor = ProbeCursor::default();
+        let keys: Vec<_> = (0..100).map(|n| format!("branch-{n:03}")).collect();
+        let first = cursor.select(&keys);
+        let second = cursor.select(&keys);
+        assert!(first.len() <= 4);
+        assert!(second.len() <= 4);
+        assert!(first.iter().all(|key| !second.contains(key)));
+    }
 
     #[test]
     fn no_pr_rechecks_are_bounded_idle_scaled_and_resettable() {
