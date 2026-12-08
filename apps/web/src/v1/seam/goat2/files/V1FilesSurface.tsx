@@ -36,6 +36,7 @@ import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
+import { isAbsoluteWorkspacePath } from "./fileReadError";
 import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 import { ChatMarkdownVisualScopeContext } from "../../components/chat/chatMarkdownVisualScope";
 
@@ -474,7 +475,11 @@ export function V1FilesSurface({
           environmentId={GOAT2_ENVIRONMENT_ID}
           cwd={cwd}
           projectName={projectName}
-          selectedPath={selected?.path ?? null}
+          selectedPath={
+            selected && !isAbsoluteWorkspacePath(selected.path) && !selected.path.startsWith("~")
+              ? selected.path
+              : null
+          }
           selectedPathRevealId={selected?.revealId ?? 0}
           onOpenFile={openFile}
           workspaceMutationId={treeMutationId}
