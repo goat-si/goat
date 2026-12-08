@@ -35,6 +35,9 @@ pub(super) const FINGERPRINT_REREAD_MS: i64 = 30 * 60_000;
 const NO_CHECKS_MS: i64 = 15 * 60_000;
 /// Pull requests read at once in one sweep (v1 `concurrency: 4`).
 pub(super) const GROUP_READS: usize = 4;
+/// Watch folders checked at once in a sweep (each check is bounded by the folder probe gate,
+/// which also caps probes of one folder and of the whole host).
+const FOLDER_CHECKS: usize = 8;
 
 /// What the sweeps last read, per watch generation, and how long a rate limit pauses them.
 #[derive(Debug, Default)]
@@ -184,10 +187,33 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
 
 /// One sweep at `now` (milliseconds since the epoch; tests pass their own clock).
 pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
-    let watches = {
+    let mut watches = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         read(&path(host)).map_err(|e| e.to_string())?
     };
+    // A watch stored with a folder that is not on this host (written before watches checked
+    // their folder, or by another machine) reads through the host's own credentials, so it can
+    // never fail the reads of the other watches in its group. Updates re-read the file by
+    // generation, so this only changes where the reads run.
+    // One bounded disk check per distinct folder and sweep, several at a time, so stalled folders
+    // cost the sweep about one probe bound each batch instead of one each.
+    let folders: BTreeSet<std::path::PathBuf> = watches.iter().map(|w| w.cwd.clone()).collect();
+    let placed: HashMap<std::path::PathBuf, std::path::PathBuf> =
+        futures_util::stream::iter(folders)
+            .map(|folder| async move {
+                #[cfg(test)]
+                super::write_faults::reach("sweep.place", &folder).await;
+                let placed = host.forge().credential_context_cwd(&folder).await;
+                (folder, placed)
+            })
+            .buffer_unordered(FOLDER_CHECKS)
+            .collect()
+            .await;
+    for watch in &mut watches {
+        if let Some(folder) = placed.get(&watch.cwd) {
+            watch.cwd = folder.clone();
+        }
+    }
     let mut present = HashSet::new();
     let mut keys: HashMap<(String, String, u32), usize> = HashMap::new();
     let mut groups: Vec<Vec<Watch>> = Vec::new();

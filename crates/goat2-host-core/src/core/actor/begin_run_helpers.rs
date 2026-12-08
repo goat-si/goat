@@ -15,7 +15,7 @@ pub(super) type RecallReceipt = (
 );
 
 /// Runs `work` to its end unless Stop marks the start cancelled first (`stopped`, woken through
-/// `notify` by [Host::stop_pending_start]); then `work` is dropped where it waits and this
+/// `notify` by [Host::stop_thread]); then `work` is dropped where it waits and this
 /// returns false. A Stop already marked before the first poll drops it unpolled.
 pub(super) async fn run_unless_stopped(
     stopped: &std::sync::atomic::AtomicBool,

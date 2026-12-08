@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { createBrowserJavaScriptDialogs } from "../BrowserJavaScriptDialogs.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "../Manager.ts";
 import { eventFrame } from "../../screen/ScreenRelay.ts";
 import { deadlineClock, DispatchExpiredError, type AgentTabRef, type AutomationEvent, type CdpLease } from "./AutomationPort.ts";
@@ -903,4 +904,139 @@ test("DF-804: openAgentTab waits for initial navigation commit before settling a
   const slowRuntime = slow.attach(72, { navStatus: { kind: "Loading", url: "https://example.com/slow", title: "" } });
   const slowRef = (await slowOpening) as AgentTabRef;
   assert.deepEqual(slowRef, { threadId: THREAD, tabId: slowRuntime, generation: 1 });
+});
+
+/** Turns a hang into a test failure; the code under test settles long before it would fire. */
+function settlesWithin<T>(promise: Promise<T>, ms = 5_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = new Promise<never>((_, reject) => {
+    // discipline-allow: test-fixed-sleep watchdog only turns a hang into a failure; no result is read after it
+    timer = setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, watchdog]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * One agent tab whose guest runs the real JS dialog handler. Like Chromium, the fake debuggee does not answer an
+ * Emulation command while a confirm()/prompt() holds the renderer, and Page.handleJavaScriptDialog fails with
+ * "No dialog is showing" when nothing is open.
+ */
+function dialogHarness() {
+  const guestId = 41;
+  const dialogs = createBrowserJavaScriptDialogs();
+  const guestListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const guest = {
+    id: guestId,
+    isDestroyed: () => false,
+    getURL: () => "https://dialogs.example/",
+    on(event: string, listener: (...args: unknown[]) => void) {
+      guestListeners.set(event, [...(guestListeners.get(event) ?? []), listener]);
+    },
+    once(event: string, listener: (...args: unknown[]) => void) {
+      guest.on(event, listener);
+    },
+    off(event: string, listener: (...args: unknown[]) => void) {
+      guestListeners.set(event, (guestListeners.get(event) ?? []).filter((fn) => fn !== listener));
+    },
+    removeAllListeners(event: string) {
+      guestListeners.delete(event);
+    },
+  };
+  dialogs.install(guest as unknown as Electron.WebContents);
+  const tabs = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
+  const sent: string[] = [];
+  const ports = createAutomationPorts({
+    epoch: E,
+    newTabId: () => "dialogs",
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const runtime = runtimeTabIdFor(threadKey, tabId) as string;
+        const next = state(runtime, { webContentsId: guestId, navStatus: { kind: "Success", url, title: "Dialogs" } });
+        tabs.set(runtime, next);
+        for (const listener of [...listeners]) listener(runtime, next);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (tabId) => tabs.get(tabId) ?? null,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => echoPage("field-secret") as never,
+      cdp: async () => ({
+        send: (method: string) => {
+          sent.push(method);
+          if (method === "Emulation.setFocusEmulationEnabled" && dialogs.hasOpen(guestId)) return new Promise<unknown>(() => undefined);
+          if (method === "Page.handleJavaScriptDialog") return Promise.reject(new Error("No dialog is showing"));
+          return Promise.resolve({});
+        },
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        devtoolsOpen: () => false,
+      }),
+      answerJavaScriptDialog: (_tabId, answer) => dialogs.answer(guestId, answer),
+      hasOpenDialog: () => dialogs.hasOpen(guestId),
+      waitForDialogOpen: () => dialogs.waitForOpen(guestId),
+      observedDialog: () => dialogs.observedDialog(guestId),
+    },
+  });
+  /** The page calls alert()/confirm(); returns the replies the renderer receives. */
+  const pageDialog = (dialogType: "alert" | "confirm", messageText: string): Array<[boolean, string]> => {
+    const replies: Array<[boolean, string]> = [];
+    for (const fn of [...(guestListeners.get("-run-dialog") ?? [])]) {
+      fn({ dialogType, messageText, defaultPromptText: "" }, (ok: boolean, text: string) => replies.push([ok, text]));
+    }
+    return replies;
+  };
+  return { ports, dialogs, guestId, sent, pageDialog };
+}
+
+test("a lease taken while confirm() is paused settles without focus emulation and still answers the dialog", async () => {
+  const d = dialogHarness();
+  const port = d.ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: id(1), url: "https://dialogs.example/" })) as AgentTabRef;
+  const replies = d.pageDialog("confirm", "Delete the order?");
+  assert.equal(d.dialogs.hasOpen(d.guestId), true);
+
+  const lease = (await settlesWithin(port.cdp(ref))) as CdpLease;
+  assert.ok(!("kind" in lease), "the lease is granted while the dialog is open");
+  assert.ok(!d.sent.includes("Emulation.setFocusEmulationEnabled"), "no Emulation command is sent into a renderer paused on a dialog");
+  const answered = await settlesWithin(lease.send("Page.handleJavaScriptDialog", { accept: true }, id(2)));
+  assert.ok(!("kind" in answered));
+  assert.equal(answered.receipt?.kind, "dispatched");
+  assert.deepEqual(replies, [[true, ""]], "the paused confirm() receives the answer");
+  assert.equal(d.dialogs.hasOpen(d.guestId), false);
+  lease.end();
+});
+
+test("an auto-accepted alert is not reported as pending; dialog() then refuses unavailable and a later confirm still answers", async () => {
+  const d = dialogHarness();
+  const port = d.ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: id(1), url: "https://dialogs.example/" })) as AgentTabRef;
+  assert.deepEqual(d.pageDialog("alert", "Saved"), [[true, ""]], "agent tabs accept alert() at once");
+
+  assert.equal(await port.pendingDialog?.(ref), null);
+  const afterAlert = await port.observe(ref);
+  assert.ok(!("kind" in afterAlert));
+  assert.equal(afterAlert.dialog, undefined, "an alert that was already accepted is not an open dialog");
+  const lease = (await settlesWithin(port.cdp(ref))) as CdpLease;
+  const nothingOpen = await lease.send("Page.handleJavaScriptDialog", { accept: true }, id(2));
+  assert.equal("kind" in nothingOpen ? nothingOpen.reason : nothingOpen.receipt?.kind, "unavailable");
+  lease.end();
+
+  const replies = d.pageDialog("confirm", "Leave the page?");
+  const whileOpen = await port.observe(ref);
+  assert.ok(!("kind" in whileOpen));
+  assert.equal(whileOpen.dialog?.type, "confirm");
+  const confirmLease = (await settlesWithin(port.cdp(ref))) as CdpLease;
+  const dismissed = await settlesWithin(confirmLease.send("Page.handleJavaScriptDialog", { accept: false }, id(3)));
+  assert.equal("kind" in dismissed ? dismissed.reason : dismissed.receipt?.kind, "dispatched");
+  assert.deepEqual(replies, [[false, ""]]);
+  confirmLease.end();
+  const afterConfirm = await port.observe(ref);
+  assert.ok(!("kind" in afterConfirm));
+  assert.equal(afterConfirm.dialog, undefined, "the answered confirm and the earlier alert are both gone");
 });

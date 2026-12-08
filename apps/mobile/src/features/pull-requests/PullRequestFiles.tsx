@@ -8,10 +8,12 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
+import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useState } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
@@ -208,19 +210,35 @@ function FileRowSkeleton(props: { readonly index: number }) {
 
 function FileFilterMenu({ filter }: { readonly filter: ChangedFiles["filter"] }) {
   const gt = useSafeGT();
+  const actions: MenuAction[] = [
+    {
+      id: "hide-tests",
+      title: gt("Hide test files"),
+      image: "line.3.horizontal.decrease",
+      state: filter.hideTestFiles ? "on" : "off",
+    },
+  ];
+  if (Platform.OS === "android") {
+    // The Compose icon button is the one accessible button, so it opens the menu itself.
+    return (
+      <AndroidAnchoredMenu
+        title={gt("Review files")}
+        actions={actions}
+        onPressAction={filter.toggle}
+      >
+        {(open) => (
+          <IconButton
+            icon="line.3.horizontal.decrease"
+            accessibilityLabel={gt("Filter review files")}
+            selected={filter.hideTestFiles}
+            onPress={open}
+          />
+        )}
+      </AndroidAnchoredMenu>
+    );
+  }
   return (
-    <Menu
-      title={gt("Review files")}
-      actions={[
-        {
-          id: "hide-tests",
-          title: gt("Hide test files"),
-          image: "line.3.horizontal.decrease",
-          state: filter.hideTestFiles ? "on" : "off",
-        },
-      ]}
-      onPressAction={filter.toggle}
-    >
+    <Menu title={gt("Review files")} actions={actions} onPressAction={filter.toggle}>
       <View pointerEvents="none">
         <IconButton
           icon="line.3.horizontal.decrease"
