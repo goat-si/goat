@@ -63,7 +63,7 @@ pub fn person_facing_thread(card: &ThreadCard) -> bool {
 }
 
 /// Whether an `InputAccepted` event was authored directly by a person in the web/mobile UI.
-pub(super) fn is_person_authored_input(i: &goat2_contracts::InputAccepted) -> bool {
+pub fn is_person_authored_input(i: &goat2_contracts::InputAccepted) -> bool {
     i.from == InputSource::User
         && i.kind.is_none()
         && i.created_by.as_ref().is_none_or(|a| *a == Actor::User)
@@ -224,7 +224,7 @@ pub fn answer_of(outcome: &RequestOutcome) -> Option<AppAnswer> {
 /// `Withdrawn` after an `AllowOnce` or `AlwaysAllow` decision invalidates that decision (yielding
 /// `ClosedAt(n)` so `answer` returns `None` and `ask` opens attempt `n + 1`). A `Deny` holds for
 /// the rest of the run even after a revoke.
-pub(super) fn request_state_in<'a>(
+pub fn request_state_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     base: &RequestId,
     revoke_base: Option<&RequestId>,
@@ -297,7 +297,7 @@ pub(super) fn request_state_in<'a>(
 /// `events`, returns the exact card-approved app name from that run's approval request. Used by
 /// `revoke_at_cursor` so revoking a same-run `AllowOnce` (even without an earlier `AlwaysAllow`)
 /// writes a durable `Withdrawn` revoke record instead of allowing `desk.answer()` to resurrect it.
-pub(super) fn active_run_allowed_app<'a>(
+pub fn active_run_allowed_app<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,
     run: &RunId,
@@ -328,7 +328,7 @@ pub(super) fn active_run_allowed_app<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RequestState {
+pub enum RequestState {
     None,
     Open,
     Decided(AppAnswer),
