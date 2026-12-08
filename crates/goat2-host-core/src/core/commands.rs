@@ -1212,6 +1212,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
+            // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
+            | Command::ListAcpRegistrySessions { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
@@ -1678,6 +1680,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
+        | Command::ListAcpRegistrySessions { .. }
         | Command::ProviderAuthCancel { .. }
         | Command::ProviderAuthLogout { .. }
         | Command::ProviderAuthRespond { .. }

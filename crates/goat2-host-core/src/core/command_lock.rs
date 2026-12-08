@@ -147,6 +147,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::AcceptAcpRegistryUrlAuth { .. } => "AcceptAcpRegistryUrlAuth",
         crate::api::Command::SearchAcpRegistry { .. } => "SearchAcpRegistry",
         crate::api::Command::PrepareAcpRegistryAgent { .. } => "PrepareAcpRegistryAgent",
+        crate::api::Command::ListAcpRegistrySessions { .. } => "ListAcpRegistrySessions",
         crate::api::Command::SetProviderInstance { .. } => "SetProviderInstance",
         crate::api::Command::DeleteProviderInstance { .. } => "DeleteProviderInstance",
         crate::api::Command::SubscribeCards { .. } => "SubscribeCards",

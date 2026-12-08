@@ -468,6 +468,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::AcceptAcpRegistryUrlAuth { req_id, .. }
                 | ClientFrame::SearchAcpRegistry { req_id, .. }
                 | ClientFrame::PrepareAcpRegistryAgent { req_id, .. }
+                | ClientFrame::ListAcpRegistrySessions { req_id, .. }
                 | ClientFrame::RescanGlobalSkills { req_id, .. }
                 | ClientFrame::RemoveGlobalSkill { req_id, .. }
                 | ClientFrame::PatchMcpServer { req_id, .. }

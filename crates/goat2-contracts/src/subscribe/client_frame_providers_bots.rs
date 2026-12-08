@@ -1085,6 +1085,39 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// v1 `server.listAcpRegistrySessions`: one page (at most 256) of the sessions the agent of
+            /// `acpRegistry` instance `instanceId` keeps for project `projectId`'s folder. Answered by
+            /// command_result with `acpSessions`; ask again with its `nextCursor` for the next page. An
+            /// agent that does not advertise `sessionCapabilities.list` is never asked: `not_available`.
+            ListAcpRegistrySessions {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                project_id: crate::ProjectId,
+                /// A `nextCursor` an earlier page of the same instance and project returned (v1's 2,048 bound).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(length(max = 2048))]
+                cursor: Option<String>,
+                /// List on another Pen-linked machine (only sent when `host_status.remoteProviderFlows` is
+                /// true): that machine resolves its own project and asks its own agent.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             SetProviderInstance {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

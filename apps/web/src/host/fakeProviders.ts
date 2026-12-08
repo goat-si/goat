@@ -273,6 +273,20 @@ export class FakeProviders {
         if (!a) return { ok: false, error: { code: "not_found", reason: "agent_not_found", message: `${f.agentId} is not in the ACP registry.`, retryable: false } };
         return { ok: true, value: { registryPrepare: { agentId: a.id, version: a.version, distribution: a.distribution, prepared: true } } };
       }
+      // The real host (core/commands/providers.rs list_acp_sessions): registry instances only; Kilo plays an agent
+      // without sessionCapabilities.list, which the host refuses as not_available instead of an empty list.
+      case "list_acp_registry_sessions": {
+        const e = this.entry(f.instanceId);
+        if (!e) return this.missing(f.instanceId);
+        if (e.driver !== "acpRegistry") return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "Only ACP Registry agents list their sessions.", retryable: false } };
+        if (e.instanceId === "acp-kilo") return { ok: false, error: { code: "unavailable", reason: "not_available", message: "This ACP agent does not list its sessions.", retryable: false } };
+        const session = (id: string, title: string | null) => ({ sessionId: id, cwd: "/work", additionalDirectories: [], title, updatedAt: this.now(), importedThreadId: null });
+        const page = f.cursor === undefined
+          ? { sessions: [session("demo-1", "Fix the build"), session("demo-2", "Review the diff")], nextCursor: "demo-page-2" }
+          : f.cursor === "demo-page-2" ? { sessions: [session("demo-3", null)], nextCursor: null } : null;
+        if (!page) return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "The ACP session list expired. List sessions again.", retryable: false } };
+        return { ok: true, value: { acpSessions: { ...page, canLoad: true, canResume: false, canDelete: false } } };
+      }
       case "set_provider_instance": {
         // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
         // refusal of a new id that differs from an existing one only in letter case.
