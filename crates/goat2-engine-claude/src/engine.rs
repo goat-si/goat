@@ -516,7 +516,7 @@ impl EngineFactory for ClaudeEngineFactory {
     /// v1 Claude setup: GOAT signs in through the Claude CLI; it does not install it.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         goat2_contracts::ProviderSetup {
-            can_authenticate: cfg!(unix),
+            can_authenticate: cfg!(any(unix, windows)),
             can_install: false,
             documentation_url: None,
         }

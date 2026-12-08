@@ -784,10 +784,9 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         ServerProviderAuthStatus::Authenticated => (ServerProviderState::Ready, None),
         ServerProviderAuthStatus::Unauthenticated => (
             ServerProviderState::Error,
-            Some(
-                "Claude Code is not authenticated. Run `claude auth login` and try again."
-                    .to_string(),
-            ),
+            Some(signed_out_probe_message(
+                env_value(options, "CLAUDE_CONFIG_DIR").as_deref(),
+            )),
         ),
         ServerProviderAuthStatus::Unknown => (
             ServerProviderState::Warning,
@@ -2285,5 +2284,19 @@ sys.stderr.flush()
             !alive,
             "grandchild pid {grandchild_pid} must be reaped when run_output_with_timeout expires"
         );
+    }
+}
+
+/// The probe's signed-out message. GOAT runs Claude with its own home (`CLAUDE_CONFIG_DIR`,
+/// `<dataDir>/claude-home` by default), so a login in the person's own terminal lands elsewhere:
+/// the message points at GOAT's sign-in and, when the home is set, says so. The path itself stays
+/// out: probe results are relayed to other machines.
+pub fn signed_out_probe_message(config_dir: Option<&str>) -> String {
+    let base = "Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude.";
+    match config_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(_) => format!(
+            "{base} GOAT keeps this sign-in in its own Claude home (CLAUDE_CONFIG_DIR), separate from the `claude` command in your own terminal."
+        ),
+        None => base.to_owned(),
     }
 }

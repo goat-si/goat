@@ -117,11 +117,7 @@ async fn sign_in_through_the_terminal_then_sign_out() {
         output(s).is_some_and(|o| o.contains("Paste code"))
     })
     .await;
-    assert!(
-        output(seen.last().unwrap())
-            .unwrap()
-            .contains(PRINTED_URL)
-    );
+    assert!(output(seen.last().unwrap()).unwrap().contains(PRINTED_URL));
     factory
         .auth_respond(&target, &flow, "terminal", terminal("", Some((120, 40))))
         .await
@@ -358,11 +354,16 @@ async fn the_one_click_page_the_cli_opens_is_the_sign_in_link() {
         ),
         "the terminal stays for a pasted code: {linked:?}"
     );
-    // The printed link never replaces the one-click link.
-    until(&mut updates, &mut seen, |s| {
-        output(s).is_some_and(|o| o.contains("Paste code"))
-    })
-    .await;
+    // The printed link never replaces the one-click link (the prompt may already be in).
+    if !seen
+        .iter()
+        .any(|s| output(s).is_some_and(|o| o.contains("Paste code")))
+    {
+        until(&mut updates, &mut seen, |s| {
+            output(s).is_some_and(|o| o.contains("Paste code"))
+        })
+        .await;
+    }
     factory
         .auth_respond(&target, &flow, "terminal", terminal("good-code\r", None))
         .await
@@ -371,7 +372,10 @@ async fn the_one_click_page_the_cli_opens_is_the_sign_in_link() {
         s.phase == ProviderAuthPhase::Succeeded
     })
     .await;
-    for state in seen.iter().filter(|s| s.phase == ProviderAuthPhase::Waiting) {
+    for state in seen
+        .iter()
+        .filter(|s| s.phase == ProviderAuthPhase::Waiting)
+    {
         if let Some(url) = state.authorization_url.as_deref() {
             assert_eq!(url, BROWSER_URL);
         }
