@@ -25,8 +25,21 @@ export const HUMAN_INPUT_IDLE_MS = 750;
 /** How long a person's keyboard typing or IME composition keeps the tab controller marked "human" (BR-COOP-01). */
 export const HUMAN_TYPING_IDLE_MS = 3_000;
 
-/** Post-CDP release grace window (ms) to absorb async guestPreload HUMAN_INPUT_CHANNEL echoes from agent input. */
+/**
+ * Post-release grace window (ms) that absorbs any guestPreload HUMAN_INPUT_CHANNEL report of the injected input's
+ * kind, for agent input that has no single expected echo (key up, insertText, pointer moves). It swallows unmatched
+ * human input too, so it stays short; injected inputs with an expected echo rely on AGENT_INPUT_ECHO_TTL_MS instead.
+ */
 export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
+
+/**
+ * How long (ms) after an agent input injection settles its expected guest echo (the injected keydown or pointerdown)
+ * stays pending. Each pending echo is consumed by the first matching report, so a human key or click that matches no
+ * pending echo still counts as human. The guest's report reaches the main process asynchronously and can be handled
+ * well after the injection settled (for example while the main process is busy capturing the page), so this outlasts
+ * AGENT_INPUT_RELEASE_GRACE_MS.
+ */
+export const AGENT_INPUT_ECHO_TTL_MS = 1_000;
 
 /** Broad input kind carried by an agent input injection window. */
 export type AgentInputKind = "pointer" | "key" | "any";
@@ -154,6 +167,9 @@ export type RemoteInputEcho =
 const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
 const MAX_REMOTE_ECHO_ENTRIES = 16;
+// Agent typing can inject many keys while their echoes are still pending; dropping a pending entry would let its echo
+// count as human input.
+const MAX_AGENT_ECHO_ENTRIES = 128;
 
 const mergeAgentInputKind = (prev: AgentInputKind | undefined, next: AgentInputKind): AgentInputKind => {
   if (prev === undefined || prev === next) return next;
@@ -332,7 +348,7 @@ export const createGuestInput = (deps: {
       while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
       echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
       entries.push(echoEntry);
-      if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
+      if (entries.length > MAX_AGENT_ECHO_ENTRIES) entries.shift();
     }
     let succeeded = false;
     try {
@@ -352,7 +368,7 @@ export const createGuestInput = (deps: {
           const idx = current.indexOf(echoEntry);
           if (idx !== -1) {
             if (succeeded) {
-              echoEntry.expiresAt = now + AGENT_INPUT_RELEASE_GRACE_MS;
+              echoEntry.expiresAt = now + AGENT_INPUT_ECHO_TTL_MS;
             } else {
               current.splice(idx, 1);
               if (current.length === 0) agentEchoesByTab.delete(tabId);
