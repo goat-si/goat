@@ -281,8 +281,12 @@ jobs:
       - name: Lint Windows workspace targets (Clippy)
         run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
 
-  # Native Windows unit tests (--lib) for the crates that carry Windows process, path and shell handling. Integration
-  # test binaries are left out: many start Unix fixtures (sh scripts, chmod +x fakes).
+  # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling; green
+  # once #4476 lands (native probe on 62d0c3e69f99, two identical runs). Integration test binaries are left out: many
+  # start Unix fixtures (sh scripts, chmod +x fakes). Left out until their Windows failures are fixed (same probe):
+  # goat2-engine-sdk (29 lib tests use Unix programs such as /bin/cat), goat2-host-core (7), goat2-host-engines (8),
+  # goat2-host-speech (4), goat2-host-device (3), goat2-host-worktree (1), goat2-host-assets (8), goat2-host-cli (1),
+  # goat2-host-ws (two tests hang), goat2-host-forge (its deadline test waits 600 s on Windows).
   windows-tests:
     name: Windows unit tests
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust' || inputs.lane == 'windows') }}
