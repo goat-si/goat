@@ -92,6 +92,7 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
 
     // Write verified MEMORY.md (including boundary-breakout attempt) and unverified USER.md.
     host.command(ClientFrame::MemoryWriteFile {
+        machine: None,
         req_id: "w1".into(),
         client_request_id: "w1".into(),
         path: "MEMORY.md".into(),
@@ -102,6 +103,7 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
     .await
     .unwrap();
     host.command(ClientFrame::MemoryWriteFile {
+        machine: None,
         req_id: "w2".into(),
         client_request_id: "w2".into(),
         path: "USER.md".into(),
@@ -153,6 +155,7 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
         ));
     }
     host.command(ClientFrame::MemoryWriteFile {
+        machine: None,
         req_id: "w3".into(),
         client_request_id: "w3".into(),
         path: "MEMORY.md".into(),

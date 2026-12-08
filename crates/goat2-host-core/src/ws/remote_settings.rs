@@ -477,6 +477,57 @@ pub(crate) async fn execute_peer_settings_frame(
     }
     | ClientFrame::RevokeComputerUseApp {
         client_request_id, ..
+    }
+    | ClientFrame::MemoryListFiles {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryReadFile {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryWriteFile {
+        client_request_id, ..
+    }
+    | ClientFrame::MemorySearch {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryForget {
+        client_request_id, ..
+    }
+    | ClientFrame::MemorySyncNow {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryCompact {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryRebuildIndex {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryDreamNow {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryCancelDream {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryDreamPending {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryDreamResolve {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryListHistoryRuns {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryRevertRun {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryRemoveFile {
+        client_request_id, ..
+    }
+    | ClientFrame::MemorySemanticAction {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryEffectivePrompt {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -653,6 +704,21 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::ListComputerUseApps { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::DeviceSettings { .. }) => run_filtered(host, &filter, own).await,
+            // Settings > Memory (MESH_CAP_UI_REMOTE_MEMORY): this machine's memory status as one
+            // filtered snapshot (the asking host reads it again), and its memory commands.
+            ClientFrame::SubscribeMemory { .. } => {
+                let status = host.inner.memory.watch_status().borrow().clone();
+                let mut value = serde_json::to_value(status)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+                crate::control::redact_host_value(host, &mut value);
+                filter.redact_value_strings(&mut value);
+                Ok(json!({ "status": value }))
+            }
+            own @ ClientFrame::MemoryWriteFile { .. } => {
+                refuse_hidden_memory_overwrite(host, &filter, &own).await?;
+                run_filtered(host, &filter, own).await
+            }
+            own @ (ClientFrame::MemoryListFiles { .. } | ClientFrame::MemoryReadFile { .. } | ClientFrame::MemorySearch { .. } | ClientFrame::MemoryForget { .. } | ClientFrame::MemorySyncNow { .. } | ClientFrame::MemoryCompact { .. } | ClientFrame::MemoryRebuildIndex { .. } | ClientFrame::MemoryDreamNow { .. } | ClientFrame::MemoryCancelDream { .. } | ClientFrame::MemoryDreamPending { .. } | ClientFrame::MemoryDreamResolve { .. } | ClientFrame::MemoryListHistoryRuns { .. } | ClientFrame::MemoryRevertRun { .. } | ClientFrame::MemoryRemoveFile { .. } | ClientFrame::MemorySemanticAction { .. } | ClientFrame::MemoryEffectivePrompt { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = Box::pin(WsHost::command(host, own)).await?;
                 value.mcp_server = value
@@ -1028,6 +1094,37 @@ fn refuse_redaction_marks<'s>(
         );
     }
     Ok(())
+}
+
+/// Another machine saw this memory page through the filter, so a value kept from it shows there as
+/// `[REDACTED]`; saving the page from there would write that mark over the value (review P1). A
+/// write from another machine to a page that holds such a value is refused unless it writes the
+/// page's current text unchanged (a retry of a save that already landed replays). A page that does
+/// not exist yet, or cannot be read, goes to the write's own checks.
+async fn refuse_hidden_memory_overwrite(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    frame: &ClientFrame,
+) -> Result<(), CommandError> {
+    let ClientFrame::MemoryWriteFile { path, content, .. } = frame else {
+        return Ok(());
+    };
+    let Ok(current) = host.inner.memory.read_file(path.clone(), false).await else {
+        return Ok(());
+    };
+    if current.content == *content {
+        return Ok(());
+    }
+    let mut seen = Value::String(current.content.clone());
+    crate::control::redact_host_value(host, &mut seen);
+    filter.redact_value_strings(&mut seen);
+    if seen.as_str() == Some(current.content.as_str()) {
+        return Ok(());
+    }
+    Err(command_error(
+        Reason::NotAllowed,
+        "This memory page holds a value that is kept hidden from other machines; edit it on the machine it is on",
+    ))
 }
 
 /// Runs a frame as this host's own command and passes every string of the reply through the

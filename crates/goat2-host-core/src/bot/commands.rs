@@ -1924,6 +1924,7 @@ mod tests {
             let bot_id = member.bot_id.as_str().to_owned();
             async move {
                 host.command(goat2_contracts::ClientFrame::MemoryEffectivePrompt {
+                    machine: None,
                     req_id: format!("ep-{n}"),
                     client_request_id: format!("ep-{n}"),
                     bot_id: Some(bot_id),

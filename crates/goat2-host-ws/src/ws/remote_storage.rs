@@ -252,6 +252,74 @@ pub(super) async fn forward_cleanup_feed(
     }
 }
 
+/// Read interval of another machine's memory status (Settings > Memory there).
+const MEMORY_STATUS_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Serves one remote `subscribe_memory` (Settings > Memory for another machine) until it is
+/// unsubscribed: reads that machine's memory status as filtered snapshots and sends a `memory_status`
+/// frame whenever it changed. Ends with an `error` frame when the target refuses it or stays
+/// unreachable for [MAX_UNREACHABLE_READS] reads in a row.
+pub(super) async fn forward_memory_status(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    machine: MachineRef,
+    sub_id: String,
+) {
+    let mut last: Option<Value> = None;
+    let mut unreachable = 0u32;
+    loop {
+        let request = ClientFrame::SubscribeMemory {
+            sub_id: sub_id.clone(),
+            machine: None,
+        };
+        let wait = match Box::pin(host.remote_settings_rpc(&machine, request)).await {
+            Ok((value, _)) => {
+                unreachable = 0;
+                let status = value.get("status").cloned().unwrap_or(Value::Null);
+                if last.as_ref() != Some(&status) {
+                    match serde_json::from_value::<goat2_contracts::MemoryStatusSnapshot>(
+                        status.clone(),
+                    ) {
+                        Ok(snapshot) => {
+                            last = Some(status);
+                            send(
+                                &tx.unbounded(),
+                                HostFrame::MemoryStatus {
+                                    sub_id: sub_id.clone(),
+                                    status: snapshot,
+                                },
+                            );
+                        }
+                        Err(_) => {
+                            error(
+                                &tx.unbounded(),
+                                Some(sub_id.clone()),
+                                None,
+                                "internal",
+                                "the machine returned an invalid memory status",
+                            );
+                            return;
+                        }
+                    }
+                }
+                MEMORY_STATUS_INTERVAL
+            }
+            Err(err)
+                if err.reason == "remote_unreachable"
+                    && unreachable + 1 < MAX_UNREACHABLE_READS =>
+            {
+                unreachable += 1;
+                RETRY_INTERVAL
+            }
+            Err(err) => {
+                end_feed(&tx.unbounded(), &sub_id, &err);
+                return;
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Forwards a Delete now to `machine` and answers it; the run it started is remembered until a
 /// feed of this connection sees it end, and this connection's feeds read again at once.
 pub(super) async fn forward_run(

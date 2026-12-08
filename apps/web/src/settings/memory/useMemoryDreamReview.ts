@@ -5,6 +5,7 @@ import {
 } from "../../host/memory.ts";
 import { memoryDreamPending, memoryDreamResolve } from "../../host/memoryReview.ts";
 import { useWebT } from "../../i18n/index.ts";
+import type { RemoteMemoryClient } from "../../host/remoteMemoryClient.ts";
 
 export interface MemoryDreamReviewState {
   readonly proposal: MemoryDreamPendingApproval | null;
@@ -15,10 +16,11 @@ export interface MemoryDreamReviewState {
   readonly resolve: (approve: boolean) => Promise<boolean>;
 }
 
-export function useMemoryDreamReview(): MemoryDreamReviewState {
+/** `scopedClient`: another machine's memory (Settings > Memory there); this host's own by default. */
+export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): MemoryDreamReviewState {
   const webT = useWebT();
   const host = useHostContext();
-  const client = host.client;
+  const client = scopedClient ?? host.client;
   const transport = host.rawTransport ?? host.transport ?? null;
   const [proposal, setProposal] = useState<MemoryDreamPendingApproval | null>(null);
   const [loading, setLoading] = useState(true);

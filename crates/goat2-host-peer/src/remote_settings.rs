@@ -43,6 +43,26 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "revoke_computer_use_app",
     // Settings > Devices on the target (MESH_CAP_UI_REMOTE_DEVICES): one step of its device service.
     "device_settings",
+    // Settings > Memory on the target (MESH_CAP_UI_REMOTE_MEMORY): its memory store's status,
+    // files, history, search, dreams and maintenance, with thread-control trust.
+    "subscribe_memory",
+    "memory_list_files",
+    "memory_read_file",
+    "memory_write_file",
+    "memory_search",
+    "memory_forget",
+    "memory_sync_now",
+    "memory_compact",
+    "memory_rebuild_index",
+    "memory_dream_now",
+    "memory_cancel_dream",
+    "memory_dream_pending",
+    "memory_dream_resolve",
+    "memory_list_history_runs",
+    "memory_revert_run",
+    "memory_remove_file",
+    "memory_semantic_action",
+    "memory_effective_prompt",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -129,7 +149,25 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
-        | ClientFrame::DeviceSettings { machine, .. } => machine.as_ref(),
+        | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::SubscribeMemory { machine, .. }
+        | ClientFrame::MemoryListFiles { machine, .. }
+        | ClientFrame::MemoryReadFile { machine, .. }
+        | ClientFrame::MemoryWriteFile { machine, .. }
+        | ClientFrame::MemorySearch { machine, .. }
+        | ClientFrame::MemoryForget { machine, .. }
+        | ClientFrame::MemorySyncNow { machine, .. }
+        | ClientFrame::MemoryCompact { machine, .. }
+        | ClientFrame::MemoryRebuildIndex { machine, .. }
+        | ClientFrame::MemoryDreamNow { machine, .. }
+        | ClientFrame::MemoryCancelDream { machine, .. }
+        | ClientFrame::MemoryDreamPending { machine, .. }
+        | ClientFrame::MemoryDreamResolve { machine, .. }
+        | ClientFrame::MemoryListHistoryRuns { machine, .. }
+        | ClientFrame::MemoryRevertRun { machine, .. }
+        | ClientFrame::MemoryRemoveFile { machine, .. }
+        | ClientFrame::MemorySemanticAction { machine, .. }
+        | ClientFrame::MemoryEffectivePrompt { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -167,7 +205,25 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
-        | ClientFrame::DeviceSettings { machine, .. } => {
+        | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::SubscribeMemory { machine, .. }
+        | ClientFrame::MemoryListFiles { machine, .. }
+        | ClientFrame::MemoryReadFile { machine, .. }
+        | ClientFrame::MemoryWriteFile { machine, .. }
+        | ClientFrame::MemorySearch { machine, .. }
+        | ClientFrame::MemoryForget { machine, .. }
+        | ClientFrame::MemorySyncNow { machine, .. }
+        | ClientFrame::MemoryCompact { machine, .. }
+        | ClientFrame::MemoryRebuildIndex { machine, .. }
+        | ClientFrame::MemoryDreamNow { machine, .. }
+        | ClientFrame::MemoryCancelDream { machine, .. }
+        | ClientFrame::MemoryDreamPending { machine, .. }
+        | ClientFrame::MemoryDreamResolve { machine, .. }
+        | ClientFrame::MemoryListHistoryRuns { machine, .. }
+        | ClientFrame::MemoryRevertRun { machine, .. }
+        | ClientFrame::MemoryRemoveFile { machine, .. }
+        | ClientFrame::MemorySemanticAction { machine, .. }
+        | ClientFrame::MemoryEffectivePrompt { machine, .. } => {
             *machine = None;
             true
         }
@@ -254,13 +310,41 @@ pub fn is_devices_frame(frame: &ClientFrame) -> bool {
 
 /// True for the frames that act on one of the target's threads (a thread's always-allowed apps)
 /// or change what agents may control there (device support, agent device access, a physical
-/// device's control): the target asks the same trust as starting a thread there.
+/// device's control), and every Settings > Memory frame (the person's notes and history there):
+/// the target asks the same trust as starting a thread there.
 pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
         ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
-        _ => false,
+        _ => is_memory_frame(frame),
     }
+}
+
+/// True for the Settings > Memory frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_MEMORY] accepts (older peers decode the allowlist closed).
+/// The target's memory is the person's own notes and history: thread-control trust there.
+pub fn is_memory_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeMemory { .. }
+            | ClientFrame::MemoryListFiles { .. }
+            | ClientFrame::MemoryReadFile { .. }
+            | ClientFrame::MemoryWriteFile { .. }
+            | ClientFrame::MemorySearch { .. }
+            | ClientFrame::MemoryForget { .. }
+            | ClientFrame::MemorySyncNow { .. }
+            | ClientFrame::MemoryCompact { .. }
+            | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryDreamNow { .. }
+            | ClientFrame::MemoryCancelDream { .. }
+            | ClientFrame::MemoryDreamPending { .. }
+            | ClientFrame::MemoryDreamResolve { .. }
+            | ClientFrame::MemoryListHistoryRuns { .. }
+            | ClientFrame::MemoryRevertRun { .. }
+            | ClientFrame::MemoryRemoveFile { .. }
+            | ClientFrame::MemorySemanticAction { .. }
+            | ClientFrame::MemoryEffectivePrompt { .. }
+    )
 }
 
 /// True for settings or provider frames that mutate persisted state on the owning host
@@ -281,6 +365,17 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
+            | ClientFrame::MemoryWriteFile { .. }
+            | ClientFrame::MemoryForget { .. }
+            | ClientFrame::MemorySyncNow { .. }
+            | ClientFrame::MemoryCompact { .. }
+            | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryDreamNow { .. }
+            | ClientFrame::MemoryCancelDream { .. }
+            | ClientFrame::MemoryDreamResolve { .. }
+            | ClientFrame::MemoryRevertRun { .. }
+            | ClientFrame::MemoryRemoveFile { .. }
+            | ClientFrame::MemorySemanticAction { .. }
     ) || matches!(
         frame,
         ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
