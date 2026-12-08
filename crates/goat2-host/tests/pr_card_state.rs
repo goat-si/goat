@@ -176,6 +176,7 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
         azure_credentials: None,
         gitea_credentials: None,
         github_app: None,
+        gh_program: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),
@@ -374,6 +375,7 @@ async fn start_ws_host(
         azure_credentials: None,
         gitea_credentials: None,
         github_app: None,
+        gh_program: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),

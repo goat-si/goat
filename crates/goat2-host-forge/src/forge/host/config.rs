@@ -108,6 +108,8 @@ pub struct ForgeHostConfig {
     /// GitHub App device sign-in (forge/github_app.rs). Production reads github-app.json and the
     /// build-time client ID; test configs opt in here with a loopback fake GitHub.
     pub github_app: Option<GithubAppOptions>,
+    /// The `gh` program the default PR driver runs (`gh` on PATH when unset); tests point it at a fake.
+    pub gh_program: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -123,6 +125,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("azure_credentials", &self.azure_credentials.is_some())
             .field("gitea_credentials", &self.gitea_credentials.is_some())
             .field("github_app", &self.github_app.is_some())
+            .field("gh_program", &self.gh_program)
             .finish()
     }
 }
