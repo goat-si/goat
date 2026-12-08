@@ -6,4 +6,6 @@ Issue URLs resolve only against GitHub projects on the same configured authority
 
 Rebased on GH-35a `fa6c2fd2ed2208707685e56d3be46d70935c07ad`, itself based on `5e589ef96d876301b769f0ea354695f298a0919f`. On preview code head `7a0af7ada0cab3dedfc6e47f9180041aca685014`, workspace typecheck, ratchets, v1-lift, fakeHost and issue resolver/port unit tests (55), and the focused browser suite (24) passed. The full helper suite passed 191 + 264 tests. The screenshot was captured in scratch; closing the preview clears the old detail before another fetch.
 
+Restacked on GH-35a `f4d0b3143fa7b6e1e8c3aafae47dfe95d24e935f` at integration base `c7fd8d8532c6ecf8b6c0cea83290a0e08814deb2`. On preview code head `de104991449daeb3d3dbfb371d30f802a758c212`, workspace typecheck, ratchets, v1-lift, helper suite (191 + 264), fakeHost/port/resolver unit tests (55) and focused browser tests (24) passed again.
+
 NOT RUN: live GitHub reads; independent preview review.
