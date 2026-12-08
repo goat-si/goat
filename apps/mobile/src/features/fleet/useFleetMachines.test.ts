@@ -214,6 +214,140 @@ it("shows host counts from the compact fleet summary feed and its deltas", () =>
   }
 });
 
+// FLEET-P1-CLIENT-MONOTONIC-COUNTERS (Plane ①): a machine whose host maintains its counts shows exactly those counts.
+// Loaded cards are neither a floor nor a ceiling under them, and the counter order (storeEpoch, counterSeq) decides
+// which host update is newest.
+describe("Plane ① authoritative host counts", () => {
+  const runningThread = (environmentId: EnvironmentId, id: string) => ({
+    environmentId,
+    id,
+    archivedAt: null,
+    deletedAt: null,
+    runtime: {
+      status: "running" as const,
+      activeRunId: null,
+      activityStartedAt: null,
+      providerInstanceId: ProviderInstanceId.make("prov-1"),
+      providerName: null,
+      lastError: null,
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    },
+  });
+  const waitingThread = (environmentId: EnvironmentId, id: string) => ({
+    environmentId,
+    id,
+    archivedAt: null,
+    deletedAt: null,
+    hasPendingApprovals: true,
+  });
+
+  it("drops to the host's running 0 when a run finishes while a stale loaded card still says running", () => {
+    const id = EnvironmentId.make("p1-finished");
+    const [summary] = buildFleetMachineSummaries(
+      [{ environmentId: id, label: "Finished", connectionState: "connected", hostCounts: { running: 0, waiting: 0 } }],
+      { threads: [runningThread(id, "t-stale-run"), waitingThread(id, "t-stale-wait")] },
+    );
+    expect(summary).toMatchObject({ runningCount: 0, waitingCount: 0 });
+  });
+
+  it("keeps the host's counts when a link detaches or loaded cards over-count", () => {
+    const id = EnvironmentId.make("p1-detach");
+    const env = { environmentId: id, label: "Detach", connectionState: "connected", hostCounts: { running: 2, waiting: 1 } };
+    const [detached] = buildFleetMachineSummaries([env], { threads: [] });
+    expect(detached).toMatchObject({ runningCount: 2, waitingCount: 1 });
+    const [overCounted] = buildFleetMachineSummaries([env], {
+      threads: [runningThread(id, "a"), runningThread(id, "b"), runningThread(id, "c")],
+    });
+    expect(overCounted).toMatchObject({ runningCount: 2, waitingCount: 1 });
+  });
+
+  it("does not let a cached hot-shell count lift a machine whose host reports 0", () => {
+    const id = EnvironmentId.make("p1-hot-shell");
+    const summaries = buildFleetMachineSummaries([
+      { environmentId: id, label: "Hot", connectionState: "connected", hostCounts: { running: 0, waiting: 0 } },
+    ]);
+    const merged = applyHotShellSummariesToNonLiveMachines(summaries, {
+      liveMachineIds: new Set(),
+      hotShellSnapshot: {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: 0,
+        lastRoute: null,
+        activeMachineId: null,
+        machines: [
+          { id: String(id), name: "Hot", status: "sleeping", route: "via-home", waiting: 2, running: 3, unread: 0, lastActivityMs: 0, summarySeq: 1 },
+        ],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: {},
+        outboxCount: 0,
+      },
+    });
+    expect(merged[0]).toMatchObject({ runningCount: 0, waitingCount: 0 });
+  });
+
+  it("never regresses to an out-of-order lower counterSeq and adopts a new storeEpoch", () => {
+    const environmentId = EnvironmentId.make("p1-seq");
+    const hostCounts = (work: Record<string, unknown>) => {
+      const environments = fleetSnapshotEnvironments(
+        [{ environmentId, label: "Paired", connectionState: "connected" }],
+        [{
+          environmentId: String(environmentId),
+          localNodeId: "paired",
+          machines: [
+            { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+            { status: { machine: { nodeId: "w1", name: "Worker" }, state: "online" }, work: { agents: [], ...work } },
+          ],
+        } as never],
+      );
+      return environments.find((env) => env.label === "Worker")?.hostCounts;
+    };
+    expect(hostCounts({ running: 3, attention: 1, storeEpoch: "e1", counterSeq: 7 })).toMatchObject({ running: 3, waiting: 1 });
+    expect(hostCounts({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 6 })).toMatchObject({ running: 3, waiting: 1 });
+    expect(hostCounts({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 7 })).toMatchObject({ running: 2, waiting: 0 });
+    expect(hostCounts({ running: 0, attention: 0, storeEpoch: "e2", counterSeq: 1 })).toMatchObject({ running: 0, waiting: 0 });
+    expect(hostCounts({ running: 4, attention: 0, storeEpoch: "e2", counterSeq: 2 })).toMatchObject({ running: 4, waiting: 0 });
+  });
+
+  it("makes 0 count changes over 1,000 link attach/detach cycles with constant host counts", () => {
+    const environmentId = EnvironmentId.make("p1-cycles");
+    const workerKey = remoteMachineKey(environmentId, "w1");
+    const attachedThreads = [
+      runningThread(workerKey, "r1"),
+      runningThread(workerKey, "r2"),
+      runningThread(workerKey, "r3"),
+      waitingThread(workerKey, "w1"),
+      waitingThread(workerKey, "w2"),
+    ];
+    let previous: string | null = null;
+    let changes = 0;
+    for (let cycle = 0; cycle < 2_000; cycle += 1) {
+      const attached = cycle % 2 === 0;
+      const summaries = buildFleetMachineSummaries(
+        fleetSnapshotEnvironments(
+          [{ environmentId, label: "Paired", connectionState: "connected" }],
+          [{
+            environmentId: String(environmentId),
+            localNodeId: "paired",
+            machines: [
+              { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+              { status: { machine: { nodeId: "w1", name: "Worker" }, state: "online" }, work: { running: 2, attention: 1, agents: [] } },
+            ],
+          } as never],
+        ),
+        { threads: attached ? attachedThreads : [] },
+      );
+      const worker = summaries.find((s) => s.label === "Worker")!;
+      const key = worker.runningCount + "/" + worker.waitingCount;
+      if (previous !== null && key !== previous) changes += 1;
+      previous = key;
+    }
+    expect(previous).toBe("2/1");
+    expect(changes).toBe(0);
+  });
+});
+
 function makeWireThreadShell(input: {
   readonly id: string;
   readonly status: "idle" | "running" | "waiting";
