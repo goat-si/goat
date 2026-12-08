@@ -402,3 +402,45 @@ async fn without_a_browser_hand_off_the_printed_link_is_offered() {
     factory.auth_cancel(&target, &flow).await.unwrap();
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// Review P1: a pasted callback URL echoed by the terminal is neither offered as the sign-in link
+/// nor shown in any state, from its first echoed character on.
+#[tokio::test]
+async fn an_echoed_paste_is_masked_and_never_becomes_the_link() {
+    let factory = factory_with_env(&[("GOAT2_FAKE_CLAUDE_ECHO", "1")]);
+    let (target, home) = target("echo");
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let start = factory.auth_start(&target, None, tx).await.unwrap();
+    let flow = start.flow_id.clone().unwrap();
+    let mut seen = vec![start];
+    until(&mut updates, &mut seen, |s| {
+        output(s).is_some_and(|o| o.contains("Paste code"))
+    })
+    .await;
+    let pasted = "https://claude.com/oauth/code/callback?code=pasted-secret-code";
+    factory
+        .auth_respond(
+            &target,
+            &flow,
+            "terminal",
+            terminal(&format!("{pasted}\r"), None),
+        )
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |s| {
+        s.phase == ProviderAuthPhase::Failed
+    })
+    .await;
+    assert!(
+        seen.iter()
+            .any(|s| output(s).is_some_and(|o| o.contains("cols="))),
+        "the echo was read"
+    );
+    for state in &seen {
+        assert_eq!(state.authorization_url, None, "{state:?}");
+        let text = format!("{state:?}");
+        assert!(!text.contains("pasted-secret-code"), "{text}");
+        assert!(!text.contains("https://claude.com/oauth/code"), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(home);
+}

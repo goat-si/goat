@@ -140,10 +140,20 @@ impl Flow {
         });
     }
 
-    fn masked(&self, transcript: &str) -> String {
+    /// The transcript (ending at running offset `end`) with what the person typed masked.
+    fn masked(&self, transcript: &str, end: u64) -> String {
         match self.typed.lock() {
-            Ok(typed) => typed.mask(transcript),
-            Err(poisoned) => poisoned.into_inner().mask(transcript),
+            Ok(typed) => typed.mask(transcript, end),
+            Err(poisoned) => poisoned.into_inner().mask(transcript, end),
+        }
+    }
+
+    /// Nothing typed yet: output is scanned for a printed sign-in page only until then, so an
+    /// echoed paste (a callback URL with its code) never becomes the sign-in link.
+    fn nothing_typed(&self) -> bool {
+        match self.typed.lock() {
+            Ok(typed) => typed.is_empty(),
+            Err(poisoned) => poisoned.into_inner().is_empty(),
         }
     }
 }
@@ -461,7 +471,7 @@ impl AuthFlows {
                     continue;
                 }
                 offset += append_output(&mut transcript, &chunk);
-                if !seen_printed {
+                if !seen_printed && output_flow.nothing_typed() {
                     line_buf.push_str(&chunk);
                     while let Some(pos) = line_buf.find(['\n', '\r']) {
                         let line: String = line_buf.drain(..=pos).collect();
@@ -479,7 +489,7 @@ impl AuthFlows {
                         line_buf.drain(..cut);
                     }
                 }
-                let text = output_flow.masked(&transcript);
+                let text = output_flow.masked(&transcript, offset);
                 output_flow.publish(|s| {
                     if s.phase == ProviderAuthPhase::Waiting {
                         s.interaction = Some(Some(ProviderAuthInteraction::Terminal {
@@ -583,9 +593,17 @@ impl AuthFlows {
                 "This sign-in takes terminal input only.".into(),
             ));
         };
+        // Recorded before it reaches the terminal, with the output offset at that moment, so its
+        // echo is masked from the first character.
+        let at = match flow.current().interaction {
+            Some(Some(ProviderAuthInteraction::Terminal { output_offset, .. })) => {
+                output_offset.unwrap_or(0)
+            }
+            _ => 0,
+        };
         match flow.typed.lock() {
-            Ok(mut typed) => typed.push(&data),
-            Err(poisoned) => poisoned.into_inner().push(&data),
+            Ok(mut typed) => typed.push(&data, at),
+            Err(poisoned) => poisoned.into_inner().push(&data, at),
         }
         #[cfg(any(unix, windows))]
         {
@@ -999,7 +1017,6 @@ mod pty {
     //! resolve it (an npm shim to the package's `claude.exe`, the native installer's folder).
 
     use std::ffi::OsString;
-    use std::process::Command;
 
     use goat2_engine_api::conpty;
 
@@ -1015,20 +1032,25 @@ mod pty {
             args: &[&str],
             extra_env: &[(&str, String)],
         ) -> std::io::Result<Self> {
-            let mut command = Command::new(&launch.binary);
-            goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+            // The environment the Unix spawn's Command would give the child: the host's variables
+            // without host session, identity and runtime wiring, then the instance's and BROWSER.
             let (removed, set) = crate::probe::cli_env(launch);
-            for name in removed {
-                command.env_remove(name);
-            }
-            for (key, value) in set {
-                command.env(key, value);
+            let mut env: Vec<(String, String)> = std::env::vars()
+                .filter(|(name, _)| {
+                    !removed
+                        .iter()
+                        .any(|r| r.to_str().is_some_and(|r| r.eq_ignore_ascii_case(name)))
+                        && !goat2_engine_api::process::is_host_runtime_env_key(name)
+                        && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+                })
+                .collect();
+            for (key, value) in &set {
+                conpty::set_env(&mut env, key, value);
             }
             for (key, value) in extra_env {
-                command.env(key, value);
+                conpty::set_env(&mut env, key, value);
             }
-            goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
-            let env = conpty::command_environment(&command, false);
+            conpty::drop_inspector_node_options(&mut env);
             let path = env
                 .iter()
                 .rev()

@@ -49,7 +49,7 @@
   "providers.auth.openSignInPage": "Abrir página de inicio de sesión",
   "providers.auth.otherWay": "Usar otra forma de iniciar sesión",
   "providers.auth.pageOpened": "Abrimos la página de inicio de sesión. Cuando lo apruebes allí, esto se actualiza solo.",
-  "providers.auth.pasteCode": "Si la página muestra un código en lugar de terminar, pégalo aquí.",
+  "providers.auth.pasteCode": "Si la página muestra un código en lugar de terminar, o esta ventana está en otro dispositivo, abre el enlace de abajo y pega el código aquí.",
   "providers.auth.routedNoSignIn": "Enrutado a través de {endpoint} · no hace falta iniciar sesión",
   "providers.auth.send": "Enviar",
   "providers.auth.signIn": "Iniciar sesión",

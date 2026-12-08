@@ -77,28 +77,23 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// The environment a `Command` built with the driver's rules would give its child: the host's
-/// variables (unless `cleared`), then the command's own sets and removals, names compared without
-/// case as Windows does. Lets a pseudo console child get exactly what a std spawn would.
-pub fn command_environment(
-    command: &std::process::Command,
-    cleared: bool,
-) -> Vec<(String, String)> {
-    let mut vars: Vec<(String, String)> = if cleared {
-        Vec::new()
-    } else {
-        std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect()
-    };
-    for (name, value) in command.get_envs() {
-        let Some(name) = name.to_str() else { continue };
-        vars.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
-        if let Some(value) = value.and_then(OsStr::to_str) {
-            vars.push((name.to_owned(), value.to_owned()));
-        }
+/// Sets `name` to `value` in an environment, replacing it whatever its case (Windows names are
+/// one variable whatever their case).
+pub fn set_env(env: &mut Vec<(String, String)>, name: &str, value: &str) {
+    env.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+    env.push((name.to_owned(), value.to_owned()));
+}
+
+/// Drops `NODE_OPTIONS` when it would start a Node inspector, as
+/// [crate::node_inspector::remove_inspector_node_options] does for a `Command`.
+pub fn drop_inspector_node_options(env: &mut Vec<(String, String)>) {
+    if crate::node_inspector::inspector_allowed() {
+        return;
     }
-    vars
+    env.retain(|(name, value)| {
+        !(name.eq_ignore_ascii_case("NODE_OPTIONS")
+            && crate::node_inspector::node_options_mention_inspector(OsStr::new(value)))
+    });
 }
 
 /// True for a program `CreateProcessW` would hand to `cmd.exe`.
@@ -267,8 +262,9 @@ impl Terminal {
                 "a .cmd or .bat sign-in program is not started (it would run through cmd.exe)",
             ));
         }
-        let (input_read, input_write) = pipe()?;
-        let (output_read, output_write) = pipe()?;
+        // Non-inheritable handles, made under the spawn lock like every pipe the host creates.
+        let (input_read, input_write) = crate::spawn_guard::create_locked(pipe)?;
+        let (output_read, output_write) = crate::spawn_guard::create_locked(pipe)?;
         let mut hpc: HPCON = 0;
         // SAFETY: both pipe ends are live; the console duplicates what it keeps.
         let created = unsafe {

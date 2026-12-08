@@ -733,6 +733,22 @@ fn fake_login(marker: Option<std::path::PathBuf>) -> ! {
     #[cfg(windows)]
     fake_console::no_echo();
     let mut out = std::io::stdout();
+    // GOAT2_FAKE_CLAUDE_ECHO: a console in cooked mode, which echoes the typed line; no link first.
+    let echo = std::env::var_os("GOAT2_FAKE_CLAUDE_ECHO").is_some();
+    if echo {
+        let _ = write!(out, "Paste code here if prompted > ");
+        let _ = out.flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        let _ = write!(
+            out,
+            "{}\r\ncols={}\r\nInvalid code\r\n",
+            line.trim_end(),
+            terminal_cols()
+        );
+        let _ = out.flush();
+        exit(1);
+    }
     let _ = write!(out, "Opening browser to sign in\u{2026}\r\n");
     let _ = out.flush();
     if std::env::var_os("GOAT2_FAKE_CLAUDE_NO_BROWSER").is_none()
@@ -764,6 +780,7 @@ fn fake_login(marker: Option<std::path::PathBuf>) -> ! {
 /// Runs `BROWSER` the way Claude Code does: on Unix the value is the program and the URL its one
 /// argument; on Windows the value may be a quoted program followed by arguments.
 fn open_browser(browser: &str, url: &str) {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     #[cfg(unix)]
     let mut command = {
         let mut command = std::process::Command::new(browser);
@@ -780,11 +797,15 @@ fn open_browser(browser: &str, url: &str) {
         command.args(words).arg(url.replace('"', "%22"));
         command
     };
-    let _ = command
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .no_console_window();
+    // Claude Code waits for its browser command; the spawn runs under the host's spawn lock.
+    if let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
+        let _ = child.wait();
+    }
 }
 
 /// Words of a command line: whitespace separates them, double quotes group them.

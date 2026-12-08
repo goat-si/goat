@@ -365,6 +365,9 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
 
 describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () => {
   const LINK = "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback";
+  const MANUAL = "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback";
+  // What Claude Code prints: an OSC 8 hyperlink to the manual page, then the prompt.
+  const PRINTED = `If the browser didn't open, visit: \u001b]8;;${MANUAL}\u0007${MANUAL}\u001b]8;;\u0007\r\nPaste code here if prompted > `;
   const terminalFlow = (authorizationUrl: string | null): ServerProviderEntry => ({
     ...baseEntry("claudeAgent"),
     authFlow: {
@@ -374,7 +377,7 @@ describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () 
       authorizationUrl,
       expiresAt: null,
       message: "Complete sign-in to continue.",
-      interaction: { type: "terminal", id: "terminal", output: "Paste code here if prompted > ", outputOffset: 30 },
+      interaction: { type: "terminal", id: "terminal", output: PRINTED, outputOffset: PRINTED.length },
     },
   });
 
@@ -388,8 +391,16 @@ describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () 
     expect(dom.textContent).toContain("Finish signing in in your browser.");
     expect(dom.textContent).not.toContain("Finish signing in in the provider’s terminal.");
     expect(labels).toEqual(expect.arrayContaining(["Open browser", "Copy sign-in link", "Send", "Cancel"]));
-    expect(dom.textContent).toContain("If the page shows a code instead of finishing, paste it here.");
+    expect(dom.textContent).toContain("If the page shows a code instead of finishing, or this window is on another device, open the link below and paste the code here.");
     expect(dom.textContent).toContain("Paste code here if prompted >");
+    expect(dom.textContent).not.toContain("\u001b");
+    // The printed manual link is a usable link (a browser on another device opens it and gets a code to paste).
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const manual = Array.from(dom.querySelectorAll("pre a")) as HTMLAnchorElement[];
+    expect(manual.map((a) => a.textContent)).toEqual([MANUAL]);
+    await act(async () => manual[0]!.click());
+    expect(open).toHaveBeenCalledWith(MANUAL, "_blank", "noopener,noreferrer");
+    open.mockRestore();
     await act(async () => {
       buttons.find((b) => b.textContent?.trim() === "Copy sign-in link")!.click();
     });

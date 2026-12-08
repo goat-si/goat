@@ -837,7 +837,9 @@ async fn run_terminal_sign_in(
                 continue;
             }
             offset += append_terminal_output(&mut transcript, &chunk);
-            if seen_url.is_none() {
+            // Once the person typed, an echoed paste (a callback URL with its code) is never taken
+            // for the sign-in link.
+            if seen_url.is_none() && output_terminal.nothing_typed() {
                 line_buf.push_str(&chunk);
                 while let Some(pos) = line_buf.find(['\n', '\r']) {
                     let line = line_buf[..pos].to_owned();
@@ -854,23 +856,24 @@ async fn run_terminal_sign_in(
                 }
             }
             output_flow.update_terminal_output(
-                output_terminal.masked(&transcript),
+                output_terminal.masked(&transcript, offset),
                 offset,
                 seen_url.clone(),
             );
         }
         if seen_url.is_none()
+            && output_terminal.nothing_typed()
             && !line_buf.is_empty()
             && let Some(url) = pty_sign_in_url(&line_buf, &url_secrets)
         {
             seen_url = Some(url);
             output_flow.update_terminal_output(
-                output_terminal.masked(&transcript),
+                output_terminal.masked(&transcript, offset),
                 offset,
                 seen_url,
             );
         }
-        let _ = output_done.send((output_terminal.masked(&transcript), offset));
+        let _ = output_done.send((output_terminal.masked(&transcript, offset), offset));
     });
 
     let code = loop {
@@ -1141,7 +1144,13 @@ impl SignInFlows {
                         .map_err(|_| unavailable())?;
                 }
                 if !data.is_empty() {
-                    handle.remember_typed(&data);
+                    let at = match &state.interaction {
+                        Some(Some(ProviderAuthInteraction::Terminal { output_offset, .. })) => {
+                            output_offset.unwrap_or(0)
+                        }
+                        _ => 0,
+                    };
+                    handle.remember_typed(&data, at);
                     handle.write(data.as_bytes()).map_err(|_| unavailable())?;
                 }
                 Ok(state)
@@ -1558,15 +1567,22 @@ struct Typed(Mutex<goat2_engine_api::terminal_text::TypedInput>);
 
 #[cfg(any(unix, windows))]
 impl Typed {
-    fn remember(&self, data: &str) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(data);
-    }
-
-    fn mask(&self, transcript: &str) -> String {
+    fn remember(&self, data: &str, at: u64) {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .mask(transcript)
+            .push(data, at);
+    }
+
+    fn mask(&self, transcript: &str, end: u64) -> String {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mask(transcript, end)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 }
 
@@ -1579,7 +1595,6 @@ mod pty {
     //! the one the Unix spawn's `Command` would give the child.
 
     use std::ffi::OsString;
-    use std::process::Command;
 
     use goat2_engine_api::conpty;
 
@@ -1619,13 +1634,8 @@ mod pty {
                 false,
                 launch.cwd.as_deref(),
             );
-            let mut command = Command::new(&program);
-            command.env_clear();
-            for (k, v) in &child_env {
-                command.env(k, v);
-            }
-            goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, false);
-            let env = conpty::command_environment(&command, true);
+            let mut env = child_env;
+            conpty::drop_inspector_node_options(&mut env);
             let inner = conpty::Terminal::spawn(&conpty::Spawn {
                 program: &program,
                 args: &args,
@@ -1640,12 +1650,17 @@ mod pty {
             })
         }
 
-        pub fn remember_typed(&self, data: &str) {
-            self.typed.remember(data);
+        pub fn remember_typed(&self, data: &str, at: u64) {
+            self.typed.remember(data, at);
         }
 
-        pub fn masked(&self, transcript: &str) -> String {
-            self.typed.mask(transcript)
+        pub fn masked(&self, transcript: &str, end: u64) -> String {
+            self.typed.mask(transcript, end)
+        }
+
+        /// Nothing typed yet (output is scanned for a sign-in link only until then).
+        pub fn nothing_typed(&self) -> bool {
+            self.typed.is_empty()
         }
 
         pub fn reader(&self) -> Reader {
@@ -1812,12 +1827,17 @@ mod pty {
             })
         }
 
-        pub fn remember_typed(&self, data: &str) {
-            self.typed.remember(data);
+        pub fn remember_typed(&self, data: &str, at: u64) {
+            self.typed.remember(data, at);
         }
 
-        pub fn masked(&self, transcript: &str) -> String {
-            self.typed.mask(transcript)
+        pub fn masked(&self, transcript: &str, end: u64) -> String {
+            self.typed.mask(transcript, end)
+        }
+
+        /// Nothing typed yet (output is scanned for a sign-in link only until then).
+        pub fn nothing_typed(&self) -> bool {
+            self.typed.is_empty()
         }
 
         pub fn reader(&self) -> Reader {

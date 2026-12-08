@@ -6,12 +6,6 @@
 //! a line a program reads in cooked mode, and a CLI may print a pasted code itself, so drivers
 //! mask the values the person typed.
 
-/// Shortest typed value that is masked: shorter answers (menu choices such as `1` or `y`) are
-/// not secrets and masking them would garble ordinary output.
-pub const MIN_MASKED_CHARS: usize = 6;
-/// Shortest unfinished echo at the end of a transcript that is masked as a possible secret start.
-const MIN_MASKED_TAIL_CHARS: usize = 3;
-
 /// Removes ANSI CSI and OSC sequences (an OSC 8 hyperlink keeps only its visible text) and other
 /// two-character escapes.
 pub fn strip_ansi(input: &str) -> String {
@@ -52,13 +46,19 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// What the person typed into a sign-in terminal, whole lines or one key at a time: finished lines
-/// of at least [MIN_MASKED_CHARS] characters, and the line being typed. Backspace removes the last
-/// character; escape sequences (arrow keys) and other control characters are left out.
+/// What the person typed into a sign-in terminal, whole lines or one key at a time, each value with
+/// the terminal output's running offset (UTF-16 units) when typing it began. Backspace removes the
+/// last character; escape sequences (arrow keys) and other control characters are left out.
+///
+/// [TypedInput::mask] replaces every typed value, whatever its length, and an unfinished echo of one
+/// at the end (any prefix, so an echo split across reads is masked from its first character), but
+/// only in output written after the value was typed: a short answer such as `1` never masks the text
+/// (a sign-in link) that was on screen before it.
 #[derive(Debug, Default, Clone)]
 pub struct TypedInput {
-    lines: Vec<String>,
+    values: Vec<(String, u64)>,
     pending: String,
+    pending_from: u64,
     escape: Escape,
 }
 
@@ -71,7 +71,8 @@ enum Escape {
 }
 
 impl TypedInput {
-    pub fn push(&mut self, data: &str) {
+    /// Records `data` sent when the output's running offset was `at`.
+    pub fn push(&mut self, data: &str, at: u64) {
         for c in data.chars() {
             match (self.escape, c) {
                 (Escape::Start, '[') => self.escape = Escape::Csi,
@@ -84,59 +85,69 @@ impl TypedInput {
                 (Escape::None, '\x1b') => self.escape = Escape::Start,
                 (Escape::None, '\r' | '\n') => {
                     let line = std::mem::take(&mut self.pending);
-                    if line.chars().count() >= MIN_MASKED_CHARS && !self.lines.contains(&line) {
-                        self.lines.push(line);
+                    if !line.is_empty() {
+                        self.values.push((line, self.pending_from));
                     }
                 }
                 (Escape::None, '\x7f' | '\x08') => {
                     self.pending.pop();
                 }
                 (Escape::None, c) if c.is_control() => {}
-                (Escape::None, c) => self.pending.push(c),
+                (Escape::None, c) => {
+                    if self.pending.is_empty() {
+                        self.pending_from = at;
+                    }
+                    self.pending.push(c);
+                }
             }
         }
     }
 
-    /// [mask_typed] with the finished lines and, from three characters on, the line being typed.
-    pub fn mask(&self, transcript: &str) -> String {
-        let mut values = self.lines.clone();
-        if self.pending.chars().count() >= MIN_MASKED_TAIL_CHARS {
-            values.push(self.pending.clone());
-        }
-        mask_typed(transcript, &values)
+    /// True until the person typed a character (an Enter alone does not count).
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.pending.is_empty()
     }
-}
 
-/// The transcript with every typed value replaced by `*` (one per UTF-16 unit, so lengths and
-/// output offsets stay as they were), and an unfinished echo at its end (a prefix of a typed
-/// value of at least three characters) masked the same way.
-pub fn mask_typed(transcript: &str, typed: &[String]) -> String {
-    let mut masked = transcript.to_owned();
-    let mut longest_first: Vec<&String> = typed.iter().filter(|t| !t.is_empty()).collect();
-    longest_first.sort_by_key(|t| std::cmp::Reverse(t.len()));
-    for value in &longest_first {
-        if masked.contains(value.as_str()) {
-            masked = masked.replace(value.as_str(), &stars(value));
-        }
-    }
-    let mut tail = 0;
-    for value in &longest_first {
-        for (end, _) in value.char_indices().skip(MIN_MASKED_TAIL_CHARS) {
-            if end > tail && masked.ends_with(&value[..end]) {
-                tail = end;
+    /// The transcript, whose last character ends at running offset `end`, with typed values
+    /// replaced by `*` (one per UTF-16 unit, so lengths and offsets stay as they were).
+    pub fn mask(&self, transcript: &str, end: u64) -> String {
+        let units = transcript.encode_utf16().count() as u64;
+        let first = end.saturating_sub(units);
+        // Byte index of running offset `at` in the transcript (0 when it is before the transcript).
+        let index = |at: u64| -> usize {
+            let mut offset = first;
+            for (i, c) in transcript.char_indices() {
+                if offset >= at {
+                    return i;
+                }
+                offset += c.len_utf16() as u64;
+            }
+            transcript.len()
+        };
+        let mut hidden = vec![false; transcript.len()];
+        let pending = (!self.pending.is_empty()).then(|| (self.pending.clone(), self.pending_from));
+        for (value, from) in self.values.iter().cloned().chain(pending) {
+            let region = index(from);
+            for (at, found) in transcript[region..].match_indices(value.as_str()) {
+                hidden[region + at..region + at + found.len()].fill(true);
+            }
+            for (cut, _) in value.char_indices().skip(1) {
+                let prefix = &value[..cut];
+                if transcript.ends_with(prefix) && transcript.len() - prefix.len() >= region {
+                    hidden[transcript.len() - prefix.len()..].fill(true);
+                }
             }
         }
+        let mut out = String::with_capacity(transcript.len());
+        for (i, c) in transcript.char_indices() {
+            if hidden[i] {
+                out.extend(std::iter::repeat_n('*', c.len_utf16()));
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
-    if tail > 0 {
-        let start = masked.len() - tail;
-        let stars = stars(&masked[start..]);
-        masked.replace_range(start.., &stars);
-    }
-    masked
-}
-
-fn stars(value: &str) -> String {
-    "*".repeat(value.encode_utf16().count())
 }
 
 #[cfg(test)]
@@ -151,59 +162,70 @@ mod tests {
         assert_eq!(strip_ansi("a\x1b]0;title\x1b\\b"), "ab");
     }
 
+    fn units(text: &str) -> u64 {
+        text.encode_utf16().count() as u64
+    }
+
     #[test]
-    fn typed_values_are_masked_without_changing_lengths() {
+    fn typed_values_of_any_length_are_masked_in_later_output_only() {
+        let before = "Pick 1 or 2 > ";
         let mut typed = TypedInput::default();
-        typed.push("s3cr3t-code\r");
-        let out = typed.mask("Paste > s3cr3t-code\r\nok s3cr3t-code");
-        assert_eq!(out, "Paste > ***********\r\nok ***********");
-        let mut short = TypedInput::default();
-        short.push("1\r");
+        typed.push("1\r", units(before));
+        let out = format!("{before}1\r\nStep 1 done");
         assert_eq!(
-            short.mask("choice 1"),
-            "choice 1",
-            "short answers are not secrets"
+            typed.mask(&out, units(&out)),
+            "Pick 1 or 2 > *\r\nStep * done"
         );
-        let wide = vec!["\u{1F600}abcdef".to_owned()];
-        let masked = mask_typed("x \u{1F600}abcdef", &wide);
-        assert_eq!(
-            masked.encode_utf16().count(),
-            "x \u{1F600}abcdef".encode_utf16().count()
-        );
+        let mut code = TypedInput::default();
+        code.push("s3cr3t-code\r", 8);
+        let out = "Paste > s3cr3t-code\r\nok s3cr3t-code";
+        let masked = code.mask(out, units(out));
+        assert_eq!(masked, "Paste > ***********\r\nok ***********");
+        assert_eq!(units(&masked), units(out), "lengths stay");
     }
 
     #[test]
-    fn an_echo_split_across_reads_is_masked_while_unfinished() {
-        let typed = vec!["s3cr3t-code".to_owned()];
-        assert_eq!(mask_typed("Paste > s3cr", &typed), "Paste > ****");
-        assert_eq!(
-            mask_typed("Paste > s3", &typed),
-            "Paste > s3",
-            "too short to tell"
-        );
-        assert_eq!(
-            mask_typed("Paste > s3cr3t-code", &typed),
-            "Paste > ***********"
-        );
+    fn an_echo_split_across_reads_is_masked_from_its_first_character() {
+        let mut typed = TypedInput::default();
+        typed.push("s3cr3t-code\r", 8);
+        for (chunk, masked) in [
+            ("Paste > s", "Paste > *"),
+            ("Paste > s3cr", "Paste > ****"),
+            ("Paste > s3cr3t-code", "Paste > ***********"),
+        ] {
+            assert_eq!(typed.mask(chunk, units(chunk)), masked);
+        }
     }
-}
-
-#[cfg(test)]
-mod typed_input_tests {
-    use super::TypedInput;
 
     #[test]
     fn keys_typed_one_at_a_time_are_masked_as_they_echo() {
         let mut typed = TypedInput::default();
+        assert!(typed.is_empty());
+        typed.push("\r", 0);
+        assert!(typed.is_empty(), "Enter alone types nothing");
         for key in ["s", "3", "c", "x", "\x7f", "r", "\x1b[D", "3"] {
-            typed.push(key);
+            typed.push(key, 8);
         }
+        assert!(!typed.is_empty());
         assert_eq!(
-            typed.mask("Paste > s3cr3"),
+            typed.mask("Paste > s3cr3", 13),
             "Paste > *****",
             "the line being typed"
         );
-        typed.push("t-code\r");
-        assert_eq!(typed.mask("> s3cr3t-code\r\n"), "> ***********\r\n");
+        typed.push("t-code\r", 13);
+        let out = "Paste > s3cr3t-code\r\n";
+        assert_eq!(typed.mask(out, units(out)), "Paste > ***********\r\n");
+    }
+
+    #[test]
+    fn output_trimmed_from_the_front_keeps_offsets() {
+        let mut typed = TypedInput::default();
+        typed.push("abc\r", 1_000);
+        // The transcript was trimmed: "abcabc" ends at 1,009 and starts after the typing at 1,000.
+        assert_eq!(typed.mask("abcabc", 1_009), "******");
+        let mut later = TypedInput::default();
+        later.push("abc\r", 1_003);
+        // "abcabc" ends at 1,006, so its first copy (from 1,000) was on screen before the typing.
+        assert_eq!(later.mask("abcabc", 1_006), "abc***");
     }
 }

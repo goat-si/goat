@@ -44,3 +44,29 @@ Measured with a scratch `CLAUDE_CONFIG_DIR` and a recording `BROWSER` stub:
 - Windows: `#[cfg(windows)]` ConPTY tests (echo through `cmd.exe`, exit code, kill), `cargo clippy --target x86_64-pc-windows-msvc` where buildable locally, real run on a Windows x64 machine by the coordinator.
 - Gates: `cargo test -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-api`, clippy `-D warnings`, `cargo check --workspace --tests`, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`, `python3 scripts/check-layers.py --manifests`, web typecheck + the touched web tests.
 
+
+## 2026-12-08 progress
+
+Commits on `goat2_fix_win_provider_conpty_auth` (base `dde1e28818`): red test `26abc83c74`, Claude `0dfa5644a8`, ACP `05c06faf4b`, web `3c39edcedd`, then the review-round-1 fix commit.
+
+Plan audit (Terra xhigh), dispositions:
+
+- Windows echo of typed secrets (P1): what the person types is masked in every published transcript with same-length `*` (`goat2_engine_api::terminal_text::TypedInput`), any length, every partial echo from its first character, in output written after it was typed.
+- Remote viewer and the localhost callback (P1): the first offered link stays the one-click page; the transcript is shown without escapes and its https links are clickable, so the printed manual page plus the paste field work from another device. NOT RUN: a real cross-host sign-in.
+- Windows `BROWSER` injection (P1): the PowerShell `-File` helper takes the URL as a literal `$args` string; the URL is the CLI's own percent-encoded OAuth URL, a launch that altered it fails [valid_sign_in_url] and the printed page is offered after 5 s; helper paths with shell-special characters disable the helper. NOT RUN: Claude Code's Windows build launching it.
+- ConPTY lifecycle (P1): console-side pipe ends closed right after `CreatePseudoConsole`, attribute list alive until `CreateProcessW` returns, `CREATE_SUSPENDED` + kill-on-close job before `ResumeThread`, the suspended child terminated on any failure before the resume, `ClosePseudoConsole` on its own thread once the child exited or was killed.
+- Captured vs printed race (P2): the first offered link never changes.
+- `provider_diagnosis` still naming `claude auth login` (P2): it names the command only when the driver cannot sign in, which is now never on Unix or Windows; left as is.
+- Unix temp path quoting (P2): the scripts find their folder from `$0` / `$PSScriptRoot`; no path is written into them.
+
+Code review round 1 (Terra xhigh, BLOCK on three P1), dispositions:
+
+1. Short or split echoes leaked: masking now covers any length and any prefix (tests in `terminal_text.rs` and `tests/auth.rs` `an_echoed_paste_is_masked_and_never_becomes_the_link`).
+2. A pasted callback URL could become `authorization_url`: both drivers stop scanning output for a link once the person typed anything. The flow test covers the masking; the scan stop is shown by code (the fake exits before the 5 s grace would offer a printed link).
+3. Remote flow: the manual link is clickable in the transcript (web lifecycle test).
+
+Ratchets fixed on the way: `ProviderDetail.tsx` back under 1,000 lines (terminal transcript and input in `apps/web/src/providers/SignInTerminal.tsx`), no environment-only `Command` on Windows, ConPTY pipes under `spawn_guard::create_locked`, the fake's `BROWSER` call under `spawn_locked` with no console window.
+
+Verification on macOS (this lane): `cargo test -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-api`, clippy `-D warnings` on those crates, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-web-i18n.ts`, `node scripts/check-discipline.ts`, `python3 scripts/check-layers.py --manifests`, the web provider tests and `tsc --noEmit`. Windows type-check: `cargo clippy --target x86_64-pc-windows-msvc --tests` on the three crates (C build scripts stubbed; no linking).
+
+NOT RUN: the `#[cfg(windows)]` ConPTY tests and the Claude/ACP sign-in flow on real Windows (handed to the coordinator's Windows x64 run); a real Claude Code login end to end; a cross-host (remote viewer) sign-in.
