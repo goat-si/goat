@@ -25,7 +25,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 ## 2. Fail-closed safety, refusal codes & uncatchable `taint_abort`
 
 - **Privacy curtain & secure surfaces**: `AXSecureTextField` (iOS) and `FLAG_SECURE` windows (Android) fail closed. Never read, screenshot-scrape, or bypass password, passcode, banking, or biometric surfaces.
-- **Lock screen & biometrics**: when `locked: true`, `wait_auth_pending`, or Face ID / Touch ID / passcode / CAPTCHA appears, stop immediately and ask the human to unlock or authenticate (or wait via `waitAuth` where exposed).
+- **Lock screen & biometrics**: when `locked: true`, `wait_auth_pending`, or Face ID / Touch ID / passcode / CAPTCHA appears, stop immediately and ask the human to unlock or authenticate. GOAT does not offer agents a waitAuth handoff yet: end the turn or poll with `phone.observe()` until `locked: false`.
 - **Incoming calls & banners**: `incoming_call_active` (`call_guard`) blocks input during an incoming call, and `banner_guard` protects top notification banners (`y < 0.16`) from accidental taps.
 - **Uncatchable `taint_abort` (Readback Honesty)**: after any `unverifiable` or `unknown` / `unknown_outcome` phone mutation, the host immediately aborts the cell with `abortReason: "taint_abort"` (`poisoned: true`), piercing guest `try / catch`. Subsequent mutations refuse with `tainted_session` until a fresh `await phone.observe()` clears taint. Never blindly resend a tap or text input.
 - **Phone refusal codes (all 13 engine codes + host policy codes)**:
@@ -44,7 +44,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - **App Switcher**: slower swipe up from bottom edge and pause (`edge: "bottom"`, `motion: "place"`).
   - **Control Center** (iOS) / **Quick Settings** (Android): swipe down from top-right (`edge: "top"`).
   - **Notification Center**: swipe down from top-left / top-center (`edge: "top"`).
-- Wait for animations to settle (`await sleep(300)` or `waitStable()` where exposed) before calling `await phone.observe()`.
+- Wait for animations to settle (`await phone.waitStable()`) before calling `await phone.observe()`; wait for a screen with `await phone.waitFor(text)` / `await phone.waitGone(text)` (they only observe and send nothing; `waitGone` ends `wait_inconclusive` on a locked, secure or curtained screen).
 
 ### Screen orientation & rotation
 - Call `await phone.describe()` to read the current orientation (`portrait`, `portrait_upside_down`, `landscape_left`, `landscape_right`) and screen geometry.
@@ -60,7 +60,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 
 ### Locked device / biometric auth
 - Symptom: `locked: true`, `wait_auth_pending`, `screen_locked`, or Face ID / Touch ID / passcode prompt.
-- Recovery: stop mutating actions immediately, tell the person the device needs unlock/authentication, and either wait for them (`waitAuth`) or end the turn so they can unlock and reply. Re-observe once unlocked.
+- Recovery: stop mutating actions immediately, tell the person the device needs unlock/authentication, and end the turn so they can unlock and reply. Re-observe once unlocked.
 
 ### Disconnected USB / Wi-Fi pairing drop
 - Symptom: `device_not_found`, `unavailable`, `runtime_unavailable`, or transport drop.

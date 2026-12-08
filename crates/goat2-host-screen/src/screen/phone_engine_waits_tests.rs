@@ -1,0 +1,282 @@
+//! Host-level tests for the phone wait / pressKey / releaseHid handlers, through
+//! [`Goat2PhoneEngine::call`] on the in-process mock device.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_phone::{
+    ActionEffect, BoundingBox, CommandReceipt, CommandVerdict, ElementRef, Goat2PhoneAdapter,
+    MockPhoneDriver, ObservedElement, SnapshotId,
+};
+use serde_json::json;
+
+use super::map_wait_receipt;
+use crate::screen::phone_port::{
+    AllowAllPhonePolicy, AppLimits, Effect, Goat2PhoneEngine, PhoneBinding, PhoneCallCtx,
+    PhoneEngine, PhoneMethod,
+};
+
+const DEVICE: &str = "mock-ios-01";
+
+fn element(ref_id: &str, label: &str) -> ObservedElement {
+    ObservedElement {
+        element_ref: ElementRef::new(SnapshotId::new("s").unwrap(), ref_id).unwrap(),
+        role: "button".to_owned(),
+        label: label.to_owned(),
+        value: None,
+        bounds: BoundingBox {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 40.0,
+        },
+        enabled: true,
+        is_secure: false,
+    }
+}
+
+async fn setup(
+    unlocked: bool,
+) -> (
+    Goat2PhoneEngine,
+    Arc<Goat2PhoneAdapter>,
+    Arc<MockPhoneDriver>,
+    u64,
+) {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(!unlocked);
+    let adapter = Arc::new(adapter);
+    let lease = adapter
+        .claim_control(DEVICE, "wait-host-test")
+        .await
+        .unwrap();
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    (engine, adapter, driver, lease.control_epoch)
+}
+
+fn ctx(epoch: u64, budget: Duration) -> PhoneCallCtx {
+    PhoneCallCtx {
+        thread: goat2_contracts::ThreadId::new("t-wait"),
+        run_id: goat2_contracts::RunId::new("run-wait"),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: DEVICE.to_owned(),
+            control_epoch: Some(epoch),
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + budget,
+        secret_requests: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_returns_the_ref_without_an_effect() {
+    let (engine, _adapter, driver, epoch) = setup(true).await;
+    driver.set_custom_elements(Some(vec![element("@e3", "Continue")]));
+    let reply = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitFor,
+            json!({ "text": "continue", "timeoutMs": 2000 }),
+        )
+        .await
+        .expect("waitFor finds the text");
+    assert_eq!(reply.value["refId"], json!("@e3"));
+    assert_eq!(reply.effect, Effect::NotSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_timeout_is_not_sent_and_clamped_to_the_cell_deadline() {
+    let (engine, _adapter, _driver, epoch) = setup(true).await;
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitFor,
+            json!({ "text": "never on screen", "timeoutMs": 300 }),
+        )
+        .await
+        .expect_err("times out");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("wait_timeout", Effect::NotSent)
+    );
+
+    // A 60 s request in a cell with 2 s left ends by the deadline less the 500 ms margin.
+    let started = tokio::time::Instant::now();
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(2)),
+            PhoneMethod::PhoneWaitFor,
+            json!({ "text": "never on screen", "timeoutMs": 60000 }),
+        )
+        .await
+        .expect_err("times out at the clamp");
+    assert_eq!(err.code(), "wait_timeout");
+    assert!(
+        started.elapsed() <= Duration::from_millis(1_500),
+        "{:?}",
+        started.elapsed()
+    );
+
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_millis(400)),
+            PhoneMethod::PhoneWaitGone,
+            json!({ "text": "x" }),
+        )
+        .await
+        .expect_err("no time left");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("deadline_exceeded", Effect::NotSent)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_gone_on_a_locked_phone_is_inconclusive() {
+    let (engine, _adapter, _driver, epoch) = setup(false).await;
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitGone,
+            json!({ "text": "this is not shown", "timeoutMs": 1000 }),
+        )
+        .await
+        .expect_err("a locked screen cannot prove absence");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("wait_inconclusive", Effect::NotSent)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_refuse_under_the_privacy_curtain() {
+    let (engine, adapter, driver, epoch) = setup(true).await;
+    driver.set_custom_elements(Some(vec![element("@e3", "Continue")]));
+    adapter.privacy_curtain().set_global_curtain(true);
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitFor,
+            json!({ "text": "continue" }),
+        )
+        .await
+        .expect_err("curtain");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("privacy_curtain_active", Effect::NotSent)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_arguments_are_checked_before_anything_runs() {
+    let (engine, _adapter, _driver, epoch) = setup(true).await;
+    for (method, args) in [
+        (PhoneMethod::PhoneWaitFor, json!({ "text": "" })),
+        (
+            PhoneMethod::PhoneWaitFor,
+            json!({ "text": "x".repeat(257) }),
+        ),
+        (
+            PhoneMethod::PhoneWaitGone,
+            json!({ "text": "ok", "timeoutMs": 0 }),
+        ),
+        (
+            PhoneMethod::PhoneWaitGone,
+            json!({ "text": "ok", "timeoutMs": 60001 }),
+        ),
+        (PhoneMethod::PhoneWaitStable, json!({ "stableMs": 20 })),
+        (
+            PhoneMethod::PhoneWaitStable,
+            json!({ "stableMs": 2000, "timeoutMs": 1000 }),
+        ),
+        (PhoneMethod::PhonePressKey, json!({ "key": "" })),
+        (PhoneMethod::PhonePressKey, json!({ "key": "k".repeat(65) })),
+    ] {
+        let err = engine
+            .call(ctx(epoch, Duration::from_secs(10)), method, args.clone())
+            .await
+            .expect_err("invalid");
+        assert_eq!(err.code(), "invalid_argument", "{method:?} {args}");
+        assert_eq!(err.effect(), Effect::NotSent);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_stable_press_key_and_release_hid_reach_the_device() {
+    let (engine, _adapter, driver, epoch) = setup(true).await;
+    let stable = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitStable,
+            json!({ "stableMs": 100, "timeoutMs": 1000 }),
+        )
+        .await
+        .expect("waitStable");
+    assert_eq!(stable.effect, Effect::NotSent);
+
+    let pressed = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhonePressKey,
+            json!({ "key": "enter" }),
+        )
+        .await
+        .expect("pressKey");
+    assert_eq!(pressed.effect, Effect::Started);
+
+    let before = driver.release_hid_count();
+    let released = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneReleaseHid,
+            json!({}),
+        )
+        .await
+        .expect("releaseHid");
+    assert_eq!(released.effect, Effect::Started);
+    assert_eq!(driver.release_hid_count(), before + 1);
+}
+
+/// A wait sends no input: an outcome the device could not confirm maps to a not-sent refusal, never
+/// to an unknown effect that would abort and taint the cell.
+#[test]
+fn unverified_wait_outcomes_never_report_an_unknown_effect() {
+    for (verdict, effect) in [
+        (CommandVerdict::Unverifiable, ActionEffect::Unknown),
+        (CommandVerdict::Confirmed, ActionEffect::Unknown),
+        (CommandVerdict::Refused, ActionEffect::Done),
+    ] {
+        let err = map_wait_receipt(CommandReceipt {
+            verdict,
+            effect,
+            snapshot_id: None,
+            error_code: Some("unknown_outcome".to_owned()),
+            nothing_sent: false,
+            detail: json!({}),
+        })
+        .expect_err("not confirmed");
+        assert_eq!(
+            (err.code(), err.effect()),
+            ("wait_unverified", Effect::NotSent),
+            "{verdict:?} {effect:?}"
+        );
+    }
+    let err = map_wait_receipt(CommandReceipt {
+        verdict: CommandVerdict::Refused,
+        effect: ActionEffect::NotSent,
+        snapshot_id: None,
+        error_code: Some("wait_inconclusive".to_owned()),
+        nothing_sent: true,
+        detail: json!({}),
+    })
+    .expect_err("refused");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("wait_inconclusive", Effect::NotSent)
+    );
+}

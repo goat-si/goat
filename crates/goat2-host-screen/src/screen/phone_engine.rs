@@ -21,6 +21,9 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_waits.rs"]
+mod waits;
+
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
 pub struct Goat2PhoneEngine {
     adapter: Arc<Goat2PhoneAdapter>,
@@ -902,6 +905,27 @@ impl PhoneEngine for Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 self.handle_release_control(&ctx, binding).await
             }
+            PhoneMethod::PhonePressKey => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_press_key(binding, &args).await
+            }
+            PhoneMethod::PhoneWaitFor | PhoneMethod::PhoneWaitGone => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_wait_text(&ctx, binding, &args, method == PhoneMethod::PhoneWaitFor)
+                    .await
+            }
+            PhoneMethod::PhoneWaitStable => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_wait_stable(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneReleaseHid => {
+                let binding = self.require_binding(&ctx)?;
+                self.handle_release_hid(binding).await
+            }
             PhoneMethod::PhoneEmergencyStop => {
                 let stop_all = match args.get("all") {
                     None | Some(Value::Null) => false,
@@ -1247,6 +1271,26 @@ fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static 
             "policy_denied",
             "Phone action denied by policy guard.",
             "Check device policy constraints.",
+        ),
+        "wait_timeout" => (
+            "wait_timeout",
+            "The phone wait ran out of time; a wait sends no input, so nothing was sent.",
+            "Call phone.observe() to see the screen, then wait again or act.",
+        ),
+        "wait_inconclusive" => (
+            "wait_inconclusive",
+            "The phone screen could not be read completely (locked, secure, curtained or unreadable), so it cannot show the text is gone; nothing was sent.",
+            "Call phone.observe() and check the lock and privacy state before waiting again.",
+        ),
+        "wait_unverified" => (
+            "wait_unverified",
+            "The phone wait could not confirm its result; a wait sends no input, so nothing was sent.",
+            "Call phone.observe() and wait again.",
+        ),
+        "deadline_exceeded" => (
+            "deadline_exceeded",
+            "Too little time is left in this cell to wait on the phone; nothing was sent.",
+            "Wait in a new cell, which starts with a fresh time budget.",
         ),
         _ => (
             "phone_refused",

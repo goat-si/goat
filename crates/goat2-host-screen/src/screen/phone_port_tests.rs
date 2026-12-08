@@ -95,7 +95,7 @@ async fn run_cell(
 
 #[test]
 fn phone_method_wire_names_round_trip() {
-    assert_eq!(PhoneMethod::ALL.len(), 12);
+    assert_eq!(PhoneMethod::ALL.len(), 17);
     for method in PhoneMethod::ALL {
         assert_eq!(PhoneMethod::from_wire(method.wire_name()), Some(method));
         let json = serde_json::to_value(method).unwrap();

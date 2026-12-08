@@ -1265,6 +1265,60 @@ impl CommandEngine {
         outcome
     }
 
+    /// One observation through the engine: the receipt the `Observe` command returns, with the
+    /// session's last observation, orientation and lock state updated. Waits poll through this so a
+    /// snapshot they return is the engine's current one.
+    async fn observe_receipt(&self, device_id: &str, method: &'static str) -> CommandReceipt {
+        let driver = {
+            let state = self.state.lock().await;
+            let Some(session) = state.sessions.get(device_id) else {
+                return refused(
+                    None,
+                    "device_not_found",
+                    json!({ "method": method, "deviceId": device_id }),
+                );
+            };
+            Arc::clone(&session.driver)
+        };
+        match driver.observe(device_id).await {
+            Ok(obs) => {
+                let curtain_active = self.privacy_curtain.is_active(device_id);
+                let snap = obs.snapshot_id.clone();
+                let detail = json!({
+                    "method": method,
+                    "deviceId": obs.device_id,
+                    "snapshotId": obs.snapshot_id,
+                    "platform": obs.platform,
+                    "orientation": obs.orientation,
+                    "foregroundBundle": obs.foreground_bundle,
+                    "locked": obs.locked,
+                    "secureScreenDetected": obs.secure_screen_detected,
+                    "privacyCurtainActive": curtain_active,
+                    "elements": obs.elements,
+                });
+                let mut state = self.state.lock().await;
+                if let Some(session) = state.sessions.get_mut(device_id) {
+                    session.descriptor.orientation = obs.orientation;
+                    session.descriptor.locked = obs.locked;
+                    session.last_observation = Some(obs);
+                }
+                CommandReceipt {
+                    verdict: CommandVerdict::Confirmed,
+                    effect: ActionEffect::Done,
+                    snapshot_id: Some(snap),
+                    error_code: None,
+                    nothing_sent: false,
+                    detail,
+                }
+            }
+            Err(err) => refused(
+                None,
+                error_code_for(&err),
+                json!({ "method": method, "reason": err.to_string() }),
+            ),
+        }
+    }
+
     pub async fn execute_one(
         &self,
         target: impl Into<CommandTarget>,
@@ -1288,56 +1342,7 @@ impl CommandEngine {
         let method = command.method_name();
 
         if let PhoneCommand::Observe = &command {
-            let driver = {
-                let state = self.state.lock().await;
-                let Some(session) = state.sessions.get(device_id) else {
-                    return refused(
-                        None,
-                        "device_not_found",
-                        json!({ "method": method, "deviceId": device_id }),
-                    );
-                };
-                Arc::clone(&session.driver)
-            };
-            match driver.observe(device_id).await {
-                Ok(obs) => {
-                    let curtain_active = self.privacy_curtain.is_active(device_id);
-                    let snap = obs.snapshot_id.clone();
-                    let detail = json!({
-                        "method": method,
-                        "deviceId": obs.device_id,
-                        "snapshotId": obs.snapshot_id,
-                        "platform": obs.platform,
-                        "orientation": obs.orientation,
-                        "foregroundBundle": obs.foreground_bundle,
-                        "locked": obs.locked,
-                        "secureScreenDetected": obs.secure_screen_detected,
-                        "privacyCurtainActive": curtain_active,
-                        "elements": obs.elements,
-                    });
-                    let mut state = self.state.lock().await;
-                    if let Some(session) = state.sessions.get_mut(device_id) {
-                        session.descriptor.orientation = obs.orientation;
-                        session.descriptor.locked = obs.locked;
-                        session.last_observation = Some(obs);
-                    }
-                    return CommandReceipt {
-                        verdict: CommandVerdict::Confirmed,
-                        effect: ActionEffect::Done,
-                        snapshot_id: Some(snap),
-                        error_code: None,
-                        nothing_sent: false,
-                        detail,
-                    };
-                }
-                Err(err) => {
-                    return refused(
-                        None,
-                        error_code_for(&err),
-                        json!({ "method": method, "reason": err.to_string() }),
-                    );
-                }
-            }
+            return self.observe_receipt(device_id, method).await;
         }
 
         if let PhoneCommand::ReleaseHid = &command {
@@ -1432,15 +1437,24 @@ impl CommandEngine {
             };
         }
 
-        if let PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. } = &command {
-            return CommandReceipt {
-                verdict: CommandVerdict::Confirmed,
-                effect: ActionEffect::Done,
-                snapshot_id: None,
-                error_code: None,
-                nothing_sent: false,
-                detail: json!({ "method": method }),
+        if let PhoneCommand::WaitFor { text, timeout_ms }
+        | PhoneCommand::WaitGone { text, timeout_ms } = &command
+        {
+            let mode = if matches!(command, PhoneCommand::WaitFor { .. }) {
+                crate::wait::WaitMode::Appear
+            } else {
+                crate::wait::WaitMode::Gone
             };
+            let curtain = Arc::clone(&self.privacy_curtain);
+            return crate::wait::wait_for_text(
+                method,
+                text,
+                mode,
+                *timeout_ms,
+                || self.observe_receipt(device_id, "phone.observe"),
+                || curtain.snapshot(device_id),
+            )
+            .await;
         }
 
         // Mutating commands below: enforce every safety fence fail-closed.
@@ -1893,40 +1907,10 @@ impl CommandEngine {
         request: BatchActionRequest,
     ) -> BatchActionReceipt {
         let target = target.into();
-        let total_steps = request.steps.len();
-        let mut receipts = Vec::with_capacity(total_steps);
-        let mut completed_steps = 0usize;
-        let mut halted = false;
-        let mut final_verdict = CommandVerdict::Confirmed;
-
-        for step in request.steps {
-            let receipt = self.execute_one(target.clone(), step).await;
-            let verdict = receipt.verdict;
-            receipts.push(receipt);
-            match verdict {
-                CommandVerdict::Confirmed => completed_steps += 1,
-                CommandVerdict::Refused => {
-                    final_verdict = CommandVerdict::Refused;
-                    if request.stop_on_failure {
-                        halted = true;
-                        break;
-                    }
-                }
-                CommandVerdict::Unverifiable => {
-                    final_verdict = CommandVerdict::Unverifiable;
-                    halted = true;
-                    break;
-                }
-            }
-        }
-
-        BatchActionReceipt {
-            completed_steps,
-            total_steps,
-            halted,
-            final_verdict,
-            receipts,
-        }
+        crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+            self.execute_one(target.clone(), step)
+        })
+        .await
     }
 }
 

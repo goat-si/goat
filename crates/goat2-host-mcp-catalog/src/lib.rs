@@ -146,10 +146,15 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   type(t: PhoneTarget, text: string): Promise<object>; // TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type!)
   swipe(from: { x: number; y: number }, to: { x: number; y: number }, o?: { durationMs?: number; motion?: "flick" | "place"; edge?: "none" | "top" | "bottom" | "left" | "right" }): Promise<object>;
   press(button: string): Promise<object>;
+  pressKey(key: string): Promise<object>; // keyboard key ("enter", "delete", "tab"); press() is for hardware buttons
   openApp(bundleId: string): Promise<object>;
   fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text"): Promise<object>;
   claimControl(): Promise<object>; // 0 arguments (no guest preempt/owner); required before mutations
   releaseControl(): Promise<object>; // 0 arguments
+  waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>; // polls observe until text shows; returns { refId?, snapshotId }; sends nothing
+  waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>; // until text is gone from a complete, unlocked, uncurtained screen
+  waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>; // until the screen stops changing
+  releaseHid(): Promise<object>; // 0 arguments; drops the device's input session (allowed after a halt)
   emergencyStop(): Promise<object>; // 0 arguments
 }
 // Batch decided steps in one cell and observe once at the end. A failed cell still returns its
@@ -170,7 +175,7 @@ type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boole
 interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
 interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?)}
 interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
-interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);openApp(id);fillSecret(h,m?);claimControl();releaseControl();emergencyStop()}
+interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);claimControl();releaseControl();releaseHid();emergencyStop()}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
 // Traps: tab/app.type(text,target) vs phone.type(target,text) vs setValue/select/upload(target,val).
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}."#;
@@ -226,8 +231,12 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract
 // - phone.type(target, text): target first, text second; verify Korean/CJK IME text via phone.observe({ screenshot: true }) before submit.
 // - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right" }): durationMs 1..30000.
 // - phone.press(button): hardware/system button name ("home", "lock", "volume_up", "volume_down", "back").
+// - phone.pressKey(key): keyboard key such as "enter", "delete" or "tab" (needs claimControl like other input).
 // - phone.openApp(bundleId): launches/activates app by bundle/package ID.
 // - phone.fillSecret(handle, mode?: "keypad" | "ax_press" | "text"): default "keypad"; fills agreed secret without echoing plaintext.
+// - phone.waitFor(text, { timeoutMs? }) / phone.waitGone(text, { timeoutMs? }): poll observe until the text shows (returns { refId?, snapshotId }) or is gone; timeoutMs 1..60000 (default 5000), cut to the cell deadline; sends no input. waitGone needs a complete screen read: locked, secure or curtained screens end wait_inconclusive.
+// - phone.waitStable({ stableMs?, timeoutMs? }): until the screen stops changing (stableMs 50..10000, default 250).
+// - phone.releaseHid(): drops the device's input session (0 args); allowed after a halt like emergencyStop().
 // Safety & taint_abort: fail-closed on privacy curtain, lock screen, incoming call, AXSecureTextField, FLAG_SECURE. An unverifiable/unknown phone effect aborts the cell with uncatchable abortReason: "taint_abort" (pierces try/catch) and subsequent mutations refuse with tainted_session until a fresh phone.observe() clears taint.
 // Phone refusal codes: privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, tainted_session, stale_reference, wait_auth_pending, incoming_call_active, no_secure_target_detected, device_not_found, invalid_argument, policy_denied (plus host-policy device_support_disabled, device_agent_access_disabled, device_control_unapproved, control_disabled, computer_use_emergency_stopped)."#;
 
@@ -522,6 +531,27 @@ mod tests {
 
     #[test]
     fn screen_target_api_catalog_documents_refused_result_and_desktop_methods() {
+        // The phone verbs the cell exposes are listed in the full API, the compact core and the
+        // phone topic alike; waitAuth is not exposed to agents (no human completion path yet).
+        for verb in [
+            "pressKey(",
+            "waitFor(",
+            "waitGone(",
+            "waitStable(",
+            "releaseHid(",
+        ] {
+            for (name, text) in [
+                ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+                ("SCREEN_TARGET_API_CORE", SCREEN_TARGET_API_CORE),
+                ("SCREEN_TARGET_API_PHONE", SCREEN_TARGET_API_PHONE),
+            ] {
+                assert!(text.contains(verb), "{name} must document phone {verb}");
+                assert!(
+                    !text.contains("waitAuth("),
+                    "{name} must not offer waitAuth"
+                );
+            }
+        }
         assert!(
             SCREEN_TARGET_API_CORE.len() <= 2_400,
             "SCREEN_TARGET_API_CORE must stay compact (<= 2,400 B), got {} B",

@@ -880,6 +880,27 @@ impl Goat2PhoneAdapter {
             };
         }
         let device_id = target.device_id.clone();
+        if let PhoneCommand::WaitFor { text, timeout_ms }
+        | PhoneCommand::WaitGone { text, timeout_ms } = &command
+        {
+            // Waits only observe; they run here for sidecar and in-process devices alike so both get
+            // the same polling, curtain and completeness rules (crate::wait).
+            let mode = if matches!(command, PhoneCommand::WaitFor { .. }) {
+                crate::wait::WaitMode::Appear
+            } else {
+                crate::wait::WaitMode::Gone
+            };
+            let curtain = Arc::clone(&self.privacy_curtain);
+            return crate::wait::wait_for_text(
+                command.method_name(),
+                text,
+                mode,
+                *timeout_ms,
+                || self.observe(target.clone()),
+                || curtain.snapshot(&device_id),
+            )
+            .await;
+        }
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
         let method = command.method_name();
@@ -1041,6 +1062,17 @@ impl Goat2PhoneAdapter {
                         }),
                     }],
                 };
+            }
+            if request.steps.iter().any(is_wait_step) {
+                // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
+                // order instead, each through act (which polls waits), with the engine's batch rules.
+                let mut batch =
+                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+                        self.act(target.clone(), step)
+                    })
+                    .await;
+                redact_batch_receipts(&mut batch);
+                return batch;
             }
             let mut batch = match self.sidecar.batch(&target, &request).await {
                 Ok(r) => {
@@ -1420,4 +1452,12 @@ impl Goat2PhoneAdapter {
     pub fn command_engine(&self) -> &Arc<CommandEngine> {
         &self.engine
     }
+}
+
+/// Wait steps a batch must run through [`Goat2PhoneAdapter::act`] rather than in one sidecar call.
+fn is_wait_step(step: &PhoneCommand) -> bool {
+    matches!(
+        step,
+        PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. }
+    )
 }

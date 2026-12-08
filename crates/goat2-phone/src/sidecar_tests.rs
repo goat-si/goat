@@ -928,6 +928,8 @@ fn redact_secure_element_values_clears_only_secure_values_and_drops_malformed_el
     let mut malformed = json!({ "elements": { "isSecure": true, "value": "leak" } });
     crate::redact_secure_element_values(&mut malformed);
     assert_eq!(malformed["elements"], json!([]));
+    assert_eq!(malformed["elementsMalformed"], json!(true));
+    assert!(detail.get("elementsMalformed").is_none());
 }
 
 #[cfg(unix)]

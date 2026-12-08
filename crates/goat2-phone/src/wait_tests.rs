@@ -1,0 +1,469 @@
+//! Tests for the shared wait loop (crate::wait), the shared batch stepping (crate::batch) and the
+//! engine / adapter wiring of PhoneCommand::WaitFor and PhoneCommand::WaitGone.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::batch::run_batch_steps;
+use crate::wait::{WaitMode, wait_for_text};
+use crate::{
+    ActionEffect, BoundingBox, CommandReceipt, CommandTarget, CommandVerdict, ElementRef,
+    Goat2PhoneAdapter, ObservedElement, PhoneCommand, PrivacyCurtainGate, SnapshotId,
+};
+
+fn element(snapshot: &str, ref_id: &str, label: &str) -> ObservedElement {
+    ObservedElement {
+        element_ref: ElementRef::new(SnapshotId::new(snapshot).unwrap(), ref_id).unwrap(),
+        role: "button".to_owned(),
+        label: label.to_owned(),
+        value: None,
+        bounds: BoundingBox {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 40.0,
+        },
+        enabled: true,
+        is_secure: false,
+    }
+}
+
+/// A confirmed observation receipt with explicit safe flags and the given elements.
+fn observation(elements: Value) -> CommandReceipt {
+    CommandReceipt {
+        verdict: CommandVerdict::Confirmed,
+        effect: ActionEffect::Done,
+        snapshot_id: Some(SnapshotId::new("snap-w1").unwrap()),
+        error_code: None,
+        nothing_sent: false,
+        detail: json!({
+            "method": "phone.observe",
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "elements": elements,
+        }),
+    }
+}
+
+fn labelled(label: &str) -> Value {
+    json!([{ "elementRef": { "snapshotId": "snap-w1", "refId": "@e4" }, "role": "text", "label": label }])
+}
+
+fn curtain() -> Arc<PrivacyCurtainGate> {
+    Arc::new(PrivacyCurtainGate::new())
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_returns_the_matching_ref_and_snapshot() {
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "  continue ",
+        WaitMode::Appear,
+        2_000,
+        || async { observation(labelled("Tap to Continue")) },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["refId"], json!("@e4"));
+    assert_eq!(out.detail["snapshotId"], json!("snap-w1"));
+    assert_eq!(out.detail["polls"], json!(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_gone_confirms_only_after_a_complete_observation_without_the_text() {
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_for_text(
+        "phone.waitGone",
+        "loading",
+        WaitMode::Gone,
+        5_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    observation(labelled("Loading..."))
+                } else {
+                    observation(labelled("Inbox"))
+                }
+            }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["gone"], json!(true));
+    assert_eq!(out.detail["polls"], json!(3));
+}
+
+/// Observations that cannot prove absence: the wait never confirms WaitGone on them and ends
+/// wait_inconclusive, nothing sent.
+#[tokio::test(start_paused = true)]
+async fn wait_gone_never_confirms_on_incomplete_observations() {
+    let malformed = {
+        let mut r = observation(json!([]));
+        r.detail["elementsMalformed"] = json!(true);
+        r
+    };
+    let missing_flags = {
+        let mut r = observation(labelled("Inbox"));
+        r.detail.as_object_mut().unwrap().remove("locked");
+        r
+    };
+    let null_flag = {
+        let mut r = observation(labelled("Inbox"));
+        r.detail["secureScreenDetected"] = Value::Null;
+        r
+    };
+    let locked = {
+        let mut r = observation(labelled("Inbox"));
+        r.detail["locked"] = json!(true);
+        r
+    };
+    let empty = observation(json!([]));
+    for (name, receipt) in [
+        ("malformed", malformed),
+        ("missing_flags", missing_flags),
+        ("null_flag", null_flag),
+        ("locked", locked),
+        ("empty", empty),
+    ] {
+        let gate = curtain();
+        let out = wait_for_text(
+            "phone.waitGone",
+            "loading",
+            WaitMode::Gone,
+            1_000,
+            || {
+                let receipt = receipt.clone();
+                async move { receipt }
+            },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(out.verdict, CommandVerdict::Refused, "{name}: {out:?}");
+        assert_eq!(out.effect, ActionEffect::NotSent, "{name}");
+        assert!(out.nothing_sent, "{name}");
+        assert_eq!(
+            out.error_code.as_deref(),
+            Some("wait_inconclusive"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_stops_on_an_active_curtain_even_when_the_text_is_on_screen() {
+    let gate = curtain();
+    gate.set_global_curtain(true);
+    let out = wait_for_text(
+        "phone.waitFor",
+        "continue",
+        WaitMode::Appear,
+        1_000,
+        || async { observation(labelled("Continue")) },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+    assert_eq!(out.effect, ActionEffect::NotSent);
+    assert!(out.detail.get("refId").is_none());
+
+    // The daemon's own curtain flag on the observation counts too.
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "continue",
+        WaitMode::Appear,
+        1_000,
+        || async {
+            let mut r = observation(labelled("Continue"));
+            r.detail["privacyCurtainActive"] = json!(true);
+            r
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+}
+
+/// A curtain that turns on and back off while one observation runs changes the epoch: the
+/// observation is discarded and the wait stops.
+#[tokio::test(start_paused = true)]
+async fn wait_discards_an_observation_taken_across_a_curtain_transition() {
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "continue",
+        WaitMode::Appear,
+        1_000,
+        || {
+            gate.set_global_curtain(true);
+            gate.set_global_curtain(false);
+            async { observation(labelled("Continue")) }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+    assert!(out.detail.get("refId").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_observation_cannot_outlive_the_wait() {
+    let gate = curtain();
+    let started = tokio::time::Instant::now();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "continue",
+        WaitMode::Appear,
+        1_500,
+        std::future::pending::<CommandReceipt>,
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(started.elapsed(), Duration::from_millis(1_500));
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"));
+    assert_eq!(out.effect, ActionEffect::NotSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn secure_values_never_match_and_bad_arguments_are_refused_unsent() {
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "hunter2",
+        WaitMode::Appear,
+        600,
+        || async {
+            observation(json!([{ "label": "Password", "value": "hunter2", "isSecure": true }]))
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"));
+
+    for (text, timeout) in [("", 1_000), ("   ", 1_000), ("ok", 0), ("ok", 60_001)] {
+        let out = wait_for_text(
+            "phone.waitFor",
+            text,
+            WaitMode::Appear,
+            timeout,
+            || async { observation(labelled("ok")) },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(
+            out.error_code.as_deref(),
+            Some("invalid_argument"),
+            "{text:?} {timeout}"
+        );
+        assert!(out.nothing_sent);
+    }
+    let long = "x".repeat(257);
+    let out = wait_for_text(
+        "phone.waitFor",
+        &long,
+        WaitMode::Appear,
+        1_000,
+        || async { observation(labelled("ok")) },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("invalid_argument"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_observation_ends_the_wait_unsent() {
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitGone",
+        "x",
+        WaitMode::Gone,
+        5_000,
+        || async {
+            CommandReceipt {
+                verdict: CommandVerdict::Refused,
+                effect: ActionEffect::NotSent,
+                snapshot_id: None,
+                error_code: Some("device_not_found".to_owned()),
+                nothing_sent: true,
+                detail: json!({}),
+            }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Refused);
+    assert_eq!(out.error_code.as_deref(), Some("device_not_found"));
+    assert_eq!(out.effect, ActionEffect::NotSent);
+    assert_eq!(out.detail["method"], json!("phone.waitGone"));
+}
+
+fn receipt(verdict: CommandVerdict) -> CommandReceipt {
+    CommandReceipt {
+        verdict,
+        effect: match verdict {
+            CommandVerdict::Confirmed => ActionEffect::Done,
+            CommandVerdict::Refused => ActionEffect::NotSent,
+            CommandVerdict::Unverifiable => ActionEffect::Unknown,
+        },
+        snapshot_id: None,
+        error_code: None,
+        nothing_sent: verdict == CommandVerdict::Refused,
+        detail: json!({}),
+    }
+}
+
+fn steps(n: usize) -> Vec<PhoneCommand> {
+    (0..n).map(|_| PhoneCommand::Observe).collect()
+}
+
+#[tokio::test]
+async fn batch_steps_keep_the_engine_batch_rules() {
+    // Refused with stop_on_failure: halts after the refused step.
+    let mut script = vec![CommandVerdict::Refused, CommandVerdict::Confirmed].into_iter();
+    let out = run_batch_steps(steps(2), true, |_| {
+        let v = script.next().unwrap();
+        async move { receipt(v) }
+    })
+    .await;
+    assert_eq!(
+        (
+            out.halted,
+            out.final_verdict,
+            out.completed_steps,
+            out.receipts.len(),
+            out.total_steps
+        ),
+        (true, CommandVerdict::Refused, 0, 1, 2)
+    );
+
+    // Refused without stop_on_failure: keeps going, not halted, still refused.
+    let mut script = vec![CommandVerdict::Refused, CommandVerdict::Confirmed].into_iter();
+    let out = run_batch_steps(steps(2), false, |_| {
+        let v = script.next().unwrap();
+        async move { receipt(v) }
+    })
+    .await;
+    assert_eq!(
+        (
+            out.halted,
+            out.final_verdict,
+            out.completed_steps,
+            out.receipts.len()
+        ),
+        (false, CommandVerdict::Refused, 1, 2)
+    );
+
+    // Unverifiable always halts, whatever stop_on_failure says.
+    let mut script = vec![CommandVerdict::Unverifiable, CommandVerdict::Confirmed].into_iter();
+    let out = run_batch_steps(steps(2), false, |_| {
+        let v = script.next().unwrap();
+        async move { receipt(v) }
+    })
+    .await;
+    assert_eq!(
+        (
+            out.halted,
+            out.final_verdict,
+            out.completed_steps,
+            out.receipts.len()
+        ),
+        (true, CommandVerdict::Unverifiable, 0, 1)
+    );
+}
+
+/// The in-process engine really waits: on origin the WaitFor/WaitGone arm confirmed at once without
+/// looking at the screen.
+#[tokio::test(start_paused = true)]
+async fn engine_wait_for_times_out_when_the_text_never_shows() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let out = adapter
+        .command_engine()
+        .execute_one(
+            CommandTarget::new("mock-ios-01"),
+            PhoneCommand::WaitFor {
+                text: "this text is not on screen".to_owned(),
+                timeout_ms: 1_000,
+            },
+        )
+        .await;
+    assert_eq!(out.verdict, CommandVerdict::Refused, "{out:?}");
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"));
+    assert_eq!(out.effect, ActionEffect::NotSent);
+}
+
+/// A direct engine wait returns the engine's current snapshot and ref, so the next action on that
+/// ref is accepted (not stale).
+#[tokio::test(start_paused = true)]
+async fn engine_wait_for_ref_and_snapshot_drive_the_next_tap() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    driver.set_custom_elements(Some(vec![element("s", "@e3", "Continue")]));
+    let lease = adapter
+        .claim_control("mock-ios-01", "wait-test")
+        .await
+        .unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let found = adapter
+        .command_engine()
+        .execute_one(
+            target.clone(),
+            PhoneCommand::WaitFor {
+                text: "continue".to_owned(),
+                timeout_ms: 2_000,
+            },
+        )
+        .await;
+    assert_eq!(found.verdict, CommandVerdict::Confirmed, "{found:?}");
+    let ref_id = found.detail["refId"].as_str().expect("refId").to_owned();
+    let snapshot =
+        SnapshotId::new(found.detail["snapshotId"].as_str().expect("snapshotId")).unwrap();
+    assert_eq!(ref_id, "@e3");
+    let tapped = adapter
+        .command_engine()
+        .execute_one(
+            target,
+            PhoneCommand::Tap {
+                ref_id,
+                snapshot_id: Some(snapshot),
+            },
+        )
+        .await;
+    assert_eq!(tapped.verdict, CommandVerdict::Confirmed, "{tapped:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn adapter_wait_gone_polls_until_the_element_leaves() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    driver.set_custom_elements(Some(vec![
+        element("s", "@e1", "Uploading"),
+        element("s", "@e2", "Cancel"),
+    ]));
+    let later = Arc::clone(&driver);
+    tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep paused tokio clock and an in-process mock (no child); it only orders the screen change
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        later.set_custom_elements(Some(vec![element("s", "@e2", "Done")]));
+    });
+    let out = adapter
+        .act(
+            CommandTarget::new("mock-ios-01"),
+            PhoneCommand::WaitGone {
+                text: "uploading".to_owned(),
+                timeout_ms: 5_000,
+            },
+        )
+        .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert!(out.detail["polls"].as_u64().unwrap() >= 2, "{out:?}");
+}
