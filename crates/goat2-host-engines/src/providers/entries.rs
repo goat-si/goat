@@ -1,0 +1,334 @@
+//! The published providers list: building each instance's entry from its probe, live catalog,
+//! workspace inventories and usage, and pushing it to subscribers.
+
+use super::*;
+
+impl Providers {
+    /// Rebuild the list and push it when it changed. Built and sent under the state lock, so
+    /// an older list never replaces a newer one. Nothing is published before the first list
+    /// has a row for every listed instance.
+    pub fn publish(&self, host: &dyn ProvidersHost) {
+        let state = self.state.lock().expect("providers");
+        self.publish_locked(host, &state);
+    }
+
+    /// [Providers::publish] with the state the caller already holds.
+    #[doc(hidden)]
+    pub fn publish_locked(&self, host: &dyn ProvidersHost, state: &State) {
+        // Order: providers state, then sign-in links, then store reads (no path takes them the
+        // other way round), so the links match the state the list is built from.
+        if !state.ready {
+            return;
+        }
+        let links = host.signin_links();
+        let entries = self.entries(host, state, &links);
+        self.list.send_if_modified(|current| {
+            if current.as_ref() == Some(&entries) {
+                false
+            } else {
+                *current = Some(entries);
+                true
+            }
+        });
+    }
+
+    /// Records the catalog a live session reported for its host-resolved cwd (see
+    /// docs/part2/provider-wire.md): dropped when the settings epoch moved or an older process
+    /// or another session of the same thread wrote last.
+    #[allow(clippy::too_many_arguments)] // reason: each argument is one field of a live session's catalog report
+    pub fn record_live_catalog(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        cwd: &str,
+        epoch: u64,
+        producer: UsageProducer,
+        session_id: String,
+        commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        skills: Vec<goat2_contracts::ServerProviderSkill>,
+    ) {
+        let mut state = self.state.lock().expect("providers");
+        if state
+            .workspace_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+            != epoch
+            || !state
+                .instances
+                .iter()
+                .any(|instance| instance.instance_id == instance_id && self.listed(instance))
+        {
+            return;
+        }
+        if cwd.is_empty() {
+            return;
+        }
+        let key = (instance_id.to_owned(), cwd.to_owned());
+        if state.live_catalogs.get(&key).is_some_and(|previous| {
+            previous.producer.thread == producer.thread
+                && (previous.producer.process_generation > producer.process_generation
+                    || (previous.producer.process_generation == producer.process_generation
+                        && previous.session_id != session_id))
+        }) {
+            return;
+        }
+        let checked_at = goat2_engine_api::now_rfc3339();
+        state.live_catalogs.insert(
+            key,
+            LiveCatalog {
+                producer,
+                session_id,
+                checked_at: checked_at.clone(),
+                commands: commands.clone(),
+                skills: skills.clone(),
+            },
+        );
+        // A cwd no workspace probe has scanned yet gets the host's machine-wide skills.
+        let machine_host_skills = state
+            .host_skills
+            .get(instance_id)
+            .cloned()
+            .unwrap_or_default();
+        let inventories = state.workspaces.entry(instance_id.to_owned()).or_default();
+        if let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) {
+            let mut item = inventories.remove(index);
+            item.snapshot.checked_at = checked_at.clone();
+            inventories.push(item);
+        } else {
+            inventories.push(WorkspaceInventory {
+                snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
+                    cwd: cwd.to_owned(),
+                    checked_at,
+                    slash_commands: commands,
+                    skills,
+                    slash_commands_pending: None,
+                },
+                commands_inherited: false,
+                skills_inherited: false,
+                host_skills: machine_host_skills,
+            });
+        }
+        let evicted = if inventories.len() > 16 {
+            Some(inventories.remove(0).snapshot.cwd)
+        } else {
+            None
+        };
+        if let Some(evicted) = evicted {
+            state
+                .live_catalogs
+                .remove(&(instance_id.to_owned(), evicted));
+        }
+        self.publish_locked(host, &state);
+    }
+
+    /// Rows of listed instances that have a probe result; one still waiting for its first probe
+    /// is left out (no placeholder row).
+    pub(super) fn entries(
+        &self,
+        host: &dyn ProvidersHost,
+        state: &State,
+        links: &[crate::SigninLink],
+    ) -> Vec<ServerProviderEntry> {
+        let mut out = Vec::new();
+        for instance in &state.instances {
+            if !valid_instance_id(&instance.instance_id) {
+                continue; // Kept in the file, never listed or given a home.
+            }
+            let Some(factory) = self.factory_of(instance) else {
+                continue; // A driver this build does not have: kept in the file, not listed.
+            };
+            let Some(probe) = state.probes.get(&instance.instance_id) else {
+                continue;
+            };
+            let mut probe = sanitize_probe(probe.clone());
+            let own_skills = probe.skills.take();
+            let machine_skills = state.host_skills.get(&instance.instance_id);
+            probe.skills = row_skills(
+                &instance.driver,
+                machine_skills.cloned().unwrap_or_default(),
+                own_skills.clone(),
+            );
+            // v1 applyAcpRegistryUrlAuthAction (driverSnapshots.ts:108-120): a registry agent's
+            // sign-in waiting for consent is the row's action.
+            if let Some(registry) = self
+                .registry
+                .get()
+                .filter(|_| instance.driver == ACP_REGISTRY)
+                && let Some(action) = registry
+                    .url_auth_action(&instance.instance_id)
+                    .filter(|a| valid_sign_in_url(&a.url))
+            {
+                probe.auth.action = Some(action);
+            }
+            if probe.auth.action.is_none()
+                // Newest link first; one that is not a usable sign-in URL is never attached (it
+                // would not serialize and would stop the whole frame).
+                && let Some(link) = links.iter().rev().find(|l| {
+                    goat2_contracts::serde_util::sign_in_url::check(&l.url).is_ok()
+                        && host.store().card(&l.thread_id).is_some_and(|c| {
+                            c.engine.provider_instance_id.as_str() == instance.instance_id
+                        })
+                })
+            {
+                probe.auth.action = Some(AcpRegistryUrlAuthAction {
+                    elicitation_id: link.request_id.to_string(),
+                    url: link.url.clone(),
+                    message: link.message.clone(),
+                    created_at: None,
+                    expires_at: None,
+                });
+            }
+            let workspace_snapshots =
+                state
+                    .workspaces
+                    .get(&instance.instance_id)
+                    .map(|inventories| {
+                        inventories
+                            .iter()
+                            .map(|inventory| {
+                                let mut snapshot = inventory.snapshot.clone();
+                                if inventory.commands_inherited {
+                                    snapshot.slash_commands =
+                                        probe.slash_commands.clone().unwrap_or_default();
+                                }
+                                let live = state
+                                    .live_catalogs
+                                    .get(&(instance.instance_id.clone(), snapshot.cwd.clone()));
+                                // A live session catalog is the driver's own list for its cwd;
+                                // the host's skills still come first (they win a name).
+                                let own = if let Some(live) = live {
+                                    snapshot.checked_at = live.checked_at.clone();
+                                    snapshot.slash_commands = live.commands.clone();
+                                    snapshot.slash_commands_pending = None;
+                                    Some(live.skills.clone())
+                                } else if inventory.skills_inherited {
+                                    own_skills.clone()
+                                } else {
+                                    Some(snapshot.skills)
+                                };
+                                snapshot.skills = row_skills(
+                                    &instance.driver,
+                                    inventory.host_skills.clone(),
+                                    own,
+                                )
+                                .unwrap_or_default();
+                                snapshot
+                            })
+                            .collect()
+                    });
+            let catalog_digest = {
+                use sha2::{Digest, Sha256};
+                let mut live: Vec<_> = state
+                    .live_catalogs
+                    .iter()
+                    .filter(|((id, _), _)| id == &instance.instance_id)
+                    .map(|((_, cwd), catalog)| (cwd, &catalog.commands, &catalog.skills))
+                    .collect();
+                live.sort_by(|a, b| a.0.cmp(b.0));
+                let inventory = serde_json::to_vec(&(
+                    probe.slash_commands.as_deref().unwrap_or_default(),
+                    probe.skills.as_deref().unwrap_or_default(),
+                    live,
+                ))
+                .expect("provider inventories serialize");
+                Some(format!("{:x}", Sha256::digest(inventory)))
+            };
+            let plan_mode = plan_mode_support(
+                &instance.driver,
+                factory.as_ref(),
+                &probe,
+                host.plan_mode_enabled(),
+            );
+            let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
+            out.push(ServerProviderEntry {
+                show_interaction_mode_toggle: plan_mode.supported,
+                plan_mode,
+                workspace_snapshots,
+                catalog_digest,
+                instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
+                driver: instance.driver.clone(),
+                display_name: trim_non_empty_opt(instance.display_name.clone()),
+                enabled: instance.enabled,
+                acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
+                setup: Some(self.setup_of(instance, factory.as_ref())),
+                capabilities: factory.capabilities(),
+                probe,
+                auth_flow: state.auth.get(&instance.instance_id).cloned(),
+                install: state.installs.get(&instance.driver).cloned(),
+                usage,
+                // Names only: values (paths, secrets) never go on the frame.
+                // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle
+                // matches host polling behavior 1:1 even if `"false"` was stored.
+                config: {
+                    let mut names: std::collections::BTreeSet<String> = instance
+                        .config
+                        .iter()
+                        .filter(|(k, v)| {
+                            !matches!(
+                                k.as_str(),
+                                settings::READ_MINIMAX_CODE_QUOTA
+                                    | settings::GROK_LEGACY_SUB
+                                    | settings::GROK_PRIVATE_INFERENCE
+                                    | settings::GROK_OCX_PASSTHROUGH
+                            ) || v.trim().eq_ignore_ascii_case("true")
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    names.extend(instance.secret_config.iter().cloned());
+                    if instance.driver == crate::engine::acp::GROK {
+                        let slot_store =
+                            goat2_engine_acp::agents::grok_slots::GrokSlotStore::under_data_dir(
+                                &self.data_dir,
+                            );
+                        let dual = slot_store.dual_status(&instance.instance_id);
+                        if dual.unified.signed_in {
+                            names.insert("grokSlotUnifiedSignedIn".to_owned());
+                        }
+                        if dual.legacy_sub.signed_in {
+                            names.insert("grokSlotLegacySubSignedIn".to_owned());
+                        }
+                        if goat2_engine_acp::agents::grok_slots::probe_running_ocx(None).is_some() {
+                            names.insert("grokOcxDetected".to_owned());
+                        }
+                    }
+                    names.into_iter().collect()
+                },
+                environment: instance
+                    .environment
+                    .iter()
+                    .filter(|name| !is_secret_config_storage_key(name))
+                    .cloned()
+                    .collect(),
+                code_mode: Some(settings::code_mode_of(&instance.config)),
+                code_mode_note: {
+                    let mode = settings::code_mode_of(&instance.config);
+                    if mode == goat2_contracts::ProviderCodeMode::Auto {
+                        if matches!(
+                            instance.driver.as_str(),
+                            "codex" | "opencode" | "opencode2" | "pi"
+                        ) {
+                            Some("Native Code Mode active".to_owned())
+                        } else {
+                            host.sandbox_gate_reason()
+                                .map(|reason| format!("Auto (currently Off: {reason})"))
+                        }
+                    } else {
+                        None
+                    }
+                },
+            });
+        }
+        out
+    }
+
+    /// Latest probed CLI/engine version for `instance_id` (metadata-only telemetry).
+    pub fn probe_version(&self, instance_id: &str) -> Option<String> {
+        self.state
+            .lock()
+            .expect("providers")
+            .probes
+            .get(instance_id)
+            .and_then(|p| p.version.clone())
+    }
+}

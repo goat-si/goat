@@ -1,0 +1,531 @@
+//! The EngineSession implementation for Pi and its steer acknowledgement helpers.
+use super::*;
+
+#[async_trait]
+impl EngineSession for PiSession {
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the prompt that starts a turn goes out under the turn's gate, or without one
+    /// under the session's own ([PiSession::gate]: Pi sends the system prompt it was launched
+    /// with, `--append-system-prompt`, with every model call a turn makes, and the first prompt
+    /// carries the preamble). The permit is taken after the command lock, the configuration and
+    /// the idle barrier, never while waiting for the state lock, and held across the prompt's
+    /// state change and its write (the writer task writes and flushes it whole). Refused, the
+    /// turn is `Declined` with nothing written or changed (a held wake stays held) and no retry;
+    /// a stop while it waits declines it. Steers go through the session's gate too
+    /// ([Self::steer]), and a continuation writes nothing to Pi.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
+        let raw_message = inputs
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let compact = compact_command(&inputs);
+        let payload = if compact.is_some() {
+            Ok((raw_message, Vec::new()))
+        } else {
+            prompt_payload(
+                &inputs,
+                &self.thread_id,
+                &self.cwd,
+                self.attachments.as_ref(),
+            )
+            .await
+        };
+        let (mut message, images) = match payload {
+            Ok(v) => v,
+            Err(reason) => return TurnStartResult::Declined { reason },
+        };
+        {
+            let state = self.shared.lock().await;
+            if state.exited {
+                return TurnStartResult::Declined {
+                    reason: "Pi exited; the session is over".into(),
+                };
+            }
+            if state.unowned && state.wake.is_none() {
+                return TurnStartResult::RefusedUnowned {
+                    reason: "Pi has unowned native activity".into(),
+                };
+            }
+            if state.turn.is_some() {
+                return TurnStartResult::Declined {
+                    reason: "Pi turn already active".into(),
+                };
+            }
+        }
+        if let Err(error) = self.apply_config(settings).await {
+            return TurnStartResult::Declined {
+                reason: error.to_string(),
+            };
+        }
+        if let Some(refused) = self.idle_barrier().await {
+            return refused;
+        }
+        let command_candidate = message.trim_start().starts_with('/');
+        let mut preamble = self.preamble.lock().await;
+        if compact.is_none()
+            && let Some(prefix) = preamble.as_ref()
+        {
+            message = format!("{prefix}\n\n{message}");
+        }
+        let turn = format!(
+            "{}-{}",
+            self.turn_prefix,
+            self.next_turn.fetch_add(1, Ordering::Relaxed)
+        );
+        let id = self.client.next_id();
+        let gate = gate.or_else(|| self.gate.clone());
+        let (permit, mut state) = match self.permitted_state(gate.as_ref()).await {
+            Ok(permitted) => permitted,
+            Err(reason) => return TurnStartResult::Declined { reason },
+        };
+        {
+            if state.exited {
+                return TurnStartResult::Declined {
+                    reason: "Pi exited; the session is over".into(),
+                };
+            }
+            if state.unowned && state.wake.is_none() {
+                return TurnStartResult::RefusedUnowned {
+                    reason: "Pi has unowned native activity".into(),
+                };
+            }
+            let wake = state.wake.take();
+            if let Some((key, _)) = &wake {
+                state.unowned = false;
+                let _ = self
+                    .events
+                    .send(EngineEvent::ContinuationWithdrawn { key: key.clone() });
+            }
+            state.translator.start_turn();
+            state.turn = Some(turn.clone());
+            state.last_turn = Some(turn.clone());
+            state.pending_prompts.clear();
+            state.pending_prompts.insert(
+                id.clone(),
+                if compact.is_some() {
+                    PendingPrompt::CompactStart
+                } else {
+                    PendingPrompt::Start
+                },
+            );
+            state.idle_probe = None;
+            state.settled = None;
+            state.saw_activity = false;
+            state.command_candidate = command_candidate;
+            state.start_user_pending = compact.is_none() && !command_candidate;
+            state.compacting = false;
+            state.deferred_failure = None;
+            state.abort_pending = false;
+            let request = match compact.clone() {
+                Some(instructions) => compact_record(&id, instructions),
+                None => {
+                    json!({"id": id, "type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
+                }
+            };
+            // The writer holds the permit across the prompt's write and flush.
+            let sent = self.client.send_under(&request, permit).await;
+            if let Err(error) = sent {
+                return TurnStartResult::Unknown {
+                    reason: error.to_string(),
+                };
+            }
+            if let Some((_, records)) = wake {
+                for record in records {
+                    if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
+                        state.settled = Some(record);
+                    } else {
+                        if record.get("type").and_then(Value::as_str) == Some("agent_start") {
+                            state.saw_activity = true;
+                        }
+                        for event in state.translator.translate(&record, &turn) {
+                            let _ = self.events.send(event);
+                        }
+                    }
+                }
+            }
+        }
+        drop(state);
+        watch_start_ack(self.shared.clone(), self.events.clone(), id);
+        if compact.is_none() {
+            *preamble = None;
+        }
+        TurnStartResult::Accepted { turn_id: turn }
+    }
+    async fn start_continuation(
+        &self,
+        key: &str,
+        _inputs: Vec<EngineInput>,
+        _settings: &TurnSettings,
+    ) -> TurnStartResult {
+        let _guard = self.command_lock.lock().await;
+        let mut state = self.shared.lock().await;
+        if state.exited
+            || state.turn.is_some()
+            || state.wake.as_ref().is_none_or(|(held, _)| held != key)
+        {
+            return TurnStartResult::Declined {
+                reason: "continuation no longer available".into(),
+            };
+        }
+        let (_, records) = state.wake.take().expect("held wake");
+        let turn = format!(
+            "{}-{}",
+            self.turn_prefix,
+            self.next_turn.fetch_add(1, Ordering::Relaxed)
+        );
+        state.unowned = false;
+        state.translator.start_turn();
+        state.turn = Some(turn.clone());
+        state.last_turn = Some(turn.clone());
+        state.saw_activity = true;
+        state.settled = None;
+        state.idle_probe = None;
+        state.command_candidate = false;
+        state.start_user_pending = false;
+        state.compacting = false;
+        state.deferred_failure = None;
+        state.abort_pending = false;
+        for record in records {
+            if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
+                state.settled = Some(record);
+            } else {
+                for event in state.translator.translate(&record, &turn) {
+                    let _ = self.events.send(event);
+                }
+            }
+        }
+        if state.settled.is_some() {
+            start_probe(
+                &mut state,
+                self.shared.clone(),
+                self.client.clone(),
+                self.events.clone(),
+            )
+            .await;
+        }
+        TurnStartResult::Accepted { turn_id: turn }
+    }
+    /// P0-01.8: a steer is a `prompt` (streamingBehavior 'steer'), and Pi sends the system
+    /// prompt it was launched with (`--append-system-prompt`) with every model call: a steer
+    /// accepted after the agent went idle (before the driver settled the turn) starts a new call
+    /// with the session's memory. So it goes out under the session's gate ([PiSession::gate]),
+    /// taken like a turn start's (never while waiting for the state lock) and held by the writer
+    /// across the write and its flush. Refused (or Pi gone while it waits), the steer is
+    /// `Declined` with nothing written or recorded; the host queues the input again as a
+    /// followup, and the next turn start restarts a withdrawn session.
+    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+        let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
+        let raw_message = inputs
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let compact = compact_command(&inputs);
+        let payload = if compact.is_some() {
+            Ok((raw_message, Vec::new()))
+        } else {
+            prompt_payload(
+                &inputs,
+                &self.thread_id,
+                &self.cwd,
+                self.attachments.as_ref(),
+            )
+            .await
+        };
+        let (message, images) = match payload {
+            Ok(v) => v,
+            Err(reason) => return SteerResult::Declined { reason },
+        };
+        let (permit, mut state) = match self.permitted_state(self.gate.as_ref()).await {
+            Ok(permitted) => permitted,
+            Err(reason) => return SteerResult::Declined { reason },
+        };
+        if state.exited
+            || state.turn.as_deref() != Some(turn_id)
+            || state.deferred_failure.is_some()
+        {
+            return SteerResult::Declined {
+                reason: "Pi turn is not active".into(),
+            };
+        }
+        let id = self.client.next_id();
+        state.steer_inputs.insert(
+            id.clone(),
+            inputs.iter().map(|input| input.input_id.clone()).collect(),
+        );
+        state.idle_probe = None;
+        let is_compact = compact.is_some();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        state.pending_prompts.insert(
+            id.clone(),
+            if is_compact {
+                PendingPrompt::CompactSteer
+            } else {
+                PendingPrompt::Steer(ack_tx)
+            },
+        );
+        let request = match compact {
+            Some(instructions) => compact_record(&id, instructions),
+            None => {
+                json!({"id":id,"type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
+            }
+        };
+        let sent = self.client.send_under(&request, permit).await;
+        drop(state);
+        drop(_guard);
+        if let Err(e) = sent {
+            finish_uncertain_steer(&self.shared, &self.client, &self.events, &id).await;
+            return SteerResult::Unknown {
+                reason: e.to_string(),
+            };
+        }
+        // v1 sends a compact steer without waiting (adapter.ts:2946-2962): Pi may open a dialog
+        // first that the host cannot answer while steer() is pending. It settles later.
+        if is_compact {
+            return SteerResult::Accepted;
+        }
+        wait_steer(
+            &self.shared,
+            &self.client,
+            &self.events,
+            &id,
+            ack_rx,
+            TIMEOUT,
+        )
+        .await
+    }
+    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        let _guard = self.command_lock.lock().await;
+        {
+            let mut state = self.shared.lock().await;
+            if state.turn.as_deref() != Some(turn_id) {
+                return Err(EngineError::Transport("Pi turn is not active".into()));
+            }
+            state.translator.interrupt();
+            if state.compacting
+                || state.pending_prompts.values().any(|pending| {
+                    matches!(
+                        pending,
+                        PendingPrompt::CompactStart
+                            | PendingPrompt::CompactSteer
+                            | PendingPrompt::CompactTaken { .. }
+                    )
+                })
+            {
+                state.cancel_unread(&self.events);
+                let events = state
+                    .translator
+                    .translate(&json!({"type":"agent_settled"}), turn_id);
+                for event in events {
+                    let _ = self.events.send(event);
+                }
+                let process = state.exit("Pi stopped during compaction", &self.events);
+                drop(state);
+                if let Some(process) = process {
+                    process.lock().await.kill_group();
+                }
+                return Ok(());
+            }
+            state.abort_pending = true;
+            state.idle_probe = None;
+        }
+        if let Err(error) = self.client.call(json!({"type":"abort"})).await {
+            self.finish_abort(turn_id, matches!(error, CallError::Remote(_)))
+                .await;
+            return Err(err(error));
+        }
+        let cleared = self
+            .client
+            .call(json!({"type":"clear_queue"}))
+            .await
+            .map_err(err);
+        self.finish_abort(turn_id, false).await;
+        cleared.map(|_| ())
+    }
+    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
+        let mut shared = self.shared.lock().await;
+        if shared.exited {
+            return Err(EngineError::Transport(
+                "Pi exited; the session is over".into(),
+            ));
+        }
+        let request = shared
+            .requests
+            .get(key)
+            .ok_or_else(|| EngineError::Transport("unknown Pi UI request".into()))?;
+        if request
+            .deadline
+            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            return Err(EngineError::Transport("expired Pi UI request".into()));
+        }
+        let method = request.method.clone();
+        let approval_key = request.approval_key.clone();
+        let route = request.route.clone();
+        let mut body = json!({"type":"extension_ui_response","id":key});
+        if method == "confirm" {
+            match answer.outcome {
+                RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
+                    body["confirmed"] = json!(true)
+                }
+                RequestOutcome::Decline => body["confirmed"] = json!(false),
+                _ => body["cancelled"] = json!(true),
+            }
+        } else if let Some(value) = answer.text.or_else(|| {
+            answer
+                .answers
+                .and_then(|map| map.get(key).and_then(Value::as_str).map(str::to_owned))
+        }) {
+            body["value"] = json!(value);
+        } else {
+            body["cancelled"] = json!(true);
+        }
+        let mut queued = None;
+        if let (Some(route), Some(value)) = (route, body.get("value").and_then(Value::as_str))
+            && !value.trim().is_empty()
+            && !route.lines.iter().any(|line| line == value)
+        {
+            if value.encode_utf16().count() > 16384
+                || shared.custom.total >= 64
+                || shared
+                    .custom
+                    .queues
+                    .get(&route.prefix)
+                    .is_some_and(|q| q.len() >= 8)
+                || CUSTOM_TOTAL
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        (n < 256).then_some(n + 1)
+                    })
+                    .is_err()
+            {
+                return Err(EngineError::Transport("Too many Pi custom answers".into()));
+            }
+            queued = Some((route.prefix, value.to_owned()));
+            body["value"] = json!(route.sentinel);
+        }
+        if let Err(error) = self.client.conn.send(&body).await {
+            if queued.is_some() {
+                CUSTOM_TOTAL.fetch_sub(1, Ordering::Relaxed);
+            }
+            return Err(err(error));
+        }
+        if let Some((prefix, value)) = queued {
+            shared
+                .custom
+                .queues
+                .entry(prefix)
+                .or_default()
+                .push_back(value);
+            shared.custom.total += 1;
+        }
+        shared.requests.remove(key);
+        if method == "confirm"
+            && matches!(answer.outcome, RequestOutcome::AcceptForSession)
+            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
+        {
+            shared.approvals.insert(approval_key);
+        }
+        if let Some(event) = shared.translator.close_request(key) {
+            let _ = self.events.send(event);
+        }
+        Ok(())
+    }
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        let _guard = self.command_lock.lock().await;
+        self.apply_config(settings).await
+    }
+    fn group_rss_bytes(&self) -> Option<u64> {
+        group_rss_bytes_of(self.pgid).ok()
+    }
+    fn uses_os_group_rss(&self) -> bool {
+        cfg!(unix)
+    }
+    fn process_group_id(&self) -> Option<i32> {
+        i32::try_from(self.pgid).ok()
+    }
+    async fn shutdown(&self) {
+        let mut state = self.shared.lock().await;
+        // After Exited nothing more is emitted (its steers were settled before it).
+        if !state.exited {
+            if let Some((key, _)) = state.wake.take() {
+                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
+            }
+            // Settle accepted steers first: nothing will run them after shutdown.
+            state.cancel_unread(&self.events);
+        }
+        state.idle_probe = None;
+        state.pending_prompts.clear();
+        state.requests.clear();
+        state.custom.clear();
+        drop(state);
+        self.client.conn.close_input().await;
+        self.process.lock().await.shutdown().await;
+    }
+}
+pub(super) async fn finish_uncertain_steer(
+    shared: &Arc<Mutex<Shared>>,
+    client: &Arc<Client>,
+    tx: &mpsc::UnboundedSender<EngineEvent>,
+    id: &str,
+) {
+    let mut state = shared.lock().await;
+    if state.pending_prompts.remove(id).is_none() {
+        return;
+    }
+    state.steer_inputs.remove(id);
+    if state.settled.is_some()
+        && state.pending_prompts.is_empty()
+        && !state.abort_pending
+        && state.turn.is_some()
+    {
+        start_probe(&mut state, shared.clone(), client.clone(), tx.clone()).await;
+    }
+}
+pub(super) async fn wait_steer(
+    shared: &Arc<Mutex<Shared>>,
+    client: &Arc<Client>,
+    tx: &mpsc::UnboundedSender<EngineEvent>,
+    id: &str,
+    mut ack: oneshot::Receiver<Result<(), String>>,
+    timeout: Duration,
+) -> SteerResult {
+    // Prompt steers only; a compact steer answers once written (steer()).
+    match tokio::time::timeout(timeout, &mut ack).await {
+        Ok(Ok(Ok(()))) => SteerResult::Accepted,
+        Ok(Ok(Err(reason))) => SteerResult::Declined { reason },
+        _ => {
+            finish_uncertain_steer(shared, client, tx, id).await;
+            SteerResult::Unknown {
+                reason: "Pi did not acknowledge the steer".into(),
+            }
+        }
+    }
+}

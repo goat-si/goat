@@ -98,7 +98,7 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
                     ...(answer.errors === undefined ? {} : { graphqlErrors: answer.errors }),
                   });
                   return rateLimited
-                    ? { _tag: "RateLimited" as const, status, headers: responseHeaders }
+                    ? { _tag: "RateLimited" as const, status, headers: responseHeaders, limitKind: GitHubRequestPolicy.rateLimitKind({ headers: responseHeaders, ...(answer.errors === undefined ? {} : { graphqlErrors: answer.errors }) }) }
                     : { _tag: "Ok" as const, value: answer, status, headers: responseHeaders };
                 }),
                 Effect.catchIf(GraphQLClientError.isGraphQLClientError, (error) =>
@@ -150,7 +150,9 @@ const refused = Effect.fn("gitHubGraphQlClient.refused")(function* (
       : status === 404
         ? "NotFound"
         : "Failed";
-  return { _tag: tag, status: status ?? 200, headers } as const;
+  return tag === "RateLimited"
+    ? { _tag: tag, status: status ?? 200, headers, limitKind: GitHubRequestPolicy.rateLimitKind({ headers, body, ...(reason._tag === "ResponseError" ? { graphqlErrors: reason.errors } : {}) }) } as const
+    : { _tag: tag, status: status ?? 200, headers } as const;
 });
 
 /**

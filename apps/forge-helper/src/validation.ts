@@ -3,7 +3,7 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
   ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
-  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause, type QuotaReport,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause, type QuotaReport, type RefusalReport,
 } from "./protocol.ts";
 import { listScopeHash } from "./list-cursor.ts";
 import type { FakeOptions } from "./fake.ts";
@@ -171,11 +171,11 @@ const isSafePositiveInteger = (value: unknown): boolean =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 export function parsePauses(value: unknown): ReadonlyArray<Pause> {
-  if (!Array.isArray(value) || value.length > 2) throw new ForgeError("bad_request");
+  if (!Array.isArray(value) || value.length > 10) throw new ForgeError("bad_request");
   const seen = new Set<string>();
   for (const item of value) {
     if (!isObject(item) || !hasOnlyKeys(item, ["mechanism", "until"]) ||
-        (item.mechanism !== "primary-quota-reserve" && item.mechanism !== "rate-limit-backoff") ||
+        (typeof item.mechanism !== "string" || !/^(?:primary-quota-reserve|rate-limit-backoff|(?:primary|reserve)-(?:core|graphql|search|code_search))$/u.test(item.mechanism)) ||
         typeof item.until !== "number" || !Number.isSafeInteger(item.until) || item.until <= 0 || seen.has(item.mechanism)) {
       throw new ForgeError("bad_request");
     }
@@ -184,14 +184,31 @@ export function parsePauses(value: unknown): ReadonlyArray<Pause> {
   return value as Pause[];
 }
 
+export function parseRefusalReport(value: unknown): ReadonlyArray<RefusalReport> {
+  if (!Array.isArray(value) || value.length > 32) throw new ForgeError("transport");
+  let last = 0;
+  return value.map((item) => {
+    if (!isObject(item) || !hasOnlyKeys(item, ["sequence", "operation", "status", "resource", "hasRetryAfter", "hasReset", "kind", "attempt", "until"]) ||
+      typeof item.sequence !== "number" || !Number.isSafeInteger(item.sequence) || item.sequence <= last ||
+      typeof item.operation !== "string" || !/^[A-Za-z][A-Za-z0-9_.]{0,63}$/u.test(item.operation) ||
+      typeof item.status !== "number" || !Number.isSafeInteger(item.status) || item.status < 0 || item.status > 599 ||
+      (item.resource !== "core" && item.resource !== "graphql" && item.resource !== "search" && item.resource !== "code_search" && item.resource !== "unknown") ||
+      typeof item.hasRetryAfter !== "boolean" || typeof item.hasReset !== "boolean" || (item.kind !== "primary" && item.kind !== "secondary") ||
+      typeof item.attempt !== "number" || !Number.isSafeInteger(item.attempt) || item.attempt < 1 || item.attempt > 64 ||
+      typeof item.until !== "number" || !Number.isSafeInteger(item.until) || item.until <= 0) throw new ForgeError("transport");
+    last = item.sequence;
+    return item as unknown as RefusalReport;
+  });
+}
+
 /** At most one entry per GitHub bucket, all plain bounded numbers: nothing else reaches the host. */
 export function parseQuotaReport(value: unknown): ReadonlyArray<QuotaReport> {
-  if (!Array.isArray(value) || value.length > 2) throw new ForgeError("transport");
+  if (!Array.isArray(value) || value.length > 4) throw new ForgeError("transport");
   const seen = new Set<string>();
   const bounded = (item: unknown) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0 && item <= 0xffff_ffff_ffff;
   return value.map((item) => {
     if (!isObject(item) || !hasOnlyKeys(item, ["resource", "limit", "remaining", "resetAtMs", "restored"]) ||
-        (item.resource !== "core" && item.resource !== "graphql") || seen.has(item.resource) ||
+        (item.resource !== "core" && item.resource !== "graphql" && item.resource !== "search" && item.resource !== "code_search") || seen.has(item.resource) ||
         !bounded(item.limit) || !bounded(item.remaining) || !bounded(item.resetAtMs) || typeof item.restored !== "boolean") throw new ForgeError("transport");
     seen.add(item.resource);
     return { resource: item.resource, limit: item.limit as number, remaining: item.remaining as number, resetAtMs: item.resetAtMs as number, restored: item.restored };

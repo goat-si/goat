@@ -1395,6 +1395,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
+        // - This machine's appearance settings (desktop Settings > Appearance)
+        | ClientFrame::ReadAppearance { .. }
+        | ClientFrame::UpdateAppearance { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::PatchMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }

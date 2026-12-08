@@ -6,7 +6,16 @@ export type SafeGTFn = (
   options?: Readonly<Record<string, unknown>>,
 ) => string;
 
-const EN_PLURAL_RULES = new Intl.PluralRules("en");
+/**
+ * English cardinal plural category (CLDR: "one" for integer 1, else "other"). Hermes on iOS has no
+ * Intl.PluralRules, and constructing it at import time stopped the whole bundle before React mounted.
+ */
+function englishPluralCategory(value: number): "one" | "other" {
+  // Intl.PluralRules first rounds the shortest decimal to 3 fraction digits (half away from zero),
+  // so exactly the values in [0.9995, 1.0005) become 1.
+  const magnitude = Math.abs(value);
+  return magnitude >= 0.9995 && magnitude < 1.0005 ? "one" : "other";
+}
 
 function isIcuSyntaxChar(ch: string): boolean {
   return ch === "{" || ch === "}" || ch === "#";
@@ -157,7 +166,7 @@ export function fallbackTranslate(
       const numeric = parsePluralCount(options[pluralMatch[1]]);
       if (numeric !== null) {
         const branches = parsePluralBranches(pluralMatch[2]);
-        const category = EN_PLURAL_RULES.select(numeric);
+        const category = englishPluralCategory(numeric);
         const branch =
           branches.get(`=${numeric}`) ?? branches.get(category) ?? branches.get("other");
         if (branch !== undefined) {

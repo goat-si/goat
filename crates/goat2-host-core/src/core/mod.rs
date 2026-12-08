@@ -646,6 +646,7 @@ pub struct Inner {
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
+    pub(crate) pr_sync_policy: Mutex<pr_sync::SweepPolicy>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
     /// What the pull request watch sweeps last read, kept in memory (pr_watch/reads.rs).
     pub(crate) pr_watch_reads: Mutex<pr_watch::ReadState>,

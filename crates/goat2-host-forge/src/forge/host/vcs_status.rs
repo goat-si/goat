@@ -175,15 +175,6 @@ impl ForgeHost {
         .await
     }
 
-    /// Discover committed GitHub PR templates for a selected or automatically resolved base.
-    pub async fn git_pr_templates(
-        &self,
-        cwd: &Path,
-        base: Option<&str>,
-    ) -> Result<Vec<[String; 2]>, ForgeHostError> {
-        Ok(crate::forge::git_actions::read_pr_template_choices(&self.git, cwd, base).await?)
-    }
-
     pub async fn git_status_with_options(
         &self,
         cwd: &Path,
@@ -192,6 +183,9 @@ impl ForgeHost {
     ) -> Result<GitStatusResult, ForgeHostError> {
         if options.refresh_upstream {
             let _ = self.refresh_upstream(cwd).await;
+            if options.include_pr {
+                self.invalidate_discovery_cache(cwd, None);
+            }
         }
         let mut status = crate::forge::git_actions::read_status_for_request(
             &self.git,
@@ -216,7 +210,7 @@ impl ForgeHost {
     pub async fn git_repository_parent(
         &self,
         cwd: &Path,
-    ) -> Result<(String, Option<String>), ForgeHostError> {
+    ) -> Result<VerifiedRepositoryParent, ForgeHostError> {
         let remotes = crate::forge::git_actions::list_remotes(&self.git, cwd).await?;
         let remote = crate::worktree::default_branch::resolve_primary_remote(&remotes)
             .ok_or(ForgeError::NoRepository)?;
@@ -230,6 +224,8 @@ impl ForgeHost {
             .await
             .map_err(|_| ForgeError::NoRepository)?;
         let (host, repository) = parse_origin(&url).ok_or(ForgeError::NoRepository)?;
+        let verified_host = host.clone();
+        let verified_remote = remote.to_owned();
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let request = crate::forge::RepositoryRef {
             cwd: cwd.to_path_buf(),
@@ -254,12 +250,71 @@ impl ForgeHost {
             service.read_repository_parent_fake(request).await
         };
         match read {
-            Ok(ForgeRead::RepositoryParent(result)) => Ok((result.repository, result.parent)),
+            Ok(ForgeRead::RepositoryParent(result)) => Ok(VerifiedRepositoryParent {
+                host: verified_host,
+                remote: verified_remote,
+                repository: result.repository,
+                parent: result.parent,
+            }),
             Ok(_) => Err(ForgeHostError::Failed(
                 "unexpected repository parent response".into(),
             )),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Find a local fetch remote for the authoritative parent, on the same GitHub host.
+    pub async fn git_repository_parent_remote(
+        &self,
+        cwd: &Path,
+        verified: &VerifiedRepositoryParent,
+    ) -> Result<Option<String>, ForgeHostError> {
+        let remotes = crate::forge::git_actions::list_remotes(&self.git, cwd).await?;
+        if remotes.len() > 64 {
+            return Err(ForgeHostError::Precondition(
+                "Too many Git remotes to select the fork parent.".into(),
+            ));
+        }
+        let primary = crate::worktree::default_branch::resolve_primary_remote(&remotes)
+            .ok_or(ForgeError::NoRepository)?;
+        let primary_url = self
+            .git
+            .stdout(
+                "fork primary remote",
+                cwd,
+                &["remote", "get-url", "--", primary],
+            )
+            .await
+            .map_err(|_| ForgeError::NoRepository)?;
+        let (host, repository) = parse_origin(&primary_url).ok_or(ForgeError::NoRepository)?;
+        if primary != verified.remote
+            || !host.eq_ignore_ascii_case(&verified.host)
+            || !repository.eq_ignore_ascii_case(&verified.repository)
+        {
+            return Err(ForgeHostError::Precondition(
+                "The fork remote changed while resolving the target.".into(),
+            ));
+        }
+        let Some(parent) = verified.parent.as_deref() else {
+            return Ok(None);
+        };
+        for remote in remotes {
+            let url = self
+                .git
+                .stdout(
+                    "fork parent remote",
+                    cwd,
+                    &["remote", "get-url", "--", &remote],
+                )
+                .await
+                .map_err(|_| ForgeError::Transport)?;
+            if parse_origin(&url).is_some_and(|(host, repository)| {
+                host.eq_ignore_ascii_case(&verified.host) && repository.eq_ignore_ascii_case(parent)
+            }) {
+                return Ok(Some(remote));
+            }
+        }
+        Ok(None)
     }
 
     /// Resolve the actual checkout containing a Git command's working directory.

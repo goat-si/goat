@@ -65,6 +65,7 @@
   "settings.machines.onThisMac": "이 기기에서",
   "settings.machines.pairing": "기기 연결",
   "settings.machines.peerConnect": "연결",
+  "settings.machines.peerConnectRetry": "다시 시도",
   "settings.machines.peerConnected": "연결됨",
   "settings.machines.peerConnecting": "연결 중…",
   "settings.machines.phoneNotificationsLine": "봇 활동을 휴대폰 알림과 실시간 현황으로 보내요.",

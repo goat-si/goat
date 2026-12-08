@@ -180,8 +180,18 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     const frame = h.sent.find((entry) => entry.type === "git_status");
     if (frame?.type !== "git_status") throw new Error("missing template read");
     expect(frame.prTemplatesBase).toBe("main");
+    expect(frame.prTemplatesTargetParent).toBeUndefined();
     h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, prTemplates: [[".github/pull_request_template.md", "Body"]] } } });
     await expect(pending).resolves.toEqual([{ path: ".github/pull_request_template.md", body: "Body" }]);
+    await expect(port.getPrTemplates?.({ cwd: "/repo", targetParent: true })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "git_status")).toHaveLength(1);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["git_create_pr_templates", "git_create_pr_fork"] } as HostFrame);
+    const parent = port.getPrTemplates?.({ cwd: "/repo", targetParent: true });
+    const parentFrame = h.sent.filter((entry) => entry.type === "git_status").at(-1);
+    if (parentFrame?.type !== "git_status") throw new Error("missing parent template read");
+    expect(parentFrame).toMatchObject({ prTemplatesBase: "", prTemplatesTargetParent: true });
+    h.emit({ type: "command_result", reqId: parentFrame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, prTemplates: [] } } });
+    await expect(parent).resolves.toEqual([]);
     stop();
   });
   it("does not let an old PR detail read overwrite a live update", async () => {

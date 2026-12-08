@@ -1652,6 +1652,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback. */
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
+  /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
+  readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: import("../../../fleet/fleetControlMeta.ts").HostControlPlaneMetadata | null | undefined;
   /** Optional retry/refresh action for the Raft control-plane recovery banner. */

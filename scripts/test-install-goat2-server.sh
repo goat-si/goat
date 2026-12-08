@@ -23,6 +23,8 @@ case $1 in
  serve) printf '%s\n' "$*" >> "$HOME/serve.log"; [ "${FAKE_SERVE_FAIL:-0}" = 1 ] || { mkdir -p "$3"; : > "$3/served"; };;
  service)
   printf '%s preview=%s\n' "$*" "${GOAT2_SERVICE_MUTATE:-unset}" >> "$HOME/service.log"
+  # launchd refuses --no-start when it would swap a loaded job's stable copy (launchd.rs Install).
+  if [ "$2" = install ] && [ "${FAKE_LOADED_CHANGE:-0}" = 1 ]; then case " $* " in *' --no-start '*) echo 'goat2-host service: loaded service would change; refusing --no-start replacement' >&2; exit 1;; esac; fi
   if [ "$2" = status ] && [ "${FAKE_NO_USER_MANAGER:-0}" = 1 ] && [ ! -f "$HOME/linger" ]; then printf '%s\n' '{"installed":false,"running":false,"problems":["user-manager-unavailable","linger-unavailable"]}'; exit 0; fi
   if [ "${FAKE_UNSUPPORTED:-0}" = 1 ]; then echo 'not supported on this OS yet' >&2; exit 2; fi
   if [ "${FAKE_GATE:-0}" = 1 ] && [ "${GOAT2_SERVICE_MUTATE:-}" != 1 ]; then echo 'not enabled in this build yet (status works)' >&2; exit 2; fi
@@ -324,6 +326,19 @@ rm -f "$HOME/service.log" "$HOME/started"
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q '^service install --data-dir ' "$HOME/service.log"
 grep -q 'Service status confirms a running service-owned host' "$scratch/out"
+# Upgrading a running managed macOS service: --no-start refuses to swap the copy the loaded job runs, so the
+# installer keeps the new version installed and says how to switch the service (it never restarts it itself).
+rm -f "$HOME/service.log"
+FAKE_LOADED_CHANGE=1; export FAKE_LOADED_CHANGE
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q 'The running service keeps its current version' "$scratch/out"
+grep -q "goat2-host service install --data-dir '$HOME/.goat2'" "$scratch/out"
+[ "$(grep -c '^service install' "$HOME/service.log")" = 1 ]
+FAKE_OS=Linux; export FAKE_OS
+if install --archive "$scratch/host.tar.gz" --version v1; then echo 'Linux --no-start refusal accepted' >&2; exit 1; fi
+grep -q 'service install failed (exit 1)' "$scratch/out"
+FAKE_OS=Darwin; export FAKE_OS
+unset FAKE_LOADED_CHANGE
 FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
 if install --archive "$scratch/host.tar.gz" --version v1; then echo 'Darwin unsupported service accepted' >&2; exit 1; fi
 grep -q 'service install failed (exit 2)' "$scratch/out"

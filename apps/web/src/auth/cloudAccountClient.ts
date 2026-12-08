@@ -506,6 +506,14 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   }
 }
 
+/** beginCloudSignIn had no host to ask (no host connection config), so no sign-in started. */
+export class CloudSignInUnavailableError extends Error {
+  constructor() {
+    super("no GOAT host to start sign-in with");
+    this.name = "CloudSignInUnavailableError";
+  }
+}
+
 export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<AccountSignInFlow | void> {
   if (state.fakeMode !== null) {
     const now = Date.now();
@@ -528,7 +536,8 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     };
   }
   const config = activeConfig();
-  if (!config) return;
+  // Saying nothing here left "Continue with Google" looking dead; the caller shows why instead.
+  if (!config) throw new CloudSignInUnavailableError();
   emit({ ...state, busyAction: provider, loginError: null, loginExpired: false });
   try {
     const login = await startCloudAccountLogin(config, provider, state.data?.loginUrl, activeFetch());

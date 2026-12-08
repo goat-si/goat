@@ -564,6 +564,7 @@ impl Host {
                 checkpoints,
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
+                pr_sync_policy: Mutex::new(pr_sync::SweepPolicy::default()),
                 pr_watch_cache: Mutex::new(pr_watch_cache),
                 pr_watch_reads: Mutex::new(pr_watch::ReadState::default()),
                 pr_watch_flushing: Mutex::new(HashMap::new()),

@@ -1,4 +1,5 @@
 //! Production GitHub CLI pull request driver (gh pr list / gh pr create).
+//! Fork PR REST creation adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
 
 use super::*;
 
@@ -288,6 +289,123 @@ impl GhCliPrDriver {
         Ok(format!("{host}/{repository}"))
     }
 
+    /// The REST endpoint accepts an explicit head repository, including renamed and
+    /// organization-owned forks that `gh pr create --head` cannot address reliably.
+    async fn create_fork_pr(
+        &self,
+        cwd: &Path,
+        input: &CreatePrInput,
+        target: &str,
+        head: &str,
+    ) -> Result<PullRequestSummary, GitActionError> {
+        let invalid = || {
+            GitActionError::Precondition(
+                "Could not identify the fork and parent repositories.".into(),
+            )
+        };
+        let (host, base_repository) = target.split_once('/').ok_or_else(invalid)?;
+        let (head_host, head_repository) = head.split_once('/').ok_or_else(invalid)?;
+        let (head_owner, _) = head_repository.split_once('/').ok_or_else(invalid)?;
+        if host.starts_with('-') || !host.eq_ignore_ascii_case(head_host) {
+            return Err(invalid());
+        }
+        let endpoint = format!("repos/{base_repository}/pulls");
+        let payload = serde_json::to_string(&json!({
+            "title": input.title, "body": input.body, "base": input.base_branch,
+            "head": format!("{head_owner}:{}", input.head_branch), "head_repo": head_repository,
+            "draft": input.draft, "maintainer_can_modify": true,
+        }))
+        .map_err(|_| GitActionError::ForgeFailed("Could not encode the pull request.".into()))?;
+        let output = self
+            .run_gh(
+                cwd,
+                &[
+                    "api",
+                    "--method",
+                    "POST",
+                    "--hostname",
+                    host,
+                    &endpoint,
+                    "--input",
+                    "-",
+                ],
+                Some(&payload),
+            )
+            .await?;
+        let unknown = || {
+            GitActionError::ForgeFailed("A pull request may have been created, but its returned identity could not be verified. Check GitHub before retrying.".into())
+        };
+        let response: Value = serde_json::from_str(&output).map_err(|_| unknown())?;
+        let raw_url = response
+            .get("html_url")
+            .and_then(Value::as_str)
+            .ok_or_else(unknown)?;
+        let parsed = url::Url::parse(raw_url).map_err(|_| unknown())?;
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed
+                .path_segments()
+                .map(|p| p.filter(|part| !part.is_empty()).count())
+                != Some(4)
+        {
+            return Err(unknown());
+        }
+        let (actual_host, actual_repo, number) =
+            parse_pr_url_identity(raw_url).ok_or_else(unknown)?;
+        let matches = |value: Option<&str>, expected: &str| {
+            value.is_some_and(|value| value.eq_ignore_ascii_case(expected))
+        };
+        if !format!("{actual_host}/{actual_repo}").eq_ignore_ascii_case(target)
+            || response.get("number").and_then(Value::as_u64) != Some(u64::from(number.get()))
+            || !matches(
+                response
+                    .pointer("/base/repo/full_name")
+                    .and_then(Value::as_str),
+                base_repository,
+            )
+            || !matches(
+                response
+                    .pointer("/head/repo/full_name")
+                    .and_then(Value::as_str),
+                head_repository,
+            )
+            || response.pointer("/base/ref").and_then(Value::as_str)
+                != Some(input.base_branch.as_str())
+            || response.pointer("/head/ref").and_then(Value::as_str)
+                != Some(input.head_branch.as_str())
+        {
+            return Err(unknown());
+        }
+        Ok(PullRequestSummary {
+            host: actual_host,
+            repository: actual_repo,
+            number,
+            url: raw_url.to_owned(),
+            state: PullRequestState::Open,
+            title: input.title.clone(),
+            head_branch: input.head_branch.clone(),
+            base_branch: input.base_branch.clone(),
+            is_draft: input.draft,
+            updated_at: None,
+            synced_at: now_rfc3339(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+            labels: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
+        })
+    }
+
     pub(super) fn github_head_selector(
         base: &str,
         head: &str,
@@ -331,6 +449,7 @@ impl GhCliPrDriver {
         limit: &str,
         repository: Option<&str>,
         expected_head: Option<&str>,
+        base_branch: Option<&str>,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
         if head_branch.is_empty() || head_branch.starts_with('-') {
             return Err(GitActionError::InvalidRequest(
@@ -356,6 +475,9 @@ impl GhCliPrDriver {
         ];
         if let Some(repository) = repository {
             args.extend(["--repo", repository]);
+        }
+        if let Some(base) = base_branch {
+            args.extend(["--base", base]);
         }
         let stdout = self.run_gh(cwd, &args, None).await?;
         let list: Vec<GhPrJson> = serde_json::from_str(&stdout).map_err(|_| {
@@ -587,7 +709,7 @@ impl ForgePrDriver for GhCliPrDriver {
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
         Ok(self
-            .list_open_prs(cwd, head_branch, "1", None, None)
+            .list_open_prs(cwd, head_branch, "1", None, None, None)
             .await?
             .into_iter()
             .next())
@@ -597,6 +719,7 @@ impl ForgePrDriver for GhCliPrDriver {
         &self,
         cwd: &Path,
         head_branch: &str,
+        base_branch: &str,
         base_remote: &str,
         head_remote: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
@@ -606,7 +729,13 @@ impl ForgePrDriver for GhCliPrDriver {
         let head_repository = self
             .github_repository_for_remote(cwd, head_remote, true)
             .await?;
-        Self::github_head_selector(&repository, &head_repository, head_branch)?;
+        let base_host = repository.split('/').next().unwrap_or("");
+        let head_host = head_repository.split('/').next().unwrap_or("");
+        if base_host.is_empty() || !base_host.eq_ignore_ascii_case(head_host) {
+            return Err(GitActionError::Precondition(
+                "The fork and parent must be on the same GitHub host.".into(),
+            ));
+        }
         Ok(self
             .list_open_prs(
                 cwd,
@@ -614,10 +743,11 @@ impl ForgePrDriver for GhCliPrDriver {
                 "100",
                 Some(&repository),
                 Some(&head_repository),
+                Some(base_branch),
             )
             .await?
             .into_iter()
-            .next())
+            .find(|pr| pr.base_branch == base_branch))
     }
 
     async fn find_open_prs(
@@ -625,8 +755,15 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
-        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT, None, None)
-            .await
+        self.list_open_prs(
+            cwd,
+            head_branch,
+            GH_DISCOVER_OPEN_PRS_LIMIT,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     async fn create_pr(
@@ -640,6 +777,24 @@ impl ForgePrDriver for GhCliPrDriver {
         let head_repository = self
             .github_repository_for_remote(cwd, &input.head_remote, true)
             .await?;
+        if input
+            .expected_base_repository
+            .as_ref()
+            .is_some_and(|expected| !expected.eq_ignore_ascii_case(&target_repository))
+            || input
+                .expected_head_repository
+                .as_ref()
+                .is_some_and(|expected| !expected.eq_ignore_ascii_case(&head_repository))
+        {
+            return Err(GitActionError::Precondition(
+                "The fork or parent remote changed before creating the pull request.".into(),
+            ));
+        }
+        if input.expected_base_repository.is_some() && input.expected_head_repository.is_some() {
+            return self
+                .create_fork_pr(cwd, &input, &target_repository, &head_repository)
+                .await;
+        }
         let head =
             Self::github_head_selector(&target_repository, &head_repository, &input.head_branch)?;
         let mut args = vec![
@@ -664,10 +819,13 @@ impl ForgePrDriver for GhCliPrDriver {
             .find_open_pr_for_base(
                 cwd,
                 &input.head_branch,
+                &input.base_branch,
                 &input.base_remote,
                 &input.head_remote,
             )
             .await
+            && format!("{}/{}", found.host, found.repository)
+                .eq_ignore_ascii_case(&target_repository)
         {
             return Ok(found);
         }

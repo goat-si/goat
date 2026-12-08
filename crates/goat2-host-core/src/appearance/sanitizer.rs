@@ -107,6 +107,39 @@ pub fn validate_machine_color(raw: &str) -> Result<String, CssSanitizerRejection
 
 /// Validates a map of semantic theme color roles for syntax safety and WCAG contrast ratios.
 pub fn validate_theme_colors(colors: &AppearanceThemeColors) -> Result<(), CssSanitizerRejection> {
+    let parsed = parse_theme_colors(colors)?;
+
+    const TEXT_PAIRS: &[(&str, &str)] = &[
+        ("canvas", "text"),
+        ("surface", "text"),
+        ("messageSurface", "messageForeground"),
+        ("sidebar", "sidebarForeground"),
+        ("codeBackground", "codeForeground"),
+    ];
+    for &(bg_key, fg_key) in TEXT_PAIRS {
+        if let (Some(&bg), Some(&fg)) = (parsed.get(bg_key), parsed.get(fg_key)) {
+            check_pair_contrast(bg_key, bg, fg_key, fg, MIN_TEXT_CONTRAST)?;
+        }
+    }
+    if let (Some(&bg), Some(&fg)) = (parsed.get("accent"), parsed.get("accentForeground")) {
+        check_pair_contrast("accent", bg, "accentForeground", fg, MIN_ACCENT_CONTRAST)?;
+    }
+
+    Ok(())
+}
+
+/// Validates a map of semantic theme color roles for syntax safety only: role names, allowed
+/// functions and parseable colors, with no contrast policy. For themes a person imported themselves
+/// (Settings > Appearance), which the client already checked for readability when importing.
+pub fn validate_theme_color_syntax(
+    colors: &AppearanceThemeColors,
+) -> Result<(), CssSanitizerRejection> {
+    parse_theme_colors(colors).map(|_| ())
+}
+
+fn parse_theme_colors(
+    colors: &AppearanceThemeColors,
+) -> Result<BTreeMap<&str, Rgba>, CssSanitizerRejection> {
     let mut parsed: BTreeMap<&str, Rgba> = BTreeMap::new();
     for (role, value) in colors {
         if role.trim().is_empty()
@@ -139,24 +172,7 @@ pub fn validate_theme_colors(colors: &AppearanceThemeColors) -> Result<(), CssSa
         })?;
         parsed.insert(role.as_str(), rgba);
     }
-
-    const TEXT_PAIRS: &[(&str, &str)] = &[
-        ("canvas", "text"),
-        ("surface", "text"),
-        ("messageSurface", "messageForeground"),
-        ("sidebar", "sidebarForeground"),
-        ("codeBackground", "codeForeground"),
-    ];
-    for &(bg_key, fg_key) in TEXT_PAIRS {
-        if let (Some(&bg), Some(&fg)) = (parsed.get(bg_key), parsed.get(fg_key)) {
-            check_pair_contrast(bg_key, bg, fg_key, fg, MIN_TEXT_CONTRAST)?;
-        }
-    }
-    if let (Some(&bg), Some(&fg)) = (parsed.get("accent"), parsed.get("accentForeground")) {
-        check_pair_contrast("accent", bg, "accentForeground", fg, MIN_ACCENT_CONTRAST)?;
-    }
-
-    Ok(())
+    Ok(parsed)
 }
 
 /// Validates and sanitizes custom CSS for an environment theme.

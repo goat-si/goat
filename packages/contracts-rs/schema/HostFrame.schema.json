@@ -2495,6 +2495,10 @@
             "null"
           ]
         },
+        "appearance": {
+          "$ref": "#/$defs/ClientAppearanceSettings",
+          "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
+        },
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
@@ -7565,6 +7569,10 @@
           ],
           "type": "array"
         },
+        "repositoryParentRemote": {
+          "description": "Local remote whose fetch URL matches the verified parent, if one exists.",
+          "type": "string"
+        },
         "sourceControlProvider": {
           "$ref": "#/$defs/SourceControlProviderInfo"
         },
@@ -10722,6 +10730,10 @@
       "properties": {
         "addProject": {
           "description": "The machine takes a person's Add project (browse, open or create a folder) from another\nmachine (lane RP). Set by the host that asked, from the machine's own\n`ui_remote_panels.add_project/1` in its hello; omitted when false.",
+          "type": "boolean"
+        },
+        "createPrFork": {
+          "description": "The target peer supports creating a PR in a verified fork parent.",
           "type": "boolean"
         },
         "prTemplates": {
@@ -28903,6 +28915,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "appearanceSync": {
+          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "type": "boolean"
         },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",

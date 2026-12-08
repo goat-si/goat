@@ -339,6 +339,9 @@ pub(super) async fn host_status(
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
+                        // Settings > Appearance: read_appearance / update_appearance / appearance_updated,
+                        // local UI windows only (phones refuse the frames).
+                        appearance_sync: local && host.watch_appearance().is_some(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
@@ -458,6 +461,7 @@ pub(super) async fn host_status(
                                 "pull_request_list_filters",
                                 "git_create_pr_base",
                                 "git_repository_parent",
+                                "git_create_pr_fork",
                                 "pull_request_list_advanced_filters_v2",
                                 "pull_request_list_involvement",
                                 "issue_comments",

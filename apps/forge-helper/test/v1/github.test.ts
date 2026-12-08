@@ -657,12 +657,12 @@ test("quota reserve and rate-limit backoff are separate and scoped to the admitt
     await adapter.getPullRequest(key, quota, signal());
     await assert.rejects(adapter.getPullRequest(key, quota, signal()), (error: any) => error.code === "rate_limited");
     const observed = await adapter.quotaState(quota, signal());
-    assert.deepEqual(observed, { primary: [{ resource: "graphql", limit: 5000, remaining: 499, resetAtMs: reset * 1000 }], backoffRetryAt: null });
+    assert.deepEqual(observed, { primary: [{ resource: "graphql", limit: 5000, remaining: 499, resetAtMs: reset * 1000 }], backoffRetryAt: null, bucketBackoffs: [] });
     await assert.rejects(adapter.getPullRequest(key, backoff, signal()), (error: any) => error.code === "rate_limited");
     await assert.rejects(adapter.getPullRequest(key, backoff, signal()), (error: any) => error.code === "rate_limited");
     const paused = await adapter.quotaState(backoff, signal());
     assert.deepEqual(paused.primary, []); assert.ok((paused.backoffRetryAt ?? 0) > Date.now());
-    assert.deepEqual(await adapter.quotaState(other, signal()), { primary: [], backoffRetryAt: null });
+    assert.deepEqual(await adapter.quotaState(other, signal()), { primary: [], backoffRetryAt: null, bucketBackoffs: [] });
     await adapter.getPullRequest(key, other, signal());
     assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-quota", "Bearer synthetic-backoff", "Bearer synthetic-other"]);
     assert.ok(!JSON.stringify([observed, paused]).includes("synthetic-"));
@@ -838,7 +838,7 @@ test("quota reserve survives adapter restart and remains scoped", async () => {
     const old = await makeGitHubAdapter(first.runtime), fresh = await makeGitHubAdapter(second.runtime);
     await old.getPullRequest(key, a, signal());
     const pauses = await old.pauseUpdates(a, signal());
-    assert.deepEqual(pauses, [{ mechanism: "primary-quota-reserve", until: reset * 1000 }]);
+    assert.deepEqual(pauses, [{ mechanism: "reserve-graphql", until: reset * 1000 }]);
     await fresh.restorePauses(a, pauses, signal());
     await assert.rejects(fresh.getPullRequest(key, a, signal()), (error: any) => error.code === "rate_limited");
     await fresh.getPullRequest(key, b, signal());
@@ -868,7 +868,7 @@ test("rate-limit backoff survives adapter restart and remains scoped", async () 
 });
 
 test("real GitHub observations travel over the helper wire and restore into a new server", async () => {
-  for (const mechanism of ["primary-quota-reserve", "rate-limit-backoff"] as const) {
+  for (const mechanism of ["reserve-graphql", "rate-limit-backoff"] as const) {
     const reset = Math.floor(Date.now() / 1000) + 120;
     const first = harness((request) => mechanism === "rate-limit-backoff"
       ? { status: 429, headers: { "retry-after": "120" }, body: { message: "synthetic-provider-text" } }
@@ -883,6 +883,7 @@ test("real GitHub observations travel over the helper wire and restore into a ne
           makeDriver: () => ({
             getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
             pauseUpdates: (snapshot, abort) => adapter.pauseUpdates(snapshot, abort),
+            refusalReport: (snapshot, abort) => adapter.refusalReport(snapshot, abort),
             restorePauses: (snapshot, pauses, abort) => adapter.restorePauses(snapshot, pauses, abort),
           }),
           write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
@@ -900,8 +901,15 @@ test("real GitHub observations travel over the helper wire and restore into a ne
       assert.equal(observed.pauses.length, 1);
       assert.equal(observed.pauses[0].mechanism, mechanism);
       assert.equal(observed.pauses[0].identity.account, "a");
-      if (mechanism === "primary-quota-reserve") assert.ok(observed.result);
-      else assert.equal(observed.error.code, "rate_limited");
+      if (mechanism === "reserve-graphql") assert.ok(observed.result);
+      else {
+        assert.equal(observed.error.code, "rate_limited");
+        assert.equal(observed.refusals.length, 1);
+        assert.equal(observed.refusals[0].kind, "secondary");
+        assert.equal(observed.refusals[0].status, 429);
+        assert.equal(observed.refusals[0].hasRetryAfter, true);
+        assert.equal(observed.refusals[0].attempt, 1);
+      }
       assert.doesNotMatch(JSON.stringify(observed), /synthetic-wire-a|synthetic-provider-text/);
       const pauses = observed.pauses.map(({ mechanism: kind, until }: { mechanism: string; until: number }) => ({ mechanism: kind, until }));
       await after(3, "initialize", { protocol: 1, driver: "real" });

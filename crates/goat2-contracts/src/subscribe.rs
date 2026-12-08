@@ -594,6 +594,10 @@ pub struct MachineNewThreadOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub repository_parent: bool,
+    /// The target peer supports creating a PR in a verified fork parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub create_pr_fork: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
@@ -1371,6 +1375,17 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub keybindings_config_path: Option<String>,
+    /// Result of `read_appearance` and `update_appearance`: this machine's appearance settings
+    /// (`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and
+    /// `machineColor` included. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ClientAppearanceSettings")]
+    pub appearance: Option<Box<crate::ClientAppearanceSettings>>,
     /// Result of `list_scheduled_tasks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2196,6 +2211,14 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keybindings: bool,
+        /// This host keeps this machine's appearance settings for its local windows
+        /// (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
+        /// saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
+        /// true. Sent to local UI connections only; omitted when false, as a host before this field
+        /// sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        appearance_sync: bool,
         /// This host accepts `measure_storage`. Omitted on older hosts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]

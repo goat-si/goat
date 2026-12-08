@@ -154,12 +154,14 @@ pub struct ForgeQuotaDiagnostics {
     /// `settings` (a token saved in Settings), `github-app` (GOAT's GitHub App sign-in) or
     /// `cli` (`GH_TOKEN` / `GITHUB_TOKEN`, else the gh CLI login).
     pub source: String,
-    /// GitHub's balance per bucket (`core`, `graphql`) as of `observed_at`.
+    /// GitHub's balance per bucket (`core`, `graphql`, `search`, `code_search`) as of `observed_at`.
     pub buckets: Vec<ForgeQuotaBucket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<String>,
     /// Active pauses: background reads are refused until `until`.
     pub pauses: Vec<ForgeQuotaPause>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<ForgeQuotaRefusal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,8 +178,22 @@ pub struct ForgeQuotaBucket {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForgeQuotaPause {
-    /// `primary-quota-reserve` (under 10% of a bucket) or `rate-limit-backoff` (GitHub refused).
+    /// Host-wide backoff, legacy aggregate reserve, or resource-specific primary/reserve pause.
     pub mechanism: String,
+    pub until: String,
+}
+
+/// A value-free GitHub rate-limit refusal retained by the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeQuotaRefusal {
+    pub operation: String,
+    pub status: u16,
+    pub resource: String,
+    pub has_retry_after: bool,
+    pub has_reset: bool,
+    pub kind: String,
+    pub attempt: u32,
     pub until: String,
 }
 

@@ -110,6 +110,18 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if goat2_host_ports::ws::remote_panel::requires_fork_create(&frame)
+        && !client.supports_ui_remote_create_pr_fork
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to create pull requests in a fork parent"),
+            retryable: false,
+            details: None,
+        });
+    }
     if matches!(
         frame,
         goat2_contracts::ClientFrame::RescanGlobalSkills { .. }

@@ -1,0 +1,624 @@
+//! Downloading a release over strict curl hops, verifying it and staging it.
+use super::*;
+
+/// The largest release file a download accepts (a full server archive is a few hundred MiB).
+pub(super) const MAX_DOWNLOAD_BYTES: &str = "2147483648";
+
+/// Builds strict `curl` arguments for ONE request to a release URL (https, or http on loopback).
+/// curl follows no redirect itself: `-w` prints the status and the redirect target, and [fetch]
+/// checks each hop against the first URL ([release_source::target_allowed]) before requesting it,
+/// so a release URL can never lead the host to a service on its own loopback or to plain http.
+/// Every download stops past [MAX_DOWNLOAD_BYTES] (`--max-filesize`). `-q` (it must come first)
+/// keeps a `.curlrc` from turning redirects back on (`location`), and `--max-redirs 0` stops any
+/// that would still be followed.
+#[cfg(all(test, unix))]
+pub(crate) fn curl_args_for_url(url: &url::Url, output_path: &str) -> Result<Vec<String>, String> {
+    curl_args_for_url_capped(url, output_path, MAX_DOWNLOAD_BYTES, true)
+}
+
+/// [curl_args_for_url] with a smaller `--max-filesize` for one small release file. `fail_http`
+/// false drops `-f` so curl exits 0 on an HTTP error and `-w` reports the status (used only by
+/// [fetch_optional_small], which still refuses every status but 2xx, an allowed redirect and 404).
+pub(super) fn curl_args_for_url_capped(
+    url: &url::Url,
+    output_path: &str,
+    max_bytes: &str,
+    fail_http: bool,
+) -> Result<Vec<String>, String> {
+    if !release_source::target_allowed(url, url) {
+        return Err("release URL must use https:// (http:// only on this machine)".into());
+    }
+    let proto = if url.scheme() == "https" {
+        "=https"
+    } else {
+        "=http,https"
+    };
+    let args = [
+        "-q",
+        if fail_http { "-fsS" } else { "-sS" },
+        "--proto",
+        proto,
+        "--max-redirs",
+        "0",
+        "--max-filesize",
+        max_bytes,
+        "-w",
+        "%{http_code} %{redirect_url}",
+        "-o",
+        output_path,
+        url.as_str(),
+    ];
+    Ok(args.into_iter().map(str::to_owned).collect())
+}
+
+/// What one curl request answered (`%{http_code} %{redirect_url}`): None when the body arrived, or
+/// the next URL to request when it is a redirect [release_source::target_allowed] from `origin`.
+pub(super) fn next_hop(origin: &url::Url, written: &str) -> Result<Option<url::Url>, String> {
+    let written = written.trim();
+    let (code, location) = written.split_once(' ').unwrap_or((written, ""));
+    match code.parse::<u16>() {
+        Ok(200..=299) => Ok(None),
+        Ok(300..=399) => {
+            let next = url::Url::parse(location.trim())
+                .map_err(|_| "release download redirected without a target")?;
+            if !release_source::target_allowed(origin, &next) {
+                return Err(
+                    "release download redirected to a URL that is not https on another host".into(),
+                );
+            }
+            Ok(Some(next))
+        }
+        _ => Err(format!("release download answered HTTP {code}")),
+    }
+}
+
+pub(super) fn fetch(url: &url::Url, output: &Path) -> Result<(), String> {
+    fetch_capped(url, output, MAX_DOWNLOAD_BYTES.parse().unwrap_or(u64::MAX))
+}
+
+/// Downloads `SHA256SUMS.mldsa65.sig` into `stage`: Some(path) when published, None only when the
+/// release answered HTTP 404 for it ([fetch_optional_small]). Whether None is acceptable is
+/// [pq::check]'s decision under the host's policy. curl stops past the 8 KiB bound
+/// (`--max-filesize`) and the written file is checked again, so a refusal never leaves a partial
+/// file trusted.
+pub(super) fn fetch_mldsa_signature(
+    url: &url::Url,
+    stage: &Stage,
+) -> Result<Option<PathBuf>, String> {
+    let path = stage.root.join(pq::SIGNATURE_FILE);
+    let present = fetch_optional_small(
+        url,
+        &path,
+        pq::MAX_SIGNATURE_FILE_BYTES,
+        "release ML-DSA-65 signature",
+    )?;
+    Ok(present.then_some(path))
+}
+
+pub(super) fn fetch_capped(url: &url::Url, output: &Path, max_bytes: u64) -> Result<(), String> {
+    match fetch_hops(url, output, max_bytes, true)? {
+        Fetched::Body => Ok(()),
+        // Unreachable with -f (curl fails on a 404), kept an error all the same.
+        Fetched::NotFound => Err("release download answered HTTP 404".into()),
+    }
+}
+
+/// [fetch_small] for a release file that may legitimately not exist: Ok(false) only when a request
+/// (the first or an allowed redirect) answered exactly HTTP 404, and then no file is left behind.
+/// Every other failure (curl, any other status, a disallowed redirect, an empty or oversized body)
+/// stays an error, so a broken download never reads as "not published".
+pub(super) fn fetch_optional_small(
+    url: &url::Url,
+    output: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<bool, String> {
+    let fetched = fetch_hops(url, output, max_bytes, false);
+    match fetched {
+        Ok(Fetched::Body) => {}
+        Ok(Fetched::NotFound) => {
+            let _ = fs::remove_file(output);
+            return Ok(false);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(output);
+            return Err(e);
+        }
+    }
+    let len = fs::symlink_metadata(output)
+        .map_err(|_| format!("{label} is missing"))?
+        .len();
+    if len == 0 || len > max_bytes {
+        let _ = fs::remove_file(output);
+        return Err(format!("{label} is empty or too large"));
+    }
+    Ok(true)
+}
+
+/// What a release download ended with ([fetch_hops]).
+pub(super) enum Fetched {
+    Body,
+    /// HTTP 404, reported only when curl ran without `-f`.
+    NotFound,
+}
+
+pub(super) fn fetch_hops(
+    url: &url::Url,
+    output: &Path,
+    max_bytes: u64,
+    fail_http: bool,
+) -> Result<Fetched, String> {
+    let max_arg = max_bytes.to_string();
+    use crate::service::systemd::{ManagerRunner, ProcessRunner};
+    let path = output.to_str().ok_or("non-UTF-8 download path")?;
+    let origin = validate_release_base_url(url.as_str())?;
+    let mut current = origin.clone();
+    // The first request and at most 3 redirects.
+    for _ in 0..4 {
+        let owned_args = curl_args_for_url_capped(&current, path, &max_arg, fail_http)?;
+        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+        let timeout = std::time::Duration::from_secs(120);
+        let written = ProcessRunner
+            .run("curl", &arg_refs, timeout)
+            .map(|out| out.stdout)
+            .map_err(|_| "release download failed (curl unavailable or failed)".to_owned())?;
+        if !fail_http && written.trim().split(' ').next() == Some("404") {
+            return Ok(Fetched::NotFound);
+        }
+        match next_hop(&origin, &written)? {
+            None => return Ok(Fetched::Body),
+            Some(next) => current = next,
+        }
+    }
+    Err("too many release redirects".into())
+}
+
+pub(super) struct DownloadedRelease {
+    _stage: Stage,
+    archive: PathBuf,
+    version: String,
+    sums_path: PathBuf,
+    sig_path: PathBuf,
+    /// `SHA256SUMS.mldsa65.sig`, fetched only when this host requires ML-DSA-65.
+    mldsa_sig_path: Option<PathBuf>,
+}
+
+/// The ML-DSA-65 signature URL beside a SHA256SUMS URL: the last path segment replaced, so a
+/// query or fragment can never end up in the middle of the name.
+pub(super) fn mldsa_signature_url_beside(sums_url: &url::Url) -> Result<url::Url, String> {
+    if sums_url.query().is_some() || sums_url.fragment().is_some() {
+        return Err("release SHA256SUMS URL must not carry a query or fragment".into());
+    }
+    let path = sums_url.path();
+    let dir = path
+        .strip_suffix("SHA256SUMS")
+        .filter(|dir| dir.ends_with('/'))
+        .ok_or("release SHA256SUMS URL must end with /SHA256SUMS")?;
+    let mut url = sums_url.clone();
+    url.set_path(&format!("{dir}{}", pq::SIGNATURE_FILE));
+    validate_release_base_url(url.as_str())
+}
+
+/// A private 0700 download folder under `versions` (removed with the [Stage]).
+pub(super) fn download_stage(versions: &Path) -> Result<Stage, String> {
+    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
+    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut mkdir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        mkdir.mode(0o700);
+    }
+    mkdir.create(&root).map_err(|e| e.to_string())?;
+    Ok(Stage {
+        root,
+        host_binary_sha256: None,
+    })
+}
+
+/// Download the release a host feed names (`host-<feed>.json`, [release_source]): the archive for
+/// this machine, SHA256SUMS and its signature (`SHA256SUMS.sig` beside it). The feed itself is not
+/// signed: the signed SHA256SUMS and the staged goat2-host reporting the tag are what is trusted.
+pub(super) fn download_from_host_feed(
+    options: &Options,
+    versions: &Path,
+    feed_url: &url::Url,
+    want_mldsa: bool,
+) -> Result<DownloadedRelease, String> {
+    let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
+    let stage = download_stage(versions)?;
+    let feed_path = stage.root.join("host-feed.json");
+    fetch_capped(feed_url, &feed_path, release_source::MAX_HOST_FEED_BYTES)?;
+    let feed_bytes = read_regular_bounded(
+        &feed_path,
+        release_source::MAX_HOST_FEED_BYTES,
+        "release feed",
+    )?;
+    let release = release_source::parse_host_feed(&feed_bytes, feed_url, Some((&key, &asset)))?;
+    if options.version != "latest" && options.version != release.tag {
+        return Err(format!(
+            "the release feed names {} only; for {} use a release base URL (--base-url https://github.com/goat-si/goat2-releases/releases/download/)",
+            release.tag, options.version
+        ));
+    }
+    let (file_name, archive_url) = release.archive.ok_or("release feed names no archive")?;
+    let archive = stage.root.join(&file_name);
+    fetch(&archive_url, &archive)?;
+    let sums = stage.root.join("SHA256SUMS");
+    fetch_capped(&release.sums_url, &sums, MAX_SUMS_BYTES)?;
+    if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
+        return Err("release checksums are too large".into());
+    }
+    let sig_url = validate_release_base_url(&format!("{}.sig", release.sums_url))?;
+    let sig = stage.root.join("SHA256SUMS.sig");
+    fetch_capped(&sig_url, &sig, MAX_SIGNATURE_BYTES)?;
+    let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
+    if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
+        return Err("release signature is empty or too large".into());
+    }
+    let mldsa_sig_path = if want_mldsa {
+        fetch_mldsa_signature(&mldsa_signature_url_beside(&release.sums_url)?, &stage)?
+    } else {
+        None
+    };
+    Ok(DownloadedRelease {
+        _stage: stage,
+        archive,
+        version: release.tag,
+        sums_path: sums,
+        sig_path: sig,
+        mldsa_sig_path,
+    })
+}
+
+/// Rewrites a GitHub Releases `.../releases/latest/download/` base URL to the immutable
+/// tag-pinned `.../releases/download/` base URL so `{version}/{asset}`, `{version}/SHA256SUMS`,
+/// and `{version}/SHA256SUMS.sig` resolve to `.../releases/download/<version>/...` with no
+/// TOCTOU race after reading `latest`. Generic custom mirror URLs are returned unchanged.
+pub(super) fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
+    let mut download_base = base_url.clone();
+    if let Some(prefix) = base_url.path().strip_suffix("/releases/latest/download/") {
+        download_base.set_path(&format!("{prefix}/releases/download/"));
+    }
+    validate_release_base_url(download_base.as_str())
+}
+
+/// Normalizes a release base URL for remote installer scripts (`install-goat2-server.{sh,ps1}`).
+///
+/// Nightly builds use `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/feeds/host-nightly.json`
+/// as `release_base_url`. Passing that `.json` feed URL into directory-style `<base>/<version>/<asset>`
+/// resolution yields HTTP 404; rewrite GitHub raw host-feed URLs to the concrete GitHub Releases
+/// download base (`https://github.com/<owner>/<repo>/releases/download`). Other URLs (including
+/// custom mirrors and loopback test feeds) are preserved cleanly without trailing slash.
+pub(crate) fn resolve_installer_base_url(raw: &str) -> Result<String, String> {
+    let parsed = validate_release_base_url(raw)?;
+    if release_source::is_host_feed(&parsed)
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("raw.githubusercontent.com"))
+    {
+        let segs: Vec<&str> = parsed
+            .path_segments()
+            .map(|it| it.filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        if segs.len() >= 4 {
+            let owner = segs[0];
+            let repo = segs[1];
+            let rewritten = format!("https://github.com/{owner}/{repo}/releases/download");
+            let validated = validate_release_base_url(&rewritten)?;
+            return Ok(validated.as_str().trim_end_matches('/').to_owned());
+        }
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+pub(super) fn download(
+    options: &Options,
+    versions: &Path,
+    want_mldsa: bool,
+) -> Result<DownloadedRelease, String> {
+    let base = options.base_url.as_deref().ok_or("no release base URL")?;
+    let mut url = validate_release_base_url(base)?;
+    if release_source::is_host_feed(&url) {
+        return download_from_host_feed(options, versions, &url, want_mldsa);
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    let download_base = release_tag_download_base(&url)?;
+    let stage = download_stage(versions)?;
+    let version = if options.version == "latest" {
+        let path = stage.root.join("latest");
+        fetch_capped(
+            &url.join("latest").map_err(|_| "invalid release URL")?,
+            &path,
+            1024,
+        )?;
+        if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 1024 {
+            return Err("release version is too large".into());
+        }
+        fs::read_to_string(path)
+            .map_err(|_| "invalid release version")?
+            .trim()
+            .to_owned()
+    } else {
+        options.version.clone()
+    };
+    if !valid_version(&version) {
+        return Err("invalid release version".into());
+    }
+    let os = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        "windows" => "windows",
+        _ => return Err("unsupported OS".into()),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return Err("unsupported architecture".into()),
+    };
+    let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
+    let asset = format!("goat2-host-{os}-{arch}.{extension}");
+    let archive = stage.root.join(&asset);
+    fetch(
+        &download_base
+            .join(&format!("{version}/{asset}"))
+            .map_err(|_| "invalid release URL")?,
+        &archive,
+    )?;
+    let sums = stage.root.join("SHA256SUMS");
+    fetch_capped(
+        &download_base
+            .join(&format!("{version}/SHA256SUMS"))
+            .map_err(|_| "invalid release URL")?,
+        &sums,
+        MAX_SUMS_BYTES,
+    )?;
+    if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
+        return Err("release checksums are too large".into());
+    }
+    let sig = stage.root.join("SHA256SUMS.sig");
+    fetch_capped(
+        &download_base
+            .join(&format!("{version}/SHA256SUMS.sig"))
+            .map_err(|_| "invalid release URL")?,
+        &sig,
+        MAX_SIGNATURE_BYTES,
+    )?;
+    let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
+    if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
+        return Err("release signature is empty or too large".into());
+    }
+    let mldsa_sig_path = if want_mldsa {
+        fetch_mldsa_signature(
+            &download_base
+                .join(&format!("{version}/{}", pq::SIGNATURE_FILE))
+                .map_err(|_| "invalid release URL")?,
+            &stage,
+        )?
+    } else {
+        None
+    };
+    Ok(DownloadedRelease {
+        _stage: stage,
+        archive,
+        version,
+        sums_path: sums,
+        sig_path: sig,
+        mldsa_sig_path,
+    })
+}
+
+/// A verified host release published to `<prefix>/versions/<version>` without switching launchers
+/// or restarting any running service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedRelease {
+    pub version: String,
+    pub target: PathBuf,
+}
+
+pub(super) fn verify_signed_sums_once(
+    sums_path: &Path,
+    sig_path: &Path,
+    archive: &Path,
+    explicit_sha256: Option<&str>,
+    public_key_bytes: &[u8],
+    trust: &pq::Trust,
+    mldsa_sig_path: Option<&Path>,
+) -> Result<String, String> {
+    // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature, then the ML-DSA-65 decision
+    // ([pq::check]: a signature that is there must verify under either policy) over those exact
+    // bytes, and parse the expected archive SHA-256 directly from those verified bytes (zero TOCTOU).
+    let sums_bytes = read_regular_bounded(sums_path, MAX_SUMS_BYTES, "SHA256SUMS")?;
+    let sig_bytes = read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
+    verify_release_signature_bytes(&sums_bytes, &sig_bytes, public_key_bytes)?;
+    let mldsa_sig = match (trust.wants_signature(), mldsa_sig_path) {
+        (true, Some(path)) => Some(read_regular_bounded(
+            path,
+            pq::MAX_SIGNATURE_FILE_BYTES,
+            "release ML-DSA-65 signature file",
+        )?),
+        _ => None,
+    };
+    pq::check(trust, &sums_bytes, mldsa_sig.as_deref())?;
+    let sums_text =
+        std::str::from_utf8(&sums_bytes).map_err(|_| "signed SHA256SUMS is not valid UTF-8")?;
+    let from_sums = expected_checksum_from_sums(archive, sums_text)?;
+    if let Some(explicit) = explicit_sha256 {
+        let normalized = validate_sha256_hex(explicit)?;
+        if normalized != from_sums {
+            return Err("checksum mismatch between --sha256 and signed SHA256SUMS".into());
+        }
+    }
+    Ok(from_sums)
+}
+
+/// Download (if needed), cryptographically verify signature + SHA-256 in-process via `ring`,
+/// unpack, verify staged binary digest, version-check, and publish a host release into
+/// `<prefix>/versions/<version>` without touching launchers or any running service.
+///
+/// Security invariant: `stage.version()` is NEVER executed unless Ed25519 signature verification,
+/// archive SHA-256 verification, and staged host binary SHA-256 verification all succeed first.
+pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
+    stage_and_publish_trusting(
+        options,
+        release_source::channel_of(&goat2_host_kit::build_info::version()),
+        pq::EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM,
+    )
+}
+
+/// The ML-DSA-65 signature beside an archive: Some(path) when anything is at `path` (a symlink, a
+/// directory or an unreadable file is then refused when it is read), None only when nothing is
+/// there (`NotFound`). Any other error refuses: it never reads as "not published".
+pub(super) fn sibling_signature_if_present(path: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(Some(path.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot check {}: {e}", path.display())),
+    }
+}
+
+/// [stage_and_publish] for a build of `channel` with built-in ML-DSA-65 key `embedded`
+/// ([pq::resolve_trust]).
+pub(super) fn stage_and_publish_trusting(
+    options: &Options,
+    channel: Option<release_source::Channel>,
+    embedded: Option<&str>,
+) -> Result<StagedRelease, String> {
+    // Trust is settled before anything is fetched: a key given by hand is read (and refused on release
+    // builds), the built-in key parsed, the policy settled (stable refuses prefer), and require
+    // without any key stops here.
+    let mldsa_override = options
+        .mldsa65_public_key
+        .as_ref()
+        .map(|path| {
+            read_regular_bounded(
+                path,
+                pq::MAX_PUBLIC_KEY_FILE_BYTES,
+                "trusted ML-DSA-65 release public key file",
+            )
+        })
+        .transpose()?;
+    let trust = pq::resolve_trust(
+        channel,
+        embedded,
+        mldsa_override.as_deref(),
+        options.mldsa65_policy,
+    )?;
+    if options.mldsa65_signature.is_some() {
+        if !trust.wants_signature() {
+            return Err("--mldsa65-signature needs a trusted ML-DSA-65 release key".into());
+        }
+        if options.archive.is_none() {
+            return Err(
+                "--mldsa65-signature goes with --archive; downloads fetch SHA256SUMS.mldsa65.sig themselves"
+                    .into(),
+            );
+        }
+    }
+    let versions = options.prefix.join("versions");
+    let downloaded = if options.archive.is_none() {
+        Some(download(options, &versions, trust.wants_signature())?)
+    } else {
+        None
+    };
+    if let Some(release) = &downloaded
+        && options.version == "latest"
+    {
+        release_source::refuse_rollback(&release.version, &goat2_host_kit::build_info::version())?;
+    }
+    let archive = options
+        .archive
+        .as_ref()
+        .or_else(|| downloaded.as_ref().map(|d| &d.archive))
+        .ok_or("no archive")?;
+
+    let public_key_bytes = resolve_public_key_bytes(options)?;
+    // Validate public key format eagerly before touching or unpacking anything.
+    decode_ed25519_public_key(&public_key_bytes)?;
+
+    // 1. Verify Ed25519 signature + resolve signed SHA-256 BEFORE unpacking or exec.
+    let (verified_sha256, direct_sig_bytes) = if let Some(ref dl) = downloaded {
+        let sha = verify_signed_sums_once(
+            &dl.sums_path,
+            &dl.sig_path,
+            &dl.archive,
+            options.sha256.as_deref(),
+            &public_key_bytes,
+            &trust,
+            dl.mldsa_sig_path.as_deref(),
+        )?;
+        (sha, None)
+    } else {
+        let sibling_sums = archive.with_file_name("SHA256SUMS");
+        let sibling_sums_sig = archive.with_file_name("SHA256SUMS.sig");
+        let sibling_archive_sig = PathBuf::from(format!("{}.sig", archive.display()));
+        if sibling_sums.is_file() && (options.signature.is_some() || sibling_sums_sig.is_file()) {
+            let sig_path = options.signature.as_ref().unwrap_or(&sibling_sums_sig);
+            // A path given by hand must be there; the sibling may be absent (NotFound only).
+            let mldsa_sig_path = match &options.mldsa65_signature {
+                Some(path) => Some(path.clone()),
+                None if trust.wants_signature() => {
+                    sibling_signature_if_present(&archive.with_file_name(pq::SIGNATURE_FILE))?
+                }
+                None => None,
+            };
+            let sha = verify_signed_sums_once(
+                &sibling_sums,
+                sig_path,
+                archive,
+                options.sha256.as_deref(),
+                &public_key_bytes,
+                &trust,
+                mldsa_sig_path.as_deref(),
+            )?;
+            (sha, None)
+        } else if options.mldsa65_signature.is_some() {
+            return Err(
+                "--mldsa65-signature signs SHA256SUMS: put SHA256SUMS and SHA256SUMS.sig beside the archive"
+                    .into(),
+            );
+        } else if trust.policy == pq::Policy::Require {
+            return Err(
+                "this host requires ML-DSA-65: install from a signed SHA256SUMS (SHA256SUMS, SHA256SUMS.sig and SHA256SUMS.mldsa65.sig beside the archive)"
+                    .into(),
+            );
+        } else if let Some(sig_path) = options.signature.as_ref().or_else(|| {
+            sibling_archive_sig
+                .is_file()
+                .then_some(&sibling_archive_sig)
+        }) {
+            let sig_bytes =
+                read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
+            let sha = expected_checksum(archive, options.sha256.as_deref())?;
+            (sha, Some(sig_bytes))
+        } else {
+            return Err(
+                "release signature is required before staging or executing any binary".into(),
+            );
+        }
+    };
+
+    // 2. Copy archive into private 0700 stage dir, verify SHA-256 (and direct signature over the
+    //    exact copied bytes when applicable), and unpack.
+    let stage = stage_archive_verified(
+        &versions,
+        archive,
+        &verified_sha256,
+        direct_sig_bytes
+            .as_deref()
+            .map(|sig| (sig, public_key_bytes.as_slice())),
+    )?;
+
+    // 3. Re-verify extracted host binary integrity right before invoking `stage.version()?`.
+    stage.verify_host_binary()?;
+    let version = stage.version()?;
+    if downloaded.as_ref().is_some_and(|dl| dl.version != version) {
+        return Err("staged host version differs from downloaded release".into());
+    }
+    let target = publish_version(&stage, &versions, &version)?;
+    Ok(StagedRelease { version, target })
+}

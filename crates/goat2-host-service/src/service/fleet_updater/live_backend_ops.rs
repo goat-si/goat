@@ -263,14 +263,7 @@ impl FleetBackend for LiveFleetBackend {
                 force_upgrade: true,
                 ..Default::default()
             };
-            // Keep inner timeouts strictly bounded below FleetUpdaterConfig::apply_timeout (300s).
-            let prep_cfg = crate::ssh::host_prepare::SshHostPrepareConfig {
-                command_timeout: Duration::from_secs(20),
-                transfer_timeout: Duration::from_secs(90),
-                install_timeout: Duration::from_secs(90),
-                health_wait_timeout: Duration::from_secs(20),
-                ..Default::default()
-            };
+            let prep_cfg = remote_update_prepare_config();
             let prep_res = crate::ssh::host_prepare::prepare_host_with_config(
                 &crate::ssh::host_prepare::ProcessSshTransport::default(),
                 &prep_req,
@@ -683,5 +676,30 @@ impl FleetBackend for LiveFleetBackend {
             let _ = done.send(end);
         });
         Ok(result)
+    }
+}
+
+/// The host-prepare timeouts of a remote server update, whose worst case stays below
+/// FleetUpdaterConfig::apply_timeout (300 s) so a slow update fails with its own stage, never the
+/// generic apply timeout. The health wait covers the restarted host and its Pen 2 route coming
+/// back, and a keepalive host (Linux without a systemd user manager) restarting within its 30 s.
+pub(crate) fn remote_update_prepare_config() -> crate::ssh::host_prepare::SshHostPrepareConfig {
+    crate::ssh::host_prepare::SshHostPrepareConfig {
+        command_timeout: Duration::from_secs(14),
+        transfer_timeout: Duration::from_secs(20),
+        install_timeout: Duration::from_secs(90),
+        health_wait_timeout: Duration::from_secs(60),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn a_remote_update_fits_inside_the_apply_timeout() {
+        let cfg = super::remote_update_prepare_config();
+        let apply = super::super::FleetUpdaterConfig::default().apply_timeout;
+        let worst = cfg.worst_case_release_upgrade();
+        assert!(worst < apply, "{worst:?} >= {apply:?}");
     }
 }

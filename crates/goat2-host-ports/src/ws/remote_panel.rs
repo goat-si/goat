@@ -176,6 +176,20 @@ pub fn requires_pr_templates(frame: &ClientFrame) -> bool {
     )
 }
 
+/// Fork-specific fields must not reach an older peer, including explicit false.
+pub fn requires_fork_create(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::GitRunAction {
+            pr_target_parent: Some(_),
+            ..
+        } | ClientFrame::GitStatus {
+            pr_templates_target_parent: Some(_),
+            ..
+        }
+    )
+}
+
 #[cfg(test)]
 mod forge_write_tests {
     use super::*;
@@ -203,6 +217,19 @@ mod forge_write_tests {
         let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","issue":{"host":"github.com","repository":"org/repo","number":7},"input":{"kind":"capabilities"}})).unwrap();
         assert!(!is_mutating_panel_frame(&frame));
         assert!(!is_forge_write_panel_frame(&frame));
+    }
+
+    #[test]
+    fn fork_target_fields_require_peer_capability() {
+        for value in [true, false] {
+            let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","action":"create_pr","prTargetParent":value})).unwrap();
+            assert!(requires_fork_create(&frame));
+            let status: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","prTemplatesBase":"","prTemplatesTargetParent":value})).unwrap();
+            assert!(requires_fork_create(&status));
+            assert!(requires_pr_templates(&status));
+        }
+        let plain: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","action":"create_pr"})).unwrap();
+        assert!(!requires_fork_create(&plain));
     }
     #[test]
     fn assignee_write_is_an_ambiguous_remote_write() {

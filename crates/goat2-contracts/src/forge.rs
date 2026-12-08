@@ -837,6 +837,15 @@ pub struct GitStatusResult {
     #[schemars(with = "(String, Option<String>)")]
     #[ts(optional)]
     pub repository_parent: Option<(String, Option<String>)>,
+    /// Local remote whose fetch URL matches the verified parent, if one exists.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub repository_parent_remote: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

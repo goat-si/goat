@@ -29,6 +29,7 @@ export const Interactive = Context.Reference<boolean>(
 interface RateLimitKey {
   readonly provider: SourceControlProviderKind;
   readonly host: string;
+  readonly resource?: string;
 }
 
 interface RateLimitLease extends RateLimitKey {
@@ -39,6 +40,7 @@ interface RateLimitEntry {
   readonly attempt: number;
   readonly generation: number;
   readonly retryAt: number;
+  readonly lastRefusalAt?: number;
 }
 
 export class SourceControlRateLimitPausedError extends Schema.TaggedError<SourceControlRateLimitPausedError>()(
@@ -66,15 +68,15 @@ export class SourceControlRateLimit extends Context.Service<
       options?: { readonly allowPaused: boolean },
     ) => Effect.Effect<number, SourceControlRateLimitPausedError>;
     readonly recordRateLimit: (
-      input: RateLimitLease & { readonly retryAt?: number | undefined },
-    ) => Effect.Effect<void>;
+      input: RateLimitLease & { readonly retryAt?: number | undefined; readonly minimumCooldownMs?: number; readonly decayIntervalMs?: number },
+    ) => Effect.Effect<{ readonly attempt: number; readonly retryAt: number }>;
     readonly recordSuccess: (input: RateLimitLease) => Effect.Effect<void>;
     readonly restore: (input: RateLimitKey & { readonly retryAt: number }) => Effect.Effect<void>;
   }
 >()("@goat/source-control-core/server/SourceControlRateLimit") {}
 
 function normalizedKey(key: RateLimitKey, scope: string): string {
-  return `${key.provider}\0${key.host.trim().toLowerCase()}\0${scope}`;
+  return `${key.provider}\0${key.host.trim().toLowerCase()}\0${scope}\0${key.resource ?? ""}`;
 }
 
 function fallbackCooldownMs(attempt: number): number {
@@ -121,27 +123,29 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);
-    yield* Ref.update(entries, (current) => {
+    return yield* Ref.modify(entries, (current) => {
       const previous = current.get(key);
       if (previous !== undefined && previous.generation > input.lease) {
         if (previous.retryAt <= now && (input.retryAt === undefined || input.retryAt <= now)) {
-          return current;
+          return [{ attempt: previous.attempt, retryAt: previous.retryAt }, current] as const;
         }
         const retryAt =
           input.retryAt !== undefined && input.retryAt > previous.retryAt
             ? input.retryAt
             : previous.retryAt;
-        if (retryAt === previous.retryAt) return current;
+        if (retryAt === previous.retryAt) return [{ attempt: previous.attempt, retryAt }, current] as const;
         const next = new Map(current);
         next.set(key, { ...previous, retryAt });
-        return next;
+        return [{ attempt: previous.attempt, retryAt }, next] as const;
       }
 
-      const attempt = (previous?.attempt ?? 0) + 1;
+      const decay = previous?.lastRefusalAt === undefined || !input.decayIntervalMs ? 0 : Math.floor(Math.max(0, now - previous.lastRefusalAt) / input.decayIntervalMs);
+      const uncappedAttempt = Math.max(0, (previous?.attempt ?? 0) - decay) + 1;
+      const attempt = input.decayIntervalMs ? Math.min(6, uncappedAttempt) : uncappedAttempt;
       const proposedRetryAt =
         input.retryAt !== undefined && input.retryAt > now
           ? input.retryAt
-          : now + fallbackCooldownMs(attempt);
+          : now + Math.max(input.minimumCooldownMs ?? 0, fallbackCooldownMs(attempt));
       const retryAt =
         previous !== undefined && previous.retryAt > now
           ? Math.max(previous.retryAt, proposedRetryAt)
@@ -151,8 +155,9 @@ export const make = Effect.gen(function* () {
         attempt,
         generation: Math.max(previous?.generation ?? 0, input.lease) + 1,
         retryAt,
+        lastRefusalAt: now,
       });
-      return next;
+      return [{ attempt, retryAt }, next] as const;
     });
   });
 

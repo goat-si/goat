@@ -1,8 +1,8 @@
 // Machine setting controls and live diagnostics disclosure for Settings › Machines.
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine, LanConnectionsStatus } from "@goat2/contracts-rs";
-import type { HostClient } from "../../host/client.ts";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { FleetMachine } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { Planned, plannedProps } from "../../planned/Planned.tsx";
 import type { PlannedId } from "../../planned/registry.ts";
@@ -275,36 +275,13 @@ export function Chip({ children, faint = false }: { readonly children: string; r
   );
 }
 
-
-type LanStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => LanConnectionsStatus | null };
-const lanStores = new WeakMap<HostClient, LanStore>();
-const NO_LAN: LanStore = { subscribe: () => () => {}, get: () => null };
-
-/** host_status.lanConnections as an external store per client (as CodeJoinGate reads its capabilities). */
-function lanStore(client: HostClient): LanStore {
-  const existing = lanStores.get(client);
-  if (existing) return existing;
-  let value: LanConnectionsStatus | null = null;
-  const store: LanStore = {
-    subscribe: (cb) =>
-      client.watchLanConnections((next) => {
-        value = next;
-        cb();
-      }),
-    get: () => value,
-  };
-  lanStores.set(client, store);
-  return store;
-}
-
 /** Settings › Machines › On this computer: "Connections on this network" (docs/design/pen-lan-off.md, owner decision
  * 2026-12-07): other machines and phones on this network connect to this one directly, off until the person turns it
  * on, never on Windows (relay only). Shown only on a host that reports host_status.lanConnections. */
 export function LanConnectionsRow() {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const store = client ? lanStore(client) : NO_LAN;
-  const lan = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const lan = useLanConnections(client);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   if (client === null || lan === null) return null;
