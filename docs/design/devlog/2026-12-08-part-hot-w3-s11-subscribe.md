@@ -156,3 +156,50 @@ with tests); macOS and Windows builds (no `cfg` logic changed).
    into its part file.
 3. Rustdoc source links, diagnostic locations and reflection of the moved functions (`valid_pr_url` and the
    `pub(crate)` helpers) now name `subscribe::closed_*`; every old path still resolves through re-exports.
+
+---
+
+## 2026-12-08 (R15 continuation): splitting the remaining `subscribe.rs` parent below 1,000 lines
+
+### Goal
+
+Bring `crates/goat2-contracts/src/subscribe.rs` (3,945 lines on `origin/goat2` `c31eb00a894`) cleanly under 1,000 lines into cohesive topic submodules under `crates/goat2-contracts/src/subscribe/` with zero behavior, wire/JSON/schema, public API, or test-list changes, dropping `rust-file-lines-over-1000` by 1 without modifying `scripts/ratchets.json` ceilings.
+
+### Baseline & Audit Evidence
+
+- Baseline: `origin/goat2` `c31eb00a894` (2026-12-08).
+- Observed: `crates/goat2-contracts/src/subscribe.rs` was 3,945 lines; baseline `cargo test -p goat2-contracts -- --list` had 697 tests; `pnpm run check:ratchets` reported `rust-file-lines-over-1000: 244 / 244`.
+- Observed: `CommandValue` (1,095 lines, 0 `$` tokens) and `HostFrame` (1,654 lines, `$` only in doc comments and schemars regex string literals) match the macro-chain constraints already proven for `ClientFrame`.
+- Observed: `remote_list` (used by `HostFrame::CardsCaughtUp`) needs `pub(super) mod remote_list` with `pub(in crate::subscribe)` functions and `pub(super) trait ByNode` in `subscribe/cursors.rs`, imported privately in `subscribe.rs`.
+- Observed: `ThreadDeleteReceipt` carries `#[ts(export)]`, which generates a `#[test] fn export_bindings_threaddeletereceipt` in the defining module; keeping `ThreadDeleteReceipt` in `subscribe.rs` preserves the exact 697-test list path (`subscribe::export_bindings_threaddeletereceipt`).
+- Observed: `start_project_id` is a `ClientFrame` field deserializer (`client_frame_workspace_turns.rs:688`), so it stays in `subscribe.rs` alongside `known_attachments` / `workspace_strategy_input`.
+
+### Decisions
+
+Split `subscribe.rs` into a 463-line parent plus 7 new submodules (all 331–661 lines):
+
+| File | Lines | Content |
+| --- | ---: | --- |
+| `crates/goat2-contracts/src/subscribe.rs` | 463 | parent docs, imports, re-exports, `ClientFrame`/`CommandValue`/`HostFrame` assembly macros, `ThreadDeleteReceipt`, `closed_frame!`, `impl HostFrame`, `ChatAttachmentInput`, `known_*` decoders, `InboxUnreadable`, `mod link_pr_url_tests` |
+| `crates/goat2-contracts/src/subscribe/cursors.rs` | 471 | `ContentStreamKind`, thread/inherited-history/card cursors, `InboxPart`, `AttentionGap`, `RemoteCardsTruncated`, `ByNode`, `omitted`, `remote_list`, `ResetReason`, `MachineInterest`, `ThreadLocationOutcome`, `BrowserTabOwner`, `ThreadLocation`, `ForkWorktreeOptions` |
+| `crates/goat2-contracts/src/subscribe/command_types.rs` | 331 | `StartMode`, `MachineNewThreadOptions`, `StopHeldTurnOutcome`, `StorageMeasurement*`, `HandoffTakeOverResult`, `AgentSurfaceErrorCode`, `CommandError`, `PhonePushTarget`, PR workflow/deployment/viewed-file payloads |
+| `crates/goat2-contracts/src/subscribe/command_value_core.rs` | 602 | `CommandValue` fields part 1 of 2 (`artifact_list` .. `goal_control`) |
+| `crates/goat2-contracts/src/subscribe/command_value_ops.rs` | 513 | `CommandValue` fields part 2 of 2 (`memory_files` .. `issue_write`) |
+| `crates/goat2-contracts/src/subscribe/host_frame_status.rs` | 632 | `HostFrame` variants part 1 of 3 (`ProjectClones` .. `PhonePairingEnded`) |
+| `crates/goat2-contracts/src/subscribe/host_frame_cards_threads.rs` | 661 | `HostFrame` variants part 2 of 3 (`Projects` .. `Page`) |
+| `crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs` | 379 | `HostFrame` variants part 3 of 3 (`VcsCommits` .. `LiveViewControlChanged`) |
+
+### Verification Proofs (R15)
+
+- Slice commit: `bbd9aff7e40` on `goat2_r15_split_contracts_subscribe` (base `origin/goat2` `c31eb00a894`).
+- Independent code review: Terra (`gpt-6.1-terra`, `xhigh`) Round 1 **APPROVE**, 0 findings (P0/P1/P2/P3 none) on `bbd9aff7e40`.
+- Reconstruction check: `CommandValue` (1,091 lines) and `HostFrame` (1,640 lines) macro bodies match `origin/goat2:crates/goat2-contracts/src/subscribe.rs` byte-for-byte.
+- `cargo fmt --check` -> exit 0.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts` -> 697 passed, 0 failed, 0 ignored; `packages/contracts-rs/` has zero diff.
+- `cargo test -p goat2-contracts -- --list` sorted diff vs baseline -> 697 vs 697, 0 lines changed.
+- `cargo clippy -p goat2-contracts -p goat2-host --all-targets -- -D warnings` -> exit 0.
+- `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc -p goat2-contracts --no-deps` -> exit 0 (0 broken intra-doc links).
+- `pnpm run check:ratchets` -> pass; `rust-file-lines-over-1000` dropped `244 -> 243 / 244` (`scripts/ratchets.json` untouched).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `.dSYM` count under `target/debug/deps/` -> 0.
+- NOT RUN: full `cargo test --workspace` and Windows/Linux cross-OS builds (pure structural refactor scoped to `goat2-contracts`, zero `cfg` changes, `goat2-host` clippy all-targets green).
