@@ -1,5 +1,6 @@
 import type { ClientConnectionMethod } from "@goat/contracts";
 import { isLoopbackHost } from "@goat/shared/preview";
+import { backoffCeilingMs } from "@goat2/client";
 import * as Duration from "effect/Duration";
 
 import type { ConnectionCatalogEntry } from "./catalog.ts";
@@ -77,9 +78,9 @@ export function retryDelayMs(
         : Math.trunc(failureCount);
   const clampedRandom = Number.isNaN(random) ? 0 : Math.min(1, Math.max(0, random));
   if (established && step === 0) return Math.round(125 + 125 * clampedRandom);
-  const ceiling = Math.min(
-    loopback ? LOOPBACK_RETRY_MAX_DELAY_MS : RETRY_MAX_DELAY_MS,
-    RETRY_BASE_DELAY_MS * 2 ** (step + 1),
-  );
+  const ceiling = backoffCeilingMs(step + 1, {
+    baseMs: RETRY_BASE_DELAY_MS,
+    maxMs: loopback ? LOOPBACK_RETRY_MAX_DELAY_MS : RETRY_MAX_DELAY_MS,
+  });
   return Math.round(ceiling / 2 + (ceiling / 2) * clampedRandom);
 }

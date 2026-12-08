@@ -1,4 +1,17 @@
 export {
+  PHONE_RECONNECT_POLICY,
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_HEALTHY_RESET_MS,
+  RECONNECT_MAX_DELAY_MS,
+  backoffCeilingMs,
+  createReconnectBackoff,
+  fullJitterBackoffMs,
+  type BackoffJitter,
+  type BackoffPolicy,
+  type ReconnectBackoffController,
+  type ReconnectBackoffOptions,
+} from "./backoff.ts";
+export {
   GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
@@ -43,6 +56,18 @@ export {
   type ParsedChildWakeHeader,
 } from "./childSubagents.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
+export {
+  acceptPhoneHello,
+  createPhoneHandshake,
+  parseInboundFrame,
+  type InboundFrameParse,
+  type InboundFrameRejection,
+  type PhoneHandshake,
+  type PhoneHandshakeStep,
+  type PhoneHelloAcceptance,
+  type PhoneHelloRefusal,
+  type RawHostFrame,
+} from "./handshake.ts";
 export {
   FLEET_SUMMARY_FIRST_FRAME_MS,
   VISIBLE_IDLE_MACHINES,
@@ -104,6 +129,11 @@ export {
   type QueueInputFactory,
   type QueueTracker,
 } from "./queueTracker.ts";
+export {
+  createSilenceWatchdog,
+  type SilenceWatchdog,
+  type SilenceWatchdogOptions,
+} from "./silenceWatchdog.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
 export {
   applyChildReportedDraft,

@@ -10,14 +10,18 @@ import {
   type PreviewFrameSurface,
   type UsageLedgerSnapshot,
 } from "@goat2/contracts-rs";
-import { decodePhoneHello } from "./frames.ts";
 import { ConnectionTransientError } from "../connection/model.ts";
 import {
   HOST_SILENCE_TIMEOUT_MS,
   HOST_TYPES,
   PHONE_WIRE_PROTOCOL_VERSION,
+  createPhoneHandshake,
+  createSilenceWatchdog,
   exceedsClientFrameLimit,
   exceedsHostFrameLimit,
+  parseInboundFrame,
+  type InboundFrameRejection,
+  type PhoneHandshakeStep,
 } from "@goat2/client";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import type { ClientFrame, HostFrame, DecodedPhoneHello as PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
@@ -48,6 +52,17 @@ type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireCl
 type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type ComputerUseStateWatcher = { receive: (frame: ComputerUseStateFrame) => void; close: (error: Goat2WireClosedError) => void };
 type LiveViewControlWatcher = { receive: (frame: LiveViewControlChangedFrame) => void; close: (error: Goat2WireClosedError) => void };
+const INBOUND_REJECTION: Record<InboundFrameRejection, string> = {
+  not_text: "Expected text frame",
+  too_large: "Inbound frame exceeds 8 MiB",
+  invalid_json: "Invalid JSON frame",
+  not_object: "Invalid frame object",
+};
+const HANDSHAKE_REFUSAL: Record<Extract<PhoneHandshakeStep, { kind: "refused" }>["reason"], string> = {
+  not_phone_hello: "Expected phone_hello as first frame",
+  unsupported_version: "Unsupported host protocol version",
+  duplicate_hello: "Duplicate phone_hello",
+};
 // Hermes has no global crypto; the mobile session passes expo-crypto's randomUUID as newId.
 const uuid = () => {
   if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
@@ -70,7 +85,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
   const statusWaiters = new Set<() => void>();
-  let greeting: PhoneHello | undefined;
+  const handshake = createPhoneHandshake(PHONE_WIRE_PROTOCOL_VERSION);
   let latestComputerUseState: ComputerUseStateFrame | undefined;
   let remoteMarkReadSupported: boolean | null = null;
   let pullRequestMethods = new Set<string>();
@@ -98,31 +113,20 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
-  let lastInbound = 0;
   const silenceTimeoutMs = options.silenceTimeoutMs ?? HOST_SILENCE_TIMEOUT_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // Coalesced deadline watchdog: inbound frames only bump `lastInbound` (zero per-frame
-  // clearTimeout/setTimeout churn); when the timer fires it reschedules once if activity occurred.
-  const scheduleWatchdog = (delayMs: number) => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
+  // Coalesced deadline (@goat2/client silenceWatchdog): inbound frames only record their time.
+  const watchdog = createSilenceWatchdog({
+    timeoutMs: silenceTimeoutMs,
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => clearTimeout(handle) },
+    onSilent: () => {
       if (closedError) return;
-      const remaining = lastInbound === 0 ? 0 : lastInbound + silenceTimeoutMs - Date.now();
-      if (remaining > 0) {
-        scheduleWatchdog(remaining);
-        return;
-      }
       finish(new Goat2WireClosedError({ code: 4000, reason: "host stopped responding" }));
       socket.close(4000, "host stopped responding");
-    }, delayMs);
-  };
+    },
+  });
   const finish = (error: Goat2WireClosedError) => {
     if (closedError) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    watchdog.stop();
     closedError = error;
     remoteMarkReadSupported = null;
     pullRequestMethods.clear();
@@ -165,24 +169,18 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   };
   const onMessage = (event: Socket.WebSocketEvent) => {
     if (closedError) return;
-    lastInbound = Date.now();
-    if (typeof event.data !== "string") return fail("Expected text frame");
-    if (exceedsHostFrameLimit(event.data)) return fail("Inbound frame exceeds 8 MiB");
-    let raw: unknown;
-    try { raw = JSON.parse(event.data); } catch { return fail("Invalid JSON frame"); }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof (raw as { type?: unknown }).type !== "string") return fail("Invalid frame object");
+    watchdog.touch();
+    const parsed = parseInboundFrame(event.data);
+    if (!parsed.ok) return fail(INBOUND_REJECTION[parsed.reason]);
     count++;
-    const obj = raw as Record<string, unknown>;
-    if (!greeting) {
-      greeting = decodePhoneHello(raw);
-      if (!greeting) return fail("Expected phone_hello as first frame");
-      if (greeting.hello.minProtocolVersion > PHONE_WIRE_PROTOCOL_VERSION) return fail("Unsupported host protocol version", "unsupported_version");
-      for (const cb of helloWaiters) cb(greeting);
+    const step = handshake.receive(parsed.frame);
+    if (step.kind === "refused") return fail(HANDSHAKE_REFUSAL[step.reason], step.reason === "unsupported_version" ? "unsupported_version" : "protocol");
+    if (step.kind === "hello") {
+      for (const cb of helloWaiters) cb(step.hello);
       helloWaiters.clear(); return;
     }
-    if (obj.type === "phone_hello") return fail("Duplicate phone_hello");
-    if (!HOST_TYPES.has(obj.type as string)) return;
-    const frame = raw as HostFrame;
+    if (step.kind === "unknown") return;
+    const frame = parsed.frame as unknown as HostFrame;
     if (frame.type === "host_status") {
       remoteMarkReadSupported = frame.remoteMarkRead === true;
       pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
@@ -223,9 +221,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const onClose = (event: Socket.WebSocketEvent) => finish(new Goat2WireClosedError({ code: event.code ?? 1006, reason: event.reason ?? "" }));
   const onError = () => finish(new Goat2WireClosedError({ code: 1006, reason: "Socket error" }));
   socket.addEventListener("message", onMessage); socket.addEventListener("close", onClose); socket.addEventListener("error", onError);
-  scheduleWatchdog(silenceTimeoutMs);
+  watchdog.start();
   if (socket.readyState >= 2) finish(new Goat2WireClosedError({ code: 1006, reason: "Socket already closed" }));
   const hello = Effect.callback<PhoneHello, Failure>(resume => {
+    const greeting = handshake.hello();
     if (firstError) resume(Effect.fail(firstError)); else if (greeting) resume(Effect.succeed(greeting)); else if (closedError) resume(Effect.fail(closedError));
     else { const cb = (v: PhoneHello | Failure) => resume(v instanceof Goat2WireError || v instanceof Goat2WireClosedError ? Effect.fail(v) : Effect.succeed(v)); helloWaiters.add(cb); return Effect.sync(() => { helloWaiters.delete(cb); }); }
   });
@@ -467,7 +466,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

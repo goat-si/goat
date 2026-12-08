@@ -2,6 +2,7 @@
 // Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
 // GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
+import { createReconnectBackoff, createSilenceWatchdog, parseInboundFrame, type BackoffPolicy } from "@goat2/client";
 import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import { recordSendTrace } from "./sendTrace.ts";
@@ -23,6 +24,11 @@ export interface Transport {
   onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
   close(): void;
 }
+
+/** Reconnect ladder: 500 ms doubling to 8 s, no jitter (one local host per page), back to 500 ms on every open. */
+const WEB_RECONNECT_POLICY: BackoffPolicy = { baseMs: 500, maxMs: 8_000 };
+/** After a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
+const WAKE_PROBE_MS = PING_INTERVAL_SECS * 1000 + 3_000;
 
 function deriveWsTicketUrl(wsUrl: string): string | null {
   try {
@@ -50,11 +56,17 @@ export class WebSocketTransport implements Transport {
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private refusalCbs = new Set<(reason: AccessRefusal) => void>();
-  private backoff = 500;
+  private readonly backoff = createReconnectBackoff({ policy: WEB_RECONNECT_POLICY, jitter: "none", healthyResetMs: null });
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  private probe: ReturnType<typeof setTimeout> | null = null;
+  /** The socket the wake probe is watching; the probe ends at its first frame. */
+  private probedWs: WebSocket | null = null;
+  private readonly probe = createSilenceWatchdog({
+    timeoutMs: WAKE_PROBE_MS,
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => clearTimeout(handle) },
+    onSilent: () => this.onProbeSilent(),
+  });
   private suspended = false;
   private connectGen = 0;
   private ticketAbort: AbortController | null = null;
@@ -77,8 +89,7 @@ export class WebSocketTransport implements Transport {
   private scheduleReconnect() {
     if (this.closed || this.suspended) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.open(), this.backoff);
-    this.backoff = Math.min(this.backoff * 2, 8000);
+    this.timer = setTimeout(() => this.open(), this.backoff.nextDelayMs());
   }
 
   private open() {
@@ -167,20 +178,21 @@ export class WebSocketTransport implements Transport {
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.backoff = 500;
+      this.backoff.reset();
       this.setState("open");
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
-      let frame: HostFrame;
-      try { frame = JSON.parse(String(ev.data)) as HostFrame; } catch { return; }
+      this.stopProbe();
+      const parsed = parseInboundFrame(ev.data);
+      if (!parsed.ok) return;
+      const frame = parsed.frame as unknown as HostFrame;
       for (const cb of this.frameCbs) cb(frame);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
+      this.stopProbe();
       this.setState("closed");
       this.scheduleReconnect();
     };
@@ -193,11 +205,11 @@ export class WebSocketTransport implements Transport {
       this.connectGen++;
       this.cancelPendingTicket();
       if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
+      this.stopProbe();
       return;
     }
     this.suspended = false;
-    this.backoff = 500;
+    this.backoff.reset();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     const ws = this.ws;
     if (ws?.readyState !== WebSocket.OPEN) {
@@ -205,16 +217,23 @@ export class WebSocketTransport implements Transport {
       this.open();
       return;
     }
-    if (this.probe) clearTimeout(this.probe);
-    // The extra 3s is the v1 resume budget.
-    this.probe = setTimeout(() => {
-      this.probe = null;
-      if (this.ws !== ws || this.closed) return;
-      this.ws = null;
-      ws.close();
-      this.setState("closed");
-      this.open();
-    }, PING_INTERVAL_SECS * 1000 + 3_000);
+    this.probedWs = ws;
+    this.probe.start();
+  }
+
+  private stopProbe() {
+    this.probe.stop();
+    this.probedWs = null;
+  }
+
+  private onProbeSilent() {
+    const ws = this.probedWs;
+    this.probedWs = null;
+    if (!ws || this.ws !== ws || this.closed) return;
+    this.ws = null;
+    ws.close();
+    this.setState("closed");
+    this.open();
   }
 
   private setState(s: ConnectionState) {
@@ -234,7 +253,7 @@ export class WebSocketTransport implements Transport {
     this.connectGen++;
     this.cancelPendingTicket();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    if (this.probe) { clearTimeout(this.probe); this.probe = null; }
+    this.stopProbe();
     const ws = this.ws;
     this.ws = null;
     ws?.close();
