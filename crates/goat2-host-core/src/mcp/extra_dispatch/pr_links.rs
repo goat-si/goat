@@ -310,7 +310,7 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
     };
     // A link stores only a folder on this host: a thread folder from another machine (empty,
     // relative or another OS's form) is replaced by the host's own credential context.
-    let cwd = host.forge().credential_context_cwd(&thread_cwd);
+    let cwd = host.forge().credential_context_cwd(&thread_cwd).await;
     let data_dir = host.options().data_dir.clone();
 
     // Check run liveness before any forge network I/O, then release the fence across the
@@ -338,7 +338,9 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
         fetched.unwrap_or_else(|| fallback_pr_summary(&parsed))
     } else {
         // Branch discovery needs the thread's own checkout.
-        let checkout = crate::forge::host::is_local_folder(&thread_cwd).then_some(thread_cwd);
+        let checkout = crate::forge::host::is_local_folder(&thread_cwd)
+            .await
+            .then_some(thread_cwd);
         match host
             .forge()
             .thread_pull_request(&card.id, checkout, true)
@@ -659,7 +661,7 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         },
     };
     // The watch polls from a folder on this host (see handle_pr_link).
-    let cwd = host.forge().credential_context_cwd(&cwd);
+    let cwd = host.forge().credential_context_cwd(&cwd).await;
     let pr = goat2_contracts::PullRequestRef {
         host: summary.host.clone(),
         repository: summary.repository.clone(),

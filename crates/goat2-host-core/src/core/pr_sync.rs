@@ -147,19 +147,19 @@ pub(crate) async fn sync_thread_now(
     // batched GitHub fingerprint changed (ForgeHost::refresh_linked_summaries).
     let mut refresh_err: Option<String> = None;
     if host.forge().serves_forge() {
-        let linked: Vec<(PathBuf, PullRequestSummary)> = host
-            .forge()
-            .linked_thread_prs(&card.id)
-            .into_iter()
-            .map(|entry| {
-                let fetch_cwd = if entry.cwd.as_os_str().is_empty() {
-                    cwd.clone().unwrap_or_default()
-                } else {
-                    entry.cwd.clone()
-                };
-                (fetch_cwd, entry.summary)
-            })
-            .collect();
+        // A link stored with a folder that is not on this host (written before links checked
+        // their folder, or by another machine) refreshes through the host's own credential
+        // context, and the refreshed summary stores that folder instead.
+        let mut linked: Vec<(PathBuf, PullRequestSummary)> = Vec::new();
+        for entry in host.forge().linked_thread_prs(&card.id) {
+            let stored = if entry.cwd.as_os_str().is_empty() {
+                cwd.clone().unwrap_or_default()
+            } else {
+                entry.cwd.clone()
+            };
+            let fetch_cwd = host.forge().credential_context_cwd(&stored).await;
+            linked.push((fetch_cwd, entry.summary));
+        }
         let refreshed = host
             .forge()
             // A turn end (`refresh`) is automatic: only changes are read.

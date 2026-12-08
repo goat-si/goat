@@ -192,8 +192,18 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
     // their folder, or by another machine) reads through the host's own credentials, so it can
     // never fail the reads of the other watches in its group. Updates re-read the file by
     // generation, so this only changes where the reads run.
+    // One bounded disk check per distinct folder and sweep.
+    let mut placed: HashMap<std::path::PathBuf, std::path::PathBuf> = HashMap::new();
     for watch in &mut watches {
-        watch.cwd = host.forge().credential_context_cwd(&watch.cwd);
+        let folder = match placed.get(&watch.cwd) {
+            Some(folder) => folder.clone(),
+            None => {
+                let folder = host.forge().credential_context_cwd(&watch.cwd).await;
+                placed.insert(watch.cwd.clone(), folder.clone());
+                folder
+            }
+        };
+        watch.cwd = folder;
     }
     let mut present = HashSet::new();
     let mut keys: HashMap<(String, String, u32), usize> = HashMap::new();

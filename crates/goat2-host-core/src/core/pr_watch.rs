@@ -737,7 +737,7 @@ pub(crate) async fn register(
     link: Option<NewLink>,
 ) -> Result<bool, String> {
     // A stored or thread folder from another machine polls through the host's own credentials.
-    let cwd = host.forge().credential_context_cwd(&cwd);
+    let cwd = host.forge().credential_context_cwd(&cwd).await;
     let already_watching = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
@@ -919,7 +919,7 @@ pub(crate) async fn register_ui(
     url: Option<String>,
 ) -> Result<bool, Refused> {
     // A thread folder from another machine (or none) watches through the host's own credentials.
-    let cwd = host.forge().credential_context_cwd(&cwd);
+    let cwd = host.forge().credential_context_cwd(&cwd).await;
     {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {

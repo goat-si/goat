@@ -830,11 +830,19 @@ pub struct ForgeHost {
     linked_seen: Mutex<linked_refresh::LinkedSeen>,
 }
 
-/// Whether `cwd` names a folder on this host: an absolute path in this OS's own form. An empty or
-/// relative path, or one written on another OS (a drive path read on Unix, a rooted Unix path read
-/// on Windows), does not; a thread started on another machine can carry such a folder.
-pub fn is_local_folder(cwd: &Path) -> bool {
-    cwd.is_absolute()
+/// Whether `cwd` names a folder on this host: an absolute path in this OS's own form that is an
+/// existing directory here. A thread started on another machine can carry a folder that is none
+/// of that: empty, relative, another OS's form (a drive path read on Unix, a rooted Unix path read
+/// on Windows), or an absolute path of this OS that only exists over there. The disk check is
+/// bounded ([goat2_engine_api::fs_gate]); a folder that does not answer is not used.
+pub async fn is_local_folder(cwd: &Path) -> bool {
+    if !cwd.is_absolute() {
+        return false;
+    }
+    let folder = cwd.to_path_buf();
+    goat2_engine_api::fs_gate::probe(cwd, move || folder.is_dir())
+        .await
+        .unwrap_or(false)
 }
 
 impl ForgeHost {
@@ -1112,8 +1120,10 @@ impl ForgeHost {
     /// The folder a call that names its pull request runs from: `cwd` when it is a folder on this
     /// host, else the host's data folder. The host's own forge logins and stored credentials resolve
     /// there without a checkout, as they do for provider status and the glab login.
-    pub fn credential_context_cwd(&self, cwd: &Path) -> PathBuf {
-        if is_local_folder(cwd) {
+    pub async fn credential_context_cwd(&self, cwd: &Path) -> PathBuf {
+        // The data folder itself is this host's by definition: no disk check for it, so links
+        // and watches already moved to the credential context cost nothing on each sweep.
+        if cwd == self.data_dir || is_local_folder(cwd).await {
             cwd.to_path_buf()
         } else {
             self.data_dir.clone()
@@ -4648,8 +4658,8 @@ exit 1
     // An explicit-URL read from a thread folder that is not on this host runs from the host's data
     // folder (credential_context_cwd); the helper must know that folder so it reads such a request
     // from the URL's own destination instead of looking for a checkout there.
-    #[test]
-    fn the_production_helper_learns_the_host_credential_context_folder() {
+    #[tokio::test]
+    async fn the_production_helper_learns_the_host_credential_context_folder() {
         let dir = tempfile::tempdir().unwrap();
         let (node, entry) = if cfg!(windows) {
             (r"C:\node\node.exe", r"C:\goat\forge-helper\main.js")
@@ -4678,10 +4688,19 @@ exit 1
             None,
         );
         assert_eq!(
-            host.credential_context_cwd(Path::new("repo/x")),
+            host.credential_context_cwd(Path::new("repo/x")).await,
             dir.path(),
             "reads from a foreign folder run from the folder the helper was told about"
         );
+        let absent = dir.path().join("elsewhere").join("repo");
+        assert_eq!(
+            host.credential_context_cwd(&absent).await,
+            dir.path(),
+            "an absolute folder that does not exist here is another machine's"
+        );
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert_eq!(host.credential_context_cwd(&checkout).await, checkout);
     }
 
     #[test]
