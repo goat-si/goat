@@ -26,8 +26,6 @@ goat2-control.workspace = true
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-engine-acp.workspace = true
-goat2-engine-claude.workspace = true
-goat2-engine-codex.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-fleet.workspace = true
 goat2-mesh.workspace = true
@@ -36,11 +34,9 @@ goat2-sandbox.workspace = true
 goat2-thread-store.workspace = true
 # The host crates below this one (layers 1-4).
 goat2-host-kit.workspace = true
-goat2-host-api.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-store.workspace = true
 goat2-host-secrets.workspace = true
-goat2-host-checkpoint.workspace = true
 goat2-host-skills.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-speech.workspace = true
@@ -135,5 +131,10 @@ goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-engine-api = { workspace = true, features = ["test-support"] }
 # The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
 goat2-host-terminal = { workspace = true, features = ["test-support"] }
+# The real Codex and Claude engine factories the TUI launcher tests build (terminal/tui_tests.rs).
+goat2-engine-claude.workspace = true
+goat2-engine-codex.workspace = true
+# ResendChoice for the remote dispatch brain tests (mcp/remote_dispatch_brain_tests.rs).
+goat2-host-api.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
