@@ -107,6 +107,19 @@ fn classify_names_each_platform_and_install_kind() {
         DriverMissingCause::for_this_host(false),
         DriverMissingCause::Unknown
     );
+
+    // A packaged Linux server omits the driver (verified install); one that carries a broken
+    // driver entry is an incomplete bundle, refused fail closed before any cache or download.
+    let linux_server = server_archive(&dir.path().join("linux"), "goat2-host");
+    assert_eq!(
+        DriverMissingCause::classify(Some(&linux_server), Some(P::LinuxX86_64)),
+        DriverMissingCause::NotInstalled
+    );
+    std::fs::write(dir.path().join("linux").join("cua-driver"), b"corrupt").unwrap();
+    assert_eq!(
+        DriverMissingCause::classify(Some(&linux_server), Some(P::LinuxX86_64)),
+        DriverMissingCause::BundledDriverIncomplete
+    );
 }
 
 #[test]
@@ -190,8 +203,49 @@ async fn install_refuses_macos_and_unknown_platforms_without_downloading() {
         none,
         DriverInstallError::Unsupported(DriverMissingCause::UnsupportedPlatform)
     );
+    // Windows without a goat2-host beside the CLI: the host's package is unknown, so nothing
+    // is downloaded that a packaged host would refuse to use.
+    let unknown_host =
+        install_pinned_driver(dir.path(), None, Some(TargetPlatform::WindowsX86_64), &ops)
+            .await
+            .unwrap_err();
+    assert_eq!(unknown_host, DriverInstallError::HostNotFound);
     assert_eq!(ops.downloads.load(Ordering::SeqCst), 0);
     assert!(!dir.path().join("cua-driver").exists());
+}
+
+#[test]
+fn safe_summaries_never_carry_paths_or_raw_tool_output() {
+    let secret = "/Users/secret/.goat2/cua-driver/goat2-host";
+    let failures = [
+        ProvisionError::PackagedDriverUnavailable(format!("expected beside {secret}")),
+        ProvisionError::NotProvisioned(secret.into()),
+        ProvisionError::InvalidUrl(secret.into()),
+        ProvisionError::DownloadFailed(secret.into()),
+        ProvisionError::DownloadTooLarge { max_bytes: 1 },
+        ProvisionError::Sha256Mismatch {
+            expected: secret.into(),
+            actual: secret.into(),
+        },
+        ProvisionError::UnsafeArchiveEntry(secret.into()),
+        ProvisionError::ExtractFailed(secret.into()),
+        ProvisionError::MissingCompanion {
+            rel_path: secret.into(),
+        },
+        ProvisionError::VersionMismatch {
+            expected: secret.into(),
+            actual: secret.into(),
+        },
+        ProvisionError::LockFailed(secret.into()),
+        ProvisionError::Io(secret.into()),
+    ];
+    for failure in failures {
+        let err = DriverInstallError::Failed(failure);
+        assert!(!err.safe_summary().contains("secret"), "{err:?}");
+        assert!(!err.next_step().contains("secret"), "{err:?}");
+        assert!(!err.safe_summary().is_empty());
+    }
+    assert!(!DriverInstallError::HostNotFound.safe_summary().is_empty());
 }
 
 #[tokio::test]

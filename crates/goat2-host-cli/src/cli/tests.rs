@@ -3411,7 +3411,21 @@ fn install_driver_outcome_names_the_reason_and_never_turns_computer_use_on() {
         panic!("a failed install is an error: {failed:?}");
     };
     assert_eq!(code, "computer_use_driver_install_failed");
-    assert!(message.contains("SHA-256 mismatch"));
+    assert!(message.contains("SHA-256 check"));
+
+    // A raw provisioning error can name host paths; the CLI shows only the typed summary.
+    let packaged =
+        super::computer_use_cmd::install_driver_outcome(Err(DriverInstallError::Failed(
+            goat2_host_cua::provision::ProvisionError::PackagedDriverUnavailable(
+                "expected regular bundled cua-driver.exe beside C:/Users/secret/goat2-host.exe"
+                    .into(),
+            ),
+        )));
+    let super::CliOutcome::Error { message, .. } = &packaged else {
+        panic!("a refused bundle is an error: {packaged:?}");
+    };
+    assert!(!message.contains("secret"), "{message}");
+    assert!(message.contains(DriverMissingCause::BundledDriverIncomplete.next_step()));
 
     let ok = super::computer_use_cmd::install_driver_outcome(Ok(ProvisionedDriver {
         executable: "/secret/data/cua-driver/x/cua-driver".into(),

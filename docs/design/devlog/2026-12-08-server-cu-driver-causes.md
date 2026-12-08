@@ -40,6 +40,13 @@
   relaxed attribution rule) stays open pending the owner's decision; #4145 stays open for it.
 
 ## Verification
+Review: Codex `gpt-6.1-terra` xhigh, round 1 on `f332a63bc3`: no P0/P1. Three P2 fixed forward in the next commit:
+a packaged Linux bundle with a broken driver entry now classifies as an incomplete bundle (and the bundle
+next step names no Windows-only files); the CLI shows only a typed summary of a failed install (raw
+provisioning errors can name host paths); on Windows the CLI refuses when no `goat2-host.exe` sits beside it
+(a packaged host would never use a downloaded driver). The macOS wording now says GOAT's attribution rule,
+not a macOS limit.
+
 Red first (observed failing before the fix):
 - `cargo test -p goat2-host-cua --lib -- real_host_without_a_driver` -> FAILED (generic text) before; ok after.
 - `cargo test -p goat2-host-core --lib -- screen_run_app_availability_carries_the_exact_code_and_next_step` ->

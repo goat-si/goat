@@ -63,10 +63,13 @@ pub(crate) fn install_driver_outcome(
         })),
         Err(err) => {
             let code = match &err {
-                DriverInstallError::Unsupported(_) => "computer_use_unsupported",
+                DriverInstallError::Unsupported(_) | DriverInstallError::HostNotFound => {
+                    "computer_use_unsupported"
+                }
                 DriverInstallError::Failed(_) => "computer_use_driver_install_failed",
             };
-            CliOutcome::error(code, format!("{err} {}", err.next_step()))
+            // The typed summary only: raw provisioning errors can name host paths.
+            CliOutcome::error(code, format!("{} {}", err.safe_summary(), err.next_step()))
         }
     }
 }

@@ -35,9 +35,11 @@ pub enum DriverMissingCause {
     /// A macOS GOAT 2 app whose signed Computer Use helper is missing or failed verification.
     AppHelperMissing,
     /// macOS, but goat2-host runs outside the GOAT 2 app (a server install, a launchd service,
-    /// a terminal build): macOS permissions can only be checked for the signed GOAT 2 app.
+    /// a terminal build): GOAT currently attributes macOS permissions only to the signed GOAT 2
+    /// app and its helper ([super::PermissionStatus::host_attributed]).
     MacOutsideApp,
-    /// A packaged Windows build whose bundled driver or its companions are missing or corrupt.
+    /// A packaged build whose bundled driver or its companions are missing or corrupt (Windows
+    /// always bundles; a Linux package that carries a driver entry is verified the same way).
     BundledDriverIncomplete,
     /// Linux or an unpackaged Windows host: the pinned verified driver is not installed yet.
     NotInstalled,
@@ -69,7 +71,18 @@ impl DriverMissingCause {
                     Self::NotInstalled
                 }
             }
-            TargetPlatform::LinuxX86_64 | TargetPlatform::LinuxArm64 => Self::NotInstalled,
+            // Packaged Linux omits the driver (glibc floor) and uses the verified installer, but
+            // a package that does carry a driver entry is verified fail closed, never bypassed.
+            TargetPlatform::LinuxX86_64 | TargetPlatform::LinuxArm64 => {
+                let bundled_entry = host_exe
+                    .parent()
+                    .is_some_and(|dir| std::fs::symlink_metadata(dir.join("cua-driver")).is_ok());
+                if bundled_entry && super::driver::is_packaged_executable(host_exe) {
+                    Self::BundledDriverIncomplete
+                } else {
+                    Self::NotInstalled
+                }
+            }
         }
     }
 
@@ -107,7 +120,7 @@ impl DriverMissingCause {
                 "This GOAT 2 app's signed Computer Use helper is missing or failed verification."
             }
             Self::MacOutsideApp => {
-                "goat2-host runs outside the GOAT 2 app on this Mac, and macOS grants computer use permissions only to the signed GOAT 2 app and its helper."
+                "goat2-host runs outside the GOAT 2 app on this Mac, and GOAT accepts macOS computer use permissions only for the signed GOAT 2 app and its helper."
             }
             Self::BundledDriverIncomplete => {
                 "This GOAT 2 package's bundled cua-driver or one of its companion files is missing or failed verification."
@@ -130,7 +143,7 @@ impl DriverMissingCause {
                 "A server-only install cannot run computer use on macOS yet. Open the GOAT 2 app on this Mac and use computer use from it."
             }
             Self::BundledDriverIncomplete => {
-                "Reinstall the complete GOAT 2 package so cua-driver.exe, cua-driver-uia.exe and cua-cursor-theme.exe sit beside goat2-host, then make a new request."
+                "Reinstall the complete GOAT 2 package so cua-driver and its companion files sit beside goat2-host, then make a new request."
             }
             Self::NotInstalled => {
                 "On this host, run `goat2 computer-use install-driver` (add --data-dir if the host uses another data directory) to install the pinned, SHA-256 verified driver, then make a new request. It does not turn computer use on."
@@ -149,6 +162,10 @@ pub enum DriverInstallError {
     /// Verification, download or install failed (fail closed; nothing half-installed is used).
     #[error("{0}")]
     Failed(ProvisionError),
+    /// Windows, but no goat2-host beside this CLI: a packaged Windows host uses only its bundled
+    /// driver, so a download for an unknown host could never be used (fail closed).
+    #[error("No goat2-host.exe was found beside this goat2, so the host's package is unknown.")]
+    HostNotFound,
 }
 
 impl DriverInstallError {
@@ -162,6 +179,45 @@ impl DriverInstallError {
             Self::Failed(_) => {
                 "Check that this host can reach github.com over HTTPS, then run `goat2 computer-use install-driver` again."
             }
+            Self::HostNotFound => {
+                "Run the goat2 that sits beside goat2-host.exe in the GOAT 2 install folder."
+            }
+        }
+    }
+
+    /// A one-line summary that never carries a host path or raw tool output (CLI output).
+    pub fn safe_summary(&self) -> &'static str {
+        match self {
+            Self::Unsupported(cause) => cause.message(),
+            Self::HostNotFound => {
+                "No goat2-host.exe was found beside this goat2, so the host's package is unknown."
+            }
+            Self::Failed(err) => match err {
+                ProvisionError::PackagedDriverUnavailable(_) => {
+                    DriverMissingCause::BundledDriverIncomplete.message()
+                }
+                ProvisionError::InvalidUrl(_) | ProvisionError::DownloadFailed(_) => {
+                    "Downloading the pinned computer use driver failed."
+                }
+                ProvisionError::DownloadTooLarge { .. } => {
+                    "The pinned computer use driver download was larger than allowed."
+                }
+                ProvisionError::Sha256Mismatch { .. } => {
+                    "The downloaded computer use driver failed its SHA-256 check and was discarded."
+                }
+                ProvisionError::UnsafeArchiveEntry(_) | ProvisionError::ExtractFailed(_) => {
+                    "The downloaded computer use driver archive failed safe extraction and was discarded."
+                }
+                ProvisionError::MissingCompanion { .. }
+                | ProvisionError::VersionMismatch { .. } => {
+                    "The computer use driver failed verification (files or version) and was not installed."
+                }
+                ProvisionError::NotProvisioned(_)
+                | ProvisionError::LockFailed(_)
+                | ProvisionError::Io(_) => {
+                    "Installing the computer use driver into the data directory failed."
+                }
+            },
         }
     }
 }
@@ -187,6 +243,9 @@ pub async fn install_pinned_driver(
         return Err(DriverInstallError::Unsupported(
             DriverMissingCause::MacOutsideApp,
         ));
+    }
+    if host_exe.is_none() && !platform.is_linux() {
+        return Err(DriverInstallError::HostNotFound);
     }
     let packaged = host_exe.is_some_and(super::driver::is_packaged_executable);
     let request = ProvisionRequest {
