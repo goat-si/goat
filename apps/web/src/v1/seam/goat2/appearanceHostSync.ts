@@ -815,8 +815,16 @@ export function connectAppearanceHost(client: HostClient): () => void {
         readInFlight = false;
         if (disposed || activePort !== port) return;
         if (answer.ok) {
+          const pushed = pushDuringRead;
+          pushDuringRead = null;
+          if (pushed && !sameHostAppearance(pushed, answer.value)) {
+            // Another window changed the host during this read, so the answer may be older than that change. Never
+            // reconcile against it: a stale pristine answer would upload this window's cached appearance over the
+            // other window's change. Read again and reconcile against the fresh answer.
+            syncFromHost();
+            return;
+          }
           reconcileInitialHostRead(answer.value, port, seqAtReadStart);
-          recheckPushDuringRead(answer.value);
           runQueuedRefresh();
         } else if (answer.unsupported) {
           hostUnsupported = true;

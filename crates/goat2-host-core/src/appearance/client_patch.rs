@@ -227,13 +227,19 @@ mod tests {
         imported
             .colors
             .insert("editor.background".into(), "#1e1e1e".into());
-        imported.colors.insert("tab border".into(), "#333333".into());
+        imported
+            .colors
+            .insert("tab border".into(), "#333333".into());
         imported.variants = Some(goat2_contracts::EnvironmentThemeVariants {
             light: Some(
-                [("canvas", "#fafafa"), ("text", "#111111"), ("list.hover", "#eeeeee")]
-                    .into_iter()
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect(),
+                [
+                    ("canvas", "#fafafa"),
+                    ("text", "#111111"),
+                    ("list.hover", "#eeeeee"),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
             ),
             dark: None,
         });
@@ -246,7 +252,10 @@ mod tests {
         let roles: Vec<&str> = saved.colors.keys().map(String::as_str).collect();
         assert_eq!(roles, ["canvas", "text"]);
         let light = saved.variants.as_ref().unwrap().light.as_ref().unwrap();
-        assert_eq!(light.keys().map(String::as_str).collect::<Vec<_>>(), ["canvas", "text"]);
+        assert_eq!(
+            light.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["canvas", "text"]
+        );
     }
 
     #[test]
