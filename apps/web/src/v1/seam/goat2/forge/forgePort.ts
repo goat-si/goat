@@ -16,6 +16,7 @@ import { webT } from "../../../../i18n/index";
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
+import { dispatchIssueWrite } from "./issueWriteDispatch.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
@@ -745,22 +746,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsIssueGet: () => enabled && prWriteMethods.has("issue_get"),
     supportsIssueWrite: () => enabled && prWriteMethods.has("issue_write"),
-    async issueWrite(input) {
-      if (!enabled || !prWriteMethods.has("issue_write")) throw unavailableError();
-      const mutation = input.input.kind !== "capabilities" && input.input.kind !== "candidates";
-      let result: Awaited<ReturnType<HostClient["issueWrite"]>>;
-      try { result = await client.issueWrite(input); }
-      catch (error) {
-        if (mutation) throw Object.assign(new Error(webT("pullRequestPanel.issueUnknown")), { code: "unknown_outcome", reason: "unknown_outcome" });
-        throw error;
-      }
-      if (!result.ok) throw toForgeReadError(result.error, webT("pullRequestPanel.issueWriteFailed"));
-      if (!result.value?.issueWrite) {
-        if (mutation) throw Object.assign(new Error(webT("pullRequestPanel.issueUnknown")), { code: "unknown_outcome", reason: "unknown_outcome" });
-        throw new Error(webT("pullRequestPanel.issueLoadFailed"));
-      }
-      return result.value.issueWrite;
-    },
+    async issueWrite(input) { if (!enabled || !prWriteMethods.has("issue_write")) throw unavailableError(); return dispatchIssueWrite(client, input, toForgeReadError); },
     async getIssue(input) {
       if (!enabled || !prWriteMethods.has("issue_get")) throw unavailableError();
       const result = await client.issueGet(input);

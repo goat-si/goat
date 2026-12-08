@@ -35,3 +35,5 @@ On base `d787aa6f7a`, the wiring suite exposed a shared-scratch collision: `pr_c
 After rebasing onto `98a2b38791`, contract blessing and roundtrips, host-core/host test compilation, clippy with warnings denied, workspace typecheck, ratchets, v1-lift, formatting, helper (10 unit and 25 adapter/read), fakeHost/guard (36), and focused browser (18) all passed.
 
 The isolated `forge_wiring` rerun on `98a2b38791` passed all 72 tests, including the previously failing checkout case.
+
+Rebasing onto `b4ad334a5e` combined GH-32's PR-template peer test with the issue-write peer test. That integration also raised `forgePort.ts` above the file-length ratchet, so the existing issue-write transport was moved into `issueWriteDispatch.ts` with a regression for unknown mutation replies and unchanged read errors. Ratchets and web typecheck passed after the move; the combined contract blessing and 44 roundtrips passed.
