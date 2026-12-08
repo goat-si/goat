@@ -54,7 +54,8 @@ export interface InnerField {
 
 /** The fields of `struct Inner`, one per declaration; attributes, comments and blank lines are skipped. */
 export function innerStructFields(text: string): InnerField[] {
-  const lines = text.split("\n");
+  // Block comments become blanks of the same shape, so line numbers hold and they read as comment lines.
+  const lines = text.replace(/\/\*[\s\S]*?\*\//gu, (comment) => comment.replace(/[^\n]/gu, " ")).split("\n");
   const start = lines.findIndex((line) => /^(?:pub(?:\([^)]*\))?\s+)?struct Inner\s*\{\s*$/u.test(line));
   if (start < 0) throw new Error("struct Inner not found");
   const fields: InnerField[] = [];
@@ -94,7 +95,7 @@ export function internalDependencyKeys(manifest: string): Array<{ readonly line:
   let inDependencies = false;
   manifest.split("\n").forEach((raw, index) => {
     const line = raw.trim();
-    const table = /^\[([^\]]+)\]$/u.exec(line)?.[1]?.trim();
+    const table = /^\[([^\]]+)\]\s*(?:#.*)?$/u.exec(line)?.[1]?.trim();
     if (table !== undefined) {
       inDependencies = table === "dependencies";
       const dotted = /^dependencies\.(goat2-[a-z0-9-]+)$/u.exec(table)?.[1];

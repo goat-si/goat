@@ -23,7 +23,7 @@ the W1 seam entries (#4638). Observed now with `python3 docs/lanes/PART_HOT_W4_m
 - `host-core-src-lines` uses the repo's Rust rule (`isProductionRust` files, each `#[cfg(test)]`/`#[test]` item dropped
   wherever it sits, via `rustTestItemSpans` shared with `rustProductionMask`) plus the measure script's `test_*` file rule.
   It measures 172,817, 102 below the measure script's 172,919: the script cuts each file at its first
-  `#[cfg(test)] mod` (so `bot/waits.rs`, tests at line 3, counts 2 lines instead of 1,964) and misses test items with a
+  `#[cfg(test)] mod` (so `bot/waits.rs`, tests at line 3, counts 1 line instead of 1,963) and misses test items with a
   comment or attribute between `#[cfg(test)]` and the item (`gateway/mod.rs`, `gate_log.rs`).
 
 ## Active Branches/SHAs

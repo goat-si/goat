@@ -19,6 +19,8 @@ test('Inner fields: one per declaration across comments, attributes, multi-line 
     '    doorbell: OnceLock<Doorbell>,',
     '    /// A doc comment with a field: name in it.',
     '    pub(crate) opts: HostOptions,',
+    '    /* a block',
+    '       comment */',
     '    #[cfg(test)]',
     '    pub(crate) merge_shutdown: tokio::sync::Mutex<',
     '        HashMap<ThreadId, u64>,',
@@ -30,7 +32,7 @@ test('Inner fields: one per declaration across comments, attributes, multi-line 
   ].join('\n');
   const fields = innerStructFields(source);
   assert.deepEqual(fields.map((field) => field.name), ['doorbell', 'opts', 'merge_shutdown', 'hook', 'store', 'sessions']);
-  assert.equal(fields[2]?.line, 10);
+  assert.equal(fields[2]?.line, 12);
   assert.deepEqual(fields.filter(isLockField).map((field) => field.name), ['merge_shutdown', 'hook', 'sessions']);
   assert.deepEqual(fields.filter(isPubField).map((field) => field.name), ['hook']);
   assert.throws(() => innerStructFields('pub struct Outer {\n}\n'), /struct Inner not found/u);
@@ -44,6 +46,8 @@ test('internal deps: goat2-* keys of [dependencies] only, dotted tables included
     'goat2-contracts.workspace = true',
     'goat2-mesh = { workspace = true, features = ["x"] }',
     'serde.workspace = true',
+    '[dependencies] # reopened with a note',
+    'goat2-noted.workspace = true',
     '[dependencies.goat2-fleet]',
     'workspace = true',
     "[target.'cfg(unix)'.dependencies]",
@@ -54,7 +58,8 @@ test('internal deps: goat2-* keys of [dependencies] only, dotted tables included
   assert.deepEqual(internalDependencyKeys(manifest), [
     { line: 4, name: 'goat2-contracts' },
     { line: 5, name: 'goat2-mesh' },
-    { line: 7, name: 'goat2-fleet' },
+    { line: 8, name: 'goat2-noted' },
+    { line: 9, name: 'goat2-fleet' },
   ]);
 });
 
@@ -91,10 +96,13 @@ test('v1 seam imports: inward by path from GOAT 2 code, outward from lifted non-
     "export { x } from '~/v1/lib/observeResize.ts';",
     "const lazy = import('../v1/seam/goat2/hostLoad.ts');",
     "import { client } from '../host/client.ts';",
+    'import {',
+    '  observeResize,',
+    "} from '../v1/lib/observeResize.ts';",
   ].join('\n');
   assert.deepEqual(
     v1SeamImports('apps/web/src/settings/Page.tsx', goat2).map((item) => [item.line, item.direction]),
-    [[2, 'inward'], [4, 'inward'], [5, 'inward']],
+    [[2, 'inward'], [4, 'inward'], [5, 'inward'], [7, 'inward']],
   );
   assert.deepEqual(v1SeamImports('apps/web/src/main.tsx', goat2).map((item) => item.specifier)[0], './v1/index.css');
 
