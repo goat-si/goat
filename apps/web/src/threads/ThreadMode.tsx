@@ -1,6 +1,8 @@
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
@@ -25,7 +27,7 @@ import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipI
 import { usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, ThreadLocation, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, FleetSnapshot, MachineRef, RuntimeModeKnown, ThreadLocation, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -155,31 +157,48 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
 }
 
 const REMOTE_CARD_WAIT_MS = 10_000;
+/** The most machines a locate_thread answer lists as unreachable (goat2-host-ws locate_thread.rs MAX_PEERS). */
+const LOCATE_UNREACHABLE_CAP = 16;
 
 /**
- * Where a RemoteThreadPending view opens instead, from its own locate_thread answer (follow-up of #4464): the store key
- * of the thread on the one other machine the host names, or on this machine when the host holds it itself. Null when
- * the answer names the view's own machine, several machines (ambiguous) or none: the view stays.
+ * Where a RemoteThreadPending view for `<pending machine>:<id>` opens instead, from its own locate_thread answer
+ * (follow-up of #4464). The key names a machine, so it moves only when the answer proves that machine does not hold
+ * the id (review round 1 P1: two machines can hold copies of one id):
+ * - `remote` naming another machine: the host asks every fleet machine and lists each it could not ask, or that did
+ *   not answer in time, as unreachable (capped at 16; goat2-host-ws locate_thread.rs locate). The pending machine said
+ *   it does not have the thread only when this host's fleet lists it, it is not unreachable and the list is under the cap;
+ *   had it said it has the thread, the answer would name it or be ambiguous.
+ * - `local`: the host answers it from its own store without asking any other machine, so it proves nothing about the
+ *   pending machine unless that machine is this one (a scoped link to this machine pasted here).
+ * Null otherwise (the pending machine itself, several machines, none, or no proof): the view stays.
  */
-export function remotePendingRedirectKey(location: ThreadLocation, threadId: string, pendingNodeId: string): string | null {
-  if (location.outcome === "local") return threadId;
-  if (location.outcome === "remote" && location.machine && location.machine.nodeId !== pendingNodeId) return threadKey(threadId, location.machine);
-  return null;
+export function remotePendingRedirectKey(location: ThreadLocation, threadId: string, pendingNodeId: string, fleet: FleetSnapshot | null): string | null {
+  if (location.outcome === "local") return findLocalFleetMachine(fleet)?.status.machine.nodeId === pendingNodeId ? threadId : null;
+  if (location.outcome !== "remote" || !location.machine || location.machine.nodeId === pendingNodeId) return null;
+  const unreachable = location.unreachable ?? [];
+  const asked = fleet?.machines.some((entry) => entry.status.machine.nodeId === pendingNodeId) === true;
+  if (!asked || unreachable.length >= LOCATE_UNREACHABLE_CAP || unreachable.some((entry) => entry.nodeId === pendingNodeId)) return null;
+  return threadKey(threadId, location.machine);
 }
 
 /**
  * A thread on another machine whose card this app does not hold yet (a child or a link of a thread on that machine):
  * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
- * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card). When the host's answer says the
- * thread runs on another machine, or here, it opens it there (onRedirect) instead of waiting on this one.
+ * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card). A key naming this machine itself
+ * opens the thread here at once, and an answer proving the thread runs on another machine opens it there
+ * (remotePendingRedirectKey, onRedirect) instead of waiting on this one.
  */
 export function RemoteThreadPending({ machine, threadId, settled, onRedirect }: { machine: MachineRef; threadId: string; settled: boolean; onRedirect: (key: string) => void }) {
   useMachineInterest(machine, "focus", { open: true });
   const client = useClient();
   const open = useMachineOpenState(machine.nodeId);
-  // The latest handler, read when the answer arrives: a new closure each render never asks the host again.
+  // The latest handler and fleet, read when the answer arrives: a new closure or fleet frame never asks the host again.
   const redirectRef = useRef(onRedirect);
   redirectRef.current = onRedirect;
+  const fleet = useFleetFeed().snapshot;
+  const fleetRef = useRef(fleet);
+  fleetRef.current = fleet;
+  const isThisMachine = findLocalFleetMachine(fleet)?.status.machine.nodeId === machine.nodeId;
   const name = machine.name.trim() || machine.nodeId;
   // Once the machine is linked and this app's cards are settled the card may still be missing: it can be older than
   // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
@@ -192,6 +211,7 @@ export function RemoteThreadPending({ machine, threadId, settled, onRedirect }: 
   useEffect(() => {
     setWaited(false);
     setAnswer(null);
+    if (isThisMachine) { redirectRef.current(threadId); return; }
     if (!linked) return;
     let live = true;
     setAnswer("asking");
@@ -199,7 +219,7 @@ export function RemoteThreadPending({ machine, threadId, settled, onRedirect }: 
       if (!live) return;
       if (!result.ok) { setAnswer("failed"); return; }
       const location = result.value;
-      const redirect = remotePendingRedirectKey(location, threadId, machine.nodeId);
+      const redirect = remotePendingRedirectKey(location, threadId, machine.nodeId, fleetRef.current);
       if (redirect !== null) { redirectRef.current(redirect); return; }
       const unreachable = (location.unreachable ?? []).some((m) => m.nodeId === machine.nodeId);
       setAnswer(location.outcome === "remote" && location.machine?.nodeId === machine.nodeId ? "there"
@@ -207,7 +227,7 @@ export function RemoteThreadPending({ machine, threadId, settled, onRedirect }: 
     });
     const timer = setTimeout(() => setWaited(true), REMOTE_CARD_WAIT_MS);
     return () => { live = false; clearTimeout(timer); };
-  }, [linked, client, threadId, machine.nodeId]);
+  }, [linked, client, threadId, machine.nodeId, isThisMachine]);
   const text = webT(open.status === "error"
     ? "thread.remotePending.unreachable"
     : answer === "missing"

@@ -29,13 +29,21 @@ recorded in `2026-12-08-web-remote-links-projects-dedup.md` (#4464).
   No matching group: no item, as for a local card without a project.
 - Project settings on a remote card is disabled with the remote-action note (never hidden, as other unavailable
   remote actions), and its pick does nothing even if it comes back.
-- RemoteThreadPending redirects when the answer is `remote` naming another machine, or `local`; it stays on
-  `remote` naming its own machine, `ambiguous`, `not_found` and failures. The redirect replaces the history entry
-  (`replaceNextThreadRedirect`), so Back does not land on the pending place and redirect again.
-- Known limit: the host answers `local` whenever its own store holds the id, without asking the pending machine
-  (`crates/goat2-host-ws/src/ws/locate_thread.rs` `locate`). If this machine and the pending machine both hold the
-  same id, the view opens this machine's thread. Thread ids are random, so the same id on two machines is the same
-  thread's copy; the alternative was waiting forever on a card the host never pins.
+- RemoteThreadPending's key names a machine, so it moves only on proof that machine does not hold the id (review
+  round 1 P1: two machines can hold copies of one id, and a silent move would send to the wrong machine's thread):
+  - `remote` naming another machine: redirect only when this host's fleet lists the pending machine, it is not in
+    `unreachable`, and `unreachable` is under its cap of 16. The host asks every fleet machine and reports each one
+    that did not answer in time as unreachable (`crates/goat2-host-ws/src/ws/locate_thread.rs` `locate`, `probe`
+    answers "not held" only on `thread_missing`), so the pending machine was asked and said no.
+  - `local`: the host answers it from its own store without asking any other machine, so it proves nothing about
+    the pending machine. The view opens the thread here only when the key names this machine itself
+    (`findLocalFleetMachine`), which is the case of a remote card's scoped link pasted on its own machine; that
+    redirect needs no lookup.
+  - It stays on `remote` naming its own machine, `ambiguous`, `not_found`, failures and any answer without proof.
+  The redirect replaces the history entry (`replaceNextThreadRedirect`), so Back does not land on the pending place
+  and redirect again.
+- A scoped link's id is decoded once (`parseComposerThreadLinkHref`); MarkdownThreadLink no longer percent-decodes
+  it a second time, which opened `x/y` for an id `x%2Fy` (review round 1 P2).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -45,10 +53,14 @@ recorded in `2026-12-08-web-remote-links-projects-dedup.md` (#4464).
 ## Verification Proofs
 New tests fail on the 391aef7c0d sources and pass on the branch: `threadMenu.test.ts` (remote copy, remote project
 settings), `threadMenu.open.test.ts` (remote filter, project settings through the real menu wiring),
-`RemoteThreadPending.test.tsx` (redirect to another machine and to this machine; stay on own machine, ambiguous,
-not found), `history.test.ts` (redirect replaces the entry; fails with the history change removed). Commands and
-results on the pushed head are in the PR description.
+`RemoteThreadPending.test.tsx` (redirect to a machine proven to hold it and for a key naming this machine; stay on a
+`local` answer, an unasked or unreachable pending machine, its own machine, ambiguous, not found; the round 2 cases
+fail on the round 1 code), `MarkdownThreadLink.remote.test.tsx` (a copied scoped link with a percent-escaped id
+opens that id), `history.test.ts` (redirect replaces the entry; fails with the history change removed). Commands
+and results on the pushed head are in the PR description.
 NOT RUN: browser or desktop app pass on a real multi-machine mesh, full CI.
 
 ## Open Gaps
 - A remote project's settings cannot be edited from another machine: Settings > Projects has no machine scope.
+- A pending thread whose machine was never asked (offline, not in this host's fleet) keeps waiting on that machine
+  even when another machine holds the id; the person can open the other machine's row.
