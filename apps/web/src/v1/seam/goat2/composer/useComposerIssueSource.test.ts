@@ -107,3 +107,13 @@ it("deduplicates search and exact lookup when a numeric query is revisited", asy
     await act(async () => resolveIssue({ host: "github.com", repository: "a/b", number: 7, url: "https://github.com/a/b/issues/7", title: "Issue", state: "open", stateReason: null, body: "", commentCount: 0, author: null, labels: [], assignees: [] }));
   } finally { act(() => root.unmount()); host.remove(); vi.useRealTimers(); }
 });
+
+it("renders body-free issue search rows", async () => {
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const row: import("@goat2/contracts-rs").IssueListItem = { host: "github.com", repository: "a/b", number: 8, url: "https://github.com/a/b/issues/8", title: "Fix search", state: "open", stateReason: null, commentCount: 0, author: null, labels: [], assignees: [], updatedAt: "2026-12-08T00:00:00Z" };
+  const port: ComposerPullRequestPort = { searchIssues: vi.fn().mockResolvedValue({ items: [row], hasMore: false, incomplete: false }), listPullRequests: vi.fn(), getPullRequest: vi.fn() };
+  let result!: ReturnType<typeof useComposerIssueSource>;
+  function Harness() { result = useComposerIssueSource(port, { kind: "local", cwd: "/repo" }, "search", null); return null; }
+  try { vi.useFakeTimers(); act(() => root.render(createElement(Harness))); await act(async () => vi.advanceTimersByTimeAsync(180)); expect(result.items.map((item) => item.label)).toEqual(["#8 Fix search"]); expect(result.error).toBe(false); }
+  finally { act(() => root.unmount()); host.remove(); vi.useRealTimers(); }
+});

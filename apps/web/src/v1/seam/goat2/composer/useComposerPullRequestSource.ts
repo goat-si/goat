@@ -1,7 +1,7 @@
 // PR search is separate from the other composer mention sources so it can use the thread's own directory.
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts:136-244 (@916b5ccc1b2, docs/PROVENANCE.md).
 import { useEffect, useRef, useState } from "react";
-import type { IssueDetail, IssueSearchInput, MachineRef, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
+import type { IssueDetail, IssueListItem, IssueSearchInput, MachineRef, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import type { PullRequestSearchScope } from "../../../../composer/pullRequestSearchContext.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { webT, type WebLocale } from "../../../../i18n/index.ts";
@@ -38,7 +38,7 @@ export interface ComposerPullRequestPort {
   readonly abortableIssueSearch?: boolean;
   /** `machine` routes the read to another machine's host (client.ts REMOTE_PANEL_COMMAND_TYPES); absent = this host. */
   listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number; machine?: MachineRef }): Promise<PullRequestListResult>;
-  searchIssues?(input: { cwd: string; input: IssueSearchInput; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<{ items: ReadonlyArray<Pick<IssueDetail, "number" | "title" | "url" | "state">>; hasMore: boolean; incomplete: boolean }>;
+  searchIssues?(input: { cwd: string; input: IssueSearchInput; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<{ items: ReadonlyArray<Pick<IssueListItem, "number" | "title" | "url" | "state">>; hasMore: boolean; incomplete: boolean }>;
   getIssue?(input: { cwd: string; issue: { host: string; repository: string; number: number }; machine?: MachineRef; threadId?: string; signal?: AbortSignal }): Promise<IssueDetail>;
   getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number }; machine?: MachineRef }): Promise<{ summary: PullRequestSummary }>;
 }
