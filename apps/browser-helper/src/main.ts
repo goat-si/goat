@@ -121,7 +121,7 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
 
     cancel(params) {
       if (params.requestId !== undefined) {
-        return manager.cancelRequest(params.requestId);
+        return manager.cancelRequest(params.requestId, params.threadKey);
       }
       return false;
     },

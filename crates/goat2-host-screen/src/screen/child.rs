@@ -1313,15 +1313,62 @@ impl ScreenChild {
                                         upload_roots,
                                         site_notes,
                                     };
-                                    let reply_outcome = super::tabs::call_with_delivery(
-                                        tab_port.as_deref(),
-                                        &ctx,
-                                        method,
-                                        &frame,
-                                        &bindings,
-                                        &images,
-                                    )
-                                    .await;
+                                    let mut estop_rx = emergency_stop.clone();
+                                    let wait_estop = async {
+                                        match estop_rx.as_mut() {
+                                            Some(rx) => {
+                                                if rx.borrow_and_update().emergency_stopped {
+                                                    return;
+                                                }
+                                                while rx.changed().await.is_ok() {
+                                                    if rx.borrow().emergency_stopped {
+                                                        return;
+                                                    }
+                                                }
+                                                std::future::pending::<()>().await
+                                            }
+                                            None => std::future::pending::<()>().await,
+                                        }
+                                    };
+                                    let reply_outcome = tokio::select! {
+                                        biased;
+                                        _ = wait_estop => {
+                                            // Dropping the in-flight tab future immediately runs
+                                            // `TabRelay::PendingGuard` (`HostFrame::ScreenTabCancel`)
+                                            // and `BrowserHelperClient::PendingGuard` (`cancel`).
+                                            let may_have_landed = method.effecting();
+                                            let err_obj = if may_have_landed {
+                                                json!({
+                                                    "code": "computer_use_emergency_stopped",
+                                                    "message": "Computer use emergency stop interrupted this browser call; inspect the target before retrying.",
+                                                    "nextStep": "Resume computer use explicitly and inspect the page before retrying.",
+                                                    "effectStarted": true,
+                                                    "nothingSent": false,
+                                                })
+                                            } else {
+                                                json!({
+                                                    "code": "computer_use_emergency_stopped",
+                                                    "message": "Computer use emergency stop interrupted this browser call.",
+                                                    "nextStep": "Resume computer use explicitly before using browser automation.",
+                                                    "effectStarted": false,
+                                                    "nothingSent": false,
+                                                })
+                                            };
+                                            super::tabs::TabCallReply {
+                                                body: json!({"error": err_obj}),
+                                                may_have_landed,
+                                                delivered_site_note_origin: None,
+                                            }
+                                        }
+                                        outcome = super::tabs::call_with_delivery(
+                                            tab_port.as_deref(),
+                                            &ctx,
+                                            method,
+                                            &frame,
+                                            &bindings,
+                                            &images,
+                                        ) => outcome,
+                                    };
                                     drop(vault_permit);
                                     let body = reply_outcome.body;
                                     let may_have_landed = reply_outcome.may_have_landed;

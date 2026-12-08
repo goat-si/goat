@@ -1993,3 +1993,132 @@ async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cel
     relay.detach(seq);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    use goat2_contracts::ComputerUseControlState;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    type ObserverFn = Arc<dyn Fn(ComputerUseControlState) + Send + Sync>;
+
+    struct BarrierResumeApp {
+        state: Mutex<ComputerUseControlState>,
+        observer: Mutex<Option<ObserverFn>>,
+        resume_entered: Arc<tokio::sync::Notify>,
+        allow_resume_finish: Arc<tokio::sync::Notify>,
+    }
+
+    impl BarrierResumeApp {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(ComputerUseControlState {
+                    emergency_stopped: true,
+                    reason: Some("initial stop".to_owned()),
+                    stopped_at: Some(1),
+                }),
+                observer: Mutex::new(None),
+                resume_entered: Arc::new(tokio::sync::Notify::new()),
+                allow_resume_finish: Arc::new(tokio::sync::Notify::new()),
+            }
+        }
+
+        fn trigger_esc(&self) {
+            let next = ComputerUseControlState {
+                emergency_stopped: true,
+                reason: Some("Esc during resume".to_owned()),
+                stopped_at: Some(2),
+            };
+            *self.state.lock().unwrap() = next.clone();
+            if let Some(obs) = self.observer.lock().unwrap().clone() {
+                obs(next);
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AppEngine for BarrierResumeApp {
+        async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+
+        async fn call(
+            &self,
+            _ctx: AppCallCtx,
+            _method: AppMethod,
+            _args: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("not used in resume race test")
+        }
+
+        fn control_state(&self) -> ComputerUseControlState {
+            self.state.lock().unwrap().clone()
+        }
+
+        fn set_control_state_observer(&self, observer: ObserverFn) {
+            *self.observer.lock().unwrap() = Some(observer);
+        }
+
+        async fn resume_emergency_stop(&self) -> bool {
+            let resumed_state = ComputerUseControlState::default();
+            *self.state.lock().unwrap() = resumed_state;
+            self.resume_entered.notify_waiters();
+            self.allow_resume_finish.notified().await;
+            true
+        }
+    }
+
+    let app = Arc::new(BarrierResumeApp::new());
+    let (_dir, host, _thread_id, caller) = test_host_with_app(Some(app.clone()));
+    assert!(host.is_computer_use_emergency_stopped());
+
+    let host_for_resume = host.clone();
+    let resume_task =
+        tokio::spawn(async move { host_for_resume.resume_computer_use_emergency_stop().await });
+
+    tokio::time::timeout(Duration::from_secs(5), app.resume_entered.notified())
+        .await
+        .expect("resume did not enter barrier");
+
+    // Fire a newer emergency stop (simulating physical Esc) while resume is mid-flight.
+    app.trigger_esc();
+    assert!(host.is_computer_use_emergency_stopped());
+
+    app.allow_resume_finish.notify_waiters();
+    let resumed = tokio::time::timeout(Duration::from_secs(5), resume_task)
+        .await
+        .expect("resume task timed out")
+        .unwrap();
+    assert!(
+        !resumed,
+        "a resume superseded by a newer emergency stop must return false"
+    );
+    assert!(
+        host.is_computer_use_emergency_stopped(),
+        "stale resume must never erase a newer emergency stop"
+    );
+    assert!(
+        host.inner.computer_use_state.borrow().emergency_stopped,
+        "published computer_use_state must remain emergency_stopped=true"
+    );
+
+    let blocked = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+            true,
+        )
+        .await;
+    match blocked {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            assert_eq!(error.reason, "computer_use_emergency_stopped");
+        }
+        other => panic!("expected computer_use_emergency_stopped, got {other:?}"),
+    }
+
+    host.shutdown().await;
+}

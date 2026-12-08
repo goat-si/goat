@@ -156,7 +156,7 @@ Notification (no top-level `id`, emits **no** `stdout` response; used by `goat2-
 
 Request (optional numeric `id`, replies `{ "id": <id>, "result": { "ok": true, "cancelled": <boolean> } }`):
 
-- `params` is a closed JSON object with `wireId?: number` (non-negative safe integer) and `requestId?: string` (non-empty string, `<= 128` chars); at least one must be present.
+- `params` is a closed JSON object with `wireId?: number` (non-negative safe integer), `requestId?: string` (non-empty string, `<= 128` chars), and `threadKey?: string` (optional thread scope for `requestId`-only cancels, `<= 128` chars); at least one of `wireId` or `requestId` must be present. When `wireId` is supplied, cancellation targets strictly that exact wire request's `AbortController` without matching other threads sharing a `requestId`.
 - Invalid notifications are ignored with a `stderr` diagnostic; invalid requests with a numeric `id` return `bad_request`.
 - Semantics:
   - Interrupted before any side effect starts (e.g. queued behind another tab op, `wait_for`, or read-only ops) -> `{ "kind": "refused", "reason": "expired" }` (does not latch `unknownEffect`).

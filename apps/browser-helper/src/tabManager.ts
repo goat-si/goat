@@ -151,7 +151,10 @@ export class TabManager {
   private readonly guards = new TabGuardStore();
   private readonly closedTabs = new Map<string, { readonly threadKey: string; readonly generation: number }>();
   private readonly receiptLedger = new ThreadReceiptLedger();
-  private readonly activeRequests = new Map<string, AbortController>();
+  private readonly activeRequests = new Map<
+    string,
+    Set<{ readonly threadKey: string; readonly controller: AbortController }>
+  >();
   private pendingOpensTotal = 0;
   private readonly pendingOpensByThread = new Map<string, number>();
   private nextTabSeq = 1;
@@ -270,14 +273,23 @@ export class TabManager {
     cleanupAllUploadStaging();
     await this.shutdownBrowser();
   }
-  /** Cancels an active in-flight tab request by its requestId. */
-  cancelRequest(requestId: string): boolean {
-    const controller = this.activeRequests.get(requestId);
-    if (!controller || controller.signal.aborted) {
+  /** Cancels active in-flight tab requests by requestId, optionally scoped to one threadKey. */
+  cancelRequest(requestId: string, threadKey?: string): boolean {
+    const entries = this.activeRequests.get(requestId);
+    if (!entries || entries.size === 0) {
       return false;
     }
-    controller.abort();
-    return true;
+    let cancelled = false;
+    for (const entry of entries) {
+      if (threadKey !== undefined && entry.threadKey !== threadKey) {
+        continue;
+      }
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort();
+        cancelled = true;
+      }
+    }
+    return cancelled;
   }
   /** Handles one `ScreenTabRequest` envelope with deadline, ownership, cap, and ledger enforcement. */
   async handleTabRequest(envelope: TabRequestEnvelope): Promise<TabRequestResult> {
@@ -304,10 +316,13 @@ export class TabManager {
         externalSignal.addEventListener("abort", onExternalAbort, { once: true });
       }
     }
-    const registered = !this.activeRequests.has(requestId);
-    if (registered) {
-      this.activeRequests.set(requestId, internalController);
+    const activeEntry = { threadKey, controller: internalController };
+    let activeSet = this.activeRequests.get(requestId);
+    if (!activeSet) {
+      activeSet = new Set();
+      this.activeRequests.set(requestId, activeSet);
     }
+    activeSet.add(activeEntry);
     try {
       const signal = internalController.signal;
       const deadline = this.computeDeadline(arrived, envelope.budgetMs, envelope.deadlineAtMs);
@@ -381,7 +396,8 @@ export class TabManager {
       if (externalSignal) {
         externalSignal.removeEventListener("abort", onExternalAbort);
       }
-      if (registered && this.activeRequests.get(requestId) === internalController) {
+      activeSet.delete(activeEntry);
+      if (activeSet.size === 0 && this.activeRequests.get(requestId) === activeSet) {
         this.activeRequests.delete(requestId);
       }
     }

@@ -11,7 +11,7 @@ type DispatchedProtocolMethod = Exclude<ProtocolMethod, "cancel">;
 const PROTOCOL_METHOD_SET: ReadonlySet<string> = new Set(PROTOCOL_METHODS);
 const REQUEST_KEYS: ReadonlySet<string> = new Set(["id", "method", "params"]);
 const CANCEL_NOTIFICATION_KEYS: ReadonlySet<string> = new Set(["method", "params"]);
-const CANCEL_PARAM_KEYS: ReadonlySet<string> = new Set(["wireId", "requestId"]);
+const CANCEL_PARAM_KEYS: ReadonlySet<string> = new Set(["wireId", "requestId", "threadKey"]);
 const MAX_CANCEL_REQUEST_ID_LENGTH = 128;
 
 export type ProtocolErrorCode =
@@ -42,6 +42,7 @@ export interface ProtocolHandlerContext {
 export interface CancelParams {
   readonly wireId?: number;
   readonly requestId?: string;
+  readonly threadKey?: string;
 }
 
 export type ProtocolResponse =
@@ -177,6 +178,17 @@ function parseCancelParams(
     }
     requestId = rawRequestId;
   }
+  const rawThreadKey = rawParams["threadKey"];
+  let threadKey: string | undefined;
+  if (rawThreadKey !== undefined) {
+    if (typeof rawThreadKey !== "string" || rawThreadKey.length === 0 || rawThreadKey.length > MAX_CANCEL_REQUEST_ID_LENGTH) {
+      return {
+        ok: false,
+        message: `Cancel 'threadKey' must be a non-empty string up to ${MAX_CANCEL_REQUEST_ID_LENGTH} characters.`,
+      };
+    }
+    threadKey = rawThreadKey;
+  }
   if (wireId === undefined && requestId === undefined) {
     return { ok: false, message: "Cancel 'params' must specify at least one of 'wireId' or 'requestId'." };
   }
@@ -185,6 +197,7 @@ function parseCancelParams(
     params: {
       ...(wireId !== undefined ? { wireId } : {}),
       ...(requestId !== undefined ? { requestId } : {}),
+      ...(threadKey !== undefined ? { threadKey } : {}),
     },
   };
 }
@@ -413,24 +426,22 @@ export class StdioProtocolServer {
   }
 
   private handleCancel(params: CancelParams): boolean {
-    let cancelled = false;
     if (params.wireId !== undefined) {
       const controller = this.inFlightControllers.get(params.wireId);
       if (controller !== undefined && !controller.signal.aborted) {
         controller.abort();
-        cancelled = true;
+        return true;
       }
+      return false;
     }
     if (this.handlers.cancel) {
       try {
-        if (this.handlers.cancel(params) === true) {
-          cancelled = true;
-        }
+        return this.handlers.cancel(params) === true;
       } catch (err) {
         this.writeDiagnostic(`cancel handler error: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return cancelled;
+    return false;
   }
 
   private dispatch(request: ProtocolRequest): void {

@@ -584,6 +584,8 @@ impl Host {
                 settings,
                 lan: Default::default(),
                 computer_use_state,
+                computer_use_control_lock: tokio::sync::Mutex::new(()),
+                computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
                 appearance,
                 skills,
                 mcp_servers,
@@ -617,10 +619,21 @@ impl Host {
         };
         if let Some(engine) = &host.inner.opts.app_engine {
             let tx = host.inner.computer_use_state.clone();
+            let clock = host.inner.computer_use_stop_clock.clone();
             let screen = Arc::downgrade(&host.inner.screen);
             engine.set_control_state_observer(Arc::new(move |state| {
                 let emergency_stopped = state.emergency_stopped;
-                let _ = tx.send_replace(state);
+                {
+                    let mut guard = clock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if emergency_stopped {
+                        guard.stop_epoch = guard.stop_epoch.wrapping_add(1);
+                        let _ = tx.send_replace(state);
+                    } else if guard.active_stops == 0 {
+                        let _ = tx.send_replace(state);
+                    }
+                }
                 if emergency_stopped && let Some(screen) = screen.upgrade() {
                     let _ = screen.cancel_screen_cells();
                 }

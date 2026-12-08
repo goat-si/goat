@@ -1899,8 +1899,9 @@ impl Supervisor {
     }
 
     /// Cancels every active or pending screen-mode cell across all threads and hides tracked
-    /// browser/desktop cursor targets. `CellMode::Code` cells remain running while individual
-    /// tab calls inside any cell continue to enforce the live emergency-stop signal.
+    /// browser/desktop cursor targets. `CellMode::Code` cells remain alive for non-screen tool
+    /// calls while any in-flight or subsequent tab call inside them is aborted immediately via the
+    /// live emergency-stop watch channel in `ScreenChild`.
     pub fn cancel_screen_cells(&self) -> Vec<String> {
         let entries: Vec<(String, Arc<Thread>)> = self
             .threads

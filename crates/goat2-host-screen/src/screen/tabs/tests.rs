@@ -4975,3 +4975,156 @@ async fn emergency_stop_refuses_live_tab_calls_inside_running_cell_without_sendi
         "only the post-resume listTabs call may reach TabPort::send"
     );
 }
+
+#[tokio::test]
+async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_sends_cancel() {
+    use crate::screen::goat_port::{
+        CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
+    };
+    use crate::screen::journal::CellJournalStore;
+    use goat2_contracts::ComputerUseControlState;
+    use goat2_contracts::screen_relay::ScreenRelayEpoch;
+    use goat2_contracts::subscribe::HostFrame;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    struct NoopPort;
+    #[async_trait::async_trait]
+    impl GoatCallPort for NoopPort {
+        fn is_read_only(&self, _path: &str) -> Option<bool> {
+            Some(true)
+        }
+
+        async fn call(
+            &self,
+            _path: &str,
+            _args: Value,
+            _idempotency_key: Option<String>,
+            _meta: CodeCellCallMeta,
+        ) -> GoatCallOutcome {
+            GoatCallOutcome::Ok {
+                value: json!({ "ok": true }),
+            }
+        }
+
+        fn redact_text(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    let relay = relay();
+    let request_arrived = Arc::new(tokio::sync::Notify::new());
+    let cancel_received = Arc::new(tokio::sync::Notify::new());
+    let req_notify = request_arrived.clone();
+    let cancel_notify = cancel_received.clone();
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        let req_notify = req_notify.clone();
+        let cancel_notify = cancel_notify.clone();
+        tokio::spawn(async move {
+            let mut frame = frame;
+            if gate.admit(&mut frame).is_none() {
+                return;
+            }
+            match frame {
+                HostFrame::ScreenTabRequest { .. } => req_notify.notify_waiters(),
+                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
+                _ => {}
+            }
+        });
+        true
+    });
+    let seq = relay.attach(
+        ScreenRelayEpoch::new(crate::screen::relay::fake::EPOCH).unwrap(),
+        sink,
+    );
+
+    let (estop_tx, estop_rx) = watch::channel(ComputerUseControlState::default());
+    let s = Arc::new(supervisor(&relay, None).with_emergency_stop(Some(estop_rx)));
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Arc::new(CellJournalStore::open(&dir.path().join("journal.sqlite")).unwrap());
+    let goat_port: Arc<dyn GoatCallPort> = Arc::new(NoopPort);
+
+    let s_code = s.clone();
+    let code_task = tokio::spawn(async move {
+        s_code
+            .run(
+                s_code.admit("code-inflight-tab").unwrap(),
+                CellRequest {
+                    brain_deadline: None,
+                    binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+                    upload_roots: &[],
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "code-inflight-tab",
+                    code: r#"
+                        let openErr = null;
+                        try {
+                            await screen.openTab({ url: 'http://localhost:3000/' });
+                        } catch (e) {
+                            openErr = {
+                                code: e.code,
+                                effectStarted: e.effectStarted,
+                                nothingSent: e.nothingSent,
+                            };
+                        }
+                        const afterTool = await goat.call('test.noop', {});
+                        return { openErr, afterTool };
+                    "#,
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: CellMode::Code,
+                    code_ctx: Some(CodeCellRunContext {
+                        lineage_id: "lin-code-inflight".to_owned(),
+                        port: goat_port,
+                        journal,
+                        turn_task_count: Arc::new(AtomicU32::new(0)),
+                    }),
+                },
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(10), request_arrived.notified())
+        .await
+        .expect("in-flight openTab from Code cell did not reach relay");
+
+    let cancel_wait = cancel_received.notified();
+    tokio::pin!(cancel_wait);
+    cancel_wait.as_mut().enable();
+
+    // Trigger emergency stop without killing the Code cell itself.
+    let _ = estop_tx.send_replace(ComputerUseControlState {
+        emergency_stopped: true,
+        reason: Some("Esc pressed".to_owned()),
+        stopped_at: Some(99),
+    });
+    let _ = s.cancel_screen_cells();
+
+    tokio::time::timeout(Duration::from_secs(5), cancel_wait)
+        .await
+        .expect("emergency stop must cancel already-dispatched tab call inside Code cell");
+
+    let result = tokio::time::timeout(Duration::from_secs(10), code_task)
+        .await
+        .expect("Code cell did not settle after emergency stop aborted its tab call")
+        .unwrap()
+        .expect("Code cell should stay alive and finish its non-screen call");
+
+    assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+    let val = &result.frame["value"];
+    assert_eq!(
+        val["openErr"]["code"], "computer_use_emergency_stopped",
+        "{val}"
+    );
+    assert_eq!(val["openErr"]["effectStarted"], true, "{val}");
+    assert_eq!(val["openErr"]["nothingSent"], false, "{val}");
+    assert_eq!(val["afterTool"], json!({"ok": true}), "{val}");
+    assert!(
+        !result.possibly_landed_call_ids.is_empty(),
+        "interrupted in-flight effecting openTab must remain marked as possibly landed"
+    );
+
+    relay.detach(seq);
+}

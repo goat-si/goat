@@ -225,10 +225,17 @@ describe("StdioProtocolServer", () => {
       error: expect.objectContaining({ code: "bad_request" }),
     });
 
-    // Valid cancel notification (no id) MUST bypass maxInFlight cap and emit NO stdout reply of its own.
+    // Valid cancel notification (no id) with wireId MUST bypass maxInFlight cap, abort ONLY that
+    // wireId's controller (without falling through to unscoped requestId handler), and emit NO stdout frame.
     server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: { wireId: 1, requestId: "req-1" } })}\n`, "utf8"));
     expect(abortedTags).toEqual([1]);
-    expect(seenCancelParams).toEqual([{ wireId: 1, requestId: "req-1" }]);
+    expect(seenCancelParams).toEqual([]);
+
+    // Cancel notification without wireId forwards requestId/threadKey to handlers.cancel.
+    server.pushChunk(
+      Buffer.from(`${JSON.stringify({ method: "cancel", params: { requestId: "req-only", threadKey: "env:t1" } })}\n`, "utf8"),
+    );
+    expect(seenCancelParams).toEqual([{ requestId: "req-only", threadKey: "env:t1" }]);
 
     // Valid cancel request WITH numeric id returns { ok: true, cancelled: true }.
     server.pushChunk(Buffer.from(`${JSON.stringify({ id: 51, method: "cancel", params: { wireId: 2 } })}\n`, "utf8"));

@@ -624,4 +624,112 @@ describe("browser-helper cancel protocol", () => {
     expect(Date.now() - start).toBeLessThan(1_000);
     expect(attempts).toBe(1);
   });
+
+  it("wireId and thread-scoped requestId cancels never abort another thread sharing the same requestId", async () => {
+    const ctx = createWiredCancelServer();
+    try {
+      // Open one tab for env:t1 and one tab for env:t2.
+      const open1 = await openTestTab(ctx, 1, "req-open-t1", "env:t1");
+      const open2 = await openTestTab(ctx, 2, "req-open-t2", "env:t2");
+
+      // Launch concurrent long wait_for calls on BOTH threads using the SAME requestId string.
+      ctx.send({
+        id: 10,
+        method: "tab_request",
+        params: {
+          id: "shared-req-id",
+          threadKey: "env:t1",
+          budgetMs: 25_000,
+          request: { op: "wait_for", tabRef: open1.tabRef, timeoutMs: 20_000, condition: { text: "never-t1" } },
+        },
+      });
+      ctx.send({
+        id: 11,
+        method: "tab_request",
+        params: {
+          id: "shared-req-id",
+          threadKey: "env:t2",
+          budgetMs: 25_000,
+          request: { op: "wait_for", tabRef: open2.tabRef, timeoutMs: 20_000, condition: { urlIncludes: "t2-ready" } },
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Cancel ONLY thread 1 via wireId: 10 (even though requestId is "shared-req-id").
+      ctx.send({
+        method: "cancel",
+        params: { wireId: 10, requestId: "shared-req-id" },
+      });
+
+      await new Promise((r) => setTimeout(r, 40));
+      // Thread 1 must already have settled as expired, while thread 2 is still running.
+      expect(ctx.frames.find((f) => f.id === 10)).toEqual({
+        id: 10,
+        result: { outcome: { kind: "refused", reason: "expired" } },
+      });
+      expect(ctx.frames.find((f) => f.id === 11)).toBeUndefined();
+
+      // Now satisfy thread 2's condition and verify it completes cleanly without being cancelled.
+      open2.page.currentUrl = "https://example.test/t2-ready";
+      await ctx.server.drain();
+      expect(ctx.frames.find((f) => f.id === 11)).toEqual({
+        id: 11,
+        result: {
+          outcome: expect.objectContaining({
+            kind: "ok",
+            value: expect.objectContaining({ met: true }),
+          }),
+        },
+      });
+
+      // Also verify thread-scoped requestId cancellation (without wireId) only cancels the targeted thread.
+      ctx.send({
+        id: 12,
+        method: "tab_request",
+        params: {
+          id: "shared-req-id-2",
+          threadKey: "env:t1",
+          budgetMs: 25_000,
+          request: { op: "wait_for", tabRef: open1.tabRef, timeoutMs: 20_000, condition: { text: "never-t1-2" } },
+        },
+      });
+      ctx.send({
+        id: 13,
+        method: "tab_request",
+        params: {
+          id: "shared-req-id-2",
+          threadKey: "env:t2",
+          budgetMs: 25_000,
+          request: { op: "wait_for", tabRef: open2.tabRef, timeoutMs: 20_000, condition: { urlIncludes: "t2-second" } },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      ctx.send({
+        method: "cancel",
+        params: { requestId: "shared-req-id-2", threadKey: "env:t1" },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(ctx.frames.find((f) => f.id === 12)).toEqual({
+        id: 12,
+        result: { outcome: { kind: "refused", reason: "expired" } },
+      });
+      expect(ctx.frames.find((f) => f.id === 13)).toBeUndefined();
+
+      open2.page.currentUrl = "https://example.test/t2-second";
+      await ctx.server.drain();
+      expect(ctx.frames.find((f) => f.id === 13)).toEqual({
+        id: 13,
+        result: {
+          outcome: expect.objectContaining({
+            kind: "ok",
+            value: expect.objectContaining({ met: true }),
+          }),
+        },
+      });
+    } finally {
+      await ctx.manager.shutdown();
+    }
+  });
 });
