@@ -3833,6 +3833,10 @@ fn route_read(id: u64) -> Entry {
 /// limits (a read answer and an update) before the route answer, so a driver that does not wait
 /// for the route would report them first.
 fn exhausted_open(config: Value) -> Transcript {
+    exhausted_open_answering(json!({"id": 98, "result": {"config": config, "origins": {}}}))
+}
+
+fn exhausted_open_answering(route_answer: Value) -> Transcript {
     let t = load("codex-0.167.0/basic.json");
     let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
     entries.push(route_read(98));
@@ -3845,21 +3849,27 @@ fn exhausted_open(config: Value) -> Transcript {
     entries.push(emit(
         json!({"method": "account/rateLimits/updated", "params": {"rateLimits": used_up}}),
     ));
-    entries.push(emit(
-        json!({"id": 98, "result": {"config": config, "origins": {}}}),
-    ));
+    entries.push(emit(route_answer));
     synthetic("usage-route", entries)
 }
 
-/// The first rate limits a session reports, and that it reports nothing after them.
-async fn only_usage(mut h: EngineHandle) -> goat2_contracts::ProviderUsageSnapshot {
-    let events = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
-    let Some(EngineEvent::ProviderUsage { usage }) = events.last() else {
-        panic!("{events:#?}");
+/// The first rate limits a session reports (whether as a routed reading), and that it reports
+/// nothing after them.
+async fn only_usage(mut h: EngineHandle) -> (bool, goat2_contracts::ProviderUsageSnapshot) {
+    let events = until(&mut h, |e| {
+        matches!(
+            e,
+            EngineEvent::ProviderUsage { .. } | EngineEvent::ProviderUsageRouted { .. }
+        )
+    })
+    .await;
+    let found = match events.last() {
+        Some(EngineEvent::ProviderUsage { usage }) => (false, usage.clone()),
+        Some(EngineEvent::ProviderUsageRouted { usage }) => (true, usage.clone()),
+        _ => panic!("{events:#?}"),
     };
-    let usage = usage.clone();
     finish(h).await;
-    usage
+    found
 }
 
 /// OpenCodex (or any endpoint that is not OpenAI's) serves the session from its own accounts:
@@ -3870,7 +3880,8 @@ async fn only_usage(mut h: EngineHandle) -> goat2_contracts::ProviderUsageSnapsh
 async fn a_session_routed_away_from_openai_never_reports_the_sign_ins_limits() {
     let t = exhausted_open(json!({"openai_base_url": "http://127.0.0.1:10100/v1"}));
     let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
-    let usage = only_usage(h).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
     assert_eq!(
         usage.status,
         Some(goat2_contracts::ProviderUsageStatus::Unavailable),
@@ -3890,7 +3901,8 @@ async fn a_custom_provider_or_openai_base_url_env_routes_the_session() {
         "model_providers": {"gateway": {"name": "Gateway", "base_url": "https://gw.example/v1"}}
     }));
     let h = start(&custom, RuntimeMode::ApprovalRequired, None, |_| {}).await;
-    let usage = only_usage(h).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
     assert!(usage.windows.is_empty(), "{usage:?}");
     assert!(
         usage
@@ -3906,7 +3918,8 @@ async fn a_custom_provider_or_openai_base_url_env_routes_the_session() {
             .push(("OPENAI_BASE_URL".into(), "http://127.0.0.1:10100/v1".into()));
     })
     .await;
-    let usage = only_usage(h).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
     assert!(usage.windows.is_empty(), "{usage:?}");
     assert!(
         usage
@@ -3921,6 +3934,28 @@ async fn a_custom_provider_or_openai_base_url_env_routes_the_session() {
 /// the sign-in's limits: they gate the session, so the banner may show them.
 #[tokio::test]
 async fn a_session_on_openai_reports_the_sign_ins_limits_once_the_route_is_known() {
+    a_session_on_openai().await;
+}
+
+/// A route read Codex refuses decides nothing: the sign-in's limits are not reported, and what the
+/// host held is replaced by an unavailable reading (no banner for limits that may not apply).
+#[tokio::test]
+async fn an_unreadable_route_reports_no_sign_in_limits() {
+    let t = exhausted_open_answering(
+        json!({"id": 98, "error": {"code": -32603, "message": "config unavailable"}}),
+    );
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(!routed, "{usage:?}");
+    assert_eq!(
+        usage.status,
+        Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+        "{usage:?}"
+    );
+    assert!(usage.windows.is_empty(), "{usage:?}");
+}
+
+async fn a_session_on_openai() {
     for config in [
         json!({}),
         json!({"openai_base_url": "https://api.openai.com/v1"}),
@@ -3933,7 +3968,8 @@ async fn a_session_on_openai_reports_the_sign_ins_limits_once_the_route_is_known
             }
         })
         .await;
-        let usage = only_usage(h).await;
+        let (routed, usage) = only_usage(h).await;
+        assert!(!routed, "{config}: {usage:?}");
         assert_eq!(usage.status, None, "{config}: {usage:?}");
         assert_eq!(usage.windows.len(), 1, "{config}: {usage:?}");
         assert_eq!(usage.windows[0].used_percent, 100.0, "{config}");

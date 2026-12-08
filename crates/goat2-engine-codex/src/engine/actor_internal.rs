@@ -673,11 +673,11 @@ impl Actor {
                 }
                 Some(crate::probe::UsageRoute::Routed(named)) => {
                     // What the host holds for this instance may be the sign-in's limits (an
-                    // earlier session, another project): replaced, so no banner or ring shows
-                    // limits that do not gate this session.
+                    // earlier session, another project's session): shown over them while this
+                    // session lives, so no banner or ring shows limits that do not gate it.
                     self.usage_route = UsageRouteState::Routed;
                     let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                    self.emit(EngineEvent::ProviderUsage {
+                    self.emit(EngineEvent::ProviderUsageRouted {
                         usage: crate::usage::unavailable_snapshot(
                             &instance,
                             crate::items::rfc3339_ms(now_ms()),
@@ -687,7 +687,22 @@ impl Actor {
                         ),
                     });
                 }
-                None => self.usage_route = UsageRouteState::Unread,
+                None => {
+                    // Whether the sign-in's limits gate this session is unknown: what the host
+                    // held is replaced, so no banner shows limits that may not apply.
+                    self.usage_route = UsageRouteState::Unread;
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    self.emit(EngineEvent::ProviderUsage {
+                        usage: crate::usage::unavailable_snapshot(
+                            &instance,
+                            crate::items::rfc3339_ms(now_ms()),
+                            Some(
+                                "Codex configuration unreadable: the sign-in's limits may not apply"
+                                    .to_owned(),
+                            ),
+                        ),
+                    });
+                }
             },
             Internal::AdoptAnswered {
                 attempt,

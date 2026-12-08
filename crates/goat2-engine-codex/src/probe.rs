@@ -1508,7 +1508,8 @@ pub(crate) enum UsageRoute {
 /// `OPENAI_BASE_URL` its Codex process sees; None when the answer is unreadable. The probe's
 /// rule (usage_from_snapshot, v1 `codexRoutesSpendNativeQuota`): only a config that routes to
 /// native OpenAI keeps the sign-in's limits. `OPENAI_BASE_URL` counts only where the config
-/// leaves Codex's built-in provider on its default endpoint, the one place it can apply.
+/// leaves Codex's built-in provider on its default endpoint, the one place it can apply, and
+/// keeps them only when it names native OpenAI the same way (`routes_to_native_openai`).
 pub(crate) fn session_usage_route(
     answer: Value,
     env_openai_base_url: Option<&str>,
@@ -1520,7 +1521,9 @@ pub(crate) fn session_usage_route(
     }
     if route_base_url(&config) == Some(None)
         && let Some(env) = env_openai_base_url.filter(|e| !e.trim().is_empty())
-        && routes_away_from_openai(Some(env))
+        && !parse_url(env).is_some_and(|u| {
+            u.scheme() == "https" && matches!(hostname(&u), "api.openai.com" | "chatgpt.com")
+        })
     {
         let named = parse_url(env)
             .filter(is_http)
@@ -2833,6 +2836,15 @@ except BrokenPipeError:
         assert_eq!(
             route(json!({}), Some("https://api.openai.com/v1")),
             Some(UsageRoute::Native)
+        );
+        // Like routes_to_native_openai: plain HTTP or another OpenAI host is not Codex's service.
+        assert_eq!(
+            route(json!({}), Some("http://api.openai.com/v1")),
+            routed("http://api.openai.com")
+        );
+        assert_eq!(
+            route(json!({}), Some("https://proxy.openai.com/v1")),
+            routed("https://proxy.openai.com")
         );
         assert_eq!(route(json!({}), Some(" ")), Some(UsageRoute::Native));
         // Unreadable answers decide nothing.

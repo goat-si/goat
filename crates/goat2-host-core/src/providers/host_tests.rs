@@ -937,11 +937,10 @@ mod usage_tests {
     }
 
     /// OPENCODEX-USAGE (owner report 2026-12-08): a Codex session routed away from OpenAI (ocx)
-    /// reports an unavailable reading instead of the sign-in's limits
-    /// (goat2-engine-codex `read_usage`); the used-up limits the host held for the instance are
-    /// replaced at once, so the web shows no usage-limit banner for them, and stay replaced when
-    /// that session ends. Per-cwd routing: a later session on OpenAI's own service (another
-    /// project) reports the sign-in's limits again, and the latest report is what shows.
+    /// reports a routed reading instead of the sign-in's limits (goat2-engine-codex
+    /// `read_usage`). While it lives, the instance shows that reading over the used-up limits
+    /// any session reports, so the web shows no usage-limit banner for them; once it ends, the
+    /// account limits a live native session reported show again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routed_session_replaces_used_up_limits_the_host_held() {
         let dir = crate::server::test_support::private_tempdir();
@@ -1000,38 +999,54 @@ mod usage_tests {
             "statusDetail": "Routed through http://127.0.0.1:10100: the Codex sign-in's own limits do not apply",
         }))
         .unwrap();
-        providers.record_usage(
+        providers.record_routed_usage(
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
             routed.clone(),
-            routed_reading,
+            routed_reading.clone(),
         );
-        let usage = wire_usage(&host);
-        assert_eq!(usage["status"], "unavailable", "{usage}");
-        assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
-        assert!(
-            usage["statusDetail"]
-                .as_str()
-                .is_some_and(|d| d.contains("127.0.0.1:10100")),
-            "{usage}"
-        );
-        // The native session ending marks only its own (replaced) report.
-        providers.usage_session_ended(&host, &native);
-        assert_eq!(wire_usage(&host)["status"], "unavailable");
-        // The routed session ending leaves its reading, stale: still no limits shown.
-        providers.usage_session_ended(&host, &routed);
-        let usage = wire_usage(&host);
-        assert_eq!(usage["status"], "stale", "{usage}");
-        assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
-        // A later session on OpenAI's own service reports the sign-in's limits again.
+        let shows_routed = |host: &Host| {
+            let usage = wire_usage(host);
+            assert_eq!(usage["status"], "unavailable", "{usage}");
+            assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
+            assert!(
+                usage["statusDetail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("127.0.0.1:10100")),
+                "{usage}"
+            );
+        };
+        shows_routed(&host);
+        // Both sessions live (one project through OpenCodex, another on OpenAI): the native
+        // session's newer used-up report does not bring the banner back over the routed one.
         providers.record_usage(
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_native".into(), 2),
-            used_up,
+            native.clone(),
+            used_up.clone(),
         );
+        shows_routed(&host);
+        // A routed reading for another instance, or from an older account epoch, is dropped.
+        let mut elsewhere = routed_reading.clone();
+        elsewhere.provider_instance_id = ProviderInstanceId::new("codex-2".to_owned());
+        providers.record_routed_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_other".into(), 1),
+            elsewhere,
+        );
+        providers.record_routed_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex") + 1,
+            super::UsageProducer::new("thread_old".into(), 1),
+            routed_reading,
+        );
+        // The routed session ends: the live native session's limits show again.
+        providers.usage_session_ended(&host, &routed);
         let usage = wire_usage(&host);
         assert_eq!(usage.get("status"), None, "{usage}");
         assert_eq!(usage["windows"][0]["usedPercent"], 100.0, "{usage}");

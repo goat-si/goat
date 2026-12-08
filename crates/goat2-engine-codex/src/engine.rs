@@ -672,6 +672,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderUsageRouted { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
@@ -727,6 +728,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         }
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderUsageRouted { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
@@ -851,6 +853,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         }
         // Numbers, labels and times from the rate-limit payload: nothing from the home.
         EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
+        // An origin (no path, query or credentials) and fixed words.
+        EngineEvent::ProviderUsageRouted { usage } => EngineEvent::ProviderUsageRouted { usage },
         EngineEvent::GoalUpdated { goal } => EngineEvent::GoalUpdated {
             goal: redact_goal(redact, goal),
         },
