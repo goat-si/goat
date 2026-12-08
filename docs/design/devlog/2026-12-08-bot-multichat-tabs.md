@@ -31,3 +31,10 @@ A GOAT Bot can hold several topic chats at once, shown as a tab bar above its co
 - `pnpm run check:ratchets`, `node scripts/check-discipline.ts`, `node scripts/check-web-i18n.ts` and `git diff --check`: clean.
 
 NOT RUN: GOAT Dev iPhone or iPad simulator (Linux lane host); Windows or macOS host runs; full CI (`scripts/ci-full.sh`, coordinator only).
+
+## Review (Codex gpt-6.1-terra, xhigh)
+
+- Round 1 on `c0969584f0` found two P1s, both fixed in `c9d85d011f` with red-first tests. First, archiving did not hold or clear a tab's queue; `archive_holds_each_tab_queue…` failed with the hold reverted. Second, at the cap, the oldest closed tab was dropped while its thread lived on; the cap now refuses, and tabs whose thread was deleted are pruned. It also found two P2s, both fixed: the main bot's model menu still showed on mobile tabs, and the mobile work list missed tab-started work. The `botChannelMethods.test.ts` tab-work test failed with the old `botWorkCards`.
+- Round 2 on `c9d85d011f`: no P0/P1. Two P2 fix-forwards remain open. Archive records a tab hold only after placing it, so a crash between the two leaves a hold restore cannot identify. Restore ignores `ResumeQueue` failures before it removes the record.
+- After review: `7b62ef29fa` (lint reasons on two clippy allows, a comment-only change), then the palette's Previous bot and Next bot actions gated on the host port's `stepBot`, so GOAT 1 palette parity holds without it (`useForkPaletteItems.test.tsx`).
+- Full web `npx vitest run`: 953 files passed and 4 failed. One was the palette parity test, now fixed and passing. The other three (`V1ChangesSurface.browser`, `RemoteReplayPaint.browser`, `notifications.perf`) passed when re-run alone, so they were timing failures under load.
