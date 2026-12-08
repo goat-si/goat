@@ -38,13 +38,32 @@ Baseline `origin/goat2` `6198134b1d` (#4502; #4497, #4495, #4493 and #4492 befor
   hubs relay is listed once, a directly paired machine never, and the machine filter narrows them.
 - No new wire frames or round-trips: both clients read the fleet feed they already subscribe to.
 
+- Review round 1 (Codex gpt-6.1-terra xhigh, request changes, 2 P1, 1 P2), red first in `8b0a403cd0`, fixed in
+  `db97ef9646`:
+  - P1: folding ran before the loaded-card check and tested only the root, so a loaded child listed again under its
+    parent's head, and a loaded parent swallowed a needs-you child. Loaded heads are now dropped before folding.
+  - P1: Mobile deduplicated per node before the machine filter and before checking for usable heads, and checked loaded
+    shells only on the current hub. Loaded threads are now keyed by machine and raw id across hubs, and each peer is
+    listed through the first hub the filter keeps that holds usable heads.
+  - P2: live rows past a section's first page dropped the open thread's row; it is now kept, as `windowRows` keeps the
+    route's card row (GOAT 1 `settledLaunchShelf.ts` keeps the route root outside the page the same way).
+- Mobile Home hides live rows under a project filter, as Web does (`7a9480a72f`).
+- Screenshots: an isolated browser render of the status view did not load the v1 sidebar's Tailwind utilities, so it
+  did not show the real look; the PR carries `ui-screenshot-waived` (owner-authorized for this lane) and says the
+  change adds visible rows.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_fleet_wire3_live_heads_ui` | FLEET-WIRE-3 lane | TS client, Mobile and Web live head rows | see PR (2026-12-08) |
 
 ## Verification Proofs
-See the PR description for commands and results on the final head.
+On `db97ef9646` (macOS, sequential runs): @goat2/client `vitest run` 180 passed; client-runtime `vp test run` 5121
+passed; Mobile `vp test run` 7872 passed, 1 skipped; Web `vitest run --project unit` 5482 passed, 1 skipped; typecheck
+of @goat2/client, client-runtime, Mobile and Web exit 0; `pnpm run check:ratchets` exit 0;
+`node scripts/check-discipline.ts` 0 findings; `pnpm run check:i18n` 0 new hard-coded strings; `git diff --check` clean.
+
+NOT RUN: Web `--project browser` suite, simulator or device runs, the cross-platform full CI (`ci-full.sh`, coordinator).
 
 ## Open Gaps
 1. Web lists live rows in the status view only; the default activity view (Priority / active rows) does not show them yet.
