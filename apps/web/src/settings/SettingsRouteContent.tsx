@@ -137,6 +137,13 @@ export function SettingsRouteContent({
     if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
   };
 
+  // Tab clicks always land on the canonical page path: legacy entry paths (/settings/memory, /settings/about,
+  // /settings/notifications, /fleet, ...) pin their tab in resolveSettingsRoute, so keeping them would ignore the click.
+  const selectSettingsTab = (canonicalPath: string, tab: string, hash: string) => {
+    setSettingsHash(hash);
+    setUi((s) => ({ settingsPath: canonicalPath, settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+  };
+
   const onSelectScopeMachine = (nodeId: string | null) => {
     setUi((s) => {
       const nextSearch: Record<string, string> = { ...(s.settingsSearch ?? {}) };
@@ -178,8 +185,7 @@ export function SettingsRouteContent({
         <GeneralSettingsMain
           tab={activeTab}
           onSelectTab={(tab) => {
-            setSettingsHash(`#${tab}`);
-            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+            selectSettingsTab(SETTINGS_GENERAL_PATH, tab, `#${tab}`);
           }}
           hash={resolvedAnchor ? `#${resolvedAnchor}` : settingsHash}
           railCustomized={railCustomized}
@@ -267,8 +273,7 @@ export function SettingsRouteContent({
         <MemoryStorageSettingsMain
           tab={activeTab}
           onSelectTab={(tab) => {
-            setSettingsHash(`#${tab}`);
-            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+            selectSettingsTab(SETTINGS_MEMORY_STORAGE_PATH, tab, `#${tab}`);
           }}
           hash={resolvedAnchor ? `#${resolvedAnchor}` : settingsHash}
           onOpenThread={(threadId) => setUi({ mode: "threads", threadId })}
@@ -296,8 +301,7 @@ export function SettingsRouteContent({
         <SecuritySystemSettingsMain
           tab={activeTab}
           onSelectTab={(tab) => {
-            setSettingsHash(`#${tab}`);
-            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+            selectSettingsTab(SETTINGS_SECURITY_SYSTEM_PATH, tab, `#${tab}`);
           }}
           onOpenComputerUse={() => navigateSettings(SETTINGS_COMPUTER_USE_PATH)}
         />
@@ -310,8 +314,7 @@ export function SettingsRouteContent({
         <FleetSettingsMain
           tab={activeTab}
           onSelectTab={(tab) => {
-            setSettingsHash(tab === "table" ? "" : `#${tab}`);
-            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+            selectSettingsTab(SETTINGS_FLEET_PATH, tab, tab === "table" ? "" : `#${tab}`);
           }}
           onOpenAccount={() => navigateSettings(SETTINGS_ACCOUNT_PATH)}
           onOpenDevices={() => navigateSettings(SETTINGS_DEVICES_PATH)}
