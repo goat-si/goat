@@ -235,6 +235,16 @@ pub struct HostOptions {
     /// a Stop racing between the dispatch arm and engine channel submission.
     #[doc(hidden)]
     pub after_start_dispatch_arm_hook: Option<StartDispatchHook>,
+    /// Test hook awaited inside `begin_run` right before its start is registered as pending
+    /// (`set_start_hold_pending`), letting deterministic tests stop a start that is entering
+    /// `begin_run` but not yet visible to an out-of-band stop.
+    #[doc(hidden)]
+    pub before_start_registration_hook: Option<StartDispatchHook>,
+    /// Test hook awaited by the detached out-of-band interrupt of a stopped start, after it
+    /// checked that start is still in flight and before it calls the engine, letting
+    /// deterministic tests deliver it late.
+    #[doc(hidden)]
+    pub before_out_of_band_interrupt_hook: Option<StartDispatchHook>,
     /// Bytes of idle live thread rings the host keeps warm (PERF-P1-03, [live_residency]);
     /// past it the least recently used idle ones are dropped. Watched and running threads are
     /// never dropped. Defaults to [live_residency::LIVE_IDLE_BUDGET_BYTES]; tests shrink it.
@@ -394,6 +404,8 @@ impl HostOptions {
             stop_unresponsive_after: Duration::from_secs(10),
             before_start_dispatch_hook: None,
             after_start_dispatch_arm_hook: None,
+            before_start_registration_hook: None,
+            before_out_of_band_interrupt_hook: None,
             live_idle_budget_bytes: live_residency::LIVE_IDLE_BUDGET_BYTES,
         }
     }

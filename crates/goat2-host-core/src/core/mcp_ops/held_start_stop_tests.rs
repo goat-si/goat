@@ -58,7 +58,7 @@ fn interrupted(fx: &Fixture, thread: &ThreadId) -> bool {
 }
 
 /// Waits, on card updates, until the run's run.accepted is in the thread's log.
-async fn run_accepted(
+pub(super) async fn run_accepted(
     fx: &Fixture,
     cards: &mut tokio::sync::broadcast::Receiver<crate::api::CardUpdate>,
     thread: &ThreadId,

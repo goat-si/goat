@@ -313,6 +313,9 @@ impl Actor {
             // the driver is still waiting out counts for this run.
             self.publish_starting_run(&run_id, pgen, slot, binding_hints);
         }
+        if let Some(hook) = self.host.inner.opts.before_start_registration_hook.clone() {
+            hook(&self.id, &run_id).await;
+        }
         let (stopped_during_start, start_stop_notify, start_stop_cause) = self
             .host
             .set_start_hold_pending(&self.id, pgen, Some(&run_id), Some(Arc::clone(&session)));

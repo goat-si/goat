@@ -2142,3 +2142,6 @@ pub(crate) mod task_cancel_pending_start_tests;
 
 #[cfg(test)]
 mod held_start_stop_tests;
+
+#[cfg(test)]
+mod start_admission_tests;

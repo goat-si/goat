@@ -342,6 +342,9 @@ impl Host {
             let run = run_id.clone();
             let task = tokio::spawn(async move {
                 if host.start_in_flight(&thread, Some(&run)) {
+                    if let Some(hook) = host.inner.opts.before_out_of_band_interrupt_hook.clone() {
+                        hook(&thread, &run).await;
+                    }
                     let _ = session.interrupt("").await;
                 }
             });

@@ -148,6 +148,15 @@ struct Shared {
     interrupt_call_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// interrupt calls waiting on that hold now.
     interrupt_calls_held: usize,
+    /// When set, an interrupt that names no turn cancels the start this thread's session is
+    /// holding right then, as Codex's driver applies an empty-id stop to its current dispatch
+    /// ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    empty_interrupt_cancels_start: bool,
+    /// Empty-id interrupts seen per thread, and the notify that wakes held starts on one.
+    empty_interrupts: HashMap<ThreadId, u64>,
+    empty_interrupt_notify: Arc<tokio::sync::Notify>,
+    /// Held starts an empty-id interrupt cancelled so far.
+    starts_cancelled_by_empty_interrupts: usize,
     /// While set and not yet opened, an ungated start_turn waits before its gate
     /// ([FakeEngine::hold_ungated_turns]).
     ungated_turn_hold: Option<tokio::sync::watch::Receiver<bool>>,
@@ -366,6 +375,26 @@ impl FakeEngine {
     /// interrupt calls waiting on [FakeEngine::hold_interrupt_calls] now.
     pub fn interrupt_calls_held(&self) -> usize {
         self.shared.lock().expect("fake").interrupt_calls_held
+    }
+
+    /// From now on an interrupt that names no turn cancels the start the thread's session holds
+    /// at that moment ([FakeEngine::hold_all_turn_starts]): it answers Declined, as Codex's driver
+    /// declines its current dispatch on an empty-id stop. A start that begins after it is not
+    /// touched.
+    pub fn empty_interrupts_cancel_held_starts(&self, on: bool) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .empty_interrupt_cancels_start = on;
+    }
+
+    /// Held starts an empty-id interrupt cancelled so far
+    /// ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    pub fn starts_cancelled_by_empty_interrupts(&self) -> usize {
+        self.shared
+            .lock()
+            .expect("fake")
+            .starts_cancelled_by_empty_interrupts
     }
 
     /// From now on an ungated start_turn waits, before its gate, until the returned hold is
@@ -1495,7 +1524,7 @@ impl EngineSession for FakeSession {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
-        let hold = {
+        let (hold, empty_interrupts_seen, empty_interrupt_notify) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             // An opened (released or dropped) hold holds nothing and counts nothing.
             let hold = shared
@@ -1505,12 +1534,46 @@ impl EngineSession for FakeSession {
             if hold.is_some() {
                 shared.turn_starts_held_by_all += 1;
             }
-            hold
+            let seen = shared
+                .empty_interrupts
+                .get(&self.thread_id)
+                .copied()
+                .unwrap_or(0);
+            (hold, seen, shared.empty_interrupt_notify.clone())
         };
         if hold.is_some() {
             // Counted down also when this start is dropped while it waits.
             let _held = HeldTurnStart(self.engine.shared.clone());
-            wait_for_release(hold).await;
+            let release = wait_for_release(hold);
+            tokio::pin!(release);
+            loop {
+                let interrupted = empty_interrupt_notify.notified();
+                tokio::pin!(interrupted);
+                interrupted.as_mut().enable();
+                let cancelled = {
+                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let cancelled = shared.empty_interrupt_cancels_start
+                        && shared
+                            .empty_interrupts
+                            .get(&self.thread_id)
+                            .copied()
+                            .unwrap_or(0)
+                            != empty_interrupts_seen;
+                    if cancelled {
+                        shared.starts_cancelled_by_empty_interrupts += 1;
+                    }
+                    cancelled
+                };
+                if cancelled {
+                    return TurnStartResult::Declined {
+                        reason: "GOAT stopped this before it was sent to Codex".into(),
+                    };
+                }
+                tokio::select! {
+                    () = &mut release => break,
+                    () = &mut interrupted => {}
+                }
+            }
         }
         let gate = match gate {
             Some(gate) => {
@@ -1843,6 +1906,13 @@ impl EngineSession for FakeSession {
                 thread_id: self.thread_id.clone(),
                 turn_id: turn_id.to_owned(),
             });
+            if turn_id.is_empty() {
+                *shared
+                    .empty_interrupts
+                    .entry(self.thread_id.clone())
+                    .or_default() += 1;
+                shared.empty_interrupt_notify.notify_waiters();
+            }
             let active =
                 shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
             if active && shared.hold_interrupts {
