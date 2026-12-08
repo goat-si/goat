@@ -1830,7 +1830,7 @@ fn watch_batches_never_mix_hosts_or_credentials_and_are_bounded() {
     }
 }
 
-struct WatchBatchBackend(std::sync::Mutex<Vec<usize>>);
+struct WatchBatchBackend(std::sync::Mutex<Vec<usize>>, std::sync::atomic::AtomicBool);
 impl ScopedForgeBackend for WatchBatchBackend {
     fn dispatch(
         &self,
@@ -1857,14 +1857,29 @@ impl ScopedForgeBackend for WatchBatchBackend {
         let count = input["items"].as_array().unwrap().len();
         self.0.lock().unwrap().push(count);
         fence.run(|| ()).unwrap();
-        Ok(async move { Ok(json!({"fingerprints": (0..count).map(|i| if i == 1 { None } else { Some("a".repeat(64)) }).collect::<Vec<_>>() })) }.boxed())
+        if self.1.load(Ordering::SeqCst) {
+            return Ok(async move {
+                Err(Box::new(ForgeError::RateLimited {
+                    retry_at: Some(4_102_444_800_000),
+                }) as ForgeBackendError)
+            }
+            .boxed());
+        }
+        let pair = json!({"status": "a".repeat(64), "remarks": "b".repeat(64)});
+        Ok(async move {
+            Ok(json!({"fingerprints": (0..count).map(|i| if i == 1 { Value::Null } else { pair.clone() }).collect::<Vec<_>>() }))
+        }
+        .boxed())
     }
 }
 
 #[tokio::test]
 async fn watch_batch_uses_one_pinned_request_and_preserves_null_fallback() {
     let dir = scratch();
-    let backend = Arc::new(WatchBatchBackend(std::sync::Mutex::new(Vec::new())));
+    let backend = Arc::new(WatchBatchBackend(
+        std::sync::Mutex::new(Vec::new()),
+        std::sync::atomic::AtomicBool::new(false),
+    ));
     let snapshot = CredentialSnapshot::external(
         CredentialMetadata {
             provider: "github".into(),
@@ -1896,17 +1911,42 @@ async fn watch_batch_uses_one_pinned_request_and_preserves_null_fallback() {
     };
     let values = host
         .pull_request_watch_fingerprints(&[target(1), target(2), target(3)])
-        .await;
+        .await
+        .unwrap();
     assert_eq!(backend.0.lock().unwrap().as_slice(), &[3]);
-    assert!(values[0].is_some());
-    assert!(values[1].is_none());
-    assert!(values[2].is_some());
+    use crate::forge::protocol::WatchFingerprintRead as Read;
+    assert!(matches!(values[0], Read::Found(_)));
+    assert_eq!(
+        values[1],
+        Read::Missing,
+        "a null alias falls back for that PR"
+    );
+    assert!(matches!(values[2], Read::Found(_)));
     let oversized = host
         .pull_request_watch_fingerprints(&[target(1), target(u32::MAX)])
-        .await;
-    assert!(oversized[0].is_some());
-    assert!(oversized[1].is_none());
+        .await
+        .unwrap();
+    assert!(matches!(oversized[0], Read::Found(_)));
+    assert_eq!(oversized[1], Read::NotOffered);
     assert_eq!(backend.0.lock().unwrap().as_slice(), &[3, 1]);
+    // Status and remarks stay apart, and both are scoped to the credential that read them.
+    let Read::Found(first) = values[0].clone() else {
+        unreachable!()
+    };
+    assert_ne!(first.status, first.remarks);
+    assert_ne!(first.status, "a".repeat(64));
+    assert_eq!(values[2], Read::Found(first));
+    // A rate limit fails the whole call so the watch sweep stops instead of reading everything.
+    backend.1.store(true, Ordering::SeqCst);
+    let limited = host
+        .pull_request_watch_fingerprints(&[target(1), target(2)])
+        .await;
+    assert!(matches!(
+        limited,
+        Err(super::super::ForgeHostError::RateLimited {
+            retry_at: Some(4_102_444_800_000)
+        })
+    ));
 }
 
 struct RotatingWatchSource {
@@ -1932,7 +1972,10 @@ impl CredentialSource for RotatingWatchSource {
 async fn watch_batch_discards_credentials_rotated_before_or_after_dispatch() {
     for switch_at in [1, 2] {
         let dir = scratch();
-        let backend = Arc::new(WatchBatchBackend(std::sync::Mutex::new(Vec::new())));
+        let backend = Arc::new(WatchBatchBackend(
+            std::sync::Mutex::new(Vec::new()),
+            std::sync::atomic::AtomicBool::new(false),
+        ));
         let make = |value| {
             CredentialSnapshot::external(
                 CredentialMetadata {
@@ -1967,8 +2010,9 @@ async fn watch_batch_discards_credentials_rotated_before_or_after_dispatch() {
         };
         assert_eq!(
             host.pull_request_watch_fingerprints(&[(abs("repo"), pr)])
-                .await,
-            vec![None]
+                .await
+                .unwrap(),
+            vec![crate::forge::protocol::WatchFingerprintRead::Missing]
         );
         assert_eq!(backend.0.lock().unwrap().len(), usize::from(switch_at == 2));
     }

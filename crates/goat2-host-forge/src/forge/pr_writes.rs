@@ -198,11 +198,14 @@ impl ForgeHost {
     }
 
     /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
-    /// Missing aliases, unsupported providers, stale credentials and batch errors fall back per PR.
+    /// Other forges answer `NotOffered`; missing aliases, stale credentials and batch errors answer
+    /// `Missing` per PR. A rate limit or quota refusal fails the whole call, so the caller stops
+    /// its sweep.
     pub async fn pull_request_watch_fingerprints(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
-    ) -> Vec<Option<String>> {
+    ) -> Result<Vec<super::super::protocol::WatchFingerprintRead>, ForgeHostError> {
+        use super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
         use sha2::{Digest, Sha256};
         type Prepared = (
             usize,
@@ -210,7 +213,7 @@ impl ForgeHost {
             Arc<dyn super::super::credentials::CredentialSource>,
             CredentialSnapshot,
         );
-        let mut output = vec![None; targets.len()];
+        let mut output = vec![WatchFingerprintRead::NotOffered; targets.len()];
         let mut prepared: Vec<Prepared> = Vec::new();
         for (index, (cwd, pr)) in targets.iter().enumerate() {
             let Ok((_, request, source, snapshot)) =
@@ -225,6 +228,7 @@ impl ForgeHost {
             {
                 continue;
             }
+            output[index] = WatchFingerprintRead::Missing;
             prepared.push((index, request, source, snapshot));
         }
         let scopes: Vec<_> = prepared
@@ -252,7 +256,7 @@ impl ForgeHost {
                 continue;
             };
             let items: Vec<_> = current.iter().map(|entry| serde_json::json!({"repository": entry.1.repository, "number": entry.1.number.get()})).collect();
-            let Ok(value) = service
+            let value = match service
                 .dispatch_pr_write(
                     &first.1,
                     &first.3,
@@ -260,13 +264,17 @@ impl ForgeHost {
                     &serde_json::json!({"items": items}),
                 )
                 .await
-            else {
-                continue;
+            {
+                Ok(value) => value,
+                Err(ForgeError::RateLimited { retry_at }) => {
+                    return Err(ForgeHostError::RateLimited { retry_at });
+                }
+                Err(_) => continue,
             };
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Reply {
-                fingerprints: Vec<Option<String>>,
+                fingerprints: Vec<Option<PullRequestWatchFingerprint>>,
             }
             let Ok(reply) = serde_json::from_value::<Reply>(value) else {
                 continue;
@@ -275,13 +283,22 @@ impl ForgeHost {
                 continue;
             }
             let scope = identity.watch_scope_key();
+            let digest = |value: &str| -> Option<String> {
+                (value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                .then(|| {
+                    format!(
+                        "{:x}",
+                        Sha256::digest(format!("{scope}:{value}").as_bytes())
+                    )
+                })
+            };
             for (entry, fingerprint) in current.into_iter().zip(reply.fingerprints) {
-                let Some(fingerprint) = fingerprint.filter(|value| {
-                    value.len() == 64
-                        && value
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                }) else {
+                let Some((status, remarks)) = fingerprint
+                    .and_then(|value| Some((digest(&value.status)?, digest(&value.remarks)?)))
+                else {
                     continue;
                 };
                 if !entry
@@ -292,13 +309,11 @@ impl ForgeHost {
                 {
                     continue;
                 }
-                output[entry.0] = Some(format!(
-                    "{:x}",
-                    Sha256::digest(format!("{scope}:{fingerprint}").as_bytes())
-                ));
+                output[entry.0] =
+                    WatchFingerprintRead::Found(PullRequestWatchFingerprint { status, remarks });
             }
         }
-        output
+        Ok(output)
     }
 
     pub async fn pull_request_capabilities(

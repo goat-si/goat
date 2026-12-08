@@ -357,7 +357,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         case "pr.watch_fingerprints": {
           const items = input.items as Array<{ repository: string; number: number }>;
           const keys: WatchKey[] = items.map((item) => ({ host: key.host, repository: item.repository, number: item.number }));
-          return { fingerprints: await read(readWatchFingerprintBatch((request) => instance.watchBatch(key.host, request), keys), key, credential, signal) };
+          // A quota refusal or GitHub rate limit answers rate_limited with its retry time, so the host
+          // stops the whole watch sweep instead of falling back to full reads.
+          return { fingerprints: await read(readWatchFingerprintBatch((request) => instance.watchBatch(key.host, request), keys), key, credential, signal, workflowRestFailure) };
         }
         case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
         case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));

@@ -1,3 +1,6 @@
+//! Forge reads a pull request watch sweep makes (GOAT 1 / v1 PullRequestWatchReactor.ts planRead):
+//! a fake scoped GitHub forge counts every fingerprint, detail, activity and capabilities request.
+//! Time comes from the sweep's test clock ([crate::core::pr_watch::sweep_at]); nothing sleeps.
 use super::*;
 use crate::forge::credentials::{
     CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot, CredentialSource,
@@ -8,7 +11,6 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 use futures_util::future::{BoxFuture, FutureExt};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Source(CredentialSnapshot);
 #[async_trait::async_trait]
@@ -18,16 +20,55 @@ impl CredentialSource for Source {
     }
 }
 
-#[derive(Clone, Default)]
-struct BatchBackend {
-    prs: Prs,
-    detail_reads: Arc<StdMutex<HashMap<u32, usize>>>,
-    batches: Arc<StdMutex<Vec<usize>>>,
-    version: Arc<AtomicUsize>,
-    fail_batch: Arc<AtomicBool>,
-    missing_first: Arc<AtomicBool>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    /// Items per fingerprint request.
+    fingerprints: Vec<usize>,
+    detail: usize,
+    activity: usize,
+    capabilities: usize,
 }
-impl ScopedForgeBackend for BatchBackend {
+
+#[derive(Default)]
+struct State {
+    counts: Counts,
+    /// (status, remarks) per PR; a PR missing here answers null (no fingerprint).
+    fingerprints: HashMap<u32, (String, String)>,
+    /// Every fingerprint request fails (a transport error), so reads fall back.
+    fail_fingerprints: bool,
+    rate_limited_until: Option<u64>,
+    /// Detail reads fail with a rate limit until this time.
+    rate_limit_detail: Option<u64>,
+    in_flight: usize,
+    max_in_flight: usize,
+}
+
+#[derive(Clone, Default)]
+struct CountingForge {
+    prs: Prs,
+    state: Arc<StdMutex<State>>,
+}
+
+impl CountingForge {
+    fn add(&self, number: u32) {
+        self.prs.add(number);
+        self.set_fingerprint(number, 'a', 'b');
+    }
+    fn set_fingerprint(&self, number: u32, status: char, remarks: char) {
+        self.state.lock().unwrap().fingerprints.insert(
+            number,
+            (
+                status.to_string().repeat(64),
+                remarks.to_string().repeat(64),
+            ),
+        );
+    }
+    fn take(&self) -> Counts {
+        std::mem::take(&mut self.state.lock().unwrap().counts)
+    }
+}
+
+impl ScopedForgeBackend for CountingForge {
     fn dispatch(
         &self,
         _: &crate::forge::PullRequestRef,
@@ -48,21 +89,44 @@ impl ScopedForgeBackend for BatchBackend {
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         fence.run(|| ()).unwrap();
         let (detail, activity) = self.prs.get(request);
-        let value = match context.operation {
-            ForgeOperation::PullRequestSummary => ForgeRead::Summary(detail.summary),
-            ForgeOperation::PullRequestDetail => {
-                *self
-                    .detail_reads
-                    .lock()
-                    .unwrap()
-                    .entry(request.number.get())
-                    .or_default() += 1;
-                ForgeRead::Detail(detail)
+        let state = self.state.clone();
+        let value = {
+            let mut state = state.lock().unwrap();
+            match context.operation {
+                ForgeOperation::PullRequestSummary => ForgeRead::Summary(detail.summary),
+                ForgeOperation::PullRequestDetail => {
+                    state.counts.detail += 1;
+                    if let Some(retry_at) = state.rate_limit_detail {
+                        return Ok(async move {
+                            Err(Box::new(ForgeError::RateLimited {
+                                retry_at: Some(retry_at),
+                            }) as ForgeBackendError)
+                        }
+                        .boxed());
+                    }
+                    state.in_flight += 1;
+                    state.max_in_flight = state.max_in_flight.max(state.in_flight);
+                    ForgeRead::Detail(detail)
+                }
+                ForgeOperation::PullRequestActivity => {
+                    state.counts.activity += 1;
+                    ForgeRead::Activity(activity)
+                }
+                _ => return Err(Box::new(ForgeError::Unavailable)),
             }
-            ForgeOperation::PullRequestActivity => ForgeRead::Activity(activity),
-            _ => return Err(Box::new(ForgeError::Unavailable)),
         };
-        Ok(async move { Ok(value) }.boxed())
+        let detail_read = matches!(value, ForgeRead::Detail(_));
+        Ok(async move {
+            if detail_read {
+                // Let the sweep start its other reads before this one answers.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                state.lock().unwrap().in_flight -= 1;
+            }
+            Ok(value)
+        }
+        .boxed())
     }
     fn dispatch_pr_write(
         &self,
@@ -73,38 +137,41 @@ impl ScopedForgeBackend for BatchBackend {
         _: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
-        if method != "pr.watch_fingerprints" || self.fail_batch.load(Ordering::SeqCst) {
+        fence.run(|| ()).unwrap();
+        let mut state = self.state.lock().unwrap();
+        if method == "pr.capabilities" {
+            state.counts.capabilities += 1;
             return Err(Box::new(ForgeError::Unavailable));
         }
-        fence.run(|| ()).unwrap();
+        assert_eq!(method, "pr.watch_fingerprints");
         let items = input["items"].as_array().unwrap();
-        self.batches.lock().unwrap().push(items.len());
-        let version = self.version.load(Ordering::SeqCst);
-        let missing = self.missing_first.load(Ordering::SeqCst);
-        let fingerprints: Vec<_> = items
+        state.counts.fingerprints.push(items.len());
+        if let Some(retry_at) = state.rate_limited_until {
+            return Ok(async move {
+                Err(Box::new(ForgeError::RateLimited {
+                    retry_at: Some(retry_at),
+                }) as ForgeBackendError)
+            }
+            .boxed());
+        }
+        if state.fail_fingerprints {
+            return Ok(async { Err(Box::new(ForgeError::Transport) as ForgeBackendError) }.boxed());
+        }
+        let fingerprints: Vec<Value> = items
             .iter()
             .map(|item| {
-                let number = item["number"].as_u64().unwrap();
-                if missing && number == 7 {
-                    None
-                } else {
-                    Some(if number == 7 && version > 0 {
-                        "b".repeat(64)
-                    } else {
-                        "a".repeat(64)
-                    })
-                }
+                let number = u32::try_from(item["number"].as_u64().unwrap()).unwrap();
+                state.fingerprints.get(&number).map_or(
+                    Value::Null,
+                    |(status, remarks)| json!({"status": status, "remarks": remarks}),
+                )
             })
             .collect();
         Ok(async move { Ok(json!({"fingerprints": fingerprints})) }.boxed())
     }
 }
 
-#[tokio::test]
-async fn pr_watch_batch_skips_unchanged_reads_and_falls_back_safely() {
-    let backend = BatchBackend::default();
-    backend.prs.add(7);
-    backend.prs.add(8);
+async fn github_host(forge: &CountingForge) -> (Host, FakeEngine, tempfile::TempDir) {
     let credential = CredentialSnapshot::external(
         CredentialMetadata {
             provider: "github".into(),
@@ -116,56 +183,211 @@ async fn pr_watch_batch_skips_unchanged_reads_and_falls_back_safely() {
     )
     .unwrap();
     let config = crate::forge::host::ForgeHostConfig {
-        service: Some(ForgeService::with_credentials(Arc::new(backend.clone()))),
+        service: Some(ForgeService::with_credentials(Arc::new(forge.clone()))),
         credential_source: Some(Arc::new(Source(credential))),
         ..Default::default()
     };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config)).await;
+    make_host_with_forge(None, None, Some(config)).await
+}
+
+/// `threads` threads that each watch every PR in `numbers`.
+async fn watched(
+    forge: &CountingForge,
+    threads: usize,
+    numbers: &[u32],
+) -> (Host, tempfile::TempDir) {
+    for number in numbers {
+        forge.add(*number);
+    }
+    let (host, codex, dir) = github_host(forge).await;
     let cwd = dir.path().display().to_string();
-    let (_tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-batches",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    watch(&host, &caller, 7).await;
-    watch(&host, &caller, 8).await;
-    backend.detail_reads.lock().unwrap().clear();
-    crate::core::pr_watch::sweep(&host).await.unwrap();
-    let baseline = backend.detail_reads.lock().unwrap().clone();
-    assert_eq!(baseline.get(&7), Some(&1));
-    assert_eq!(baseline.get(&8), Some(&1));
-    for _ in 0..4 {
+    for index in 0..threads {
+        let (_tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            &format!("watch-reads-{index}"),
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        for number in numbers {
+            watch(&host, &caller, *number).await;
+        }
+    }
+    // Registration reads its own baseline; count only what the sweeps read.
+    forge.take();
+    (host, dir)
+}
+
+#[tokio::test]
+async fn watchers_of_one_unchanged_pr_cost_one_fingerprint_request_per_sweep() {
+    let forge = CountingForge::default();
+    let (host, _dir) = watched(&forge, 3, &[7]).await;
+    for _ in 0..10 {
         crate::core::pr_watch::sweep(&host).await.unwrap();
     }
+    let counts = forge.take();
     assert_eq!(
-        *backend.detail_reads.lock().unwrap(),
-        baseline,
-        "unchanged fingerprints skip full detail reads"
+        counts.fingerprints,
+        vec![1; 10],
+        "one batched fingerprint request per sweep for the one PR: {counts:?}"
     );
-    crate::core::pr_watch::sweep(&host).await.unwrap();
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&7), Some(&2));
-    backend.version.store(1, Ordering::SeqCst);
-    crate::core::pr_watch::sweep(&host).await.unwrap();
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&7), Some(&3));
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&8), Some(&2));
-    backend.missing_first.store(true, Ordering::SeqCst);
-    crate::core::pr_watch::sweep(&host).await.unwrap();
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&7), Some(&4));
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&8), Some(&2));
-    backend.fail_batch.store(true, Ordering::SeqCst);
-    crate::core::pr_watch::sweep(&host).await.unwrap();
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&7), Some(&5));
-    assert_eq!(backend.detail_reads.lock().unwrap().get(&8), Some(&3));
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (1, 1),
+        "the three watches share one full read on the first sweep and read nothing after: {counts:?}"
+    );
+    assert!(counts.capabilities <= 1, "{counts:?}");
+    host.shutdown().await;
+}
+
+use crate::core::pr_watch::sweep_at;
+
+fn clock() -> impl Fn(i64) -> i64 {
+    let start = chrono::Utc::now().timestamp_millis();
+    move |minutes| start + minutes * 60_000
+}
+
+#[tokio::test]
+async fn a_status_change_reads_detail_once_and_a_remarks_change_reads_activity() {
+    let forge = CountingForge::default();
+    let (host, _dir) = watched(&forge, 2, &[7]).await;
+    let at = clock();
+    sweep_at(&host, at(0)).await.unwrap();
+    forge.take();
+    forge.set_fingerprint(7, 'c', 'b');
+    sweep_at(&host, at(2)).await.unwrap();
+    sweep_at(&host, at(4)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(counts.fingerprints, vec![1, 1], "{counts:?}");
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (1, 0),
+        "a status change reads detail once for both watches: {counts:?}"
+    );
+    forge.set_fingerprint(7, 'c', 'd');
+    sweep_at(&host, at(6)).await.unwrap();
+    sweep_at(&host, at(8)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (1, 1),
+        "a remarks change reads activity (with its detail) once: {counts:?}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn thirty_minutes_without_a_remarks_change_read_activity_again() {
+    let forge = CountingForge::default();
+    let (host, _dir) = watched(&forge, 1, &[7]).await;
+    let at = clock();
+    sweep_at(&host, at(0)).await.unwrap();
+    forge.take();
+    for minute in [2, 10, 20, 29] {
+        sweep_at(&host, at(minute)).await.unwrap();
+    }
+    let counts = forge.take();
+    assert_eq!((counts.detail, counts.activity), (0, 0), "{counts:?}");
+    sweep_at(&host, at(30)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!((counts.detail, counts.activity), (1, 1), "{counts:?}");
+    sweep_at(&host, at(32)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!((counts.detail, counts.activity), (0, 0), "{counts:?}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_a_fingerprint_running_prs_read_every_sweep_and_quiet_ones_every_ten_minutes() {
+    let forge = CountingForge::default();
+    // PR 7 still runs its checks; PR 8 is quiet.
+    let (host, _dir) = watched(&forge, 1, &[7, 8]).await;
+    forge.prs.prs.lock().unwrap().get_mut(&8).unwrap().0.checks = Some(vec![check("success")]);
+    forge.state.lock().unwrap().fail_fingerprints = true;
+    let at = clock();
+    sweep_at(&host, at(0)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(counts.detail, 2, "{counts:?}");
+    sweep_at(&host, at(2)).await.unwrap();
+    sweep_at(&host, at(4)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (2, 2),
+        "only the running PR is read: {counts:?}"
+    );
+    sweep_at(&host, at(10)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (2, 2),
+        "the quiet PR is read again after ten minutes: {counts:?}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_rate_limited_fingerprint_stops_every_read_until_the_reset() {
+    let forge = CountingForge::default();
+    let (host, _dir) = watched(&forge, 1, &[7, 8]).await;
+    let at = clock();
+    sweep_at(&host, at(0)).await.unwrap();
+    forge.take();
+    forge.set_fingerprint(7, 'c', 'd');
+    forge.state.lock().unwrap().rate_limited_until = Some(u64::try_from(at(20)).unwrap());
+    sweep_at(&host, at(2)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(
+        counts.fingerprints,
+        vec![2],
+        "one batched request: {counts:?}"
+    );
+    assert_eq!((counts.detail, counts.activity), (0, 0), "{counts:?}");
+    for minute in [4, 10, 18] {
+        sweep_at(&host, at(minute)).await.unwrap();
+    }
+    assert_eq!(
+        forge.take(),
+        Counts::default(),
+        "nothing is asked before the reset"
+    );
+    forge.state.lock().unwrap().rate_limited_until = None;
+    sweep_at(&host, at(20)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(counts.fingerprints, vec![2], "{counts:?}");
+    assert_eq!((counts.detail, counts.activity), (1, 1), "{counts:?}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_rate_limited_read_stops_the_sweep_and_at_most_four_prs_are_read_at_once() {
+    let forge = CountingForge::default();
+    let numbers: Vec<u32> = (1..=6).collect();
+    let (host, _dir) = watched(&forge, 1, &numbers).await;
+    let at = clock();
+    sweep_at(&host, at(0)).await.unwrap();
+    let counts = forge.take();
+    assert_eq!(counts.fingerprints, vec![6], "{counts:?}");
+    assert_eq!(counts.detail, 6, "{counts:?}");
+    let max = std::mem::take(&mut forge.state.lock().unwrap().max_in_flight);
+    assert_eq!(max, 4, "four pull requests are read at once");
+    // Every PR changed, and the forge refuses detail reads: the sweep stops after the reads it began.
+    for number in &numbers {
+        forge.set_fingerprint(*number, 'c', 'b');
+    }
+    forge.state.lock().unwrap().rate_limit_detail = Some(u64::try_from(at(20)).unwrap());
+    assert!(sweep_at(&host, at(2)).await.is_err());
+    let counts = forge.take();
     assert!(
-        backend
-            .batches
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|size| *size == 2)
+        (1..=4).contains(&counts.detail),
+        "no read starts after the rate limit: {counts:?}"
+    );
+    sweep_at(&host, at(4)).await.unwrap();
+    assert_eq!(
+        forge.take(),
+        Counts::default(),
+        "the next sweep waits for the reset"
     );
     host.shutdown().await;
 }

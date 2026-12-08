@@ -19,3 +19,5 @@ NOT RUN: post-rebase final gates and push.
 Stopped on coordinator request because PRW-QUOTA is implementing the same slice. The post-rebase host test compilation passed; the following watch test run was interrupted during compilation. Earlier on the GH-29 base, 37 watch tests, 70 forge wiring tests, 447 helper tests, host/core check, two-crate Clippy, typecheck and ratchets passed. These are not evidence for the final WIP tree.
 
 NOT RUN: Final watch tests and remaining gates on the WIP tree; tests may be red. No PR opened.
+
+Continued by PRW-QUOTA in [2026-12-08-pr-watch-quota.md](./2026-12-08-pr-watch-quota.md): the fingerprint now carries separate status and remarks digests, and the host plans reads per pull request as GOAT 1 / v1 does, replacing the skip-four-polls planner above.
