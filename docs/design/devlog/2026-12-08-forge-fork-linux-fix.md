@@ -18,3 +18,17 @@ wiring tests and the fork-create wiring test passed. `cargo check -p goat2-host-
 goat2-host --tests` and strict Clippy for host and host-forge passed before the final URL
 credential guard; host-forge strict Clippy and fork tests passed again afterward.
 NOT RUN: Git 2.43 / Linux verification; the coordinator will run it on lidge.
+
+Review follow-up: empty `insteadOf` and `pushInsteadOf` prefixes now match and refuse a
+second rewrite. The guard reads complete raw Git output and fails closed on incomplete or
+malformed configuration. Real Git tests cover both empty prefixes, another rewrite, and a
+successful local pinned push in the presence of a different configured push URL.
+
+Pinned pushes resolve a single tracking destination from the configured fetch refspec,
+respect negative refspecs and skip ambiguous or absent mappings. They snapshot that ref
+before pushing and update it with compare-and-swap; a concurrent change leaves the ref
+untouched and reports the completed push. The unrelated hardcoded pre-push refresh is
+skipped for pinned pushes. A successful pinned push permits PR creation even when a
+fetch refspec intentionally excludes that branch. Real Git and fork fixture tests cover
+custom and excluded mappings and the concurrent tracking update. Five pinned-URL tests
+and 16 fork tests passed on macOS. NOT RUN: Git 2.43 / Linux verification.

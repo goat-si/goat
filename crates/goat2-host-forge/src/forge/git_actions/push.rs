@@ -400,6 +400,7 @@ async fn run_push(
                 ],
                 GitOptions {
                     allow_non_zero_exit: true,
+                    raw_stdout: true,
                     env: env.clone(),
                     timeout: Some(QUICK_TIMEOUT),
                     ..Default::default()
@@ -409,20 +410,26 @@ async fn run_push(
             .map_err(|_| {
                 GitActionError::Precondition("Could not verify the fork push URL.".into())
             })?;
-        if !output.success() && output.exit_code != Some(1) {
+        if output.stdout_truncated
+            || output.stdout_unfinished
+            || (!output.success() && output.exit_code != Some(1))
+        {
             return Err(GitActionError::Precondition(
                 "Could not verify the fork push URL.".into(),
             ));
         }
-        if output
-            .stdout
-            .split('\0')
-            .filter_map(|entry| entry.split_once('\n'))
-            .any(|(_, prefix)| !prefix.is_empty() && destination.starts_with(prefix))
-        {
-            return Err(GitActionError::Precondition(
-                "The pinned fork URL is rewritten by Git configuration.".into(),
-            ));
+        let text = std::str::from_utf8(&output.stdout_bytes).map_err(|_| {
+            GitActionError::Precondition("Could not verify the fork push URL.".into())
+        })?;
+        for entry in text.split('\0').filter(|entry| !entry.is_empty()) {
+            let (_, prefix) = entry.split_once('\n').ok_or_else(|| {
+                GitActionError::Precondition("Could not verify the fork push URL.".into())
+            })?;
+            if destination.starts_with(prefix) {
+                return Err(GitActionError::Precondition(
+                    "The pinned fork URL is rewritten by Git configuration.".into(),
+                ));
+            }
         }
     }
     let push_args = [args[0], args[1], destination, args[3]];
@@ -459,6 +466,146 @@ async fn run_push(
     }
 }
 
+/// Resolve a single destination from the remote's fetch refspecs. Ambiguous mappings are
+/// left alone; negative refspecs exclude their matches, as they do for git fetch.
+fn tracking_ref(refspecs: &str, branch: &str) -> Option<String> {
+    let source = format!("refs/heads/{branch}");
+    let mut destination = None;
+    for raw in refspecs.lines() {
+        let spec = raw.trim_start_matches('+');
+        if let Some(negative) = spec.strip_prefix('^') {
+            if refspec_match(negative, &source).is_some() {
+                return None;
+            }
+            continue;
+        }
+        let Some((from, to)) = spec.split_once(':') else {
+            continue;
+        };
+        let Some(wildcard) = refspec_match(from, &source) else {
+            continue;
+        };
+        let mapped = if from.contains('*') {
+            if to.matches('*').count() != 1 {
+                return None;
+            }
+            to.replace('*', wildcard)
+        } else {
+            if to.contains('*') {
+                return None;
+            }
+            to.to_owned()
+        };
+        if !mapped.starts_with("refs/") || mapped.starts_with("refs/heads/") {
+            return None;
+        }
+        if destination
+            .as_ref()
+            .is_some_and(|previous| previous != &mapped)
+        {
+            return None;
+        }
+        destination = Some(mapped);
+    }
+    destination
+}
+
+fn refspec_match<'a>(pattern: &str, reference: &'a str) -> Option<&'a str> {
+    match pattern.split_once('*') {
+        Some((before, after)) if !after.contains('*') => {
+            reference.strip_prefix(before)?.strip_suffix(after)
+        }
+        Some(_) => None,
+        None if pattern == reference => Some(""),
+        None => None,
+    }
+}
+
+async fn tracking_snapshot(
+    git: &Git,
+    cwd: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<(String, String)>, GitActionError> {
+    let key = format!("remote.{remote}.fetch");
+    let config = git
+        .run(
+            "git_actions.push.fetch_refspec",
+            cwd,
+            &["config", "--get-all", &key],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    if config.stdout_truncated || config.stdout_unfinished {
+        return Err(GitActionError::GitFailed(
+            "Could not read the remote fetch refspec.".into(),
+        ));
+    }
+    if !config.success() {
+        if config.exit_code == Some(1) {
+            return Ok(None);
+        }
+        return Err(GitActionError::GitFailed(
+            "Could not read the remote fetch refspec.".into(),
+        ));
+    }
+    let Some(reference) = tracking_ref(&config.stdout, branch) else {
+        return Ok(None);
+    };
+    git.run(
+        "git_actions.push.check_tracking",
+        cwd,
+        &["check-ref-format", &reference],
+        GitOptions {
+            env: non_interactive_env(),
+            timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)?;
+    let previous = git
+        .run(
+            "git_actions.push.tracking_snapshot",
+            cwd,
+            &["rev-parse", "--verify", "--quiet", &reference],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    if !previous.success() && previous.exit_code != Some(1) {
+        return Err(GitActionError::GitFailed(
+            "Could not read the remote tracking ref.".into(),
+        ));
+    }
+    Ok(Some((reference, previous.stdout.trim().to_owned())))
+}
+
+#[derive(Debug)]
+pub(super) struct PushFailure {
+    pub error: GitActionError,
+    pub pushed: bool,
+}
+impl From<GitActionError> for PushFailure {
+    fn from(error: GitActionError) -> Self {
+        Self {
+            error,
+            pushed: false,
+        }
+    }
+}
+
 /// Port of pushCurrentBranch (GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d).
 pub(super) async fn execute(
     git: &Git,
@@ -467,7 +614,7 @@ pub(super) async fn execute(
     details: &GitStatusResult,
     pinned_destination: Option<PinnedDestination>,
     target: Option<&ValidatedForkTarget>,
-) -> Result<(GitPushStep, String, String), GitActionError> {
+) -> Result<(GitPushStep, String, String), PushFailure> {
     let (dest, pinned_url) = match pinned_destination {
         Some(pinned) => (Some(pinned.destination), Some(pinned.push_url)),
         None => (
@@ -478,14 +625,14 @@ pub(super) async fn execute(
     let Some(d) = dest else {
         return Err(GitActionError::Precondition(
             "Cannot push because the push destination could not be resolved from the branch configuration or configured remotes.".to_owned(),
-        ));
+        ).into());
     };
     validate_ref_name(&d.remote, "remote")?;
     validate_ref_name(&d.branch, "branch")?;
     let head_remote = d.remote.clone();
     let head_branch = d.branch.clone();
     let no_delta = details.ahead_count == 0 && details.behind_count == 0;
-    if no_delta && only_fetch_url(git, cwd, &d.remote).await {
+    if pinned_url.is_none() && no_delta && only_fetch_url(git, cwd, &d.remote).await {
         // v1 GitVcsDriverCore.ts:2207-2217 @ 064e2b2814d skips a publish when
         // the shared upstream is current; safety requires checking the actual target.
         let upstream_fresh = if let Some(upstream) = &d.upstream {
@@ -540,7 +687,8 @@ pub(super) async fn execute(
         if !actual.eq_ignore_ascii_case(&target.fork) {
             return Err(GitActionError::Precondition(
                 "The fork push remote changed. Refresh and try again.".into(),
-            ));
+            )
+            .into());
         }
     }
     let pinned_head = if pinned_url.is_some() {
@@ -553,6 +701,11 @@ pub(super) async fn execute(
             .await
             .map_err(map_git_error)?,
         )
+    } else {
+        None
+    };
+    let tracking = if pinned_head.is_some() {
+        tracking_snapshot(git, cwd, &d.remote, &d.branch).await?
     } else {
         None
     };
@@ -569,23 +722,13 @@ pub(super) async fn execute(
         target,
     )
     .await?;
-    if let Some(head) = pinned_head.as_deref() {
-        let tracking = format!("refs/remotes/{}/{}", d.remote, d.branch);
-        git.run(
-            "git_actions.push.update_tracking",
-            cwd,
-            &["update-ref", &tracking, head],
-            GitOptions {
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
+    if let (Some(head), Some((reference, previous))) = (pinned_head.as_deref(), tracking) {
+        git.run("git_actions.push.update_tracking", cwd, &["update-ref", &reference, head, &previous], GitOptions {
+            env: non_interactive_env(), timeout: Some(QUICK_TIMEOUT), ..Default::default()
+        }).await.map_err(|_| PushFailure { pushed: true, error: GitActionError::GitFailed("The push succeeded, but the local tracking ref changed or could not be updated. Fetch the remote before retrying.".into()) })?;
     }
     let set_upstream = if d.publishes {
-        record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await?
+        record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await.map_err(|_| PushFailure { pushed: true, error: GitActionError::GitFailed("The push succeeded, but its upstream could not be recorded. Refresh before retrying.".into()) })?
     } else {
         false
     };
@@ -610,6 +753,97 @@ pub(super) async fn execute(
 mod pinned_url_tests {
     use super::*;
 
+    #[test]
+    fn fetch_refspec_mapping_respects_custom_and_excluded_refs() {
+        assert_eq!(
+            tracking_ref("+refs/heads/*:refs/custom/fork/*", "feature/x"),
+            Some("refs/custom/fork/feature/x".into())
+        );
+        assert_eq!(
+            tracking_ref(
+                "+refs/heads/*:refs/custom/*\n^refs/heads/private/*",
+                "private/topic"
+            ),
+            None
+        );
+        assert_eq!(
+            tracking_ref("+refs/heads/main:refs/custom/main", "feature"),
+            None
+        );
+        assert_eq!(
+            tracking_ref(
+                "+refs/heads/*:refs/custom/*\n+refs/heads/*:refs/other/*",
+                "feature"
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn pushes_to_pinned_local_repository_using_real_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("fork.git");
+        let wrong = dir.path().join("wrong.git");
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let run = |cwd: &Path, args: &[&str]| {
+            let output = goat2_host_testkit::git()
+                .current_dir(cwd)
+                .env("HOME", dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(
+            dir.path(),
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                bare.to_str().unwrap(),
+            ],
+        );
+        run(
+            dir.path(),
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                wrong.to_str().unwrap(),
+            ],
+        );
+        run(&work, &["init", "--initial-branch=main"]);
+        run(&work, &["config", "user.name", "GOAT Test"]);
+        run(&work, &["config", "user.email", "test@goat.local"]);
+        run(&work, &["commit", "--allow-empty", "-m", "initial"]);
+        run(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        run(
+            &work,
+            &["config", "remote.origin.pushurl", wrong.to_str().unwrap()],
+        );
+        run_push(
+            &Git::default(),
+            &work,
+            &["push", "--", "origin", "HEAD:refs/heads/main"],
+            Some(("origin", bare.to_str().unwrap())),
+            None,
+        )
+        .await
+        .unwrap();
+        run(&bare, &["rev-parse", "--verify", "refs/heads/main"]);
+        let output = goat2_host_testkit::git()
+            .current_dir(&wrong)
+            .args(["rev-parse", "--verify", "refs/heads/main"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    }
+
     #[tokio::test]
     async fn refuses_urls_that_might_expose_credentials_in_process_arguments() {
         let dir = tempfile::tempdir().unwrap();
@@ -627,6 +861,41 @@ mod pinned_url_tests {
             )
             .await;
             assert!(matches!(result, Err(GitActionError::Precondition(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_empty_git_url_rewrite_prefixes() {
+        for key in [
+            "url.ssh://redirect.example/.insteadOf",
+            "url.ssh://redirect.example/.pushInsteadOf",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for args in [
+                &["init", "--initial-branch=main"][..],
+                &["config", key, ""][..],
+            ] {
+                let output = goat2_host_testkit::git()
+                    .current_dir(dir.path())
+                    .env("HOME", dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+            }
+            let url = "https://github.com/fork/project.git";
+            let result = run_push(
+                &Git::default(),
+                dir.path(),
+                &["push", "--", "origin", "HEAD:refs/heads/main"],
+                Some(("origin", url)),
+                None,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(GitActionError::Precondition(ref message)) if message.contains("rewritten")),
+                "{result:?}"
+            );
         }
     }
 

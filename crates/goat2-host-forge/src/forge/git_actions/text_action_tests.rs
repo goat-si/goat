@@ -824,6 +824,217 @@ exec git "$@"
 
 #[cfg(unix)]
 #[tokio::test]
+async fn fork_push_updates_only_the_configured_tracking_ref() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cwd) = repo();
+    git(
+        &cwd,
+        &[
+            "config",
+            "--replace-all",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/custom/fork/*",
+        ],
+    );
+    git(&cwd, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    git(
+        &cwd,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", dir.path().join("origin.git").display()),
+            "https://github.com/fork/renamed.git",
+        ],
+    );
+    let bare = dir.path().join("origin.git");
+    git(&cwd, &["remote", "add", "upstream", bare.to_str().unwrap()]);
+    git(&cwd, &["fetch", "upstream", "main"]);
+    let before = git(&bare, &["rev-parse", "refs/heads/main"]);
+    git(&cwd, &["add", "file"]);
+    git(&cwd, &["commit", "-m", "fork change"]);
+    let wrapper = dir.path().join("git-wrapper");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = push ] && git config --get-all remote.origin.pushurl | grep -qx ""; then exit 87; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  case "$last" in
+    origin) echo 'https://github.com/fork/renamed.git'; exit 0;;
+    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
+  esac
+fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let driver = FakePr::default();
+    let mut action = input(cwd.clone());
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Fork change".into());
+    action.pr_base_branch = Some("main".into());
+    action.pr_target_parent = true;
+    action.validated_fork_target = Some(ValidatedForkTarget {
+        primary_remote: "origin".into(),
+        remote: "upstream".into(),
+        parent: "github.com/upstream/project".into(),
+        fork: "github.com/fork/renamed".into(),
+    });
+    let result = run_stacked_action_with_text_options(
+        &Git::new(wrapper),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        driver.created.lock().unwrap()[0]
+            .expected_head_repository
+            .as_deref(),
+        Some("github.com/fork/renamed")
+    );
+    assert_ne!(git(&bare, &["rev-parse", "refs/heads/main"]), before);
+    assert_eq!(
+        git(&cwd, &["rev-parse", "refs/custom/fork/main"]),
+        git(&cwd, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git(
+            &cwd,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/main"
+            ]
+        ),
+        ""
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_push_respects_a_negative_fetch_refspec() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cwd) = repo();
+    git(
+        &cwd,
+        &[
+            "config",
+            "--replace-all",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/custom/fork/*",
+        ],
+    );
+    git(
+        &cwd,
+        &["config", "--add", "remote.origin.fetch", "^refs/heads/main"],
+    );
+    git(&cwd, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    git(
+        &cwd,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", dir.path().join("origin.git").display()),
+            "https://github.com/fork/renamed.git",
+        ],
+    );
+    let bare = dir.path().join("origin.git");
+    git(&cwd, &["remote", "add", "upstream", bare.to_str().unwrap()]);
+    git(&cwd, &["fetch", "upstream", "main"]);
+    let before = git(&bare, &["rev-parse", "refs/heads/main"]);
+    git(&cwd, &["add", "file"]);
+    git(&cwd, &["commit", "-m", "fork change"]);
+    let wrapper = dir.path().join("git-wrapper");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = push ] && git config --get-all remote.origin.pushurl | grep -qx ""; then exit 87; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  case "$last" in
+    origin) echo 'https://github.com/fork/renamed.git'; exit 0;;
+    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
+  esac
+fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let driver = FakePr::default();
+    let mut action = input(cwd.clone());
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Fork change".into());
+    action.pr_base_branch = Some("main".into());
+    action.pr_target_parent = true;
+    action.validated_fork_target = Some(ValidatedForkTarget {
+        primary_remote: "origin".into(),
+        remote: "upstream".into(),
+        parent: "github.com/upstream/project".into(),
+        fork: "github.com/fork/renamed".into(),
+    });
+    let result = run_stacked_action_with_text_options(
+        &Git::new(wrapper),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        driver.created.lock().unwrap()[0]
+            .expected_head_repository
+            .as_deref(),
+        Some("github.com/fork/renamed")
+    );
+    assert_ne!(git(&bare, &["rev-parse", "refs/heads/main"]), before);
+    assert_eq!(
+        git(
+            &cwd,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/custom/fork/main"
+            ]
+        ),
+        ""
+    );
+    assert_eq!(
+        git(
+            &cwd,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/main"
+            ]
+        ),
+        ""
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn fork_push_keeps_the_validated_destination_when_config_changes() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, cwd) = repo();
@@ -1005,6 +1216,97 @@ exec git "$@"
     )
     .await;
     assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        git(&fork, &["rev-parse", "refs/heads/main"]),
+        git(&cwd, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git(&parent, &["rev-parse", "refs/heads/main"]),
+        parent_before
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_push_reports_success_if_tracking_ref_changes_during_push() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cwd) = repo();
+    let fork = dir.path().join("origin.git");
+    let parent = dir.path().join("parent.git");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "--bare",
+            fork.to_str().unwrap(),
+            parent.to_str().unwrap(),
+        ],
+    );
+    git(
+        &cwd,
+        &["remote", "add", "upstream", parent.to_str().unwrap()],
+    );
+    git(&cwd, &["fetch", "upstream", "main"]);
+    let parent_before = git(&parent, &["rev-parse", "refs/heads/main"]);
+    git(&cwd, &["add", "file"]);
+    git(&cwd, &["commit", "-m", "fork change"]);
+    git(
+        &cwd,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", fork.display()),
+            "https://github.com/fork/project.git",
+        ],
+    );
+    let wrapper = dir.path().join("git-wrapper");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  case "$last" in
+    origin) echo 'https://github.com/fork/project.git'; exit 0;;
+    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
+  esac
+fi
+if [ "$1" = push ]; then git update-ref refs/remotes/origin/main HEAD; fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let driver = FakePr::default();
+    let mut action = input(cwd.clone());
+    action.action = GitStackedAction::CreatePr;
+    action.pr_title = Some("Fork change".into());
+    action.pr_base_branch = Some("main".into());
+    action.pr_target_parent = true;
+    action.validated_fork_target = Some(ValidatedForkTarget {
+        primary_remote: "origin".into(),
+        remote: "upstream".into(),
+        parent: "github.com/upstream/project".into(),
+        fork: "github.com/fork/project".into(),
+    });
+    let result = run_stacked_action_with_text_options(
+        &Git::new(wrapper),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.push.status, GitPushStepStatus::Pushed);
+    assert!(failure.error.to_string().contains("push succeeded"));
     assert_eq!(
         git(&fork, &["rev-parse", "refs/heads/main"]),
         git(&cwd, &["rev-parse", "HEAD"])
