@@ -231,6 +231,16 @@ impl ServiceCommands for SystemCommands {
     }
 }
 
+/// Whether the node answers on its control socket after a restart, waiting a bounded time (the host passes its status
+/// probe). A service manager's success only says it started the process, not that Pen came up.
+pub trait NodeReady: Send + Sync {
+    fn wait_ready<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+}
+
+const NOT_READY: &str = "the restarted node did not answer on its control socket";
+
 /// What [refresh_service] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refreshed {
@@ -247,6 +257,7 @@ pub async fn refresh_service(
     bundled: &Path,
     home: &Path,
     commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
     let path = file.path.as_os_str().to_owned();
     let (current, args, unit) = match file.manager {
@@ -293,9 +304,18 @@ pub async fn refresh_service(
                 commands
                     .run("launchctl", os(&["kickstart", "-k", &job], None))
                     .await?;
-                return Ok(Refreshed::Restarted);
+                return if ready.wait_ready().await {
+                    Ok(Refreshed::Restarted)
+                } else {
+                    Err(NOT_READY.into())
+                };
             }
-            if let Err(e) = load_launchd(commands, &job, &path, &target).await {
+            let loaded = match load_launchd(commands, &job, &path, &target).await {
+                Ok(()) if ready.wait_ready().await => Ok(()),
+                Ok(()) => Err(NOT_READY.to_owned()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = loaded {
                 // Put the job back on the program it ran, so a failed refresh never leaves Pen without its job.
                 return Err(match load_launchd(commands, &job, &path, &current).await {
                     Ok(()) => format!("{e}; the job runs its earlier program again"),
@@ -317,7 +337,11 @@ pub async fn refresh_service(
                     })?;
                 write_replacing(&file.path, &text)?;
                 let applied = match commands.run("systemctl", user("daemon-reload")).await {
-                    Ok(_) => commands.run("systemctl", restart()).await.map(|_| ()),
+                    Ok(_) => match commands.run("systemctl", restart()).await {
+                        Ok(_) if ready.wait_ready().await => Ok(()),
+                        Ok(_) => Err(NOT_READY.to_owned()),
+                        Err(e) => Err(e),
+                    },
                     Err(e) => Err(e),
                 };
                 if let Err(e) = applied {
@@ -332,6 +356,9 @@ pub async fn refresh_service(
                 }
             } else {
                 commands.run("systemctl", restart()).await?;
+                if !ready.wait_ready().await {
+                    return Err(NOT_READY.into());
+                }
             }
         }
     }

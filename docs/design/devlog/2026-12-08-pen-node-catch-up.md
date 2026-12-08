@@ -43,6 +43,11 @@ Baseline `origin/goat2` at `593c34c5c4`.
 - If loading the new program fails (launchd bootstrap after all retries, or systemd daemon-reload or restart), the
   definition goes back to the program it ran and that program starts again (review round 1, P1). A missing target
   is refused before anything changes.
+- Review round 2 (two P1s, fixed without a third round, as the owner's review rule allows): a manager's success is
+  not proof that Pen came up, so after each restart the host waits up to 20 s for a node other than the old pid to
+  answer status, and restores the earlier program when none does. `goat2-pen down` with no node running now writes
+  the down marker too, so a `down` that lands between the host's SIGTERM and its spawn keeps Pen down
+  (`TestDownWithNothingRunningLeavesTheDownMarker`, red before the change).
 - Dev stays separate: channel labels, unit names and binaries are per channel (`si.goat.goat2.dev.pen`,
   `goat2-dev-pen`).
 - Diagnostics: `HostDiagnosticsSnapshot.penNode` shows the latest problem, the host log gets one `pen_node` warning

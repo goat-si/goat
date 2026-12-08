@@ -145,7 +145,7 @@ async fn launchd_definition_is_repointed_at_the_bundled_file_and_reloaded() {
         }
         _ => Ok(String::new()),
     });
-    let done = refresh_service(&file, &bundled, dir.path(), &cmds)
+    let done = refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[]))
         .await
         .unwrap();
     assert_eq!(
@@ -194,7 +194,7 @@ async fn launchd_bootstrap_is_retried_while_the_old_job_still_exits() {
         }
         _ => Ok(String::new()),
     });
-    refresh_service(&file, &bundled, dir.path(), &cmds)
+    refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[]))
         .await
         .unwrap();
     let bootstraps = cmds
@@ -221,7 +221,7 @@ async fn launchd_definition_already_on_the_bundled_file_only_restarts_and_foreig
         _ => Ok(String::new()),
     });
     assert_eq!(
-        refresh_service(&file, &bundled, dir.path(), &same)
+        refresh_service(&file, &bundled, dir.path(), &same, &ready(&[]))
             .await
             .unwrap(),
         Refreshed::Restarted
@@ -232,7 +232,7 @@ async fn launchd_definition_already_on_the_bundled_file_only_restarts_and_foreig
     );
     let foreign = fake(|_, _| Ok(r#"["/bin/sh","up","--foreground"]"#.into()));
     assert!(
-        refresh_service(&file, &bundled, dir.path(), &foreign)
+        refresh_service(&file, &bundled, dir.path(), &foreign, &ready(&[]))
             .await
             .is_err()
     );
@@ -260,7 +260,7 @@ async fn systemd_unit_is_rewritten_reloaded_and_restarted() {
         name: "goat2-pen.service",
     };
     let cmds = fake(|_, _| Ok(String::new()));
-    refresh_service(&file, &bundled, dir.path(), &cmds)
+    refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[]))
         .await
         .unwrap();
     let text = std::fs::read_to_string(&unit).unwrap();
@@ -338,7 +338,7 @@ async fn a_launchd_job_that_will_not_load_the_new_program_goes_back_to_the_old_o
         }
         _ => Ok(String::new()),
     });
-    let err = refresh_service(&file, &bundled, dir.path(), &cmds)
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[]))
         .await
         .unwrap_err();
     assert!(err.contains("earlier program again"), "{err}");
@@ -371,9 +371,88 @@ async fn a_systemd_unit_whose_restart_fails_goes_back_to_the_old_program() {
         }
         _ => Ok(String::new()),
     });
-    let err = refresh_service(&file, &bundled, dir.path(), &cmds)
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[]))
         .await
         .unwrap_err();
     assert!(err.contains("earlier program again"), "{err}");
     assert_eq!(std::fs::read_to_string(&unit).unwrap(), old);
+}
+
+/// Answers the readiness waits in order (true once the list is used up).
+struct Ready(Mutex<std::collections::VecDeque<bool>>);
+
+impl NodeReady for Ready {
+    fn wait_ready<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        let ok = self.0.lock().unwrap().pop_front().unwrap_or(true);
+        Box::pin(async move { ok })
+    }
+}
+
+fn ready(answers: &[bool]) -> Ready {
+    Ready(Mutex::new(answers.iter().copied().collect()))
+}
+
+// launchd reports success, but the new program never brings Pen up: the job goes back to the old program.
+#[tokio::test]
+async fn a_launchd_job_whose_new_program_never_answers_goes_back_to_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "new").unwrap();
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("x.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let cmds = fake(|program, args| match (program, args[0].to_str().unwrap()) {
+        ("plutil", "-extract") => {
+            Ok(r#"["/old/goat2-pen","up","--foreground","--service"]"#.into())
+        }
+        _ => Ok(String::new()),
+    });
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[false]))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("did not answer") && err.contains("earlier program again"),
+        "{err}"
+    );
+    let calls = cmds.calls.lock().unwrap().clone();
+    let last_set = calls.iter().rev().find(|c| c.contains("-replace")).unwrap();
+    assert!(
+        last_set.contains(r#"["/old/goat2-pen","up","--foreground","--service"]"#),
+        "{last_set}"
+    );
+}
+
+// systemd reports success, but the new program never brings Pen up: the unit goes back to the old program.
+#[tokio::test]
+async fn a_systemd_unit_whose_new_program_never_answers_goes_back_to_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "new").unwrap();
+    let unit = dir.path().join("goat2-pen.service");
+    let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
+    std::fs::write(&unit, old).unwrap();
+    let file = ServiceFile {
+        manager: Manager::Systemd,
+        path: unit.clone(),
+        name: "goat2-pen.service",
+    };
+    let cmds = fake(|_, _| Ok(String::new()));
+    let err = refresh_service(&file, &bundled, dir.path(), &cmds, &ready(&[false]))
+        .await
+        .unwrap_err();
+    assert!(err.contains("earlier program again"), "{err}");
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), old);
+    assert_eq!(
+        cmds.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.contains("restart"))
+            .count(),
+        2
+    );
 }

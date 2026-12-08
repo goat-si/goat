@@ -726,7 +726,12 @@ async fn catch_up_node(
     let done = match service {
         Some((home, file)) => {
             let commands = pen_node::SystemCommands;
-            pen_node::refresh_service(&file, &config.binary, &home, &commands)
+            let ready = ProbeReady {
+                probe,
+                timeout: config.health_probe_timeout,
+                old_pid: ext.pid,
+            };
+            pen_node::refresh_service(&file, &config.binary, &home, &commands, &ready)
                 .await
                 .map(|r| format!("{r:?}"))
         }
@@ -741,6 +746,31 @@ async fn catch_up_node(
             report(Some(problem(format!("restart failed: {err}"))));
             false
         }
+    }
+}
+
+/// A restarted service node is up once a node other than the old pid answers status, within 20 s.
+struct ProbeReady<'a> {
+    probe: &'a dyn HealthProbe,
+    timeout: Duration,
+    old_pid: Option<u32>,
+}
+
+impl goat2_host_mesh::pen_node::NodeReady for ProbeReady<'_> {
+    fn wait_ready<'b>(&'b self) -> BoxFuture<'b, bool> {
+        Box::pin(async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                let status = tokio::time::timeout(self.timeout, self.probe.status()).await;
+                if let Ok(Ok(s)) = status
+                    && (s.pid.is_none() || s.pid != self.old_pid)
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            false
+        })
     }
 }
 
