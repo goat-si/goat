@@ -285,6 +285,8 @@ impl Inner {
         // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
         // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops.
         launch.detached_marker = Some(util::uuid());
+        // PERF-P1-07: the session's CLI gets its own memory-limited scope.
+        launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
         // P0-01.8: the session's instructions go out in `initialize` below, under the session's
         // gate; argv carries none of them. This check right before the spawn means a start or
         // reopen refused here starts no CLI at all. The permit is held across the spawn only and

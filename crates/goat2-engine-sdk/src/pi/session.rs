@@ -1507,6 +1507,9 @@ impl EngineFactory for PiFactory {
             })?),
             None => None,
         };
+        // PERF-P1-07: a Pi session gets its own memory-limited scope (probes and text generation
+        // share spawn() and stay where the host is).
+        launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
         let spawned = spawn(&launch);
         drop(permit);
         let (mut process, client, mut inbound) = spawned?;

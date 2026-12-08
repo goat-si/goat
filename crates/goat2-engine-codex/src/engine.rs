@@ -959,10 +959,12 @@ async fn start_session(
 async fn start_launched(
     options: CodexEngineOptions,
     spec: SessionSpec,
-    launch: Launch,
+    mut launch: Launch,
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
 ) -> Result<EngineHandle, EngineError> {
+    // PERF-P1-07: the session's app-server gets its own memory-limited scope.
+    launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
     let mut child = ChildProcess::spawn(&launch).map_err(|error| {
         EngineError::StartFailed(format!(
             "spawn {}: {}",
