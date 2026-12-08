@@ -650,6 +650,15 @@ impl AcpFlavor for Antigravity {
     fn account_profile(&self) -> PathBuf {
         self.profile_key()
     }
+    /// agy offloads a tool's image to its brain folder and leaves the path in the result
+    /// (antigravity_media).
+    fn tool_result_images(&self, session_id: &str, tool: &ToolState) -> Vec<Value> {
+        super::antigravity_media::tool_result_images(
+            &self.profile_key(),
+            session_id,
+            &[tool.raw_output.as_ref(), tool.content.as_ref()],
+        )
+    }
     /// G25 2C: the child's `transcript.jsonl` in this instance's own profile.
     fn subagent_transcript(
         &self,
