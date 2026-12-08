@@ -1,0 +1,176 @@
+// React Compiler bailout audit (owner 2026-12-08, P0 white screen from useDirectoryEntries): runs the compiler the app
+// ships (apps/web vite.config.ts react({ compiler: true }) -> @vitejs/plugin-react -> oxc-transform-react) with
+// reportDiagnostics on, and maps every diagnostic to the top-level component or hook the compiler then leaves
+// uncompiled. A bailed-out hook returns fresh functions and objects on every render, so an effect that depends on them
+// re-runs on every render; with a setState on error that is an infinite render loop.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import { createRequire } from "node:module";
+import * as NodePath from "node:path";
+import ts from "typescript";
+
+export interface CompilerDiagnostic {
+  readonly severity: string;
+  readonly message: string;
+  readonly labels: ReadonlyArray<{ readonly start: number; readonly end: number }>;
+}
+
+export type CompilerTransform = (
+  filename: string,
+  source: string,
+  options: { jsx: { runtime: "automatic" }; reactCompiler: { reportDiagnostics: true } },
+) => { readonly errors: readonly CompilerDiagnostic[]; readonly fatal: boolean };
+
+export interface ReactCompilerBailout {
+  readonly file: string;
+  /** 1-based line of the first diagnostic inside the function. */
+  readonly line: number;
+  /** Top-level component or hook name ("<module>" when no function encloses the diagnostic). */
+  readonly fn: string;
+  /** Distinct diagnostic messages for this function, in source order. */
+  readonly reasons: readonly string[];
+  /** True when one reason is a ref read or write during render (the useDirectoryEntries hazard). */
+  readonly refDuringRender: boolean;
+}
+
+export const REF_DURING_RENDER = "Cannot access refs during render";
+
+/** Loads the exact compiler package apps/web builds with (resolved from apps/web, as Vite resolves it). */
+export function loadWebCompiler(repoRoot: string): CompilerTransform {
+  const requireFromWeb = createRequire(NodePath.join(repoRoot, "apps/web/package.json"));
+  const mod = requireFromWeb("oxc-transform-react") as { transformSync: CompilerTransform };
+  return mod.transformSync;
+}
+
+/** Production sources the app compiles: apps/<web|mobile>/src .ts/.tsx without tests, fixtures and declarations. */
+export function isCompiledReactSource(file: string, appDir: "apps/web/src" | "apps/mobile/src" = "apps/web/src"): boolean {
+  if (!file.startsWith(appDir + "/") || !/\.tsx?$/u.test(file) || file.endsWith(".d.ts")) return false;
+  return !/(\.test\.|\.spec\.|\.bench\.|\/__tests__\/|\/__mocks__\/|\/test-fixtures\/|\/test\/|\/testing\/)/u.test(file);
+}
+
+function nameOfFunctionLike(node: ts.Node): string | undefined {
+  if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) return node.name.text;
+  let parent: ts.Node = node.parent;
+  // memo(...) / forwardRef(...) wrappers around an arrow or anonymous function.
+  while (parent && ts.isCallExpression(parent)) parent = parent.parent;
+  while (parent && (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isParenthesizedExpression(parent))) {
+    parent = parent.parent;
+  }
+  if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
+  if (parent && ts.isExportAssignment(parent)) return "default";
+  if (parent && ts.isPropertyAssignment(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
+  return undefined;
+}
+
+/** Outermost named function-like node enclosing pos (the unit the compiler compiles or skips). */
+function enclosingFunctionName(sourceFile: ts.SourceFile, pos: number): string {
+  let found: string | undefined;
+  let anonymous = false;
+  const visit = (node: ts.Node): void => {
+    if (pos < node.getStart(sourceFile) || pos >= node.getEnd()) return;
+    if (found === undefined && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node))) {
+      const name = ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) ? node.name.text : nameOfFunctionLike(node);
+      if (name !== undefined) {
+        found = name;
+        return;
+      }
+      anonymous = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found ?? (anonymous ? "<anonymous>" : "<module>");
+}
+
+/** One bailout per (file, top-level component/hook); reasons merged. Empty when the file compiles cleanly. */
+export function analyzeReactCompilerBailouts(
+  file: string,
+  text: string,
+  transform: CompilerTransform,
+): ReactCompilerBailout[] {
+  const result = transform(file, text, { jsx: { runtime: "automatic" }, reactCompiler: { reportDiagnostics: true } });
+  if (result.errors.length === 0 && !result.fatal) return [];
+  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const byFn = new Map<string, { line: number; reasons: string[] }>();
+  for (const diagnostic of result.errors) {
+    const start = diagnostic.labels[0]?.start ?? 0;
+    const fn = enclosingFunctionName(sourceFile, start);
+    const line = sourceFile.getLineAndCharacterOfPosition(start).line + 1;
+    const entry = byFn.get(fn) ?? { line, reasons: [] };
+    entry.line = Math.min(entry.line, line);
+    if (!entry.reasons.includes(diagnostic.message)) entry.reasons.push(diagnostic.message);
+    byFn.set(fn, entry);
+  }
+  if (result.fatal && byFn.size === 0) byFn.set("<module>", { line: 1, reasons: ["fatal compiler error"] });
+  return [...byFn.entries()]
+    .map(([fn, entry]) => ({
+      file,
+      line: entry.line,
+      fn,
+      reasons: entry.reasons,
+      refDuringRender: entry.reasons.includes(REF_DURING_RENDER),
+    }))
+    .sort((a, b) => a.line - b.line);
+}
+
+/** The plugin's own filter (@vitejs/plugin-react 6.3.0 defaultCodeFilter): files without a match are never compiled. */
+const PLUGIN_CODE_FILTER = /forwardRef|memo|\b(?:[A-Z]|use[A-Z0-9])/u;
+
+export interface ReactCompilerAllowlist {
+  /** "<file>#<function>" -> why the bailout stays (triage note). */
+  readonly bailouts: Readonly<Record<string, string>>;
+}
+
+export const REACT_COMPILER_ALLOWLIST_PATH = "scripts/react-compiler-bailouts.json";
+
+export function bailoutKey(bailout: Pick<ReactCompilerBailout, "file" | "fn">): string {
+  return bailout.file + "#" + bailout.fn;
+}
+
+export function formatBailout(bailout: ReactCompilerBailout): string {
+  return bailout.fn + ": " + bailout.reasons.join("; ");
+}
+
+/** Every bailout in the app's compiled production sources, sorted by file and line. */
+export function measureAppBailouts(
+  repoRoot: string,
+  files: readonly string[],
+  appDir: "apps/web/src" | "apps/mobile/src" = "apps/web/src",
+  read: (file: string) => string = (file) => NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
+  transform: CompilerTransform = loadWebCompiler(repoRoot),
+): ReactCompilerBailout[] {
+  const bailouts: ReactCompilerBailout[] = [];
+  for (const file of files) {
+    if (!isCompiledReactSource(file, appDir)) continue;
+    const text = read(file);
+    if (!PLUGIN_CODE_FILTER.test(text)) continue;
+    bailouts.push(...analyzeReactCompilerBailouts(file, text, transform));
+  }
+  return bailouts.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+}
+
+/** Bailouts the allowlist does not name, then allowlist entries that no longer bail (stale: remove them). */
+export function unlistedBailouts(
+  bailouts: readonly ReactCompilerBailout[],
+  allowlist: ReactCompilerAllowlist,
+): { readonly unlisted: ReactCompilerBailout[]; readonly stale: string[] } {
+  const found = new Set(bailouts.map(bailoutKey));
+  return {
+    unlisted: bailouts.filter((bailout) => !Object.hasOwn(allowlist.bailouts, bailoutKey(bailout))),
+    stale: Object.keys(allowlist.bailouts).filter((key) => !found.has(key)).sort(),
+  };
+}
+
+export function readAllowlist(repoRoot: string): ReactCompilerAllowlist {
+  return JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, REACT_COMPILER_ALLOWLIST_PATH), "utf8")) as ReactCompilerAllowlist;
+}
+
+/** Tracked and untracked (not ignored) files under dir, as check-ratchets lists them. */
+export function listAppFiles(repoRoot: string, dir: string): string[] {
+  const raw = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", dir], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return [...new Set(raw.split("\0").filter((file) => file.length > 0 && NodeFS.existsSync(NodePath.join(repoRoot, file))))].sort();
+}
