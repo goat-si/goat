@@ -18,6 +18,7 @@ import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
+import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
@@ -94,6 +95,13 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
   if (scene === "composer-attachments") fake.enableComposerAttachments();
   if (scene === "disk-usage") fake.enableDiskUsageScene();
+  if (scene === "usage-fleet-offline") {
+    // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its
+    // readings by the real clock, so they are stamped from it too.
+    const readAt = new Date();
+    fake.showFleetSnapshot(demoFleetUsageSnapshot(readAt));
+    fake.serveFleetUsage(demoFleetUsageMachines(readAt));
+  }
   if (scene === "artifacts-fleet") {
     // ART-UX (e2e/artifacts.spec.ts): eight machines whose artifact lists arrive at different times, one never.
     seedDemoArtifactFleet(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));

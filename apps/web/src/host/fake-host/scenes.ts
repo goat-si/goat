@@ -3,7 +3,7 @@
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
 import type { BotWorkRow,ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings,ComputerUsePermissions,FleetMachineUsage,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
@@ -71,6 +71,15 @@ export abstract class FakeHostScenes extends FakeHostState {
   showFleetSnapshot(snapshot: FleetSnapshot) {
     this.fleetOverride = snapshot;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+  }
+  /** subscribe_fleet_usage subscribers (lane goat2_p6_fleet_usage); the feed is served only after serveFleetUsage(). */
+  protected fleetUsageSubs = new Set<string>();
+  protected fleetUsageMachines: FleetMachineUsage[] | null = null;
+  /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
+  serveFleetUsage(machines: FleetMachineUsage[]) {
+    this.fleetUsageMachines = machines;
+    for (const subId of this.fleetUsageSubs) this.emit({ type: "fleet_usage", subId, seq: 1, machines });
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   serveFleetProviders(byNode: Readonly<Record<string, ServerProviderEntry[]>>, local: ServerProviderEntry[] | null = null) {
     this.fleetProviders = { local, byNode: { ...byNode } };
@@ -209,6 +218,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
+      ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not

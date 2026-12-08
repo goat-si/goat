@@ -3,7 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // Handles single-local, single-remote (online/offline/removed), and "All environments" fan-out writes with
 // GOAT 1's partial-failure toast copy (useScopedSettings.ts:147-156 @916b5ccc1b2).
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import type { HostSettings, MachineRef, ModelSelection } from "@goat2/contracts-rs";
+import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { CommandBody } from "../host/wire.ts";
@@ -13,58 +13,9 @@ import {
 } from "./settingsScope.tsx";
 import { emitSettingsScopeToast, type SettingsScopeToastFn } from "./settingsScopeToast.ts";
 
-/** Matches crates/goat2-contracts/src/settings.rs default_text_generation_model_selection (v1 model.ts:134,137). */
-export const DEFAULT_TEXT_GENERATION_MODEL_SELECTION: ModelSelection = {
-  instanceId: "codex",
-  model: "gpt-6-luna",
-  options: [{ id: "reasoningEffort", value: "low" }],
-};
-
-/** Matches crates/goat2-contracts/src/settings.rs HostSettings::default(). */
-export const DEFAULT_HOST_SETTINGS: HostSettings = {
-  goatBotAlerts: "needs_you",
-  newWorktreesStartFromOrigin: true,
-  textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
-  sourceControlWritingStyle: "repo_conventions",
-  githubAccountChoices: {},
-  sourceControlCustomInstructions: "",
-  followChangeRequestTemplates: true,
-  threadTitleInstructions: "",
-  disabledGlobalSkills: [],
-  agentToolListing: "core",
-  enableAgentThemeWrites: false,
-    mcpLazyStartServers: [],
-  disabledBuiltInSkills: [],
-  mcpServers: {},
-  storageCleanup: {
-    worktreeKeepWhen: "uncommitted-changes",
-    worktreeAfterDays: 7,
-    worktreeSettledAfterDays: null,
-    worktreeOnMerge: true,
-    worktreeOnDelete: true,
-    worktreeUnchanged: false,
-    worktreeOnArchive: true,
-    worktreeSnapshotChanges: true,
-    worktreeKeepRecent: 15,
-    worktreeCleanupPreview: true,
-    worktreeSnapshotDays: 30,
-  },
-  snoozePresets: [
-    { kind: "after", minutes: 60 },
-    { kind: "after", minutes: 180 },
-    { kind: "at", day: "today", time: "18:00" },
-    { kind: "at", day: "tomorrow", time: "09:00" },
-    { kind: "at", day: "monday", time: "09:00" },
-  ],
-  snoozeLimitedThreads: false,
-  autoResumeLimitedThreads: false,
-  sidebarAutoSettleOnMerge: true,
-  sidebarAutoSettleKeepPullRequests: false,
-  keepAwakeWhileAgentsWork: true,
-  automaticRuntimeUpdates: true,
-  automaticServerUpdates: true,
-  providerOrder: [],
-};
+// HostSettings::default() and the default text model live in @goat2/client (P3-1), shared with the phone. They are
+// re-exported here so settings screens and tests keep one import, and a new host field reaches web defaults with it.
+export { DEFAULT_HOST_SETTINGS, DEFAULT_TEXT_GENERATION_MODEL_SELECTION } from "@goat2/client";
 
 export type ScopedSettingsFeedStatus = "loading" | "live" | "unavailable";
 

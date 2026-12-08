@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import { applyFleetUsageFrame, createFleetUsageState, fleetUsageMachines, type FleetUsageFrame } from "@goat2/client";
+import type { FleetMachine, FleetMachineUsage, MachineState } from "@goat2/contracts-rs";
+import type { ProviderFeedState } from "../host/client.ts";
+import { buildFleetAccountQuotaView } from "./fleetAccountQuota.ts";
+import { buildUsageSources, type LocalUsageSourceInput } from "./usageSources.ts";
+
+const NOW = Date.parse("2026-12-09T00:10:00.000Z");
+const KEY_B = "acct1_" + "b".repeat(32);
+
+const reading = (nodeId: string, state: MachineState, usedPercent: number, lastSeenAt?: string): FleetMachineUsage => ({
+  machine: { nodeId, name: nodeId.toUpperCase() },
+  state,
+  ...(lastSeenAt ? { lastSeenAt } : {}),
+  providers: [
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      usage: {
+        providerInstanceId: "codex",
+        checkedAt: "2026-12-09T00:00:00.000Z",
+        accountKey: KEY_B,
+        accountLabel: "b\u2022\u2022\u2022@example.com",
+        windows: [{ id: "5h", kind: "session", label: "5h window", usedPercent, resetsAt: "2026-12-09T05:00:00.000Z" }],
+      },
+    },
+  ],
+});
+
+const fleetMachine = (nodeId: string, state: MachineState, lastSeenAt?: string): FleetMachine =>
+  ({ status: { machine: { nodeId, name: nodeId.toUpperCase() }, state, ...(lastSeenAt ? { lastSeenAt } : {}) } }) as FleetMachine;
+
+const local: LocalUsageSourceInput = {
+  machine: { nodeId: "local", name: "This Mac" },
+  state: "online",
+  lastSeenAt: null,
+  feedStatus: "live",
+  refusal: null,
+  entries: [],
+};
+
+function fold(frames: ReadonlyArray<FleetUsageFrame>) {
+  let state = createFleetUsageState();
+  for (const frame of frames) state = applyFleetUsageFrame(state, frame);
+  return fleetUsageMachines(state);
+}
+
+describe("buildUsageSources with the fleet usage feed", () => {
+  it("keeps an offline machine's last reading, state and lastSeenAt from fleet_usage + fleet_usage_delta", () => {
+    const fleetUsage = fold([
+      { type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40)] },
+      { type: "fleet_usage_delta", subId: "u", seq: 2, updated: [reading("mac-b", "offline", 40, "2026-12-09T00:05:00.000Z")] },
+      { type: "fleet_usage_delta", subId: "u", seq: 3 },
+    ]);
+    const { sources } = buildUsageSources({
+      local,
+      fleetMachines: [fleetMachine("mac-b", "offline", "2026-12-09T00:05:00.000Z")],
+      remoteFeeds: {},
+      fleetUsage,
+    });
+    const offline = sources.find((s) => s.machine.nodeId === "mac-b")!;
+    expect(offline.state).toBe("offline");
+    expect(offline.lastSeenAt).toBe("2026-12-09T00:05:00.000Z");
+    expect(offline.feedStatus).toBe("offline");
+    expect(offline.entries?.map((e) => [e.instanceId, e.driver, e.usage?.windows[0]?.usedPercent])).toEqual([["codex", "codex", 40]]);
+
+    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const summary = view.machines.find((m) => m.nodeId === "mac-b")!;
+    expect(summary).toMatchObject({ state: "offline", online: false, lastSeenAt: "2026-12-09T00:05:00.000Z", reportingProviderCount: 1 });
+    const card = view.accounts.find((a) => a.machines.some((m) => m.nodeId === "mac-b"))!;
+    expect(card.attribution).toBe("keyed");
+    expect(card.windows[0]?.usedPercent).toBe(40);
+    expect(card.machines.find((m) => m.nodeId === "mac-b")).toMatchObject({ online: false });
+  });
+
+  it("lists a machine the fleet usage feed knows before the fleet snapshot names it, and never the host itself twice", () => {
+    const fleetUsage = fold([
+      {
+        type: "fleet_usage",
+        subId: "u",
+        seq: 1,
+        // The host's own machine has no lastSeenAt (FleetMachineUsage contract).
+        machines: [reading("host-self", "online", 5), reading("mac-c", "offline", 70, "2026-12-08T23:00:00.000Z")],
+      },
+    ]);
+    const { sources, nodeIds } = buildUsageSources({ local, fleetMachines: [], remoteFeeds: {}, fleetUsage });
+    expect(sources.map((s) => s.machine.nodeId)).toEqual(["local", "mac-c"]);
+    expect([...nodeIds]).toEqual(["local", "mac-c"]);
+    expect(sources[1]).toMatchObject({ state: "offline", lastSeenAt: "2026-12-08T23:00:00.000Z", feedStatus: "offline" });
+  });
+
+  it("prefers a live remote provider feed for an online machine and skips machines switched off in the fleet", () => {
+    const fleetUsage = fold([
+      { type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40, "2026-12-09T00:09:00.000Z"), reading("mac-off", "offline", 1, "2026-12-01T00:00:00.000Z")] },
+    ]);
+    const live = { status: "live", refusal: null, providers: [] } as unknown as ProviderFeedState;
+    const off = { ...fleetMachine("mac-off", "offline"), status: { ...fleetMachine("mac-off", "offline").status, enabled: false } } as FleetMachine;
+    const { sources } = buildUsageSources({
+      local,
+      fleetMachines: [fleetMachine("mac-b", "online", "2026-12-09T00:09:00.000Z"), off],
+      remoteFeeds: { "mac-b": live },
+      fleetUsage,
+    });
+    expect(sources.map((s) => s.machine.nodeId)).toEqual(["local", "mac-b"]);
+    expect(sources[1]).toMatchObject({ feedStatus: "live", entries: [] });
+  });
+
+  it("falls back to the fleet usage reading while an online machine's own provider feed is still loading", () => {
+    const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40, "2026-12-09T00:09:00.000Z")] }]);
+    const { sources } = buildUsageSources({ local, fleetMachines: [fleetMachine("mac-b", "online")], remoteFeeds: {}, fleetUsage });
+    expect(sources[1]?.feedStatus).toBe("loading");
+    expect(sources[1]?.entries?.map((e) => e.usage?.windows[0]?.usedPercent)).toEqual([40]);
+  });
+});

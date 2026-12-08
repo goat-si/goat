@@ -25,10 +25,10 @@ import type { UiStore } from "../ui-state/uiState.ts";
 import { useWebT } from "../i18n/index.ts";
 import {
   buildFleetAccountQuotaView,
-  type FleetMachineFeedStatus,
-  type FleetMachineProviderSource,
   type UsageProviderKind,
 } from "./fleetAccountQuota.ts";
+import { buildUsageSources } from "./usageSources.ts";
+import { useFleetUsageFeed } from "./useFleetUsageFeed.ts";
 import { UsageSidebar } from "./UsageSidebar.tsx";
 import {
   UsageScopeContext,
@@ -50,14 +50,6 @@ function readInitialUsageTab(): UsageScopeTab {
   }
 }
 
-function remoteFeedStatus(feed: ProviderFeedState | undefined, online: boolean): FleetMachineFeedStatus {
-  if (!online) return "offline";
-  if (!feed || feed.status === "idle" || feed.status === "connecting") return "loading";
-  if (feed.status === "refused") return "refused";
-  if (feed.status === "live") return "live";
-  return "offline";
-}
-
 export function UsageMode(props: {
   readonly setUi: UiStore["set"];
   readonly top: ReactNode;
@@ -70,6 +62,7 @@ export function UsageMode(props: {
   const t = useWebT();
   const client = useClient();
   const fleet = useFleetFeed();
+  const fleetUsage = useFleetUsageFeed();
   const usageLedger = useHostSelector((s) => s.usageLedger ?? null, Object.is);
   const usageLedgerUnavailable = useHostSelector((s) => s.usageLedgerUnavailable === true, Object.is);
   const entries = useProviderEntries();
@@ -141,35 +134,21 @@ export function UsageMode(props: {
     };
   }, [client, remoteOnlineKey]);
 
-  // Build fleet provider sources: always include local host, plus every enabled machine in the fleet snapshot.
-  const sources: FleetMachineProviderSource[] = [
-    {
+  // Build fleet provider sources: always include local host, plus every enabled machine in the fleet snapshot. The
+  // fleet usage feed keeps offline machines' last readings with their state and lastSeenAt.
+  const { sources, nodeIds: seenNodeIds } = buildUsageSources({
+    local: {
       machine: localMachineRef,
-      isLocal: true,
       state: localFleetMachine?.status.state ?? "online",
       lastSeenAt: localFleetMachine?.status.lastSeenAt ?? null,
       feedStatus: providersRefused ? "refused" : entries === null ? "loading" : "live",
       refusal: providersRefused,
       entries,
     },
-  ];
-  const seenNodeIds = new Set<string>([localNodeId]);
-  for (const m of fleetMachines) {
-    const nodeId = m.status.machine.nodeId;
-    if (seenNodeIds.has(nodeId) || m.status.enabled === false) continue;
-    seenNodeIds.add(nodeId);
-    const online = m.status.state === "online";
-    const remoteFeed = remoteFeeds[nodeId];
-    sources.push({
-      machine: m.status.machine,
-      isLocal: false,
-      state: m.status.state,
-      lastSeenAt: m.status.lastSeenAt ?? null,
-      feedStatus: remoteFeedStatus(remoteFeed, online),
-      refusal: remoteFeed?.refusal ?? null,
-      entries: online ? (remoteFeed?.providers ?? null) : null,
-    });
-  }
+    fleetMachines,
+    remoteFeeds,
+    fleetUsage: fleetUsage.supported === true || fleetUsage.machines.length > 0 ? fleetUsage.machines : null,
+  });
 
   // If the selected machine disappeared from the fleet snapshot, fall back to All machines cleanly.
   const effectiveMachineId =

@@ -561,6 +561,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.artifactsFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
+    if (this.fleetUsageFeed.onFrame(frame)) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       const watch = this.pullRequestSubs.get(frame.subId);
       this.pullRequestSubs.delete(frame.subId);
