@@ -43,6 +43,7 @@ impl Scratch {
             random.finish()
         );
         let dir = std::env::temp_dir().join(name);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
