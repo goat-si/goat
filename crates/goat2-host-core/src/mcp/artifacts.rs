@@ -1,6 +1,6 @@
 //! Host half of the durable-artifact MCP paths (GOAT Artifacts P1-B, `docs/design/artifacts-p1b.md`):
-//! `artifact.{create,update,read,list,delete,promote}` over the P1-A store. Off unless the store is
-//! open (`GOAT2_ARTIFACTS_STORE`). `artifact.read` returns a page framed as untrusted data with its
+//! `artifact.{create,update,read,list,delete,promote}` over the P1-A store. Available when the
+//! default-on store is open (`GOAT2_ARTIFACTS_STORE=0` disables it). `artifact.read` returns a page framed as untrusted data with its
 //! provenance; `artifact.promote` admits its file through lane AT's attachment boundary
 //! (`agent_files::admit`) unchanged.
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
@@ -461,6 +461,227 @@ pub fn framed(content: &ArtifactContent, page: &Page, nonce: &str) -> Value {
     })
 }
 
+/// UI artifact commands bypass command receipts and use the store ledger for writes.
+pub(crate) async fn ui_command(
+    host: &Host,
+    frame: crate::api::Command,
+) -> crate::api::CommandReply {
+    use crate::api::{Command, CommandError, CommandValue};
+    use goat2_contracts::{
+        ArtifactDetailValue, ArtifactListValue, ArtifactTextValue, ArtifactWriteValue,
+    };
+    fn convert(result: SurfaceResult) -> CommandError {
+        match result {
+            SurfaceResult::Error { error } => CommandError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            },
+            _ => crate::api::command_error(
+                crate::api::Reason::Internal,
+                "unexpected artifact response",
+            ),
+        }
+    }
+    let machine = match &frame {
+        Command::ArtifactList { machine, .. }
+        | Command::ArtifactGet { machine, .. }
+        | Command::ArtifactReadText { machine, .. }
+        | Command::ArtifactCreate { machine, .. }
+        | Command::ArtifactPromote { machine, .. }
+        | Command::ArtifactRestore { machine, .. } => machine,
+        _ => {
+            return Err(crate::api::command_error(
+                crate::api::Reason::Internal,
+                "not an artifact command",
+            ));
+        }
+    };
+    if machine.as_ref().is_some_and(|m| {
+        crate::api::WsHost::this_machine(host).is_none_or(|local| local.node_id != m.node_id)
+    }) {
+        return Err(CommandError {
+            code: ErrorCode::Unavailable,
+            reason: "remote_unsupported".into(),
+            message: "Remote artifact commands are not supported yet".into(),
+            retryable: false,
+            details: None,
+        });
+    }
+    let store = host.artifact_store().cloned().ok_or_else(|| CommandError {
+        code: ErrorCode::Unavailable,
+        reason: "artifacts_disabled".into(),
+        message: "Artifacts are not turned on on this host".into(),
+        retryable: false,
+        details: None,
+    })?;
+    let key = |id| RequestKey {
+        host_id: store.host_id().to_owned(),
+        caller_scope: "ui".into(),
+        client_request_id: id,
+    };
+    let value = match frame {
+        Command::ArtifactList {
+            project_id,
+            thread_id,
+            kind,
+            limit,
+            cursor,
+            ..
+        } => {
+            let query = ListArtifacts {
+                project_id,
+                thread_id,
+                kind,
+                limit,
+                cursor,
+            };
+            let page = blocking(move || store.list(&query).map_err(store_refusal))
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_list: Some(ArtifactListValue {
+                    artifacts: page.artifacts,
+                    next_cursor: page.next_cursor,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactGet { artifact_id, .. } => {
+            let (artifact, mut versions) = blocking(move || {
+                Ok((
+                    store.get(&artifact_id).map_err(store_refusal)?,
+                    store.versions(&artifact_id).map_err(store_refusal)?,
+                ))
+            })
+            .await
+            .map_err(convert)?;
+            versions.reverse();
+            CommandValue {
+                artifact_detail: Some(ArtifactDetailValue { artifact, versions }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactReadText {
+            artifact_id,
+            version,
+            ..
+        } => {
+            let content =
+                blocking(move || store.read(&artifact_id, version).map_err(store_refusal))
+                    .await
+                    .map_err(convert)?;
+            CommandValue {
+                artifact_text: Some(ArtifactTextValue {
+                    artifact: content.artifact,
+                    version: content.version,
+                    text: content.text,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactCreate {
+            client_request_id,
+            title,
+            kind,
+            text,
+            project_id,
+            thread_id,
+            ..
+        } => {
+            let request = CreateArtifact {
+                request: Some(key(client_request_id)),
+                title,
+                kind,
+                text,
+                project_id,
+                thread_id,
+                origin: ArtifactOrigin::Local,
+                capabilities: Default::default(),
+            };
+            let out = committed(host, move || store.create(request), announce_write)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_write: Some(ArtifactWriteValue {
+                    artifact: out.artifact,
+                    version: out.version,
+                    replayed: out.replayed,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactRestore {
+            client_request_id,
+            artifact_id,
+            version,
+            expected_version,
+            ..
+        } => {
+            let request = UpdateArtifact {
+                request: Some(key(client_request_id)),
+                artifact_id,
+                expected_version,
+                edit: ArtifactEdit::Restore { version },
+            };
+            let out = committed(host, move || store.update(request), announce_write)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_write: Some(ArtifactWriteValue {
+                    artifact: out.artifact,
+                    version: out.version,
+                    replayed: out.replayed,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactPromote {
+            client_request_id,
+            thread_id,
+            path,
+            title,
+            kind,
+            ..
+        } => {
+            let request = ArtifactPromoteArgs {
+                client_request_id: client_request_id.clone(),
+                path,
+                title,
+                kind,
+                project_id: None,
+            };
+            let result = promote_with_key(
+                host,
+                &store,
+                &thread_id,
+                key(client_request_id),
+                request,
+                true,
+            )
+            .await
+            .map_err(convert)?;
+            let SurfaceResult::Ok { value, .. } = result else {
+                return Err(convert(result));
+            };
+            let written = serde_json::from_value(value).map_err(|_| {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    "invalid artifact write response",
+                )
+            })?;
+            CommandValue {
+                artifact_write: Some(written),
+                ..Default::default()
+            }
+        }
+        _ => unreachable!(),
+    };
+    Ok(value)
+}
+
 /// The kind a promoted file gets when the caller names none.
 pub fn kind_for_file(name: &str) -> ArtifactKind {
     let ext = name
@@ -482,13 +703,30 @@ async fn promote(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
-    use crate::mcp::agent_attachments::{admit_refusal, hold_roots, thread_root_candidates};
     let a: ArtifactPromoteArgs = decode(args)?;
+    let key = request_key(store, caller, a.client_request_id.clone());
+    promote_with_key(host, store, &caller.thread_id, key, a, false).await
+}
+
+async fn promote_with_key(
+    host: &Host,
+    store: &ArtifactStore,
+    thread_id: &ThreadId,
+    key: RequestKey,
+    a: ArtifactPromoteArgs,
+    ui: bool,
+) -> Result<SurfaceResult, SurfaceResult> {
+    use crate::mcp::agent_attachments::{admit_refusal, hold_roots, thread_root_candidates};
     // The key and the call's own arguments are checked before the file is touched: a retry after
     // a lost answer replays it even when the file changed or is gone since, and the same key with
     // another path is a conflict (review r2).
-    let key = request_key(store, caller, a.client_request_id.clone());
-    let args_sha256 = promote_args_sha256(&a);
+    let args_sha256 = if ui {
+        hex(&Sha256::digest(
+            format!("{}:{}", thread_id.as_str(), promote_args_sha256(&a)).as_bytes(),
+        ))
+    } else {
+        promote_args_sha256(&a)
+    };
     {
         let (store, key, args_sha256) = (store.clone(), key.clone(), args_sha256.clone());
         if let Some(outcome) = blocking(move || {
@@ -501,7 +739,7 @@ async fn promote(
             return Ok(written(outcome));
         }
     }
-    let candidates = thread_root_candidates(host, &caller.thread_id).await;
+    let candidates = thread_root_candidates(host, thread_id).await;
     let owned = host.clone();
     let raw = a.path.clone();
     // Lane AT's boundary, unchanged: the roots are held once, the file is admitted under the 1 MiB
@@ -556,7 +794,7 @@ async fn promote(
         title,
         kind: a.kind.unwrap_or_else(|| kind_for_file(&name)),
         project_id: a.project_id,
-        thread_id: Some(caller.thread_id.clone()),
+        thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
         capabilities: Default::default(),
         text,

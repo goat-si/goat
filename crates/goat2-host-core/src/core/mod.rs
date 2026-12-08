@@ -409,7 +409,7 @@ pub struct HostOptions {
     /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
     pub bot_model_policy: Option<bool>,
     /// Optional override for the private local artifact store (GOAT Artifacts P1-A,
-    /// [crate::artifacts]); `None` reads `GOAT2_ARTIFACTS_STORE` (on only when it is `1`).
+    /// [crate::artifacts]); `None` reads `GOAT2_ARTIFACTS_STORE` (on unless it is `0`, `false`, or `off`).
     pub artifacts_store_enabled: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.

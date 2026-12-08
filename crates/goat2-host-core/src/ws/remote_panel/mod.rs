@@ -157,6 +157,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
+        | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
@@ -884,6 +885,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
+        | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
@@ -905,6 +907,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
                 | ClientFrame::IssueGet { cwd, .. }
                 | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
+                | ClientFrame::PullRequestDeployments { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
                 | ClientFrame::PullRequestViewedFiles { cwd, .. }
                 | ClientFrame::PullRequestDiff { cwd, .. }
@@ -934,6 +937,7 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
                     | ClientFrame::IssueGet { cwd, .. }
                     | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
+                    | ClientFrame::PullRequestDeployments { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
                     | ClientFrame::PullRequestViewedFiles { cwd, .. }
                     | ClientFrame::PullRequestDiff { cwd, .. }

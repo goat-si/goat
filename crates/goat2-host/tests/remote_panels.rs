@@ -4122,3 +4122,38 @@ async fn older_owner_never_receives_a_pr_worktree_checkout() {
     );
     a.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn older_owner_never_receives_deployment_reads_or_reviews() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let panel_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(OlderOwnerDialer {
+        panel_requests: panel_requests.clone(),
+    }));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for (kind, input) in [
+        ("pull_request_deployments", None),
+        (
+            "pull_request_run_action",
+            Some(
+                json!({"action":"approve-deployment","headSha":"a".repeat(40),"runId":7,"environmentIds":[4]}),
+            ),
+        ),
+        (
+            "pull_request_run_action",
+            Some(
+                json!({"action":"reject-deployment","headSha":"a".repeat(40),"runId":7,"environmentIds":[4]}),
+            ),
+        ),
+    ] {
+        let mut raw = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"threadId":"t","machine":remote_machine()});
+        if let Some(input) = input {
+            raw["input"] = input;
+        }
+        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "remote_outdated", "{err:?}");
+        assert_eq!(panel_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    a.host.shutdown().await;
+}

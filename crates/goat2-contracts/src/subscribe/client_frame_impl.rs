@@ -294,6 +294,24 @@ impl ClientFrame {
             | Self::CreateAssetUrl {
                 client_request_id, ..
             }
+            | Self::ArtifactList {
+                client_request_id, ..
+            }
+            | Self::ArtifactGet {
+                client_request_id, ..
+            }
+            | Self::ArtifactReadText {
+                client_request_id, ..
+            }
+            | Self::ArtifactCreate {
+                client_request_id, ..
+            }
+            | Self::ArtifactPromote {
+                client_request_id, ..
+            }
+            | Self::ArtifactRestore {
+                client_request_id, ..
+            }
             | Self::ArtifactRenderOpen {
                 client_request_id, ..
             }
@@ -427,6 +445,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestWorkflowRuns {
+                client_request_id, ..
+            }
+            | Self::PullRequestDeployments {
                 client_request_id, ..
             }
             | Self::PullRequestCheckLog {

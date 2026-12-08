@@ -169,23 +169,23 @@ pub fn frame_headers(ancestor: &FrameAncestor) -> Vec<(&'static str, String)> {
 }
 
 /// The `window.goat.storage` bootstrap put at the start of a frame whose handle grants storage.
-/// It talks only to its parent at the exact shell origin: it says hello, takes the one
-/// `MessagePort` the shell sends back and sends every call over it. The frame never sees the
-/// bridge handle; the shell adds it. Protocol (P1-D implements the shell side):
-/// frame -> parent `{type: "goat.bridge.hello", bridges: ["storage"]}`; parent -> frame
-/// `{type: "goat.bridge.port"}` with a port; frame -> port `{type: "goat.storage", id, op, args}`;
-/// port -> frame `{id, ok, value?, code?}`.
+/// It runs before any of the artifact's own script: it makes one `MessageChannel`, keeps one end
+/// and sends the other to its parent at the exact shell origin with its hello, so the port belongs
+/// to this document only (a document the frame navigates to later cannot reach it). The frame never
+/// sees the bridge handle; the shell adds it. Protocol (P1-D implements the shell side):
+/// frame -> parent `{type: "goat.bridge.hello", bridges: ["storage"]}` with the port; frame ->
+/// port `{type: "goat.storage", id, op, args}`; port -> frame `{id, ok, value?, code?}`. The
+/// shell takes only the first hello of a frame, before its first load, from that frame's window.
 pub fn storage_bootstrap(shell_origin: &str) -> String {
     let origin = serde_json::to_string(shell_origin).unwrap_or_else(|_| "\"\"".into());
     let origin = origin.replace('<', "\\u003c").replace('>', "\\u003e");
     format!(
-        "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),queue=[],port=null;\
+        "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),port=null;\
 function settle(m){{var p=pending.get(m.id);if(!p)return;pending.delete(m.id);if(m.ok)p.resolve(m.value);else p.reject(new Error(typeof m.code===\"string\"?m.code:\"storage_failed\"));}}\
-window.addEventListener(\"message\",function(e){{if(port||e.source!==window.parent||e.origin!==shell)return;var d=e.data;if(!d||d.type!==\"goat.bridge.port\"||!e.ports||!e.ports[0])return;port=e.ports[0];port.onmessage=function(ev){{var m=ev.data;if(m&&typeof m.id===\"number\")settle(m);}};queue.splice(0).forEach(function(m){{port.postMessage(m);}});}});\
-function call(op,args){{return new Promise(function(resolve,reject){{var id=++seq;pending.set(id,{{resolve:resolve,reject:reject}});var m={{type:\"goat.storage\",id:id,op:op,args:args}};if(port)port.postMessage(m);else queue.push(m);}});}}\
+try{{var ch=new MessageChannel();port=ch.port1;port.onmessage=function(ev){{var m=ev.data;if(m&&typeof m.id===\"number\")settle(m);}};window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[\"storage\"]}},shell,[ch.port2]);}}catch(_){{port=null;}}\
+function call(op,args){{return new Promise(function(resolve,reject){{if(!port){{reject(new Error(\"storage_unavailable\"));return;}}var id=++seq;pending.set(id,{{resolve:resolve,reject:reject}});port.postMessage({{type:\"goat.storage\",id:id,op:op,args:args}});}});}}\
 var storage=Object.freeze({{get:function(k){{return call(\"get\",{{key:String(k)}});}},set:function(k,v){{return call(\"set\",{{key:String(k),value:String(v)}});}},delete:function(k){{return call(\"delete\",{{key:String(k)}});}},keys:function(){{return call(\"keys\",{{}});}}}});\
-var goat=window.goat||{{}};try{{Object.defineProperty(goat,\"storage\",{{value:storage,enumerable:true}});}}catch(_){{}}window.goat=goat;\
-try{{window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[\"storage\"]}},shell);}}catch(_){{}}}})();</script>"
+var goat=window.goat||{{}};try{{Object.defineProperty(goat,\"storage\",{{value:storage,enumerable:true}});}}catch(_){{}}window.goat=goat;}})();</script>"
     )
 }
 

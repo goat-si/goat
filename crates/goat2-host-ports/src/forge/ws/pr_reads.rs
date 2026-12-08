@@ -7,6 +7,7 @@ pub enum PrRead {
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
     WorkflowRuns(goat2_contracts::PullRequestRef, Option<u64>, bool),
+    Deployments(goat2_contracts::PullRequestRef),
     Diff(goat2_contracts::PullRequestDiffArgs),
     Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
     LinkedThreads(goat2_contracts::PullRequestRef),
@@ -15,6 +16,20 @@ pub enum PrRead {
 #[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::PullRequestDeployments {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Deployments(pull_request),
+        ),
         ClientFrame::IssueGet {
             req_id,
             client_request_id,
@@ -175,6 +190,14 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
+        PrRead::Deployments(reference) => {
+            result.pull_request_deployments = Some(Box::new(
+                forge
+                    .pull_request_deployments(cwd, reference)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
         PrRead::Issue(reference) => {
             result.issue = Some(Box::new(
                 forge

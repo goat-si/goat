@@ -172,8 +172,19 @@ export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions 
     if (typeof value === "string") return redactString(value);
     if (Array.isArray(value)) return value.map(redactValue);
     if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      // An image block whose base64 holds a known secret (by chance or not) is dropped whole: a
+      // replaced substring would only corrupt the picture, and the bytes must not pass unredacted.
+      // Its type stays (redacted); the host and clients read `image_omitted` as an image not kept.
+      if (record.type === "image" && typeof record.data === "string" && redactString(record.data) !== record.data) {
+        return {
+          type: "image_omitted",
+          ...(typeof record.mimeType === "string" ? { mimeType: redactString(record.mimeType) } : {}),
+          reason: "redacted",
+        };
+      }
       return Object.fromEntries(
-        Object.entries(value).map(([k, v]) => [
+        Object.entries(record).map(([k, v]) => [
           k,
           SENSITIVE_OBJECT_KEY.test(k) && typeof v !== "boolean" ? "[redacted]" : redactValue(v),
         ]),

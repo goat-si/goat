@@ -22,7 +22,7 @@ const fields = {
   "pr.capabilities": [],
   "pr.routing_identity": [],
   "pr.merge_hold": [],
-  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId", "reviewId", "message", "workflowId", "workflowInputs"],
+  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId", "reviewId", "message", "workflowId", "workflowInputs", "environmentIds"],
   "pr.update": ["title", "body", "maintainerCanModify", "baseRefName"],
   "pr.comment": ["body"],
   "pr.update_comment": ["commentId", "kind", "body"],
@@ -137,12 +137,12 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   let valid = true;
   switch (method) {
     case "pr.run_action":
-      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run", "dismiss-review", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow"]) &&
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run", "dismiss-review", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow", "approve-deployment", "reject-deployment"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
         optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
         optional(input, "replyWithSummary", (v) => v === true) && optional(input, "runId", (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0) &&
-        (input.action === "dismiss-review" ? parsed.context.credential.provider === "github" && nonempty(input.reviewId) && text(input.message, 1024) && input.message.trim().length > 0 && Object.keys(input).every((key) => ["action", "reviewId", "message"].includes(key)) : !Object.hasOwn(input, "reviewId") && !Object.hasOwn(input, "message")); break;
+        (input.action === "dismiss-review" ? parsed.context.credential.provider === "github" && nonempty(input.reviewId) && text(input.message, 1024) && input.message.trim().length > 0 && Object.keys(input).every((key) => ["action", "reviewId", "message"].includes(key)) : oneOf(input.action, ["approve-deployment", "reject-deployment"]) ? parsed.context.credential.provider === "github" && !Object.hasOwn(input, "reviewId") && optional(input, "message", (v) => text(v, 1024)) && Array.isArray(input.environmentIds) && input.environmentIds.length >= 1 && input.environmentIds.length <= 30 && input.environmentIds.every(positive) && new Set(input.environmentIds).size === input.environmentIds.length : !Object.hasOwn(input, "reviewId") && !Object.hasOwn(input, "message") && !Object.hasOwn(input, "environmentIds")); break;
     case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && optional(input, "baseRefName", (v) => nonempty(v, 255) && !/[\x00-\x20\x7f]/u.test(v)) && (!Object.hasOwn(input, "baseRefName") || Object.keys(input).length === 1) && Object.keys(input).length > 0; break;
     case "pr.comment": valid = comment(input.body); break;
     case "pr.update_comment": valid = nonempty(input.commentId) && ((oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body)) || (oneOf(input.kind, ["delete-issue-comment", "delete-review-comment"]) && input.body === "" && parsed.context.credential.provider === "github")); break;
@@ -166,7 +166,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
       if (parsed.context.credential.provider !== "github" || !nonempty(input.headSha) || typeof input.workflowId !== "number" || !Number.isSafeInteger(input.workflowId) || input.workflowId <= 0 || !isObject(input.workflowInputs) || Object.keys(input.workflowInputs).length > 10 || !Object.entries(input.workflowInputs).every(([key, value]) => /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/u.test(key) && text(value, 1024)) || Object.keys(input).some((key) => !["action", "headSha", "workflowId", "workflowInputs"].includes(key))) throw new ForgeError("bad_request");
     } else if (Object.hasOwn(input, "workflowId") || Object.hasOwn(input, "workflowInputs")) throw new ForgeError("bad_request");
   }
-  if (method === "pr.run_action" && (input.action === "cancel-workflow-run" ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId"].includes(key)) : Object.hasOwn(input, "runId"))) throw new ForgeError("bad_request");
+  if (method === "pr.run_action" && (oneOf(input.action, ["approve-deployment", "reject-deployment"]) ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId", "environmentIds", "message"].includes(key)) : input.action === "cancel-workflow-run" ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId"].includes(key)) : Object.hasOwn(input, "runId"))) throw new ForgeError("bad_request");
   // Re-running checks names the head the viewer saw; without it the helper could re-run a newer head.
   if (method === "pr.run_action" && input.action === "rerun-failed-checks" &&
       (!nonempty(input.headSha) || Object.hasOwn(input, "stackNumber") || Object.hasOwn(input, "mergeMethod") || Object.hasOwn(input, "updateMethod"))) {
@@ -176,7 +176,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   if (method === "pr.run_action" && input.action === "rerun-all-checks" && (!nonempty(input.headSha) || Object.keys(input).some((key) => !["action", "headSha"].includes(key)))) throw new ForgeError("bad_request");
   if (method === "pr.run_action" && oneOf(input.action, ["enqueue-merge-queue", "dequeue-merge-queue"]) && (!nonempty(input.headSha) || Object.keys(input).some((key) => !["action", "headSha"].includes(key)))) throw new ForgeError("bad_request");
   if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
-      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks", "cancel-workflow-run", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow"]) || Object.hasOwn(input, "stackNumber"))) {
+      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks", "cancel-workflow-run", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow", "approve-deployment", "reject-deployment"]) || Object.hasOwn(input, "stackNumber"))) {
     throw new ForgeError("write_precondition");
   }
   // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.

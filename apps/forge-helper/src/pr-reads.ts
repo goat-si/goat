@@ -33,11 +33,36 @@ export const isViewedFiles = (v: unknown): v is ViewedFiles => object(v, ["files
 export interface CheckLogKey extends PullRequestKey { checkUrl: string }
 export interface WorkflowRunsKey extends PullRequestKey { runId?: number; includeWorkflows?: boolean }
 export interface WorkflowRunsResult { runs: import("./drivers/github-workflow-runs.ts").WorkflowRun[]; jobs: import("./drivers/github-workflow-runs.ts").WorkflowJob[]; truncated: boolean; workflows?: import("./drivers/github-workflow-dispatch.ts").DispatchWorkflow[] }
+export interface DeploymentResult { headSha: string; deployments: Array<{ id: number; environment: string; state: string | null; environmentUrl: string | null }>; pendingReviews: Array<{ runId: number; environments: Array<{ id: number; name: string }>; canApprove: boolean }>; truncated: boolean }
+const deploymentText = (value: unknown): value is string => id(value) && Buffer.byteLength(value, "utf8") <= 256 && !/\p{Cc}/u.test(value);
+const deploymentUrl = (value: unknown): boolean => {
+  if (!str(value) || value.length > 2048) return false;
+  try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password; } catch { return false; }
+};
+export function isDeployments(v: unknown): v is DeploymentResult {
+  if (!object(v, ["headSha", "deployments", "pendingReviews", "truncated"]) || !str(v.headSha) || !/^[0-9a-f]{40,64}$/iu.test(v.headSha) || !bool(v.truncated) || !Array.isArray(v.deployments) || v.deployments.length > 30 || !Array.isArray(v.pendingReviews) || v.pendingReviews.length > 30) return false;
+  const deployments = new Set<number>();
+  for (const entry of v.deployments) {
+    if (!object(entry, ["id", "environment", "state", "environmentUrl"]) || !safeId(entry.id) || !deploymentText(entry.environment) || !nullable(entry.state, deploymentText) || !nullable(entry.environmentUrl, deploymentUrl) || deployments.has(entry.id)) return false;
+    deployments.add(entry.id);
+  }
+  const reviews = new Set<string>();
+  for (const review of v.pendingReviews) {
+    if (!object(review, ["runId", "environments", "canApprove"]) || !safeId(review.runId) || !bool(review.canApprove) || !Array.isArray(review.environments) || review.environments.length === 0 || review.environments.length > 30) return false;
+    for (const environment of review.environments) {
+      if (!object(environment, ["id", "name"]) || !safeId(environment.id) || !deploymentText(environment.name)) return false;
+      const key = `${review.runId}:${environment.id}`;
+      if (reviews.has(key)) return false;
+      reviews.add(key);
+    }
+  }
+  return true;
+}
 export const isWorkflowRuns = (v: unknown): v is WorkflowRunsResult => object(v, ["runs", "jobs", "truncated", "workflows"]) && optional(v, "workflows", isDispatchWorkflows) && bool(v.truncated) && Array.isArray(v.runs) && v.runs.length <= 30 && Array.isArray(v.jobs) && v.jobs.length <= 50 && v.runs.every((x: unknown) => object(x, ["id", "name", "runNumber", "attempt", "status", "conclusion", "event", "startedAt", "updatedAt", "url"]) && safeId(x.id) && str(x.name) && count(x.runNumber) && count(x.attempt) && str(x.status) && nullable(x.conclusion, str) && str(x.event) && nullable(x.startedAt, str) && nullable(x.updatedAt, str) && nullable(x.url, str)) && v.jobs.every((x: unknown) => object(x, ["id", "name", "status", "conclusion", "startedAt", "completedAt"]) && safeId(x.id) && str(x.name) && str(x.status) && nullable(x.conclusion, str) && nullable(x.startedAt, str) && nullable(x.completedAt, str));
 export const isCheckLog = (v: unknown): v is { log: string | null; detail: string | null } => object(v, ["log", "detail"]) && nullable(v.log, str) && nullable(v.detail, str);
 export interface DiffKey extends PullRequestKey { cursor?: string; commit?: string; path?: string; revision?: { baseSha: string; headSha: string } }
 export interface ContentsKey extends PullRequestKey { commit?: string; changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted"; oldPath: string; newPath: string }
-export function parseRead(value: unknown, method: "pr.timeline" | "pr.viewed_files" | "pr.diff" | "pr.diff_file_contents" | "pr.check_log" | "pr.workflow_runs") {
+export function parseRead(value: unknown, method: "pr.timeline" | "pr.viewed_files" | "pr.diff" | "pr.diff_file_contents" | "pr.check_log" | "pr.workflow_runs" | "pr.deployments") {
   const extra = method === "pr.workflow_runs" ? ["runId", "includeWorkflows"] : method === "pr.check_log" ? ["checkUrl"] : method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
   if (!object(value, ["cwd", "host", "repository", "number", "credential", "pauses", ...extra])) throw new ForgeError("bad_request");
   const base: RecordValue = {};

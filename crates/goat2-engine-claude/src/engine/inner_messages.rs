@@ -311,6 +311,7 @@ impl Inner {
             return;
         }
         let mut body = items::tool_body(&call.name, &call.input, structured, is_error);
+        let mut images = Vec::new();
         // The tool's final output stays on the item (owner 2026-12-01, docs/lanes/PART1.md data
         // rules): the store keeps it, redacted and capped, as the item's blob. Only this driver
         // knows the GOAT bearer and the instance's secrets, so they are scrubbed here.
@@ -329,7 +330,22 @@ impl Inner {
             } => {
                 let stored = items::stored_output(content, structured);
                 *output_meta = self.output_meta(stored);
-                *output = stored.cloned().map(|value| self.redact_value(value));
+                // Images the result block shows but the stored output lacks join it after
+                // redaction, so the credential rules never rewrite image bytes. Screen and
+                // code-run rows keep their own output rules.
+                if !goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input)
+                    && !goat2_contracts::is_code_run_tool_call(tool_name.as_deref(), input)
+                {
+                    images = items::result_block_images(content, stored);
+                }
+                *output = stored.cloned().map(|value| {
+                    let value = if images.is_empty() {
+                        value
+                    } else {
+                        items::without_read_image_bytes(value)
+                    };
+                    self.redact_value(value)
+                });
                 if goat2_contracts::is_code_run_tool_call(tool_name.as_deref(), input)
                     && let Some(meta) = output_meta.as_deref()
                     && let Some(calls) = meta.inner_calls.as_deref()
@@ -352,6 +368,7 @@ impl Inner {
             }
             _ => {}
         }
+        goat2_engine_api::tool_media::append_tool_images(&mut body, images);
         self.scrub_goat_target(&mut body);
         self.scrub_file_change_patch(&mut body);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);

@@ -1,0 +1,11 @@
+{
+  "type": "artifact_read_text",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "version": 1,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

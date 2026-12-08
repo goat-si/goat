@@ -18,6 +18,7 @@ import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { FakeMemory, type MemorySceneKind } from "./fakeMemory.ts";
+import { FakeArtifacts } from "./fakeArtifacts.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
@@ -31,6 +32,10 @@ import type {
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
+type ArtifactCommandFrame = Extract<FakeCommandFrame, { type: `artifact_${string}` }>;
+function isArtifactFrame(frame: FakeCommandFrame): frame is ArtifactCommandFrame {
+  return frame.type.startsWith("artifact_");
+}
 function isClientSettingsFrame(frame: FakeCommandFrame): frame is Extract<FakeCommandFrame, { type: "client_settings_get" | "client_settings_update" }> {
   const type = (frame as { type: string }).type;
   return type === "client_settings_get" || type === "client_settings_update";
@@ -286,6 +291,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
 let nextFakeForgeScope = 0;
 
 export class FakeHost implements Transport {
+  private reviewedDeployments = new Set<number>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
   private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
@@ -613,6 +619,14 @@ export class FakeHost implements Transport {
     return this.memory;
   }
   enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
+  /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
+   * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */
+  private artifacts: FakeArtifacts | null = null;
+  enableArtifacts(): FakeArtifacts {
+    this.artifacts = new FakeArtifacts((frame) => this.emit(frame), () => Date.parse(this.opts.now()));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return this.artifacts;
+  }
   setDiskUsageSceneLevel(level: "ok" | "elevated" | "critical") {
     this.diskUsageSceneLevel = level;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -629,7 +643,7 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues
               ? {
                   pullRequestMethods: [
-                    "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
+                    "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
                     ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
@@ -663,6 +677,7 @@ export class FakeHost implements Transport {
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
+      ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
@@ -1266,6 +1281,7 @@ export class FakeHost implements Transport {
 
   /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
   private dropSubscription(subId: string) {
+    this.artifacts?.unsubscribe(subId);
     this.cleanupSubs.delete(subId);
     this.cardSubs.delete(subId);
     this.threadSubs.delete(subId);
@@ -1507,6 +1523,10 @@ export class FakeHost implements Transport {
       case "permission_guide_reply":
       case "screen_tab_event":
         return;
+      case "subscribe_artifacts":
+        if (this.artifacts) this.artifacts.subscribe(frame.subId, frame.machine ?? null);
+        else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Artifacts are not turned on on this machine" });
+        return;
       case "subscribe_memory":
         if (this.memory) this.memory.subscribe(frame.subId);
         else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
@@ -1521,6 +1541,24 @@ export class FakeHost implements Transport {
 
   // ------------------------------------------------------------ commands
   private command(frame: FakeCommandFrame) {
+    // GOAT Artifacts P1-D: answered before the dedupe cache like the host (reads are never cached; writes replay from
+    // the store's own request ledger).
+    if (isArtifactFrame(frame)) {
+      const raw = frame as unknown as { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef; readonly shell?: { readonly origin?: string } } & Record<string, unknown>;
+      const answered = this.artifacts?.command(raw, raw.shell?.origin ?? "") ?? null;
+      const reply = (answer: Awaited<NonNullable<typeof answered>> | null) => {
+        if (answer === null) {
+          this.emit({ ...this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host."), reqId: frame.reqId });
+        } else if (answer.ok) {
+          this.emit({ ...this.ok(answer.value as CommandValue), reqId: frame.reqId } as CommandResult);
+        } else {
+          this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: answer.code as CommandError["code"], reason: answer.reason, message: answer.message, retryable: false } } as CommandResult);
+        }
+      };
+      if (answered instanceof Promise) void answered.then(reply);
+      else reply(answered);
+      return;
+    }
     if (frame.type === "terminal_open") {
       this.openTerminal(frame);
       return;
@@ -1850,7 +1888,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" } | ArtifactCommandFrame>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     const demo = this.world.forgePullRequests;
     const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean; milestone?: number | null } };
@@ -2240,7 +2278,7 @@ export class FakeHost implements Transport {
         const queueActions: ("enqueue-merge-queue" | "dequeue-merge-queue")[] = scene.details?.[frame.pullRequest.number]?.mergeQueue ? ["enqueue-merge-queue", "dequeue-merge-queue"] : [];
         const assignees = !!scene.assignees;
         const milestone = !!scene.milestones;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), ...(milestone ? { milestone: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}), ...(milestone ? { milestone: true } : {}) } } } as unknown as CommandValue);
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", "approve-deployment", "reject-deployment", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), ...(milestone ? { milestone: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", "approve-deployment", "reject-deployment", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}), ...(milestone ? { milestone: true } : {}) } } } as unknown as CommandValue);
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2268,8 +2306,14 @@ export class FakeHost implements Transport {
         if (frame.includeWorkflows) return this.ok({ pullRequestWorkflowRuns: { runs: [], jobs: [], truncated: false, workflows: [{ id: 11, name: "Deploy", inputs: [{ name: "target", description: "Target", type: "choice", required: true, options: ["staging", "production"] }, { name: "dry_run", description: "Dry run", type: "boolean", required: false, defaultValue: "false" }] }] } });
         return this.ok({ pullRequestWorkflowRuns: frame.runId === undefined ? { runs: [{ id: 1, name: "CI", runNumber: 42, attempt: 1, status: "in_progress", conclusion: null, event: "pull_request", startedAt: "2026-12-07T10:00:00Z", updatedAt: "2026-12-07T10:03:00Z", url: `https://${frame.pullRequest.host}/${frame.pullRequest.repository}/actions/runs/1` }], jobs: [], truncated: false } : { runs: [], truncated: false, jobs: [{ id: 2, name: "Build and test", status: "in_progress", conclusion: null, startedAt: "2026-12-07T10:00:00Z", completedAt: null }] } });
       }
+      case "pull_request_deployments": {
+        const headSha = this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha;
+        if (!headSha) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ pullRequestDeployments: { headSha, deployments: [{ id: 101, environment: "preview", state: "success", environmentUrl: "https://example.com/preview" }], pendingReviews: this.reviewedDeployments.has(frame.pullRequest.number) ? [] : [{ runId: 1, environments: [{ id: 42, name: "production" }], canApprove: true }], truncated: false } });
+      }
       case "pull_request_run_action": {
         if (this.world.forgePullRequests && frame.input.action === "dispatch-workflow" && frame.input.workflowId === 11 && frame.input.headSha === this.world.forgePullRequests.details?.[frame.pullRequest.number]?.headSha) return this.ok({});
+        if ((frame.input.action === "approve-deployment" || frame.input.action === "reject-deployment") && frame.input.headSha && this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha === frame.input.headSha && frame.input.runId === 1 && frame.input.environmentIds?.length === 1 && frame.input.environmentIds[0] === 42) { this.reviewedDeployments.add(frame.pullRequest.number); return this.ok({}); }
         if (this.world.forgePullRequests && frame.input.action === "cancel-workflow-run" && frame.input.runId === 1) return this.ok({});
         if (frame.input.action === "dismiss-review") {
           const timelines = this.world.forgePullRequests?.timelines;
@@ -3408,9 +3452,6 @@ export class FakeHost implements Transport {
       }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      // The demo host keeps no durable artifacts (GOAT Artifacts P1-C renders them from the real host).
-      case "artifact_render_open":
-        return this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host.");
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
       case "create_asset_url": {
         const t = this.world.threads[frame.threadId];

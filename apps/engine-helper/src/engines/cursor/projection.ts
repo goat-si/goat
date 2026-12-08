@@ -2,6 +2,7 @@ import type { InteractionUpdate, ToolCall } from "@cursor/sdk";
 import type { EngineHost } from "../../engine.ts";
 import { assistantMessage, item, reasoning, TOOL_OUTPUT_READ_MAX_BYTES, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
+import { imageBlockFromBase64, withToolImages } from "../../toolImages.ts";
 import { CursorTransportFailure } from "./transportFailure.ts";
 
 // v1 conversationSteps.ts:23-39: both SDK and native envelopes carry assistant text.
@@ -149,6 +150,18 @@ export class CursorProjection {
     const failed = call.result?.status === "error" || (call.type === "shell" && call.result?.status === "success" && call.result.value.exitCode !== 0) || (call.type === "mcp" && call.result?.status === "success" && call.result.value.isError);
     const base = this.base(id, callId, finalStatus ?? (failed ? "failed" : "completed"));
     let result: HelperItem;
+    // A generated image comes back inline (GenerateImageSuccess { filePath, imageData }): the row
+    // shows it, as a Codex image generation row does (lane ENG-MEDIA); GOAT 1 showed only the file.
+    const generated = call.type === "generateImage" && call.result?.status === "success" && !finalStatus
+      ? { filePath: call.result.value.filePath, image: imageBlockFromBase64(call.result.value.imageData) }
+      : undefined;
+    if (generated?.image) {
+      result = item(base, "dynamic_tool", { toolName: "generateImage", input: call.args as never,
+        ...toolValueFields(withToolImages(generated.filePath, [generated.image]) as never),
+        ...(generated.filePath ? { toolSummary: generated.filePath } : {}) });
+      this.emit(result, callId);
+      return;
+    }
     switch (call.type) {
       case "shell": {
         const value = call.result?.status === "success" ? call.result.value : undefined;

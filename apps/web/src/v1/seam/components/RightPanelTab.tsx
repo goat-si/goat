@@ -3,6 +3,7 @@ import { useWebT } from "../../../i18n/index";
 // tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
+import { ArtifactsIcon } from "../../../artifacts/ArtifactIcons.tsx";
 import type { SourceControlProviderKind } from "@goat/contracts";
 import { pullRequestTabReference } from "../../components/pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
@@ -180,6 +181,8 @@ function SurfaceIcon({
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
     case "side-chat":
       return <MessagesSquareIcon className="size-3 shrink-0" />;
+    case "artifact":
+      return <ArtifactsIcon size={12} />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

@@ -89,7 +89,7 @@ pub struct BuiltInSkillCapabilities {
     pub computer_use_available: bool,
     /// True when Universal Code Mode (`goat_run` / `code.run`) is exposed for this session.
     pub code_mode_available: bool,
-    /// True when this host's durable artifact store is open (`GOAT2_ARTIFACTS_STORE`, GOAT
+    /// True when this host's default-on durable artifact store is open (`GOAT2_ARTIFACTS_STORE`, GOAT
     /// Artifacts P1-B), which lists the `artifact.*` tools.
     pub artifacts_available: bool,
 }

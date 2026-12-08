@@ -1,9 +1,8 @@
 import { webT } from "../../../../i18n/index";
+import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
-// Right-panel mount for GOAT 2 threads.
-// Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
-// Side Chat, Agents) to rightPanelStore, wires per-profile browser tab creation, and anchors
-// the bottom-left SpacesChip inside the panel surface area (keeping the top tab strip clean).
+// Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
+// Chat, Agents, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
@@ -137,7 +136,7 @@ export function offeredRightPanelSurfaces(options: {
   return options.hasLinkedPr ? OFFERED_SURFACES_WITH_LINKED_PR : OFFERED_SURFACES_WITH_FORGE;
 }
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff" | "device">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff" | "device" | "artifact">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
   "pull-request": "panel-pull-requests",
   "pull-requests": "panel-pull-requests",
@@ -695,7 +694,8 @@ function PresentRightPanel(
         </div>
       )
       : null
-  ) : worktreeNotice !== null &&
+  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} />
+  : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||
       activeSurface.kind === "terminal" ||

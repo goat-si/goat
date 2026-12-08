@@ -20,7 +20,9 @@
             "dismiss-review",
             "rerun-all-checks",
             "enqueue-merge-queue",
-            "dequeue-merge-queue"
+            "dequeue-merge-queue",
+            "approve-deployment",
+            "reject-deployment"
           ],
           "type": "string"
         },
@@ -75,6 +77,15 @@
     },
     "allowStale": {
       "type": "boolean"
+    },
+    "environmentIds": {
+      "items": {
+        "format": "uint64",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
     },
     "expectedAccountId": {
       "type": "string"

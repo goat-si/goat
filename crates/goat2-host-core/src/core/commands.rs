@@ -1670,6 +1670,12 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
+        | Command::ArtifactList { .. }
+        | Command::ArtifactGet { .. }
+        | Command::ArtifactReadText { .. }
+        | Command::ArtifactCreate { .. }
+        | Command::ArtifactPromote { .. }
+        | Command::ArtifactRestore { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
@@ -1774,6 +1780,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCheckLog { .. }
         | Command::IssueGet { .. }
         | Command::PullRequestWorkflowRuns { .. }
+        | Command::PullRequestDeployments { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }

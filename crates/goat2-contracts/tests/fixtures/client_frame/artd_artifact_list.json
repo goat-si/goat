@@ -1,0 +1,14 @@
+{
+  "type": "artifact_list",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thread-1",
+  "projectId": "project-1",
+  "kind": "html",
+  "limit": 10,
+  "cursor": "next",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

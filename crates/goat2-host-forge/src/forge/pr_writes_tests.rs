@@ -149,6 +149,37 @@ fn comment_requires_both_provider_and_viewer_permission() {
 }
 
 #[test]
+fn deployment_review_requires_fresh_capability_and_guarded_input() {
+    let capability = json!({"diff":true,"comment":true,"actions":["approve-deployment","reject-deployment"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let viewer = json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(viewer).unwrap();
+    for action in ["approve-deployment", "reject-deployment"] {
+        let input = json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4],"message":""});
+        assert!(validate_input("pr.run_action", &input).is_ok());
+        assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_err());
+        viewer.actions.push(action.into());
+        assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_ok());
+        assert!(
+            validate_input(
+                "pr.run_action",
+                &json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[]})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_input(
+                "pr.run_action",
+                &json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4,4]})
+            )
+            .is_err()
+        );
+        assert!(validate_input("pr.run_action", &json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4],"workflowId":1,"workflowInputs":{}})).is_err());
+    }
+    assert!(validate_input("pr.run_action", &json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":1,"workflowInputs":{},"environmentIds":[4]})).is_err());
+}
+
+#[test]
 fn cancel_run_requires_provider_and_viewer_permission_and_guarded_input() {
     let capability = json!({"diff":true,"comment":true,"actions":["cancel-workflow-run"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
     let viewer = json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
@@ -216,6 +247,7 @@ fn change_base_update_is_accepted_and_bounded() {
 struct CancelBackend {
     action: &'static str,
     allowed: bool,
+    fail: bool,
     writes: AtomicUsize,
 }
 impl ScopedForgeBackend for CancelBackend {
@@ -260,7 +292,15 @@ impl ScopedForgeBackend for CancelBackend {
             return Ok(async move { Ok(json!({"capabilities":{"diff":true,"comment":false,"actions":[action],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":actions,"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed());
         }
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Ok(async { Ok(json!({})) }.boxed())
+        let fail = self.fail;
+        Ok(async move {
+            if fail {
+                Err(Box::new(ForgeError::Transport) as ForgeBackendError)
+            } else {
+                Ok(json!({}))
+            }
+        }
+        .boxed())
     }
 }
 
@@ -271,6 +311,7 @@ async fn cancel_run_handler_refreshes_permissions_and_checks_head() {
         let backend = Arc::new(CancelBackend {
             action: "cancel-workflow-run",
             allowed,
+            fail: false,
             writes: AtomicUsize::new(0),
         });
         let snapshot = CredentialSnapshot::external(
@@ -326,6 +367,7 @@ async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
         let backend = Arc::new(CancelBackend {
             action: "dispatch-workflow",
             allowed,
+            fail: false,
             writes: AtomicUsize::new(0),
         });
         let snapshot = CredentialSnapshot::external(
@@ -372,6 +414,105 @@ async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
         assert_eq!(result.is_ok(), allowed);
         assert_eq!(backend.writes.load(Ordering::SeqCst), usize::from(allowed));
     }
+}
+
+#[tokio::test]
+async fn deployment_review_handler_refreshes_permissions_and_checks_head() {
+    for (action, allowed) in [
+        ("approve-deployment", false),
+        ("approve-deployment", true),
+        ("reject-deployment", false),
+        ("reject-deployment", true),
+    ] {
+        let dir = scratch();
+        let backend = Arc::new(CancelBackend {
+            action,
+            allowed,
+            fail: false,
+            writes: AtomicUsize::new(0),
+        });
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://example.test".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let host = super::super::ForgeHost::open(
+            dir.path().into(),
+            Some(super::super::ForgeHostConfig {
+                service: Some(ForgeService::with_credentials(backend.clone())),
+                credential_source: Some(Arc::new(Source(snapshot))),
+                ..Default::default()
+            }),
+            None,
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: "example.test".into(),
+            repository: "org/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        assert!(
+            host.pull_request_run_action(
+                abs("repo"),
+                pr.clone(),
+                json!({"action":action,"headSha":"wrong-head","runId":7,"environmentIds":[4],"message":""})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+        let result = host
+            .pull_request_run_action(
+                abs("repo"),
+                pr,
+                json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4],"message":""}),
+            )
+            .await;
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(backend.writes.load(Ordering::SeqCst), usize::from(allowed));
+    }
+}
+
+#[tokio::test]
+async fn deployment_review_transport_failure_has_unknown_outcome() {
+    let dir = scratch();
+    let backend = Arc::new(CancelBackend {
+        action: "approve-deployment",
+        allowed: true,
+        fail: true,
+        writes: AtomicUsize::new(0),
+    });
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let error = host.pull_request_run_action(abs("repo"), pr, json!({"action":"approve-deployment","headSha":"abcdef123","runId":7,"environmentIds":[4]})).await.unwrap_err();
+    assert!(super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
 }
 
 #[test]

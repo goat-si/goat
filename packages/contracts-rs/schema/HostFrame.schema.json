@@ -482,6 +482,41 @@
       },
       "type": "object"
     },
+    "ArtifactChange": {
+      "anyOf": [
+        {
+          "enum": [
+            "create",
+            "patch",
+            "replace",
+            "restore"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactDetailValue": {
+      "description": "Artifact metadata and retained versions, newest first.",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRecord"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/ArtifactVersionRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "artifact",
+        "versions"
+      ],
+      "type": "object"
+    },
     "ArtifactId": {
       "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
       "type": "string"
@@ -503,6 +538,27 @@
           "type": "string"
         }
       ]
+    },
+    "ArtifactListValue": {
+      "description": "Artifact list returned to a UI connection.",
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifacts"
+      ],
+      "type": "object"
     },
     "ArtifactOrigin": {
       "anyOf": [
@@ -686,9 +742,109 @@
         }
       ]
     },
+    "ArtifactTextValue": {
+      "description": "One complete text version.",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRecord"
+        },
+        "text": {
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/ArtifactVersionRecord"
+        }
+      },
+      "required": [
+        "artifact",
+        "version",
+        "text"
+      ],
+      "type": "object"
+    },
     "ArtifactVersionId": {
       "description": "One immutable version of an artifact (`artv_<32 hex>`).",
       "type": "string"
+    },
+    "ArtifactVersionRecord": {
+      "description": "One immutable version of an artifact.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "change": {
+          "$ref": "#/$defs/ArtifactChange"
+        },
+        "contentSha256": {
+          "description": "SHA-256 (lowercase hex) of the raw UTF-8 text.",
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "rawBytes": {
+          "description": "Uncompressed UTF-8 bytes.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "storedBytes": {
+          "description": "Compressed bytes of its blob (shared with other versions holding the same text).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "1, 2, 3, ... per artifact.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version",
+        "versionId",
+        "contentSha256",
+        "rawBytes",
+        "storedBytes",
+        "pinned",
+        "change",
+        "createdAtMs"
+      ],
+      "type": "object"
+    },
+    "ArtifactWriteValue": {
+      "description": "A committed or replayed artifact write.",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRecord"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "version": {
+          "$ref": "#/$defs/ArtifactVersionRecord"
+        }
+      },
+      "required": [
+        "artifact",
+        "version",
+        "replayed"
+      ],
+      "type": "object"
     },
     "AssetUrl": {
       "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and\n`fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint\nbefore `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
@@ -2327,6 +2483,12 @@
             "null"
           ]
         },
+        "artifactDetail": {
+          "$ref": "#/$defs/ArtifactDetailValue"
+        },
+        "artifactList": {
+          "$ref": "#/$defs/ArtifactListValue"
+        },
         "artifactRender": {
           "anyOf": [
             {
@@ -2337,6 +2499,12 @@
             }
           ],
           "description": "`artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle."
+        },
+        "artifactText": {
+          "$ref": "#/$defs/ArtifactTextValue"
+        },
+        "artifactWrite": {
+          "$ref": "#/$defs/ArtifactWriteValue"
         },
         "assetUrl": {
           "anyOf": [
@@ -2932,6 +3100,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/PullRequestCheckLog"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pullRequestDeployments": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestDeployments"
             },
             {
               "type": "null"
@@ -4281,6 +4459,25 @@
           "type": "string"
         }
       ]
+    },
+    "DeploymentEnvironment": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
     },
     "DesktopAppEntry": {
       "additionalProperties": false,
@@ -12606,6 +12803,32 @@
       ],
       "type": "object"
     },
+    "PendingDeploymentReview": {
+      "additionalProperties": false,
+      "properties": {
+        "canApprove": {
+          "type": "boolean"
+        },
+        "environments": {
+          "items": {
+            "$ref": "#/$defs/DeploymentEnvironment"
+          },
+          "type": "array"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runId",
+        "environments",
+        "canApprove"
+      ],
+      "type": "object"
+    },
     "PendingHandoff": {
       "description": "A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by\nan `item.completed` whose body is a `handoff` with the same `contextHandoffId` and\n`handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own\nitem). A failed\nhandoff does not undo the move. It survives a restart as durable intent: the store never\nsettles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with\nthe next run on the new instance (or writes the item `failed` in that run).",
       "properties": {
@@ -15846,6 +16069,67 @@
         "oid",
         "messageHeadline",
         "committedDate"
+      ],
+      "type": "object"
+    },
+    "PullRequestDeployment": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "environmentUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "PullRequestDeployments": {
+      "additionalProperties": false,
+      "properties": {
+        "deployments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestDeployment"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "pendingReviews": {
+          "items": {
+            "$ref": "#/$defs/PendingDeploymentReview"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "headSha",
+        "deployments",
+        "pendingReviews",
+        "truncated"
       ],
       "type": "object"
     },
@@ -28164,6 +28448,10 @@
         },
         "push": {
           "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`set_cards_open`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteArtifacts": {
+          "description": "Whether artifact commands can be forwarded to another machine.",
           "type": "boolean"
         },
         "remoteAssets": {

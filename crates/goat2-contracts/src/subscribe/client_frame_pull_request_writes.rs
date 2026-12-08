@@ -848,6 +848,26 @@ macro_rules! client_frame_pull_request_writes {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            #[serde(deserialize_with = "closed_pr_timeline")]
+            #[schemars(extend("additionalProperties" = false))]
+            PullRequestDeployments {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                cwd: crate::ProjectText,
+                pull_request: crate::PullRequestRef,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
         }
     };
 }

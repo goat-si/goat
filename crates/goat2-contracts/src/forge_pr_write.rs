@@ -410,6 +410,8 @@ pub enum PullRequestAction {
     RerunAllChecks,
     EnqueueMergeQueue,
     DequeueMergeQueue,
+    ApproveDeployment,
+    RejectDeployment,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -453,6 +455,7 @@ write_input!(PullRequestActionInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "std::collections::BTreeMap<String, String>")] #[ts(optional)] workflow_inputs: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] review_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "Vec<u64>")] #[ts(optional, type = "number[]")] environment_ids: Option<Vec<u64>>,
 });
 write_input!(PullRequestUpdateInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] title: Option<String>,

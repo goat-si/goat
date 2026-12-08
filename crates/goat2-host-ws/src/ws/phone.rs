@@ -1073,6 +1073,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
+        | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
@@ -1340,6 +1341,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Durable artifact changes (GOAT Artifacts P1-B): local UI only until P1-D decides a phone surface
         | ClientFrame::SubscribeArtifacts { .. }
         // - Artifact frames and their bridge handles (GOAT Artifacts P1-C): local UI only until P1-D
+        | ClientFrame::ArtifactList { .. }
+        | ClientFrame::ArtifactGet { .. }
+        | ClientFrame::ArtifactReadText { .. }
+        | ClientFrame::ArtifactCreate { .. }
+        | ClientFrame::ArtifactPromote { .. }
+        | ClientFrame::ArtifactRestore { .. }
         | ClientFrame::ArtifactRenderOpen { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
@@ -1696,6 +1703,26 @@ mod tests {
         let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
         assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed_for_scopes(&approve, &every_scope));
+    }
+
+    #[test]
+    fn artifact_commands_and_subscriptions_are_local_ui_only() {
+        let samples = [
+            json!({"type":"artifact_list"}),
+            json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
+            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+            json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+        ];
+        for mut sample in samples {
+            sample["reqId"] = json!("r");
+            sample["clientRequestId"] = json!("c");
+            let frame: ClientFrame = serde_json::from_value(sample).unwrap();
+            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        }
+        let feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
+        assert_eq!(phone_frame_policy(&feed), PhoneFramePolicy::LocalUiOnly);
     }
 
     #[test]

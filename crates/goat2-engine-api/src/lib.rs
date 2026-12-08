@@ -9,6 +9,8 @@
 
 pub mod agent_memory_limit;
 pub mod brain_deadline;
+#[cfg(windows)]
+pub mod conpty;
 pub mod fs_gate;
 pub mod node_inspector;
 #[cfg(windows)]
@@ -17,7 +19,9 @@ pub mod path_env;
 pub mod private_fs;
 pub mod process;
 pub mod spawn_guard;
+pub mod terminal_text;
 pub mod time;
+pub mod tool_media;
 pub mod tool_redaction;
 pub mod verbatim;
 #[cfg(windows)]

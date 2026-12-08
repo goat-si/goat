@@ -33,6 +33,7 @@ import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts
 import { selectProjectGroupingSettings } from "../../../logicalProject.ts";
 import { useThreadSearch } from "../../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
@@ -67,6 +68,7 @@ export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
+
 const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 /** How long a taken pinned drop holds its order for cards that never carry its keys (review cc-03 P3). */
 const PIN_DROP_SETTLE_MS = 10_000;
@@ -190,6 +192,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
+  const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
@@ -860,6 +863,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onOpenProjectSettings={openProjectSettings}
             onAddProject={props.onAddProject}
             onError={props.onError}
+            artifactFeed={artifactFeed.known && artifactFeed.available ? artifactFeed : null}
+            activeThreadId={activeThreadId}
           />
         ) : effectiveGroupMode === "status" ? (
           <ThreadSidebarStatusView

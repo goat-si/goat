@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "로그인 페이지 열기",
   "providers.auth.otherWay": "다른 방법으로 로그인",
   "providers.auth.pageOpened": "로그인 페이지를 열었어요. 거기서 승인하면 여기도 자동으로 바뀌어요.",
+  "providers.auth.pasteCode": "페이지가 끝나지 않고 코드를 보여 주거나 이 창이 다른 기기에 있다면, 아래 링크를 열고 받은 코드를 여기에 붙여 넣어 주세요.",
   "providers.auth.routedNoSignIn": "{endpoint} 경유 · 로그인 필요 없음",
   "providers.auth.send": "보내기",
   "providers.auth.signIn": "로그인",

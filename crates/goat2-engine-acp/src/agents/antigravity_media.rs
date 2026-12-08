@@ -34,16 +34,12 @@
 //! Windows has no `openat`, so nothing is read there (as the host's thread media, which refuses
 //! these files on Windows for the same reason).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde_json::{Value, json};
+use goat2_engine_api::tool_media;
+use serde_json::Value;
 
-/// Largest image read (the Codex `view_image` and host tool image bound).
-pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-/// Most images one tool row carries (the host's `MAX_TOOL_OUTPUT_IMAGES_PER_ITEM`).
-pub const MAX_IMAGES: usize = 8;
-/// Most image bytes one tool row carries (the host's `MAX_TOOL_OUTPUT_IMAGES_TOTAL_BYTES`).
-pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+pub use goat2_engine_api::tool_media::{MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TOTAL_BYTES};
 /// Most result text scanned for locations, and the most strings and locations considered.
 const MAX_SCAN_BYTES: usize = 512 * 1024;
 const MAX_SCAN_STRINGS: usize = 256;
@@ -88,11 +84,7 @@ pub fn tool_result_images(
             continue;
         }
         total += len;
-        images.push(json!({
-            "type": "image",
-            "mimeType": mime,
-            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
-        }));
+        images.push(tool_media::image_block(mime, &bytes));
     }
     images
 }
@@ -133,8 +125,7 @@ struct Location {
 
 struct BrainFolder {
     /// The canonical (link-free) profile every read walks from.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    profile: PathBuf,
+    profile: tool_media::PinnedRoot,
     /// The session id as the folder is named (lowercase UUID).
     session: String,
     /// `<profile>/antigravity-acp/brain/<session>/` as a result may write it: normalized
@@ -151,9 +142,9 @@ impl BrainFolder {
             return None;
         }
         let session = session_id.to_ascii_lowercase();
-        let canonical = profile.canonicalize().ok()?;
+        let pinned = tool_media::PinnedRoot::pin(profile)?;
         let mut prefixes = Vec::new();
-        for form in [profile, canonical.as_path()] {
+        for form in [profile, pinned.path()] {
             let Some(text) = form.to_str() else {
                 continue;
             };
@@ -165,7 +156,7 @@ impl BrainFolder {
             }
         }
         Some(Self {
-            profile: canonical,
+            profile: pinned,
             session,
             prefixes,
         })
@@ -199,50 +190,13 @@ impl BrainFolder {
         found
     }
 
-    #[cfg(not(unix))]
-    fn read_image(&self, _location: &Location, _left: u64) -> Option<(&'static str, Vec<u8>)> {
-        None
-    }
-
-    #[cfg(unix)]
+    /// The image at `location` in this session's folder, at most `left` bytes
+    /// (goat2-engine-api `tool_media::read_image_below`: link-free, one link, sniffed).
     fn read_image(&self, location: &Location, left: u64) -> Option<(&'static str, Vec<u8>)> {
-        use std::io::Read as _;
-        use std::os::unix::fs::MetadataExt as _;
-
-        let limit = left.min(MAX_IMAGE_BYTES);
-        let (name, folders) = location.parts.split_last()?;
-        let mut dir = anchored::open_root(&self.profile).ok()?;
-        for segment in ["antigravity-acp", "brain", self.session.as_str()]
-            .into_iter()
-            .chain(folders.iter().map(String::as_str))
-        {
-            dir = anchored::open_dir_at(&dir, segment).ok()?;
-        }
-        let before = anchored::stat_at(&dir, name).ok()?;
-        if (before.st_mode & libc::S_IFMT) != libc::S_IFREG
-            || before.st_nlink != 1
-            || before.st_size <= 0
-            || before.st_size as u64 > limit
-        {
-            return None;
-        }
-        let file = anchored::open_file_at(&dir, name).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.len() == 0
-            || meta.len() > limit
-            || meta.dev() != before.st_dev as u64
-            || meta.ino() != before.st_ino as u64
-        {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.is_empty() || bytes.len() as u64 > limit {
-            return None;
-        }
-        (sniff_image(&bytes)? == location.mime).then_some((location.mime, bytes))
+        let mut parts = vec!["antigravity-acp", "brain", self.session.as_str()];
+        parts.extend(location.parts.iter().map(String::as_str));
+        let (mime, bytes) = tool_media::read_image_below(&self.profile, &parts, left)?;
+        (mime == location.mime).then_some((mime, bytes))
     }
 }
 
@@ -424,141 +378,18 @@ fn location(rest: &str, whole: bool) -> Option<Location> {
     })
 }
 
-/// The four raster types tool images may be, by their first bytes.
-fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
-/// Link-free opens below the canonical profile (the walk goat2-host-assets `files/anchored.rs`
-/// does for workspace files; this crate sits below it).
-#[cfg(unix)]
-mod anchored {
-    use std::ffi::{CString, OsStr};
-    use std::fs::File;
-    use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::{Component, Path};
-
-    fn name(segment: &str) -> io::Result<CString> {
-        if segment.is_empty() || segment == "." || segment == ".." || segment.contains('/') {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        CString::new(segment).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-    }
-
-    fn os_name(segment: &OsStr) -> io::Result<CString> {
-        if segment.is_empty() || segment.as_bytes().contains(&b'/') {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        CString::new(segment.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-    }
-
-    fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just returned by a successful open and nothing else owns it.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-    }
-
-    fn open_dir(dir: &OwnedFd, segment: &CString) -> io::Result<OwnedFd> {
-        // SAFETY: valid descriptor and NUL-terminated name.
-        owned(unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                segment.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        })
-    }
-
-    /// `root` (canonical, absolute) walked from `/` one name at a time without following a link.
-    pub(super) fn open_root(root: &Path) -> io::Result<OwnedFd> {
-        if !root.is_absolute() {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        // SAFETY: a valid NUL-terminated string.
-        let mut dir = owned(unsafe {
-            libc::open(
-                c"/".as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        })?;
-        for component in root.components() {
-            match component {
-                Component::RootDir => {}
-                Component::Normal(segment) => dir = open_dir(&dir, &os_name(segment)?)?,
-                _ => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
-            }
-        }
-        Ok(dir)
-    }
-
-    /// The folder `segment` in `dir`, refused when it is a link.
-    pub(super) fn open_dir_at(dir: &OwnedFd, segment: &str) -> io::Result<OwnedFd> {
-        open_dir(dir, &name(segment)?)
-    }
-
-    /// `lstat` of `segment` in `dir`.
-    pub(super) fn stat_at(dir: &OwnedFd, segment: &str) -> io::Result<libc::stat> {
-        let segment = name(segment)?;
-        // SAFETY: zeroed `stat` is a valid out-parameter; valid descriptor and NUL-terminated name.
-        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        let code = unsafe {
-            libc::fstatat(
-                dir.as_raw_fd(),
-                segment.as_ptr(),
-                &mut stat,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        if code < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(stat)
-    }
-
-    /// The file `segment` in `dir` for reading, never through a link; non-blocking so a FIFO
-    /// swapped in cannot hang the reader (the caller checks the kind).
-    pub(super) fn open_file_at(dir: &OwnedFd, segment: &str) -> io::Result<File> {
-        let segment = name(segment)?;
-        // SAFETY: valid descriptor and NUL-terminated name.
-        let fd = owned(unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                segment.as_ptr(),
-                libc::O_RDONLY
-                    | libc::O_NOFOLLOW
-                    | libc::O_NONBLOCK
-                    | libc::O_NOCTTY
-                    | libc::O_CLOEXEC,
-            )
-        })?;
-        Ok(File::from(fd))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
 
     const SESSION: &str = "6bd56ad6-8454-440f-8cd8-e7a90e0bc654";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
 
     fn folder(prefix: &str) -> BrainFolder {
         BrainFolder {
-            profile: PathBuf::from("/unused"),
+            profile: tool_media::PinnedRoot::pin(Path::new("/")).unwrap(),
             session: SESSION.into(),
             prefixes: vec![
                 format!("{}/antigravity-acp/brain/{SESSION}/", normalize(prefix))

@@ -767,6 +767,7 @@ async fn start_inner(
                 local_device_id: Some(control_machine_id),
                 raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
                 speech: Some(speech.clone()),
+                diagnostics: host.inner.diagnostics.clone(),
             },
         ));
 

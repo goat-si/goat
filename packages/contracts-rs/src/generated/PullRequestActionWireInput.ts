@@ -4,4 +4,4 @@ import type { PullRequestMergeMethod } from "./PullRequestMergeMethod.ts";
 import type { PullRequestStackHead } from "./PullRequestStackHead.ts";
 import type { PullRequestUpdateMethod } from "./PullRequestUpdateMethod.ts";
 
-export type PullRequestActionWireInput = { expectedAccountId?: string, action: PullRequestAction, headSha?: string, mergeMethod?: PullRequestMergeMethod, updateMethod?: PullRequestUpdateMethod, stackNumber?: number, expectedStackHeads?: Array<PullRequestStackHead>, replyWithSummary?: true, runId?: number, workflowId?: number, workflowInputs?: { [key in string]: string }, reviewId?: string, message?: string, };
+export type PullRequestActionWireInput = { expectedAccountId?: string, action: PullRequestAction, headSha?: string, mergeMethod?: PullRequestMergeMethod, updateMethod?: PullRequestUpdateMethod, stackNumber?: number, expectedStackHeads?: Array<PullRequestStackHead>, replyWithSummary?: true, runId?: number, workflowId?: number, workflowInputs?: { [key in string]: string }, reviewId?: string, message?: string, environmentIds?: number[], };

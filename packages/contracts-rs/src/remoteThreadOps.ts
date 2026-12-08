@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -44,6 +44,9 @@ const no = (what: string): RemoteUnsupportedOp => ({ remote: "unsupported", what
 const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteThreadCommands", what });
 
 export const REMOTE_THREAD_OPS = {
+  artifact_list: { remote: "owner", since: "remoteArtifacts", what: "Reading artifacts from" },
+  artifact_create: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
+  artifact_promote: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
   locate_thread: { remote: "local", why: "The connected host locates a thread across its linked peers." },
   work_stall_wait: {
     remote: "local",
@@ -83,7 +86,7 @@ export const REMOTE_THREAD_OPS = {
   pull_request_milestone_candidates: OWNER,
   pull_request_set_milestone: OWNER,
   pull_request_set_assignees: OWNER,
-  issue_get: OWNER, pull_request_check_log: OWNER, pull_request_workflow_runs: OWNER, pull_request_timeline: OWNER, pull_request_viewed_files: OWNER, pull_request_diff: OWNER, pull_request_diff_file_contents: OWNER, pull_request_linked_threads: OWNER,
+  issue_get: OWNER, pull_request_check_log: OWNER, pull_request_workflow_runs: OWNER, pull_request_deployments: OWNER, pull_request_timeline: OWNER, pull_request_viewed_files: OWNER, pull_request_diff: OWNER, pull_request_diff_file_contents: OWNER, pull_request_linked_threads: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER,
   watch_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
   subscribe_vcs_status: OWNER, subscribe_vcs_branch: OWNER, vcs_refresh_upstream: OWNER,

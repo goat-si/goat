@@ -570,6 +570,47 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
         .as_object()
         .ok_or_else(|| D::Error::custom("expected UI command"))?;
     let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("artifact_list") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "projectId",
+            "threadId",
+            "kind",
+            "limit",
+            "cursor",
+        ],
+        Some("artifact_get") => &["type", "reqId", "clientRequestId", "artifactId"],
+        Some("artifact_read_text") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "version"]
+        }
+        Some("artifact_create") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "title",
+            "kind",
+            "text",
+            "projectId",
+            "threadId",
+        ],
+        Some("artifact_promote") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "path",
+            "title",
+            "kind",
+        ],
+        Some("artifact_restore") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "version",
+            "expectedVersion",
+        ],
         Some("send_input") => &[
             "type",
             "reqId",
@@ -1631,5 +1672,71 @@ mod review_hunk_rpc_compat_tests {
         opted["includeReviewHunks"] = json!(true);
         assert!(serde_json::from_value::<OldRpc>(opted.clone()).is_err());
         assert!(serde_json::from_value::<PeerRpcBody>(opted).is_ok());
+    }
+
+    #[test]
+    fn deployment_panel_frames_are_opted_in_and_remain_thread_scoped() {
+        assert!(
+            crate::peer::MESH_CAPABILITIES
+                .contains(&crate::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS)
+        );
+        for input in [
+            None,
+            Some(
+                json!({"action":"approve-deployment","headSha":"a".repeat(40),"runId":7,"environmentIds":[4]}),
+            ),
+            Some(
+                json!({"action":"reject-deployment","headSha":"a".repeat(40),"runId":7,"environmentIds":[4]}),
+            ),
+        ] {
+            let mut frame = json!({"type":if input.is_some() { "pull_request_run_action" } else { "pull_request_deployments" },"reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if let Some(input) = input {
+                frame["input"] = input;
+            }
+            let request = json!({"op":"ui_thread_panel","frame":frame});
+            assert!(serde_json::from_value::<PeerRpcBody>(request.clone()).is_ok());
+            let mut escaped = request.clone();
+            escaped["frame"]["machine"] = json!({"nodeId":"third","name":"third"});
+            assert!(serde_json::from_value::<PeerRpcBody>(escaped).is_err());
+            let mut unscoped = request;
+            unscoped["frame"]
+                .as_object_mut()
+                .unwrap()
+                .remove("threadId");
+            assert!(serde_json::from_value::<PeerRpcBody>(unscoped).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod artifact_control_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn artifact_control_is_closed_and_cannot_name_a_machine() {
+        let examples = [
+            json!({"type":"artifact_list"}),
+            json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"x"}),
+            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+            json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+        ];
+        for mut frame in examples {
+            frame["reqId"] = json!("r");
+            frame["clientRequestId"] = json!("c");
+            let request =
+                |frame| json!({"reqId":"r","body":{"op":"ui_thread_control","frame":frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(request(frame.clone())).is_ok(),
+                "{frame}"
+            );
+            frame["machine"] = json!({"nodeId":"peer","name":"Peer"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(request(frame)).is_err());
+        }
+        assert!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_THREAD_ARTIFACTS)
+        );
     }
 }

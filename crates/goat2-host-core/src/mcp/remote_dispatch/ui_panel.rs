@@ -64,6 +64,23 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    // Old peers must never receive an unfamiliar deployment read or review mutation.
+    let deployment_action = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::ApproveDeployment | goat2_contracts::PullRequestAction::RejectDeployment));
+    if (matches!(
+        frame,
+        goat2_contracts::ClientFrame::PullRequestDeployments { .. }
+    ) || deployment_action)
+        && !client.supports_ui_remote_pr_deployments
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to review deployments there"),
+            retryable: false,
+            details: None,
+        });
+    }
     if matches!(
         frame,
         goat2_contracts::ClientFrame::RescanGlobalSkills { .. }

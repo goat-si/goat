@@ -1863,7 +1863,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 (providerOrder landed without updating this count) + mcpLazyStartServers (PERF-P0-09).
+    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09).
     assert_eq!(descriptors.len(), 42);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();

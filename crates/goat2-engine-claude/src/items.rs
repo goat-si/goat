@@ -629,6 +629,49 @@ pub fn stored_output<'a>(
     structured.filter(|s| !s.is_null()).or(content)
 }
 
+/// The images a finished tool's result block shows the model that its stored output does not
+/// carry (lane ENG-MEDIA), as the Codex image block (goat2-engine-api `tool_media`): Claude Code's
+/// `Read` of an image keeps the bytes as `{"type": "image", "file": {"base64", ...}}` in
+/// `tool_use_result`, which no client reads, and an MCP tool with `structuredContent` keeps that
+/// object while its image sits in the result block (GOAT 1 `mcpToolResultWithRawImages`,
+/// packages/shared/src/toolOutput.ts:442-451). None when the stored output already holds one.
+pub fn result_block_images(content: Option<&Value>, stored: Option<&Value>) -> Vec<Value> {
+    use goat2_engine_api::tool_media;
+    if stored.is_some_and(tool_media::has_inline_images) {
+        return Vec::new();
+    }
+    let Some(Value::Array(blocks)) = content else {
+        return Vec::new();
+    };
+    let max_chars = (tool_media::MAX_TOTAL_BYTES as usize).div_ceil(3) * 4;
+    let mut chars = 0usize;
+    let mut images = Vec::new();
+    for block in blocks {
+        let Some(image) = tool_media::inline_image_block(block) else {
+            continue;
+        };
+        let len = image["data"].as_str().map_or(0, str::len);
+        if images.len() >= tool_media::MAX_IMAGES || chars.saturating_add(len) > max_chars {
+            break;
+        }
+        chars += len;
+        images.push(image);
+    }
+    images
+}
+
+/// `value` without the image bytes Claude Code's `Read` keeps in `tool_use_result`
+/// (`{"type": "image", "file": {"base64", "type", "originalSize", "dimensions"}}`): the bytes
+/// travel as an image block instead ([result_block_images]); the rest stays.
+pub fn without_read_image_bytes(mut value: Value) -> Value {
+    if value.get("type").and_then(Value::as_str) == Some("image")
+        && let Some(Value::Object(file)) = value.get_mut("file")
+    {
+        file.remove("base64");
+    }
+    value
+}
+
 /// v1 `claudeCommandOutputText` (ClaudeToolFrames.ts:366-384): a command's final output text.
 /// A structured result's `stdout` then `stderr` (each kept only when it has non-blank text, with a
 /// newline between them when stdout lacks one); when both are blank, the result block's text; any
