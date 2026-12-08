@@ -450,6 +450,30 @@ async fn a_windows_upgrade_switches_the_service_to_the_new_version() {
     assert!(script(&calls[6]).contains("HEALTH_BODY="));
 }
 
+/// Windows runs its activation in the session and keeps no receipt: a session that closes during it
+/// leaves the outcome unknown, so the update fails saying so even when a host answers.
+#[tokio::test]
+async fn a_closed_session_during_the_windows_activation_is_an_unknown_outcome() {
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
+    remote.stage();
+    remote.ok("Installed 0.5.0\r\n");
+    remote.ok("");
+    remote.answer(255, "", "Connection to win closed by remote host.\r\n");
+    remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.5.0\"}\r\nVERSION=0.5.0\r\n");
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        version: Some("0.5.0".into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
+    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+    assert!(res.error.unwrap().contains("outcome is unknown"));
+    assert!(!res.server_healthy);
+}
+
 #[tokio::test]
 async fn an_installed_healthy_windows_host_with_a_join_code_joins_through_goat2_pen() {
     let secret = "pen-join-ready-win-1234";

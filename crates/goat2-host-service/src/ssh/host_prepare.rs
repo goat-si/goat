@@ -115,6 +115,19 @@ pub struct SshHostPrepareConfig {
     pub install_script_source: Option<String>,
 }
 
+/// How long [prepare_host_with_config] can take at worst to upgrade a host from a release URL (no
+/// uploaded artifact): both probes, staging folder, installer upload, install, cleanup, activation,
+/// the health wait plus its last attempt, up to two reads of the activation's receipt, and the
+/// provider diagnosis.
+impl SshHostPrepareConfig {
+    pub fn worst_case_release_upgrade(&self) -> Duration {
+        self.command_timeout * 9
+            + self.transfer_timeout
+            + self.install_timeout
+            + self.health_wait_timeout
+    }
+}
+
 impl Default for SshHostPrepareConfig {
     fn default() -> Self {
         Self {
