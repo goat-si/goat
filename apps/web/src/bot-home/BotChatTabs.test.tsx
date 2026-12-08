@@ -4,13 +4,13 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { resetRememberedBotChatsForTest } from "./botChatTabs.ts";
+import { rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 
 beforeEach(() => {
   setUpDom();
   setWebLocaleForTest("en");
-  resetRememberedBotChatsForTest();
+  rememberBotChat("reviewer", null);
 });
 afterEach(() => {
   tearDown();
