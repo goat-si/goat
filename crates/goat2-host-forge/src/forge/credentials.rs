@@ -125,6 +125,24 @@ impl std::fmt::Debug for CredentialIdentity {
     }
 }
 impl CredentialIdentity {
+    /// Opaque, process-scoped key for a watch fingerprint; no credential or account is persisted.
+    pub(crate) fn watch_scope_key(&self) -> String {
+        use sha2::Digest;
+        let configured = self
+            .configured
+            .as_ref()
+            .map(|(id, generation)| (id.as_str(), *generation));
+        let encoded = serde_json::to_vec(&(
+            self.provider.as_str(),
+            self.origin.as_str(),
+            self.account.as_deref(),
+            self.source_fingerprint(),
+            configured,
+            self.secret_kind,
+        ))
+        .expect("credential identity is serializable");
+        format!("{:x}", Sha256::digest(encoded))
+    }
     pub fn provider(&self) -> &str {
         &self.provider
     }
