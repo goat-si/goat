@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "Abrir página de login",
   "providers.auth.otherWay": "Usar outra forma de login",
   "providers.auth.pageOpened": "Abrimos a página de login. Quando você aprovar lá, esta tela é atualizada sozinha.",
+  "providers.auth.pasteCode": "Se a página mostrar um código em vez de concluir, cole-o aqui.",
   "providers.auth.routedNoSignIn": "Roteado por {endpoint} · login desnecessário",
   "providers.auth.send": "Enviar",
   "providers.auth.signIn": "Entrar",

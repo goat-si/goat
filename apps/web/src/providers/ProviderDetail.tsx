@@ -333,18 +333,38 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     } else if (step?.type === "terminal") {
       // Input goes to the provider's sign-in terminal once, with Enter; it may be a secret, so it is masked and not kept.
       const sendLine = () => { const data = terminalLine + "\r"; setTerminalLine(""); void act.run("terminal", () => respond(step.id, { type: "terminal", data })); };
-      heading = tr("providers.auth.terminalHeading");
-      detail = <pre style={{ margin: 0, maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap", ...text(12, MUTED), fontFamily: "ui-monospace, Menlo, monospace" }}>{step.output}</pre>;
-      actions = (
+      const transcript = <pre style={{ margin: 0, maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap", ...text(12, MUTED), fontFamily: "ui-monospace, Menlo, monospace" }}>{step.output}</pre>;
+      const terminalInput = (
         <>
           <input aria-label={tr("providers.auth.terminalAria")} type="password" autoComplete="off" value={terminalLine} placeholder={tr("providers.auth.terminalPlaceholder")}
             onChange={(ev) => setTerminalLine(ev.target.value)}
             onKeyDown={(ev) => { if (isImeComposingEvent(ev)) return; if (ev.key === "Enter") { ev.preventDefault(); sendLine(); } }}
             style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
           <Button disabled={act.busy !== null} onClick={sendLine}>{tr("providers.auth.send")}</Button>
-          {cancel}
         </>
       );
+      if (signInUrl) {
+        // The provider gave a sign-in page (Claude's one-click link): finish in the browser. The terminal stays below for a
+        // code the page may show instead, e.g. when this window's browser cannot reach the provider machine's callback.
+        heading = tr("providers.auth.finishInBrowser");
+        detail = (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={text(13, MUTED)}>{pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage")}</div>
+            <div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div>
+            <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{terminalInput}</div>
+            {transcript}
+          </div>
+        );
+      } else {
+        heading = tr("providers.auth.terminalHeading");
+        detail = transcript;
+        actions = (
+          <>
+            {terminalInput}
+            {cancel}
+          </>
+        );
+      }
     }
     const showCallbackNotice = step?.type === "browser" && step.acceptsCallback === true && flow.phase !== "verifying";
     body = (

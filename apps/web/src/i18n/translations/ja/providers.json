@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "ログインページを開く",
   "providers.auth.otherWay": "別の方法でログイン",
   "providers.auth.pageOpened": "ログインページを開きました。そこで承認すると、この表示は自動で更新されます。",
+  "providers.auth.pasteCode": "ページが完了せずにコードが表示されたら、ここに貼り付けてください。",
   "providers.auth.routedNoSignIn": "{endpoint} 経由 · ログイン不要",
   "providers.auth.send": "送信",
   "providers.auth.signIn": "ログイン",

@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "Open sign-in page",
   "providers.auth.otherWay": "Use another way to sign in",
   "providers.auth.pageOpened": "We opened the sign-in page. When you approve there, this updates by itself.",
+  "providers.auth.pasteCode": "If the page shows a code instead of finishing, paste it here.",
   "providers.auth.routedNoSignIn": "Routed through {endpoint} · no sign-in needed",
   "providers.auth.send": "Send",
   "providers.auth.signIn": "Sign in",

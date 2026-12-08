@@ -49,6 +49,7 @@
   "providers.auth.openSignInPage": "Anmeldeseite öffnen",
   "providers.auth.otherWay": "Anders anmelden",
   "providers.auth.pageOpened": "Wir haben die Anmeldeseite geöffnet. Sobald du dort bestätigst, aktualisiert sich diese Ansicht von selbst.",
+  "providers.auth.pasteCode": "Zeigt die Seite einen Code an, statt abzuschließen, füge ihn hier ein.",
   "providers.auth.routedNoSignIn": "Über {endpoint} geleitet · keine Anmeldung nötig",
   "providers.auth.send": "Senden",
   "providers.auth.signIn": "Anmelden",

@@ -362,3 +362,61 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     expect(erroredButtons).not.toContain("Sign in");
   });
 });
+
+describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () => {
+  const LINK = "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback";
+  const terminalFlow = (authorizationUrl: string | null): ServerProviderEntry => ({
+    ...baseEntry("claudeAgent"),
+    authFlow: {
+      instanceId: "claudeAgent",
+      phase: "waiting",
+      flowId: "claude-auth-1",
+      authorizationUrl,
+      expiresAt: null,
+      message: "Complete sign-in to continue.",
+      interaction: { type: "terminal", id: "terminal", output: "Paste code here if prompted > ", outputOffset: 30 },
+    },
+  });
+
+  it("offers the sign-in page as buttons and keeps the terminal for a pasted code", async () => {
+    const call = vi.fn().mockResolvedValue({});
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const dom = mountDetail(terminalFlow(LINK), makePort(call));
+    const buttons = Array.from(dom.querySelectorAll("button"));
+    const labels = buttons.map((b) => b.textContent?.trim());
+    expect(dom.textContent).toContain("Finish signing in in your browser.");
+    expect(dom.textContent).not.toContain("Finish signing in in the provider’s terminal.");
+    expect(labels).toEqual(expect.arrayContaining(["Open browser", "Copy sign-in link", "Send", "Cancel"]));
+    expect(dom.textContent).toContain("If the page shows a code instead of finishing, paste it here.");
+    expect(dom.textContent).toContain("Paste code here if prompted >");
+    await act(async () => {
+      buttons.find((b) => b.textContent?.trim() === "Copy sign-in link")!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(LINK);
+    const input = dom.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "pasted-code");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      buttons.find((b) => b.textContent?.trim() === "Send")!.click();
+    });
+    expect(call).toHaveBeenCalledWith("providerAuth.respond", {
+      instanceId: "claudeAgent",
+      flowId: "claude-auth-1",
+      interactionId: "terminal",
+      response: { type: "terminal", data: "pasted-code\r" },
+    });
+  });
+
+  it("stays a terminal step when no sign-in page is known", () => {
+    const dom = mountDetail(terminalFlow(null), makePort(vi.fn().mockResolvedValue({})));
+    const labels = Array.from(dom.querySelectorAll("button")).map((b) => b.textContent?.trim());
+    expect(dom.textContent).toContain("Finish signing in in the provider’s terminal.");
+    expect(labels).not.toContain("Open browser");
+    expect(labels).toEqual(expect.arrayContaining(["Send", "Cancel"]));
+  });
+});
