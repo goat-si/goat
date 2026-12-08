@@ -34,7 +34,7 @@ pub use goat2_host_service::host_process::{
     read_host_json, request_stop, request_stop_expecting, service_busy_threads, service_host,
     service_stopping, status, write_host_json,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use goat2_host_service::host_process::{local_request, private_staging_dir};
 // The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
 use goat2_host_kit::data_dir::prepare_data_dir;

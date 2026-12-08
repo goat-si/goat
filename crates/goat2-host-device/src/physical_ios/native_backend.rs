@@ -72,7 +72,7 @@ pub(super) enum DaemonLink {
     /// Production: this backend's own supervised daemon.
     Supervised(Arc<NativeDaemon>),
     /// Tests: a fixed endpoint served by an in-process fake.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     Fixed(DaemonWsEndpoint),
 }
 
@@ -221,7 +221,7 @@ impl NativeRustIosBackend {
                 self.ensure_not_shutting_down()?;
                 daemon.ensure_running().await.map(Some)
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Some(DaemonLink::Fixed(ep)) => Ok(Some(ep.clone())),
             None => Ok(None),
         }

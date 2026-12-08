@@ -1515,7 +1515,8 @@ impl RemoteUpdateCoordinator {
         enum Slot {
             Leader {
                 machine: CanonicalMachineKey,
-                staged: StagedArtifact,
+                // Boxed: StagedArtifact holds a PathBuf, which is larger on Windows.
+                staged: Box<StagedArtifact>,
                 guard: RestartGuard,
             },
             Follower {
@@ -1581,7 +1582,7 @@ impl RemoteUpdateCoordinator {
                     }
                     Slot::Leader {
                         machine: machine.clone(),
-                        staged,
+                        staged: Box::new(staged),
                         guard: RestartGuard {
                             state: Arc::clone(&self.state),
                             persist_lock: Arc::clone(&self.persist_lock),
@@ -1611,7 +1612,7 @@ impl RemoteUpdateCoordinator {
                 machine,
                 staged,
                 guard,
-            } => match restart_fn(machine.clone(), staged).await {
+            } => match restart_fn(machine.clone(), *staged).await {
                 Ok(()) => {
                     let version = expected_version.to_owned();
                     guard.finish_ok(version.clone());

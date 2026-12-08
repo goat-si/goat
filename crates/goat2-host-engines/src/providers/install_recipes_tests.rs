@@ -1,8 +1,13 @@
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use goat2_contracts::ProviderInstallPhase;
+#[cfg(unix)]
 use tokio::sync::mpsc;
 
 use super::*;
@@ -107,6 +112,7 @@ fn the_installed_binary_is_found_in_the_user_folders_too() {
 }
 
 /// A recipe whose binary is `sh`, which every test machine has on PATH.
+#[cfg(unix)]
 static SH_RECIPE: Recipe = Recipe {
     driver: "codex",
     display_name: "Test CLI",
@@ -118,6 +124,7 @@ static SH_RECIPE: Recipe = Recipe {
     vendor_bin_dir: None,
 };
 
+#[cfg(unix)]
 async fn next_phase(
     rx: &mut mpsc::UnboundedReceiver<goat2_contracts::ProviderInstallState>,
 ) -> goat2_contracts::ProviderInstallState {
@@ -127,6 +134,7 @@ async fn next_phase(
         .expect("install update")
 }
 
+#[cfg(unix)]
 fn run(
     installs: &Arc<RecipeInstalls>,
     body: &str,
@@ -306,6 +314,7 @@ async fn a_failed_download_never_runs_the_installer_and_fails() {
 }
 
 /// An npm-method recipe whose binary is `sh` (found on every test machine).
+#[cfg(unix)]
 static NPM_RECIPE: Recipe = Recipe {
     driver: "omo",
     display_name: "Test npm CLI",
@@ -318,6 +327,7 @@ static NPM_RECIPE: Recipe = Recipe {
     vendor_bin_dir: None,
 };
 
+#[cfg(unix)]
 fn run_recipe(
     installs: &Arc<RecipeInstalls>,
     recipe: &'static Recipe,
@@ -342,6 +352,7 @@ fn run_recipe(
 }
 
 /// Updates until a terminal phase (bounded).
+#[cfg(unix)]
 async fn end(
     rx: &mut mpsc::UnboundedReceiver<goat2_contracts::ProviderInstallState>,
 ) -> goat2_contracts::ProviderInstallState {

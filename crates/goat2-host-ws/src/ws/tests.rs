@@ -4114,6 +4114,7 @@ async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_term
     );
 }
 
+#[cfg(unix)]
 async fn open_and_watch(ws: &mut Socket) -> String {
     write(ws, json!({"type":"terminal_open","reqId":"o1","clientRequestId":"k1","threadId":"t","cols":80,"rows":24})).await;
     let opened = read_until(ws, |f| f["type"] == "command_result" && f["reqId"] == "o1").await;

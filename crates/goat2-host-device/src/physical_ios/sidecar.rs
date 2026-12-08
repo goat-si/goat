@@ -230,6 +230,7 @@ impl SidecarTokenFile {
         fs::create_dir_all(tools_dir)
             .map_err(|_| unavailable("Cannot prepare sidecar directory"))?;
         let run_dir = tools_dir.join(format!("run-{}", Uuid::new_v4()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

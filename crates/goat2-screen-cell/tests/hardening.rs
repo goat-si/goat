@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use goat2_screen_cell::{CpuTimestamp, STACK_BYTES, ScreenCell, Status};
+#[cfg(unix)]
+use goat2_screen_cell::CpuTimestamp;
+use goat2_screen_cell::{STACK_BYTES, ScreenCell, Status};
 use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
 
