@@ -11,6 +11,7 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceControlHost";
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
+import { admittedFromEnv } from "./gitCafeAdmitted.testkit.ts";
 import * as GitCafePullRequestProvider from "./GitCafePullRequestProvider.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -67,6 +68,7 @@ function fakeGitCafe(
     ),
     Layer.provide(Layer.succeed(HostProcess.WorkingDirectory, "/server")),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+    Layer.merge(admittedFromEnv(options.env ?? { CAFE_TOKEN: "env-token" })),
   );
   const writes = () =>
     sent.filter((request) => request.method !== "GET").map((r) => `${r.method} ${r.path}`);
@@ -1193,7 +1195,10 @@ describe("GitCafePullRequestProvider", () => {
     }).pipe(Effect.provide(server.layer));
   });
 
-  it.effect("recounts summary lines only when the compared commits move", () => {
+  // GOAT 2 (forge helper adaptation): the provider holds no line totals or stats between reads, so admitted requests
+  // never share another credential's answer; every summary lists the files and reads their hunks again. GOAT 1 held
+  // them per compared pair of commits and recounted only when that pair moved.
+  it.effect("recounts summary lines on every read, following the compared commits", () => {
     const landedBase = "fedcba9876543210fedcba9876543210fedcba98";
     const mainTip = "0123012301230123012301230123012301230123";
     let comparisonBaseOid = baseOid;
@@ -1246,19 +1251,19 @@ describe("GitCafePullRequestProvider", () => {
       const second = yield* provider.getChangeRequestSummary!(target);
       assert.deepInclude(first, { additions: 6, deletions: 2, changedFiles: 2 });
       assert.deepInclude(second, { additions: 6, deletions: 2, changedFiles: 2 });
-      // Neither the head nor the target tip moved, so the file list is not read again.
-      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [4, 3]);
-      // The target branch advancing keeps the merge base, so only the file list is read.
+      // Nothing is held: the fourth summary lists the files and reads their hunks again.
+      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [5, 4]);
+      // The target branch advancing keeps the merge base and the same totals.
       tips = { ...tips, observedBaseOid: mainTip };
       const third = yield* provider.getChangeRequestSummary!(target);
       assert.deepInclude(third, { additions: 6, deletions: 2, changedFiles: 2 });
-      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [5, 3]);
+      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [6, 5]);
       // A landed parent layer retargets the pull and moves the comparison base under the same head.
       comparisonBaseOid = landedBase;
       tips = { targetBranch: "trunk", observedBaseOid: mainTip };
       const fourth = yield* provider.getChangeRequestSummary!(target);
       assert.deepInclude(fourth, { additions: 2, deletions: 2, changedFiles: 2 });
-      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [6, 4]);
+      assert.deepStrictEqual([reads("/changes"), reads("/diff-files")], [7, 6]);
     }).pipe(Effect.provide(server.layer));
   });
 

@@ -461,14 +461,18 @@ layer("BitbucketPullRequestApi.layer", (it) => {
       }),
     );
 
+  // GOAT 2 (forge helper adaptation): a denied or missing permission read cannot authorize a partial detail, so it fails.
+  // GOAT 1 read 403/404/410 as an unknown permission (CHANGE-2770).
   it.effect.each([403, 404, 410])(
-    "reads HTTP %s from the permissions endpoint as an unknown permission",
+    "fails the permission read on HTTP %s from the permissions endpoint",
     (status) =>
       Effect.gen(function* () {
         mockedRequest.mockReturnValue(permissionFailure(status));
         const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
 
-        assert.isTrue(yield* api.getRepositoryPermission({ repository: "acme/web" }));
+        const error = yield* Effect.flip(api.getRepositoryPermission({ repository: "acme/web" }));
+        assert.strictEqual(error._tag, "BitbucketResponseError");
+        if (error._tag === "BitbucketResponseError") assert.strictEqual(error.status, status);
       }),
   );
 

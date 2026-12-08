@@ -1,9 +1,6 @@
 import { removeAgentCredits } from "@goat/source-control-core/server/mergeMessage";
 import { SourceControlProviderKind } from "@goat/contracts";
-import * as Cache from "effect/Cache";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -89,18 +86,6 @@ export function gitLabViewerPermissions(input: {
   };
 }
 
-/**
- * One page view asks for the detail and then its checks within a second, and the poll that
- * follows asks again. A minute keeps those to one `glab` call without hiding a pipeline for long;
- * a refresh or a finished turn drops it sooner through `forgetChangeRequestReads`.
- */
-const MERGE_REQUEST_DETAIL_TTL = Duration.minutes(1);
-/** A project's merge methods change in its settings, which nobody does between page views. */
-const PROJECT_MERGE_CAPABILITIES_TTL = Duration.minutes(15);
-const READ_CACHE_CAPACITY = 256;
-/** A host's GitLab version only changes on upgrade. */
-const GRAPHQL_LIST_SUPPORT_TTL = Duration.hours(1);
-
 function gitLabProviderFailure(
   error: GitLabPullRequestCli.GitLabPullRequestCliError,
 ): PullRequestProviderFailure {
@@ -127,80 +112,10 @@ const isOutdated = (
 export const make = Effect.gen(function* () {
   const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
 
-  // Keyed on the checkout as well: `glab` picks the host and the account to answer as from the
-  // checkout's remote and config, so two checkouts may read the same project as different people.
-  const mergeRequestDetails = yield* Cache.makeWith(
-    (key: string) => {
-      const [cwd, repository, number, host] = JSON.parse(key) as [string, string, number, string];
-      return cli.getMergeRequestDetail({ cwd, repository, number, host });
-    },
-    {
-      capacity: READ_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? MERGE_REQUEST_DETAIL_TTL : Duration.zero),
-    },
-  );
-  const graphqlListSupport = yield* Cache.makeWith(
-    (key: string) => {
-      const [cwd, host] = JSON.parse(key) as [string, string | undefined];
-      // A host whose version read fails keeps failing it; remember REST rather than ask each poll.
-      return cli.supportsGraphqlList({ cwd, host }).pipe(
-        Effect.catchIf(
-          (cause) =>
-            cause._tag !== "GitLabCliUnavailableError" &&
-            cause._tag !== "GitLabCliAuthenticationError" &&
-            cause._tag !== "GitLabCliRateLimitError",
-          () => Effect.succeed(false),
-        ),
-      );
-    },
-    {
-      capacity: READ_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? GRAPHQL_LIST_SUPPORT_TTL : Duration.zero),
-    },
-  );
-  const projectMergeCapabilities = yield* Cache.makeWith(
-    (key: string) => {
-      const [cwd, repository, host] = JSON.parse(key) as [string, string, string];
-      return cli.getProjectMergeCapabilities({ cwd, repository, host });
-    },
-    {
-      capacity: READ_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? PROJECT_MERGE_CAPABILITIES_TTL : Duration.zero),
-    },
-  );
-
-  const detailKey = (input: {
-    readonly cwd: string;
-    readonly host: string;
-    readonly repository: string;
-    readonly number: number;
-  }) => JSON.stringify([input.cwd, input.repository, input.number, input.host]);
-  const mergeRequestDetail = (input: {
-    readonly cwd: string;
-    readonly host: string;
-    readonly repository: string;
-    readonly number: number;
-  }) => Cache.get(mergeRequestDetails, detailKey(input));
-
-  // Dropped on both sides, as the service does with its own reads: a read that starts while the
-  // write is in flight must not outlive it.
-  const writing =
-    <
-      I extends {
-        readonly cwd: string;
-        readonly host: string;
-        readonly repository: string;
-        readonly number: number;
-      },
-      A,
-      E,
-    >(
-      write: (input: I) => Effect.Effect<A, E>,
-    ) =>
-    (input: I): Effect.Effect<A, E> => {
-      const invalidate = Cache.invalidate(mergeRequestDetails, detailKey(input));
-      return invalidate.pipe(Effect.andThen(write(input)), Effect.ensuring(invalidate));
-    };
+  // Helper requests carry per-call credentials; v1's checkout-keyed caches and flights could
+  // otherwise cross account boundaries. Rust owns caching and invalidation for this adapter.
+  const mergeRequestDetail = cli.getMergeRequestDetail;
+  const writing = <I, A, E>(write: (input: I) => Effect.Effect<A, E>) => write;
 
   const fail = (operation: string) => (error: GitLabPullRequestCli.GitLabPullRequestCliError) =>
     new PullRequestProviderError({
@@ -274,7 +189,12 @@ export const make = Effect.gen(function* () {
     getViewer: (input) => cli.getViewerUsername(input).pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>
-      Cache.get(graphqlListSupport, JSON.stringify([input.cwd, input.host])).pipe(
+      cli.supportsGraphqlList({ cwd: input.cwd, host: input.host }).pipe(
+        Effect.catchIf(
+          (cause) => cause._tag !== "GitLabCliUnavailableError" &&
+            cause._tag !== "GitLabCliAuthenticationError" && cause._tag !== "GitLabCliRateLimitError",
+          () => Effect.succeed(false),
+        ),
         Effect.flatMap((graphql) =>
           cli.listMergeRequests({
             cwd: input.cwd,
@@ -352,10 +272,7 @@ export const make = Effect.gen(function* () {
       Effect.all(
         [
           mergeRequestWithStats(input, mergeRequestDetail(input)),
-          Cache.get(
-            projectMergeCapabilities,
-            JSON.stringify([input.cwd, input.repository, input.host]),
-          ),
+          cli.getProjectMergeCapabilities(input),
         ],
         { concurrency: 2 },
       ).pipe(
@@ -479,23 +396,7 @@ export const make = Effect.gen(function* () {
         .getMergeRequestDetail({ ...input, downstreamChecks: false })
         .pipe(Effect.mapError(fail("getViewerPermissions")), Effect.map(gitLabViewerPermissions)),
 
-    forgetChangeRequestReads: (scope) =>
-      Cache.keys(mergeRequestDetails).pipe(
-        Effect.flatMap((keys) =>
-          Effect.forEach(
-            Array.from(keys).filter((key) => {
-              if (scope === undefined) return true;
-              const [, repository, number] = JSON.parse(key) as [string, string, number];
-              return (
-                repository.toLowerCase() === scope.repository.toLowerCase() &&
-                (scope.number === undefined || number === scope.number)
-              );
-            }),
-            (key) => Cache.invalidate(mergeRequestDetails, key),
-            { discard: true },
-          ),
-        ),
-      ),
+    forgetChangeRequestReads: () => Effect.void,
 
     getDiff: (input) => cli.getMergeRequestDiff(input).pipe(Effect.mapError(fail("getDiff"))),
 

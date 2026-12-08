@@ -99,7 +99,8 @@ describe("pull request detail decoding", () => {
             viewerCanUpdateBranch: false,
             baseRef: null,
             reviewRequests: { nodes: [] },
-            labels: { nodes: [] },
+            // GOAT 2 (forge helper adaptation): the label page says whether it holds every label.
+            labels: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
             commits: {
               nodes: [
                 {

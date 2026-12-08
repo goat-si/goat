@@ -26,6 +26,12 @@ import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceC
 import * as ForgejoCli from "./ForgejoCli.ts";
 import * as ForgejoPullRequestProvider from "./ForgejoPullRequestProvider.ts";
 import * as ForgejoSourceControlProvider from "./ForgejoSourceControlProvider.ts";
+import { HostRequestContext } from "../../../source-control-core/src/server/HostRequestContext.ts";
+
+// GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): ForgejoCli.api sends only the credential the
+// helper admitted for this request fiber, to that credential's origin; it never reads fj keys, tea logins or remotes.
+const admitted = (origin: string, value = "test-token") =>
+  Effect.provideService(HostRequestContext, { credential: { provider: "forgejo", origin, value } });
 
 const onPath = async (command: string) => `/usr/bin/${command}`;
 
@@ -72,6 +78,7 @@ it.effect("reads clone URLs on the given host rather than the checkout's", () =>
     assert.strictEqual(cloneUrls.url, "https://forgejo.test/maria/project.git");
     assert.deepStrictEqual(urls, ["https://forgejo.test/api/v1/repos/maria/project"]);
   }).pipe(
+    admitted("https://forgejo.test"),
     Effect.provideService(HttpClient.HttpClient, client),
     Effect.provideService(
       FileSystem.FileSystem,
@@ -1172,24 +1179,35 @@ it.effect("does not choose a default Forgejo login across ambiguous SSH server p
   }),
 );
 
-it.effect("rejects HTTP failures even when tea exits successfully", () =>
-  Effect.gen(function* () {
+// GOAT 1 read tea's HTTP status from its stderr here. GOAT 2 never falls back to tea or an ambient login: without an
+// admitted credential the call is refused before any process or HTTP request runs.
+it.effect("refuses an API call without an admitted credential instead of running tea", () => {
+  const commands: string[] = [];
+  return Effect.gen(function* () {
     const cli = yield* ForgejoCli.make;
-    const result = yield* cli
-      .api({
-        cwd: "/repo",
-        repository: "http://forgejo.local:3000/maria/project",
-        path: "repos/maria/project/pulls/42",
-        method: "PATCH",
-        body: { state: "closed" },
-      })
-      .pipe(Effect.result);
-    assert.strictEqual(result._tag, "Failure");
-    if (result._tag === "Failure")
-      assert.strictEqual(
-        result.failure.detail,
-        "Forgejo repository or pull request was not found.",
-      );
+    for (const credential of [
+      undefined,
+      { provider: "gitea", origin: "http://forgejo.local:3000", value: "test-token" },
+      { provider: "forgejo", origin: "http://other.local:3000", value: "test-token" },
+      { provider: "forgejo", origin: "http://forgejo.local:3000", value: " " },
+    ]) {
+      const result = yield* cli
+        .api({
+          cwd: "/repo",
+          host: "forgejo.local:3000",
+          repository: "http://forgejo.local:3000/maria/project",
+          path: "repos/maria/project/pulls/42",
+          method: "PATCH",
+          body: { state: "closed" },
+        })
+        .pipe(Effect.provideService(HostRequestContext, credential ? { credential } : {}), Effect.result);
+      assert.strictEqual(result._tag, "Failure");
+      if (result._tag === "Failure") {
+        assert.strictEqual(result.failure.reason, "authentication");
+        assert.strictEqual(result.failure.detail, "No admitted Forgejo credential for this host.");
+      }
+    }
+    assert.deepStrictEqual(commands, []);
   }).pipe(
     Effect.provideService(
       FileSystem.FileSystem,
@@ -1199,49 +1217,24 @@ it.effect("rejects HTTP failures even when tea exits successfully", () =>
     ),
     Effect.provideService(
       HttpClient.HttpClient,
-      HttpClient.make(() => {
-        throw new Error("tea must handle its own HTTP request");
-      }),
+      HttpClient.make(() => Effect.die("unexpected HTTP")),
     ),
     Effect.provide(
       TestSourceControlHost.layer({
         process: {
           run: (input) => {
-            if (input.args[0] === "api") {
-              assert.strictEqual(input.stdin, '{"state":"closed"}');
-              assert.include(input.args, "work");
-              assert.include(
-                input.args,
-                "http://forgejo.local:3000/api/v1/repos/maria/project/pulls/42",
-              );
-            }
-            return Effect.succeed(
-              input.args[0] === "login"
-                ? processOutput(
-                    encodeJson([
-                      {
-                        name: "work",
-                        url: "http://forgejo.local:3000",
-                        ssh_host: "forgejo.local",
-                        user: "maria",
-                        default: "true",
-                      },
-                    ]),
-                  )
-                : processOutput('{"message":"not found"}', { stderr: "HTTP/1.1 404 Not Found\n" }),
-            );
+            commands.push(input.command);
+            return Effect.succeed(processOutput(""));
           },
         },
       }),
     ),
-  ),
-);
+  );
+});
 
-it.effect("routes mounted Forgejo repositories without repeating the mount in API paths", () =>
+it.effect("resolves mounted Forgejo repositories and refuses a mounted credential for API calls", () =>
   Effect.gen(function* () {
     const cli = yield* ForgejoCli.make;
-    const viewer = yield* cli.api({ cwd: "/upstream-only", host: "code.test", path: "user" });
-    assert.strictEqual(viewer.stdout, "[]");
     const mountedRepository = yield* cli.resolveRepository({
       cwd: "/upstream-only",
       host: "code.test",
@@ -1249,27 +1242,12 @@ it.effect("routes mounted Forgejo repositories without repeating the mount in AP
     });
     assert.strictEqual(mountedRepository.baseUrl, "https://code.test/forgejo");
     assert.strictEqual(mountedRepository.repository, "maria/project");
-    for (const path of [
-      "repos/forgejo/maria/project/pulls?state=open",
-      "repos/forgejo/maria/project",
-      "repos/reviewer/project/contents/file.ts",
-    ]) {
-      const result = yield* cli.api({
-        cwd: "/repo",
-        repository: "forgejo/maria/project",
-        context: {
-          provider: {
-            kind: SourceControlProviderKind.make("forgejo"),
-            name: "Forgejo",
-            baseUrl: "https://code.test/forgejo",
-          },
-          remoteName: "origin",
-          remoteUrl: "https://code.test/forgejo/maria/project.git",
-        },
-        path,
-      });
-      assert.strictEqual(result.stdout, "[]");
-    }
+    // GOAT 1 routed API calls for a mounted server through tea at https://code.test/forgejo/api/v1/. The forge helper
+    // admits only a credential whose origin is the server root, so a mounted server's credential is refused.
+    const refused = yield* cli
+      .api({ cwd: "/repo", host: "code.test", repository: "forgejo/maria/project", path: "repos/maria/project" })
+      .pipe(admitted("https://code.test/forgejo"), Effect.flip);
+    assert.strictEqual(refused.reason, "authentication");
     const sameOwnerAsMount = yield* cli.resolveRepository({
       cwd: "/repo",
       repository: "forgejo/project",
@@ -1300,9 +1278,7 @@ it.effect("routes mounted Forgejo repositories without repeating the mount in AP
     ),
     Effect.provideService(
       HttpClient.HttpClient,
-      HttpClient.make(() => {
-        throw new Error("tea must handle its own HTTP request");
-      }),
+      HttpClient.make(() => Effect.die("unexpected HTTP")),
     ),
     Effect.provide(
       TestSourceControlHost.layer({
@@ -1346,56 +1322,52 @@ it.effect("routes mounted Forgejo repositories without repeating the mount in AP
   ),
 );
 
-it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
+it.effect("sends admitted fj requests to the credential origin and resolves ported SSH aliases on root servers", () => {
   const commands: string[] = [];
   const requests: string[] = [];
   let repositoryCwd = "";
   return Effect.gen(function* () {
     const cli = yield* ForgejoCli.make;
+    // GOAT 1 chose fj or tea and the server from the checkout's remotes and fj's aliases. GOAT 2 sends every call
+    // to the admitted credential's origin, whatever the remote, and runs no process to pick an account.
     for (const remoteUrl of [
       "http://forgejo.local:3000/maria/project.git",
       "ssh://git@ssh.forgejo.local:2222/maria/project.git",
       "ssh://git@forgejo.local:2222/maria/project.git",
     ]) {
-      const result = yield* cli.api({
-        cwd: "/repo",
-        repository: "maria/project",
-        context: {
-          provider: {
-            kind: SourceControlProviderKind.make("forgejo"),
-            name: "Forgejo",
-            baseUrl: "http://forgejo.local:3000",
+      const result = yield* cli
+        .api({
+          cwd: "/repo",
+          host: "forgejo.local:3000",
+          repository: "maria/project",
+          context: {
+            provider: {
+              kind: SourceControlProviderKind.make("forgejo"),
+              name: "Forgejo",
+              baseUrl: "http://forgejo.local:3000",
+            },
+            remoteName: "origin",
+            remoteUrl,
+            requestedHost: "forgejo.local:3000",
           },
-          remoteName: "origin",
-          remoteUrl,
-          requestedHost: "forgejo.local:3000",
-        },
-        path: "repos/maria/project/issues/42/comments",
-        method: "POST",
-        body: { body: "verified through fj" },
-      });
+          path: "repos/maria/project/issues/42/comments",
+          method: "POST",
+          body: { body: "verified through fj" },
+        })
+        .pipe(admitted("http://forgejo.local:3000"));
       assert.strictEqual(result.stdout, '{"id":99}');
     }
-    assert.deepStrictEqual(commands, ["fj"]);
+    const viewer = yield* cli
+      .api({ cwd: "/no-remotes", host: "forgejo.local:3000", path: "user" })
+      .pipe(admitted("http://forgejo.local:3000"));
+    assert.strictEqual(viewer.stdout, '{"login":"maria"}');
+    assert.deepStrictEqual(commands, []);
     assert.deepStrictEqual(requests, [
       "http://forgejo.local:3000/api/v1/repos/maria/project/issues/42/comments",
       "http://forgejo.local:3000/api/v1/repos/maria/project/issues/42/comments",
       "http://forgejo.local:3000/api/v1/repos/maria/project/issues/42/comments",
+      "http://forgejo.local:3000/api/v1/user",
     ]);
-    const viewer = yield* cli.api({
-      cwd: "/no-remotes",
-      host: "forgejo.local:3000",
-      path: "user",
-    });
-    assert.strictEqual(viewer.stdout, '{"login":"maria"}');
-    assert.strictEqual(requests.at(-1), "https://forgejo.local:3000/api/v1/user");
-    const upstreamViewer = yield* cli.api({
-      cwd: "/upstream-only",
-      host: "forgejo.local:3000",
-      path: "user",
-    });
-    assert.strictEqual(upstreamViewer.stdout, '{"login":"maria"}');
-    assert.strictEqual(requests.at(-1), "http://forgejo.local:3000/api/v1/user");
     const upstreamRepository = yield* cli.resolveRepository({
       cwd: "/upstream-only",
       host: "forgejo.local:3000",
@@ -1403,9 +1375,6 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
     });
     assert.strictEqual(upstreamRepository.baseUrl, "http://forgejo.local:3000");
     assert.strictEqual(upstreamRepository.repository, "maria/project");
-    const httpViewer = yield* cli.api({ cwd: "/repo", host: "forgejo.local:3000", path: "user" });
-    assert.strictEqual(httpViewer.stdout, '{"login":"maria"}');
-    assert.strictEqual(requests.at(-1), "http://forgejo.local:3000/api/v1/user");
   }).pipe(
     Effect.provideService(
       FileSystem.FileSystem,
@@ -1495,6 +1464,7 @@ it.effect("loads later fj review pages when the server caps pages below the requ
     assert.deepStrictEqual(pages, [1, 2, 3]);
     assert.strictEqual(issueCommentRequests, 1);
   }).pipe(
+    admitted("https://forgejo.test"),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -1595,6 +1565,7 @@ it.effect("handles fj mutation statuses without retrying failures or reading abs
         const result = yield* cli
           .api({
             cwd: "/repo",
+            host: "forgejo.local",
             repository: "https://forgejo.local/maria/project",
             path: "repos/maria/project/issues/42/comments",
             method: "POST",
@@ -1609,6 +1580,7 @@ it.effect("handles fj mutation statuses without retrying failures or reading abs
         }
         assert.strictEqual(writes, 1);
       }).pipe(
+        admitted("https://forgejo.local"),
         Effect.provideService(
           FileSystem.FileSystem,
           FileSystem.makeNoop({

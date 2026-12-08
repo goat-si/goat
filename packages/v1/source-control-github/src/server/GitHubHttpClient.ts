@@ -4,9 +4,16 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 import { GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+
+// Match the helper's shared transport: never dispatch outside the initial origin and
+// replay bodies only when the redirect preserves the method and the body is replayable.
+const safeRequest = HttpClientRequest.get("http://invalid.local/");
+const refused = () => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request: safeRequest, description: "Forge HTTP request refused or failed." }) });
+const replayable = (request: HttpClientRequest.HttpClientRequest) => request.body._tag === "Empty" || request.body._tag === "Uint8Array" ||
+  (request.body._tag === "Raw" && (typeof request.body.body === "string" || request.body.body instanceof Uint8Array || request.body.body instanceof ArrayBuffer));
 
 export const layer = Layer.effect(
   HttpClient.HttpClient,
@@ -36,6 +43,7 @@ export const layer = Layer.effect(
     );
     return HttpClient.make((initialRequest, initialUrl) =>
       Effect.gen(function* () {
+        if (!/^https?:$/.test(initialUrl.protocol) || initialUrl.username || initialUrl.password) return yield* refused();
         let request = initialRequest;
         let originalUrl = initialUrl;
         for (let redirects = 0; ; redirects++) {
@@ -49,32 +57,18 @@ export const layer = Layer.effect(
             ),
           );
           const location = response.headers.location;
-          if (
-            ![301, 302, 303, 307, 308].includes(response.status) ||
-            !location ||
-            redirects >= 10
-          ) {
+          if (![301, 302, 303, 307, 308].includes(response.status)) {
             return response;
           }
-          const destination = new URL(location, originalUrl);
-          if (destination.origin !== originalUrl.origin) {
-            if (request.body._tag !== "Empty") return response;
-            request = request.pipe(
-              HttpClientRequest.removeHeader("authorization"),
-              HttpClientRequest.removeHeader("proxy-authorization"),
-              HttpClientRequest.removeHeader("cookie"),
-            );
-          }
-          if (
-            ((response.status === 301 || response.status === 302) && request.method === "POST") ||
-            (response.status === 303 && request.method !== "GET" && request.method !== "HEAD")
-          ) {
-            request = request.pipe(
-              HttpClientRequest.setMethod("GET"),
-              HttpClientRequest.setBody(HttpBody.empty),
-            );
-          }
+          let destination: URL | undefined;
+          try { if (location) destination = new URL(location, originalUrl); } catch { /* refused below */ }
+          const safeMethod = request.method === "GET" || request.method === "HEAD";
+          const mayReplay = (response.status === 307 || response.status === 308) && replayable(request) &&
+            ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method);
           yield* Effect.scoped(Effect.asVoid(Stream.toPull(response.stream)));
+          if (!destination || redirects >= 5 || destination.origin !== initialUrl.origin || destination.username || destination.password || (!safeMethod && !mayReplay)) {
+            return yield* refused();
+          }
           request = HttpClientRequest.setUrl(request, destination);
           originalUrl = destination;
         }

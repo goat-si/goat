@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import { retryAtFromHeader } from "@goat/source-control-core/server/SourceControlRateLimit";
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
 import * as GitCafeHosts from "./gitCafeHosts.ts";
 
@@ -30,6 +32,7 @@ export class GitCafeApiError extends Schema.TaggedError<GitCafeApiError>()("GitC
   operation: Schema.String,
   status: Schema.NullOr(Schema.Int),
   reason: GitCafeApiFailure,
+  retryAt: Schema.optional(Schema.Number),
   detail: Schema.String,
   userFacingDetail: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
@@ -117,13 +120,14 @@ export const make = Effect.gen(function* () {
 
   const request = Effect.fn("GitCafeApi.request")(function* (input: GitCafeApiRequest) {
     const fail = (
-      fields: Pick<GitCafeApiError, "status" | "reason" | "detail"> & { cause?: unknown },
+      fields: Pick<GitCafeApiError, "status" | "reason" | "detail"> & { retryAt?: number | undefined; cause?: unknown },
     ) =>
       new GitCafeApiError({
         host: input.host,
         operation: input.operation,
         status: fields.status,
         reason: fields.reason,
+        ...(fields.retryAt === undefined ? {} : { retryAt: fields.retryAt }),
         detail: fields.detail,
         ...(fields.cause === undefined ? {} : { cause: fields.cause }),
       });
@@ -170,6 +174,7 @@ export const make = Effect.gen(function* () {
         return {
           status: response.status,
           location: response.headers.location,
+          retryAfter: response.headers["retry-after"],
           text: yield* response.text,
         };
       },
@@ -195,8 +200,10 @@ export const make = Effect.gen(function* () {
     // The source may hold a newer token than the one that was refused.
     if (status === 401) yield* credentials.invalidate(host);
     const problem = Option.getOrUndefined(decodeProblem(text));
+    const retryAt = status === 429 ? retryAtFromHeader(response.retryAfter, yield* Clock.currentTimeMillis) : undefined;
     return yield* fail({
       status,
+      ...(retryAt === undefined ? {} : { retryAt }),
       reason: reasonForStatus(status),
       detail:
         boundedProblemText(problem?.detail ?? problem?.title) ?? `GitCafe answered HTTP ${status}.`,

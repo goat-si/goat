@@ -31,32 +31,15 @@ const discovery = {
   label: "Cursor Origin",
   executable: OriginCli.ORIGIN_COMMAND,
   versionArgs: ["--version"],
-  authArgs: ["auth", "status", "--json"],
-  parseAuth: (input) => {
-    const status = OriginCli.parseOriginAuthStatus(input.stdout);
-    const account = OriginCli.originAccount(status);
-    if (status === null) return providerAuth({ status: "unknown" });
-    return status.authenticated && status.tokenValid !== false
-      ? providerAuth({
-          status: "authenticated",
-          account: account ?? undefined,
-          host: "origin.cursor.com",
-        })
-      : providerAuth({
-          status: "unauthenticated",
-          detail: "Run `origin auth login` to sign in to Cursor Origin.",
-        });
-  },
+  // The CLI account is not bound to the admitted snapshot.
+  authArgs: ["--version"],
+  parseAuth: () => providerAuth({ status: "unknown" }),
   installHint:
     "Install the Origin CLI with `curl -fsSL https://downloads.cursor.com/origin/install.sh | sh`, then run `origin auth login`.",
 } satisfies SourceControlCliDiscoverySpec;
 
-/**
- * Discovery names the account by its namespace slug, which is what owns its repositories (and so
- * what Publish fills in), rather than the email `origin auth status` reports.
- */
+// CLI discovery cannot establish the identity behind an admitted snapshot.
 export const makeDiscovery = Effect.gen(function* () {
-  const cli = yield* OriginCli.OriginCli;
   const { process } = yield* SourceControlHost.SourceControlHost;
   return {
     type: "managed-cli",
@@ -64,10 +47,7 @@ export const makeDiscovery = Effect.gen(function* () {
     label: discovery.label,
     installHint: discovery.installHint,
     probe: Effect.fn("OriginSourceControlProvider.discovery")(function* (cwd: string) {
-      const item = yield* probeSourceControlProvider({ cwd, process, spec: discovery });
-      if (item.status !== "available" || item.auth.status !== "authenticated") return item;
-      const namespace = yield* cli.personalNamespace(cwd).pipe(Effect.option);
-      return { ...item, auth: { ...item.auth, account: namespace } };
+      return yield* probeSourceControlProvider({ cwd, process, spec: discovery });
     }),
     // `origin.cursor.com` is recognised from the remote alone, so there is nothing to refine.
     refineUnknownRemote: () => Effect.succeed(null),

@@ -155,11 +155,13 @@ it.effect(
           .filter((request) => request.url.endsWith("/graphql"))
           .map((request) => request.authorization),
       ).toEqual(["Bearer broad-credential", "Bearer broad-credential"]);
+      // GOAT 2 (forge helper adaptation): getViewerLogin verifies the pinned credential afresh instead of answering
+      // from the routing identity cached a moment earlier, so the verified scope reads /user twice with it.
       expect(
         requests
           .filter((request) => request.url.endsWith("/user"))
           .map((request) => request.authorization),
-      ).toEqual(["Bearer broad-credential", "Bearer restricted-credential"]);
+      ).toEqual(["Bearer broad-credential", "Bearer broad-credential", "Bearer restricted-credential"]);
       expect(yield* cli.getRoutingIdentity(input)).toEqual({
         accountId: "123",
         viewer: "same-account",
@@ -926,32 +928,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("enriches only the visible fallback rows after filtering and widening", () =>
+  // GOAT 2 (forge helper adaptation): a filtered listing trusts the search index. GOAT 1 fell back to the unfiltered
+  // repository list when the index answered nothing, then filtered and widened it locally.
+  it.effect("trusts an empty draft-filtered search instead of widening the repository list", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
-      mockedExecute.mockReturnValueOnce(
-        Effect.succeed(output(listedPullRequests(3, 1, () => ({ isDraft: true })))),
-      );
-      mockedExecute.mockReturnValueOnce(
-        Effect.succeed(output(listedPullRequests(6, 1, (number) => ({ isDraft: number < 4 })))),
-      );
-      mockedStackMemberships.mockReturnValueOnce(
-        Effect.succeed(
-          output(
-            encodeJson({
-              data: {
-                _0_repository: {
-                  pullRequest: {
-                    stack: { number: 3, size: 2, baseRefName: "main" },
-                    stackEntry: { position: 1 },
-                  },
-                },
-                _1_repository: { pullRequest: { stack: null, stackEntry: null } },
-              },
-            }),
-          ),
-        ),
-      );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       const batch = yield* cli.listPullRequests({
         cwd: "/w",
@@ -963,19 +944,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
         limit: 2,
         filters: { draft: "hide" },
       });
-      expect(batch.items.map((item) => item.number)).toEqual([4, 5]);
-      expect(batch.items[0]?.stack).toEqual({ number: 3, size: 2, base: "main", position: 1 });
-      expect(batch.items[1]?.stack).toBeUndefined();
-      expect(batch.truncated).toBe(true);
-      expect(batch.continues).toBe(false);
-      expect(mockedStackMemberships).toHaveBeenCalledTimes(1);
-      const membership = mockedStackMemberships.mock.calls[0]?.[0];
-      const numbers = Object.entries(
-        membership?.kind === "graphql" ? (membership.variables ?? {}) : {},
-      )
-        .filter(([name]) => name.endsWith("_number"))
-        .map(([, number]) => number);
-      expect(numbers).toEqual([4, 5]);
+      expect(batch).toEqual({ items: [], truncated: false, continues: true });
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(searchOfCall(0)).toContain("draft:false");
+      expect(mockedStackMemberships).not.toHaveBeenCalled();
     }),
   );
 
@@ -1165,39 +1137,28 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect(
-    "falls back for a repository the index does not cover under a checks filter, keeping only the matching rows",
-    () =>
-      Effect.gen(function* () {
-        mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
-        mockedExecute.mockReturnValueOnce(
-          Effect.succeed(
-            output(
-              listedPullRequests(2, 1, (number) => ({
-                checks: number === 1 ? "SUCCESS" : "FAILURE",
-              })),
-            ),
-          ),
-        );
-        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+  // GOAT 2 (forge helper adaptation): a checks filter trusts the search index's status qualifier. GOAT 1 fell back to
+  // the repository list when the index answered nothing and kept the matching rows.
+  it.effect("trusts an empty checks-filtered search instead of listing the repository", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
-        const batch = yield* cli.listPullRequests({
-          cwd: "/w",
-          repository: "acme/web",
-          host: "github.com",
-          state: "open",
-          involvement: "all",
-          viewer: "bilal",
-          limit: 10,
-          filters: { checks: "passing" },
-        });
+      const batch = yield* cli.listPullRequests({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "all",
+        viewer: "bilal",
+        limit: 10,
+        filters: { checks: "passing" },
+      });
 
-        expect(searchOfCall(1)).toBeUndefined();
-        assert.deepStrictEqual(
-          batch.items.map((item) => item.number),
-          [1],
-        );
-      }),
+      expect(searchOfCall(0)).toContain("status:success");
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      assert.deepStrictEqual(batch.items, []);
+    }),
   );
 
   it.effect("fails a checks filter for a row whose checks are still pending", () =>

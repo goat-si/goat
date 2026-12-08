@@ -107,7 +107,9 @@ describe("GitHubGraphQlAuth", () => {
     },
   );
 
-  it.effect("pauses the host on a RATE_LIMITED answer sent with HTTP 200", () => {
+  // GOAT 2 (forge helper RL-A): a primary refusal pauses the quota bucket it spent (GraphQL here), not the whole host,
+  // so a REST read on the core bucket is still sent. GOAT 1 paused the host for every quota.
+  it.effect("pauses the GraphQL bucket on a RATE_LIMITED answer sent with HTTP 200", () => {
     const reset = Math.floor(NOW / 1000) + 600;
     const { layer, requests } = harness(() =>
       json(
@@ -119,12 +121,14 @@ describe("GitHubGraphQlAuth", () => {
       yield* TestClock.setTime(NOW);
       const first = yield* Effect.flip(readStats("github.com"));
       expect(first).toMatchObject({ _tag: "GitHubApiRateLimitError", retryAt: reset * 1000 });
+      const second = yield* Effect.flip(readStats("github.com"));
+      expect(second).toMatchObject({ _tag: "SourceControlRateLimitPausedError" });
+      expect(requests).toHaveLength(1);
       const api = yield* GitHubRest.GitHubRest;
-      const rest = yield* Effect.flip(
+      yield* Effect.result(
         api.rest({ host: "github.com", operation: "stack", path: "repos/acme/web/stacks" }),
       );
-      expect(rest).toMatchObject({ _tag: "SourceControlRateLimitPausedError" });
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(2);
     }).pipe(Effect.provide(layer));
   });
 

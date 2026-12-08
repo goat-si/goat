@@ -17,7 +17,7 @@ import * as SourceControlRateLimit from "@goat/source-control-core/server/Source
 import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceControlHost";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
-import { makeLayer } from "./BitbucketApi.testkit.ts";
+import { admittedFromEnv, makeLayer } from "./BitbucketApi.testkit.ts";
 
 const isBitbucketRepositoryLocatorError = Schema.is(BitbucketApi.BitbucketRepositoryLocatorError);
 
@@ -544,19 +544,21 @@ it.effect("reports the account Bitbucket confirms for the configured credential"
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("prefers credentials saved in settings over the environment, without a restart", () => {
+// GOAT 2 (forge helper adaptation): only the credential the helper admitted for the request is sent; saved settings and
+// GOAT_BITBUCKET_* never replace it. GOAT 1 preferred saved settings over the environment, re-read on every request.
+it.effect("sends only the admitted credential, whatever settings are saved", () => {
   const { execute, layer } = makeLayer({
     response: () => Response.json({ username: "bitbucket-user" }),
   });
   const lastAuthorization = () => execute.mock.calls.at(-1)?.[0].headers.authorization;
-  const basic = (user: string, password: string) => `Basic ${btoa(`${user}:${password}`)}`;
+  const admitted = `Basic ${btoa("user@example.com:token")}`;
 
   return Effect.gen(function* () {
     const bitbucket = yield* BitbucketApi.BitbucketApi;
     const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
 
     yield* bitbucket.probeAuth;
-    assert.strictEqual(lastAuthorization(), basic("user@example.com", "token"));
+    assert.strictEqual(lastAuthorization(), admitted);
 
     yield* settings.update({
       sourceControlHosts: {
@@ -564,19 +566,14 @@ it.effect("prefers credentials saved in settings over the environment, without a
       },
     });
     yield* bitbucket.probeAuth;
-    assert.strictEqual(lastAuthorization(), basic("saved@example.com", "saved-api-token"));
+    assert.strictEqual(lastAuthorization(), admitted);
 
     yield* settings.update({
       sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },
     });
     yield* bitbucket.probeAuth;
-    assert.strictEqual(lastAuthorization(), "Bearer saved-access-token");
-
-    yield* settings.update({
-      sourceControlHosts: { bitbucket: { accessToken: "", apiToken: "" } },
-    });
-    yield* bitbucket.probeAuth;
-    assert.strictEqual(lastAuthorization(), basic("user@example.com", "token"));
+    assert.strictEqual(lastAuthorization(), admitted);
+    assert.strictEqual(execute.mock.calls.length, 3);
   }).pipe(Effect.provide(layer));
 });
 
@@ -602,29 +599,52 @@ it.effect("never puts a saved token that is unsafe for an HTTP header on the wir
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("reports saved credentials as configured when Bitbucket cannot confirm them", () => {
-  const { execute, layer } = makeLayer({
+// GOAT 2 (forge helper adaptation): without an admitted credential nothing is sent and a saved token does not change
+// that; an admitted token Bitbucket cannot confirm is reported as configured. GOAT 1 read the saved token itself.
+it.effect("reports an admitted credential as configured when Bitbucket cannot confirm it", () => {
+  const none = makeLayer({ response: () => new Response(null, { status: 401 }), credential: null });
+  const admitted = makeLayer({
     response: () => new Response(null, { status: 401 }),
-    env: { GOAT_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+    credential: {
+      provider: "bitbucket",
+      origin: "https://api.test.local",
+      value: "admitted-access-token",
+      field: "accessToken",
+    },
   });
+  const unreadable = {
+    status: "unknown" as const,
+    account: Option.none(),
+    host: Option.some("bitbucket.org"),
+    detail: Option.some("Could not read saved credential."),
+  };
 
   return Effect.gen(function* () {
-    const bitbucket = yield* BitbucketApi.BitbucketApi;
-    const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+    yield* Effect.gen(function* () {
+      const bitbucket = yield* BitbucketApi.BitbucketApi;
+      const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+      assert.deepStrictEqual(yield* bitbucket.probeAuth, unreadable);
+      yield* settings.update({
+        sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },
+      });
+      assert.deepStrictEqual(yield* bitbucket.probeAuth, unreadable);
+      assert.strictEqual(none.execute.mock.calls.length, 0);
+    }).pipe(Effect.provide(none.layer));
 
-    assert.strictEqual((yield* bitbucket.probeAuth).status, "unauthenticated");
-    assert.strictEqual(execute.mock.calls.length, 0);
-
-    yield* settings.update({
-      sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },
-    });
-    assert.deepStrictEqual(yield* bitbucket.probeAuth, {
-      status: "unknown",
-      account: Option.none(),
-      host: Option.some("bitbucket.org"),
-      detail: Option.some("An access token is configured."),
-    });
-  }).pipe(Effect.provide(layer));
+    yield* Effect.gen(function* () {
+      const bitbucket = yield* BitbucketApi.BitbucketApi;
+      assert.deepStrictEqual(yield* bitbucket.probeAuth, {
+        status: "unknown",
+        account: Option.none(),
+        host: Option.some("bitbucket.org"),
+        detail: Option.some("An access token is configured."),
+      });
+      assert.strictEqual(
+        admitted.execute.mock.calls.at(-1)?.[0].headers.authorization,
+        "Bearer admitted-access-token",
+      );
+    }).pipe(Effect.provide(admitted.layer));
+  });
 });
 
 it.effect.each([404, 403])("exposes repository lookup details only for HTTP 404 (%s)", (status) => {
@@ -855,10 +875,17 @@ it.effect("pauses background reads after a 429 until Bitbucket's retry-after pas
 
     yield* Effect.flip(lookup);
     const paused = yield* Effect.flip(lookup);
-    // Keyed by the repository host, where PullRequestService records its own backoff.
+    // GOAT 2 (forge helper adaptation): keyed by the admitted credential and its API origin, so one account's pause
+    // never holds another's (GOAT 1 keyed it by the repository host, bitbucket.org).
+    const admitted = admittedFromEnv({
+      GOAT_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0",
+      GOAT_BITBUCKET_EMAIL: "user@example.com",
+      GOAT_BITBUCKET_API_TOKEN: "token",
+    });
+    assert.isDefined(admitted);
     assert.deepInclude(paused, {
       _tag: "SourceControlRateLimitPausedError",
-      host: "bitbucket.org",
+      host: admitted ? BitbucketApi.bitbucketRateLimitKey(admitted).host : "",
       retryAt: 60_000,
     });
     assert.strictEqual(execute.mock.calls.length, 1);
