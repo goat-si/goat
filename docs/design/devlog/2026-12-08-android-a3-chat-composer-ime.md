@@ -50,7 +50,7 @@ Achieve GOAT 2 parity on Android (verified live on Android 15 API 35 emulator an
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat2_android_a3_chat_composer_ime` | Lane A3 | Android chat, composer, IME, diffs, files, native text/editor modules | pending commit (updated after review) |
+| `goat2_android_a3_chat_composer_ime` | Lane A3 | Android chat, composer, IME, diffs, files, native text/editor modules | `9cac47a4319` (code tip reviewed & approved 2026-12-08; followed by devlog update commit) |
 
 ## Verification Proofs
 
@@ -72,8 +72,11 @@ Achieve GOAT 2 parity on Android (verified live on Android 15 API 35 emulator an
   - Fixed P2 (`GoatComposerEditorView.kt`): hooked `finishComposingText()` in `SelectionAwareEditText.onCreateInputConnection` to flush deferred chip/selection updates when IME finishes composition without changing text or selection; added unit test in `ComposerImeTest.kt`.
   - Fixed P2 (`GoatReviewDiffView.kt`): wired `paddingTop` (`contentInsetTop`) through `onDraw`, `maxVerticalOffset`, `rowHitAt`, `stickyFileHeader`, and `emitVisibleRange`; added `ReviewDiffContentInsetTest.kt` (verified passing in 22/22 Robolectric suite).
   - Deferred P2 (fix-forward): Android pull-to-refresh gesture for `GoatReviewDiffView` (tracked as follow-up; `refreshEnabled`/`refreshing`/`onPullToRefresh` props remain declared for caller compatibility without crashing).
+- Independent review Round 2 (`continueFrom` same `codex` / `gpt-6.1-terra`, `xhigh`) on exact code head `9cac47a4319` -> **APPROVE** (0 P0/P1 blockers; verified all Round 1 P1 + two P2 fixes, clean `git diff --check`, 18 owned files).
 - `NOT RUN:` `:goat-composer-editor:testDebugUnitTest` (requires JDK 21 toolchain configured in `build.gradle`; host only has JDK 17 and JDK 26, and toolchain installation is owner-only per `AGENTS.md`). `:app:assembleDebug` (requires generated `apps/mobile/modules/goat-pen/android/libs/goatpen.aar`; JS/TS verified live against installed Android dev client via Metro port 8084, Kotlin verified via `:compileDebugKotlin` + `goat-review-diff` Robolectric suite).
 
-## Open Gaps
+## Open Gaps (P2 Fix-Forward)
 
-- Independent review Round 2 (`continueFrom`) pending; final exact-head SHA and iOS Simulator verification will be confirmed before push.
+- Android pull-to-refresh gesture for `GoatReviewDiffView` (props/events declared for caller parity; native pull gesture tracked as fix-forward).
+- Sticky header push-off hit rect above `paddingTop` when `contentInsetTop > 0` (`GoatReviewDiffView.kt:1034-1042`, `1056`, `1066`; current Android callers pass `contentInsetTop = 0`).
+- Running `:goat-composer-editor:testDebugUnitTest` on CI / a JDK 21 runner to execute `ComposerImeTest.kt` in Robolectric (compiled cleanly via `:goat-composer-editor:compileDebugUnitTestKotlin`).
