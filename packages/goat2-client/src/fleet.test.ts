@@ -1,4 +1,4 @@
-import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
+import type { FleetLiveHeads, FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   FLEET_SUMMARY_FIRST_FRAME_MS,
@@ -11,6 +11,7 @@ import {
   sameFleetMembers,
   visibleFleetMachines,
 } from "./fleet.ts";
+import { liveScenarioPeer } from "./testing/fleetLiveHeadsScenario.ts";
 
 function summary(
   nodeId: string,
@@ -215,5 +216,34 @@ describe("fleet helpers", () => {
     const demoted = applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [summary(node(9), "online", { running: 0, waiting: 0 })] });
     expect(sameFleetMembers(promoted!.machines, demoted!.machines)).toBe(false);
     expect(visibleIds(demoted!.machines)).toEqual(visibleIds(first!.machines));
+  });
+});
+
+// FLEET-WIRE-3 (#4502): the summary's live heads ride along to every client, and a heads-only change republishes.
+describe("fleet summary live heads", () => {
+  const digest = (heads: FleetLiveHeads["heads"], contentHash = "c"): FleetLiveHeads => ({
+    storeEpoch: 1,
+    digestSeq: 1,
+    heads,
+    overflow: 0,
+    contentHash: contentHash.repeat(64),
+  });
+
+  it("keeps the summary's liveHeads through fleetMachineOfSummary, and omits them for an older host", () => {
+    const heads = digest([{ threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 }]);
+    expect(fleetMachineOfSummary(liveScenarioPeer(heads)).liveHeads).toEqual(heads);
+    expect("liveHeads" in fleetMachineOfSummary(liveScenarioPeer(undefined))).toBe(false);
+  });
+
+  it("republishes when only the heads change and not when only readings change", () => {
+    const a = digest([{ threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 }], "a");
+    const b = digest([{ threadId: "t", titleShort: "T", status: "needs_you", providerInstanceId: "codex", activityBucket30s: 1 }], "b");
+    const before = [fleetMachineOfSummary(liveScenarioPeer(a))];
+    const reading = [fleetMachineOfSummary(liveScenarioPeer(a, "2026-12-08T00:09:00Z"))];
+    // Same running/waiting counts on purpose: a status flip with unchanged totals must still republish.
+    const flipped = [fleetMachineOfSummary({ ...liveScenarioPeer(b), running: 1, waiting: 0 })];
+    expect(sameFleetMembers(before, reading)).toBe(true);
+    expect(sameFleetMembers(before, flipped)).toBe(false);
+    expect(sameFleetMembers(before, [fleetMachineOfSummary(liveScenarioPeer(undefined))])).toBe(false);
   });
 });

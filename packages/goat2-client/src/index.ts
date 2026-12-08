@@ -82,6 +82,14 @@ export {
   type FleetSummaryTransition,
 } from "./fleet.ts";
 export {
+  compareFleetLiveHeadRows,
+  fleetLiveHeadRows,
+  fleetLiveHeadsOf,
+  keepFleetLiveHeadRows,
+  type FleetLiveHeadRow,
+  type FleetLiveHeadRowsOptions,
+} from "./fleetLiveHeads.ts";
+export {
   LIVE_HEADS_STALE_AFTER_MS,
   applyLiveHeadsFrame,
   createLiveHeadsState,

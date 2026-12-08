@@ -441,7 +441,7 @@ function makeHomeProps(
 function PhoneThreadsHomeHarness(props: {
   readonly catalogState: WorkspaceState;
   readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
-  readonly onSelectThread?: (thread: EnvironmentThreadShell) => void;
+  readonly onSelectThread?: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
 }) {
   const workspaceValue = {
     state: initialWorkspaceTabsState("threads"),
@@ -757,7 +757,7 @@ describe("Bots · N running on the phone Threads home", () => {
 
   const renderHome = (
     threads: ReadonlyArray<EnvironmentThreadShell>,
-    onSelectThread?: (thread: EnvironmentThreadShell) => void,
+    onSelectThread?: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void,
   ) =>
     act(() =>
       root!.render(

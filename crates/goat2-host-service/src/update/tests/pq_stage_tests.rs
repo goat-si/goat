@@ -68,6 +68,7 @@ impl Release {
             stage_only: true,
             restart_unmanaged: false,
             not_after_ms: None,
+            go_file: None,
         }
     }
     fn path(&self, name: &str) -> PathBuf {

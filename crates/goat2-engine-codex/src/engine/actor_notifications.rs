@@ -382,13 +382,11 @@ impl Actor {
                 }
             }
             // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits, whatever
-            // turn runs; the host gets the whole snapshot when its windows change.
+            // turn runs; the host gets the whole snapshot when its windows change, and only
+            // while the session runs on Codex's own service (report_usage).
             Notification::RateLimitsUpdated(update) => {
                 self.usage.on_update(update);
-                let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                if let Some(usage) = self.usage.changed(&instance, now_ms()) {
-                    self.emit(EngineEvent::ProviderUsage { usage });
-                }
+                self.report_usage();
             }
             Notification::TokenUsageUpdated { turn_id, usage, .. } => {
                 let target_turn = match (&turn_id, &self.owned) {

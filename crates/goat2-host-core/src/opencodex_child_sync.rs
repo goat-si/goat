@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{OpenCodexChildSyncOutcome, OpenCodexSyncDeferralKnown};
-use goat2_host_service::service::fleet_member::{MemberReader, MemberReport};
+use goat2_host_service::service::fleet_member::{MemberApply, MemberReader, MemberReport};
 use goat2_host_service::service::fleet_updater::FleetTarget;
 use goat2_host_service::service::opencodex_child_sync::{ChildSyncAnswer, ChildSyncer};
 
@@ -75,47 +75,28 @@ impl ChildSyncer for PeerChildSyncer {
     }
 }
 
-/// Asks Pen members' own hosts for their update report (#4264); the fleet target's id is the member's device id.
+/// Asks Pen members' own hosts for their update report (#4264) and to apply their own updates; the fleet target's id
+/// is the member's device id.
 pub struct PeerMemberReader {
     inner: Weak<Inner>,
+    /// Members (by device id) whose last report said they apply their own updates over Pen.
+    applies_itself: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl PeerMemberReader {
     pub fn new(host: &Host) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::downgrade(&host.inner),
+            applies_itself: std::sync::Mutex::default(),
         })
     }
 
     fn host(&self) -> Option<Host> {
         self.inner.upgrade().map(|inner| Host { inner })
     }
-}
 
-#[async_trait]
-impl MemberReader for PeerMemberReader {
-    fn platform(&self, target: &FleetTarget) -> Option<String> {
-        let links = self
-            .host()?
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
-        links
-            .cached_host_status(&target.id)
-            .map(|status| status.platform)
-    }
-
-    async fn report(
-        &self,
-        target: &FleetTarget,
-        include_runtimes: bool,
-        wait: Duration,
-    ) -> MemberReport {
-        let Some(host) = self.host() else {
-            return MemberReport::Unreachable("this host is shutting down".to_owned());
-        };
+    /// Whether `target` is a Pen member this host reaches, and whether its link goes through the relay.
+    fn membership(host: &Host, target: &FleetTarget) -> (bool, bool) {
         let links = host
             .inner
             .pen_links
@@ -123,7 +104,7 @@ impl MemberReader for PeerMemberReader {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         // Membership: this host's Pen links, else (an in-process mesh without Pen) its dialer's bound peers.
-        let (member, relayed) = match links {
+        match links {
             Some(links) => {
                 let node = links
                     .bound_members()
@@ -142,17 +123,101 @@ impl MemberReader for PeerMemberReader {
                     .is_some_and(|dialer| dialer.is_bound_peer(&target.id)),
                 false,
             ),
+        }
+    }
+}
+
+#[async_trait]
+impl MemberReader for PeerMemberReader {
+    fn platform(&self, target: &FleetTarget) -> Option<String> {
+        let links = self
+            .host()?
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        links
+            .cached_host_status(&target.id)
+            .map(|status| status.platform)
+    }
+
+    fn applies_itself(&self, target: &FleetTarget) -> bool {
+        self.applies_itself
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&target.id)
+    }
+
+    async fn report(
+        &self,
+        target: &FleetTarget,
+        include_runtimes: bool,
+        wait: Duration,
+    ) -> MemberReport {
+        let Some(host) = self.host() else {
+            return MemberReport::Unreachable("this host is shutting down".to_owned());
         };
+        let (member, relayed) = Self::membership(&host, target);
         if !member {
+            self.forget(target);
             return MemberReport::NotMember;
         }
-        crate::mcp::remote_dispatch::fleet_update_report_rpc(
+        let report = crate::mcp::remote_dispatch::fleet_update_report_rpc(
             &host,
             &target.id,
             include_runtimes,
             wait,
             relayed,
         )
+        .await;
+        // What it said about itself (an older GOAT 2 after a downgrade included); no answer says nothing.
+        match &report {
+            MemberReport::AppliesItself(_) => {
+                self.applies_itself
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(target.id.clone());
+            }
+            MemberReport::Answered(_) | MemberReport::TooOld => self.forget(target),
+            MemberReport::NotMember
+            | MemberReport::NoAnswer { .. }
+            | MemberReport::Unreachable(_) => {}
+        }
+        report
+    }
+
+    async fn apply(
+        &self,
+        target: &FleetTarget,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        wait: Duration,
+    ) -> MemberApply {
+        let Some(host) = self.host() else {
+            return MemberApply::NotRun("this host is shutting down".to_owned());
+        };
+        if !Self::membership(&host, target).0 {
+            return MemberApply::NotRun(
+                "it is no longer linked to this machine over Pen".to_owned(),
+            );
+        }
+        crate::mcp::remote_dispatch::fleet_update_apply_rpc(
+            &host,
+            &target.id,
+            server_ids,
+            runtime_ids,
+            wait,
+        )
         .await
+    }
+}
+
+impl PeerMemberReader {
+    fn forget(&self, target: &FleetTarget) {
+        self.applies_itself
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&target.id);
     }
 }

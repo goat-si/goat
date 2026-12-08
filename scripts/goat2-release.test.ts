@@ -718,7 +718,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;
@@ -770,9 +770,19 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
       `${required}: ${condition}`,
     );
   }
-  for (const fast of ["Fast TypeScript checks", "Fast Rust check"]) {
+  for (const fast of ["Fast TypeScript checks", "Fast Rust check", "Fast Windows Rust check"]) {
     NodeAssert.ok(jobs.has(fast), `ci.yml has no job named ${fast}`);
     NodeAssert.ok(!(REQUIRED_CI_JOBS as readonly string[]).includes(fast));
+  }
+  // Owner rule: the PR Fast Gate and every job it waits on run on hosted ubuntu-latest, never on self-hosted lidge.
+  const gate = jobs.get("PR Fast Gate");
+  NodeAssert.ok(gate, "ci.yml has no job named PR Fast Gate");
+  const gateNeeds = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(",").map((id) => id.trim()) ?? [];
+  NodeAssert.ok(gateNeeds.includes("fast-windows"), "PR Fast Gate must wait on fast-windows");
+  for (const id of [...gateNeeds, "ci-pr-gate"]) {
+    const block = blocks.find((candidate) => candidate.startsWith(`  ${id}:\n`));
+    NodeAssert.ok(block, `ci.yml has no job id ${id}`);
+    NodeAssert.match(block, /\n    runs-on: ubuntu-latest\n/, `${id} must run on ubuntu-latest`);
   }
   NodeAssert.match(ciYml, /group: .*github\.event_name == 'workflow_dispatch' && github\.run_id/);
 

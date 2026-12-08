@@ -469,6 +469,7 @@ async fn execute_apply_with_policy(
         stage_only,
         restart_unmanaged: false,
         not_after_ms: None,
+        go_file: None,
     };
 
     // Run `crate::update` on a clean OS thread outside the Tokio runtime context because

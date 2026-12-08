@@ -44,7 +44,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -55,6 +54,7 @@ import {
   type Goat2Wire,
 } from "./threadRegistry.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
+import type { HostFrame } from "./frames.ts";
 import {
   Goat2CommandError,
   Goat2HostStatusTimeoutError,
@@ -316,7 +316,12 @@ function toV1PullRequestDetail(
 const refreshStates = new WeakMap<Goat2Wire, { all: boolean; keys: Set<string> }>();
 // Other reads of a reference wait for its refreshing read, so none answers from the cache it replaces.
 const refreshingReads = new WeakMap<Goat2Wire, Map<string, Deferred.Deferred<void>>>();
+// When each reference's detail, which carries its checks, last came fresh from the forge.
+const freshDetailReads = new WeakMap<Goat2Wire, Map<string, number>>();
 const MAX_REFRESH_KEYS = 512;
+// GOAT 1 keeps checks for 15 s (PullRequestService CHECKS_CACHE_TTL) against the detail's 60 s, so a
+// running CI moves; a checks read asks the host for fresh data unless a detail this young came fresh.
+const CHECKS_FRESH_MS = 15_000;
 
 function refreshKey(ref: PullRequestRef): string {
   // Routing matches host and repository without case (state/pullRequestRouting.ts matchesReference).
@@ -342,18 +347,52 @@ function restoreRefresh(wire: Goat2Wire, key: string): void {
   else state.keys.add(key);
 }
 
-/** Runs one summary/detail read, asking the host to refresh when an invalidation is pending for it. */
+/** Every later summary/detail read asks the host for fresh data once, as pullRequests.invalidate without a reference. */
+function oweRefreshForEveryRead(wire: Goat2Wire): void {
+  refreshStates.set(wire, { all: true, keys: new Set() });
+}
+
+function recordFreshDetail(wire: Goat2Wire, key: string, at: number): void {
+  let reads = freshDetailReads.get(wire);
+  if (!reads) freshDetailReads.set(wire, (reads = new Map()));
+  reads.delete(key);
+  if (reads.size >= MAX_REFRESH_KEYS) {
+    const oldest = reads.keys().next().value;
+    if (oldest !== undefined) reads.delete(oldest);
+  }
+  reads.set(key, at);
+}
+
+interface RefreshOptions {
+  /** The read includes the detail, so its refresh also refreshes the checks. */
+  readonly detail?: boolean;
+  /** Ask the host for fresh data unless a detail read this many milliseconds old already did. */
+  readonly freshWithinMs?: number;
+}
+
+/**
+ * Runs one summary/detail read, asking the host to refresh when an invalidation is pending for it
+ * or the caller needs data fresher than the last refreshed detail. One refresh per reference runs
+ * at a time; concurrent reads of it wait and then read what it left.
+ */
 function withRefresh<A, E>(
   wire: Goat2Wire,
   ref: PullRequestRef,
   read: (refresh: boolean) => Effect.Effect<A, E>,
+  options: RefreshOptions = {},
 ): Effect.Effect<A, E> {
-  return Effect.suspend(() => {
+  return Effect.clockWith((clock) => {
     const key = refreshKey(ref);
     let reads = refreshingReads.get(wire);
     const pending = reads?.get(key);
-    if (pending) return Deferred.await(pending).pipe(Effect.andThen(withRefresh(wire, ref, read)));
-    if (!takeRefresh(wire, key)) return read(false);
+    if (pending) return Deferred.await(pending).pipe(Effect.andThen(withRefresh(wire, ref, read, options)));
+    const owed = takeRefresh(wire, key);
+    const startedAt = clock.currentTimeMillisUnsafe();
+    const freshAt = freshDetailReads.get(wire)?.get(key);
+    const stale =
+      options.freshWithinMs !== undefined &&
+      (freshAt === undefined || startedAt - freshAt >= options.freshWithinMs);
+    if (!owed && !stale) return read(false);
     if (!reads) refreshingReads.set(wire, (reads = new Map()));
     const done = Deferred.makeUnsafe<void>();
     reads.set(key, done);
@@ -362,8 +401,13 @@ function withRefresh<A, E>(
       Effect.onExit((exit) =>
         Effect.sync(() => {
           settled.delete(key);
-          // A refresh that did not reach an answer stays owed to the next read.
-          if (Exit.isFailure(exit)) restoreRefresh(wire, key);
+          // An invalidation whose refresh did not reach an answer stays owed to the next read.
+          if (Exit.isFailure(exit)) {
+            if (owed) restoreRefresh(wire, key);
+          } else if (options.detail === true) {
+            // Aged from the read's start, as GOAT 1 ages checks seeded from a slow detail read.
+            recordFreshDetail(wire, key, startedAt);
+          }
           Deferred.doneUnsafe(done, Effect.void);
         }),
       ),
@@ -411,6 +455,14 @@ export function getGoat2PullRequestDetail(
   wire: Goat2Wire,
   input: PullRequestRef & { readonly threadId?: string },
 ): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError | import("./wire.ts").Goat2HostStatusTimeoutError | import("./wire.ts").Goat2WireClosedError | import("./wire.ts").Goat2WireError> {
+  return readGoat2PullRequestDetail(wire, input, {});
+}
+
+function readGoat2PullRequestDetail(
+  wire: Goat2Wire,
+  input: PullRequestRef & { readonly threadId?: string },
+  options: { readonly freshWithinMs?: number },
+): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError | import("./wire.ts").Goat2HostStatusTimeoutError | import("./wire.ts").Goat2WireClosedError | import("./wire.ts").Goat2WireError> {
   return resolveProjectCwd(wire, input, "detail").pipe(
     Effect.flatMap((cwd) =>
       withRefresh(wire, input, (refresh) =>
@@ -422,6 +474,7 @@ export function getGoat2PullRequestDetail(
           includeDetail: true,
           ...(refresh ? { refresh: true } : {}),
         }),
+        { detail: true, ...options },
       )
         .pipe(
           Effect.flatMap((value) => {
@@ -474,7 +527,8 @@ export function getGoat2PullRequestChecks(
   wire: Goat2Wire,
   input: PullRequestRef & { readonly threadId?: string },
 ) {
-  return getGoat2PullRequestDetail(wire, input).pipe(
+  // The checks poll is how a running CI shows progress, so it must not re-read the host's cached detail.
+  return readGoat2PullRequestDetail(wire, input, { freshWithinMs: CHECKS_FRESH_MS }).pipe(
     Effect.map((detail) =>
       Schema.decodeUnknownSync(PullRequestChecks)({
         state: detail.state,
@@ -522,18 +576,58 @@ export function subscribeGoat2PullRequest(
     );
 }
 
+/** Ends when the wire closes. */
+function untilWireClosed(wire: Goat2Wire): Stream.Stream<never, never> {
+  return Stream.fromEffectDrain(Effect.ignore(wire.closed));
+}
+
+/** A host without the refresh feed: one revision, held until the wire closes. */
+function singleRefresh(wire: Goat2Wire): Stream.Stream<number, never> {
+  return Stream.concat(Stream.succeed(0), untilWireClosed(wire));
+}
+
+/**
+ * The host's refresh epochs (subscribe_pull_request_refreshes): its current one, then each bump.
+ * A bump makes every later read ask the host for fresh data, as GOAT 1 drops its reads before it
+ * publishes a refresh (PullRequestService refreshAfterTurn, invalidatedByMutation).
+ */
+function hostRefreshes(wire: Goat2Wire): Stream.Stream<number, never> {
+  return Stream.suspend(() => {
+    let latest: number | undefined;
+    return wire.subscribe({ type: "subscribe_pull_request_refreshes" }).pipe(
+      Stream.filter(
+        (frame): frame is Extract<HostFrame, { type: "pull_request_refreshes" }> =>
+          frame.type === "pull_request_refreshes",
+      ),
+      Stream.map((frame) => frame.epoch),
+      Stream.filter((epoch) => epoch !== latest),
+      Stream.tap((epoch) =>
+        Effect.sync(() => {
+          if (latest !== undefined) oweRefreshForEveryRead(wire);
+          latest = epoch;
+        }),
+      ),
+      // A refused feed (a host without a forge answers not_available) keeps the single revision.
+      Stream.catch((error) =>
+        error instanceof Goat2WireClosedError
+          ? Stream.empty
+          : latest === undefined
+            ? singleRefresh(wire)
+            : untilWireClosed(wire),
+      ),
+    );
+  });
+}
+
 export function subscribeGoat2PullRequestRefreshes(wire: Goat2Wire): Stream.Stream<number, never> {
-  return Stream.callback<number, never>(
-    (queue) =>
-      Effect.gen(function* () {
-        Queue.offerUnsafe(queue, 0);
-        yield* Effect.forkScoped(
-          wire.closed.pipe(
-            Effect.catch(() => Effect.sync(() => Queue.endUnsafe(queue))),
-          ),
-        );
-      }),
-    { bufferSize: Infinity },
+  // host_status.threadPrTracking advertises the feed; the host serves it only with a forge, which
+  // pull_request_get in pullRequestMethods shows. An unanswered status keeps the single revision.
+  return Stream.unwrap(
+    wire.awaitPullRequestMethod("pull_request_get").pipe(
+      Effect.map((servesPullRequests) => servesPullRequests && wire.threadPrTracking() === true),
+      Effect.orElseSucceed(() => false),
+      Effect.map((live) => (live ? hostRefreshes(wire) : singleRefresh(wire))),
+    ),
   );
 }
 
@@ -1154,7 +1248,7 @@ export const registerGoat2PrMethods = () => ({
       const decoded = Schema.decodeUnknownSync(PullRequestInvalidateInput)(input);
       if (decoded.filesViewedOnly) return;
       if (!decoded.reference) {
-        refreshStates.set(wire, { all: true, keys: new Set() });
+        oweRefreshForEveryRead(wire);
         return;
       }
       let state = refreshStates.get(wire);

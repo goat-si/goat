@@ -386,6 +386,11 @@ pub struct State {
     >,
     /// Bumped by every recorded usage snapshot.
     usage_seq: u64,
+    /// Per instance, what each live session routed away from the provider's own service reported
+    /// instead of account limits ([Providers::record_routed_usage]), oldest first. While one is
+    /// held, the newest is what the instance shows: the account limits other sessions report do
+    /// not gate that session (OpenCodex, owner report 2026-12-08).
+    routed_usage: HashMap<String, Vec<(UsageProducer, goat2_contracts::ProviderUsageSnapshot)>>,
     /// Per instance, bumped whenever its rate limits are dropped (settings write, finished
     /// sign-in, sign-out): a session started before reports for the old account and is ignored.
     /// Conservative on purpose: any settings write counts, also one that keeps the account
@@ -558,6 +563,7 @@ impl Providers {
                 installs: HashMap::new(),
                 usage: HashMap::new(),
                 usage_seq: 0,
+                routed_usage: HashMap::new(),
                 usage_epochs: HashMap::new(),
                 usage_scopes: HashMap::new(),
                 gens: HashMap::new(),
@@ -2596,6 +2602,53 @@ impl Providers {
         }
     }
 
+    /// A session routed away from the provider's own service
+    /// ([goat2_engine_api::EngineEvent::ProviderUsageRouted]): its reading is what the instance
+    /// shows while the session lives, over account limits other sessions report, since those do
+    /// not gate it. Mixed routing (one project through OpenCodex, another on OpenAI): the account
+    /// limits show again once no routed session of the instance lives. Same instance and epoch
+    /// checks as [Self::record_usage].
+    pub fn record_routed_usage(
+        &self,
+        host: &dyn ProvidersHost,
+        session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
+        session_epoch: u64,
+        producer: UsageProducer,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
+    ) {
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
+        usage.account_id = None;
+        usage.windows.clear();
+        usage.status = Some(goat2_contracts::ProviderUsageStatus::Unavailable);
+        if session_instance != Some(&usage.provider_instance_id) {
+            tracing::debug!(
+                "routed usage for another provider instance than the session's dropped"
+            );
+            return;
+        }
+        {
+            let mut state = self.state.lock().expect("providers");
+            let current = state
+                .usage_epochs
+                .get(usage.provider_instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if session_epoch != current {
+                tracing::debug!(
+                    "routed usage from a session older than the instance's account dropped"
+                );
+                return;
+            }
+            let held = state
+                .routed_usage
+                .entry(usage.provider_instance_id.to_string())
+                .or_default();
+            held.retain(|(by, _)| by != &producer);
+            held.push((producer, usage));
+        }
+        self.publish(host);
+    }
+
     /// Clear usage recorded for `instance_id` (for example when a MiniMax Code probe reports
     /// `QuotaReading::SignedOut`), honoring the pre-probe `epoch` and active instance check.
     pub fn clear_probe_usage(&self, host: &dyn ProvidersHost, instance_id: &str, epoch: u64) {
@@ -2625,6 +2678,12 @@ impl Providers {
         let changed = {
             let mut state = self.state.lock().expect("providers");
             let mut changed = false;
+            for held in state.routed_usage.values_mut() {
+                let before = held.len();
+                held.retain(|(by, _)| by != producer);
+                changed |= held.len() != before;
+            }
+            state.routed_usage.retain(|_, held| !held.is_empty());
             for (_, by, usage) in state.usage.values_mut() {
                 if by == producer
                     && usage.status != Some(goat2_contracts::ProviderUsageStatus::Stale)
@@ -3238,6 +3297,7 @@ fn forget_usage(state: &mut State, instance_id: &str) {
     state
         .usage
         .retain(|(instance, _), _| instance != instance_id);
+    state.routed_usage.remove(instance_id);
     state.usage_scopes.remove(instance_id);
     *state
         .usage_epochs
@@ -3250,11 +3310,19 @@ fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {
     goat2_contracts::usage::sanitize_usage_status_detail(redacted)
 }
 
-/// The rate limits recorded last for this instance (any account), account id cleared.
+/// The rate limits recorded last for this instance (any account), account id cleared; while a
+/// routed session lives, its reading instead ([Providers::record_routed_usage]).
 fn latest_usage_in(
     state: &State,
     instance_id: &str,
 ) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+    if let Some((_, routed)) = state
+        .routed_usage
+        .get(instance_id)
+        .and_then(|held| held.last())
+    {
+        return Some(routed.clone());
+    }
     state
         .usage
         .iter()

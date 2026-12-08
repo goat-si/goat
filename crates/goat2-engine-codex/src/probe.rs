@@ -1493,6 +1493,47 @@ fn codex_endpoint(config: Option<&Value>, effective_base_url: Option<&str>) -> O
         .map(|u| origin(&u))
 }
 
+/// Where a session's model requests go, as far as the Codex sign-in's own limits are concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UsageRoute {
+    /// Codex's own OpenAI or ChatGPT service: the sign-in's limits gate the session.
+    Native,
+    /// Another endpoint (OpenCodex, a gateway, a local model): the sign-in's limits do not gate
+    /// the session. Holds what to name it: an origin (never a path, query or credentials), else
+    /// a generic name.
+    Routed(String),
+}
+
+/// The route of a session from its `config/read` answer for the session's cwd and the
+/// `OPENAI_BASE_URL` its Codex process sees; None when the answer is unreadable. The probe's
+/// rule (usage_from_snapshot, v1 `codexRoutesSpendNativeQuota`): only a config that routes to
+/// native OpenAI keeps the sign-in's limits. `OPENAI_BASE_URL` counts only where the config
+/// leaves Codex's built-in provider on its default endpoint, the one place it can apply, and
+/// keeps them only when it names native OpenAI the same way (`routes_to_native_openai`).
+pub(crate) fn session_usage_route(
+    answer: Value,
+    env_openai_base_url: Option<&str>,
+) -> Option<UsageRoute> {
+    let config = read_config(answer)?;
+    if !routes_to_native_openai(&config) {
+        let named = custom_endpoint(&config).unwrap_or_else(|| "a custom model provider".into());
+        return Some(UsageRoute::Routed(named));
+    }
+    if route_base_url(&config) == Some(None)
+        && let Some(env) = env_openai_base_url.filter(|e| !e.trim().is_empty())
+        && !parse_url(env).is_some_and(|u| {
+            u.scheme() == "https" && matches!(hostname(&u), "api.openai.com" | "chatgpt.com")
+        })
+    {
+        let named = parse_url(env)
+            .filter(is_http)
+            .map(|u| origin(&u))
+            .unwrap_or_else(|| "a custom OpenAI endpoint".into());
+        return Some(UsageRoute::Routed(named));
+    }
+    Some(UsageRoute::Native)
+}
+
 const REASONING_LABELS: [(&str, &str); 8] = [
     ("none", "None"),
     ("minimal", "Minimal"),
@@ -2745,5 +2786,69 @@ except BrokenPipeError:
             "version past 64 KiB cap must not be read into memory"
         );
         assert_eq!(early, Ok(Some("0.167.0".to_string())));
+    }
+
+    #[test]
+    fn session_usage_route_keeps_the_sign_ins_limits_only_on_openai() {
+        let route = |config: Value, env: Option<&str>| {
+            session_usage_route(json!({"config": config, "origins": {}}), env)
+        };
+        let routed = |s: &str| Some(UsageRoute::Routed(s.to_owned()));
+        assert_eq!(route(json!({}), None), Some(UsageRoute::Native));
+        assert_eq!(
+            route(
+                json!({"openai_base_url": "https://chatgpt.com/backend-api/codex"}),
+                None
+            ),
+            Some(UsageRoute::Native)
+        );
+        // OpenCodex on the owner's Mac; credentials and the path never reach the name.
+        assert_eq!(
+            route(
+                json!({"openai_base_url": "http://127.0.0.1:10100/v1"}),
+                None
+            ),
+            routed("http://127.0.0.1:10100")
+        );
+        assert_eq!(
+            route(
+                json!({"model_provider": "gw", "model_providers": {"gw": {"base_url": "https://gw.example/v1"}}}),
+                None
+            ),
+            routed("https://gw.example")
+        );
+        assert_eq!(
+            route(json!({"model_provider": "gw"}), None),
+            routed("a custom model provider")
+        );
+        // The env applies only where the config leaves the built-in provider on its default.
+        assert_eq!(
+            route(json!({}), Some("http://u:p@127.0.0.1:10100/v1?k=v")),
+            routed("http://127.0.0.1:10100")
+        );
+        assert_eq!(
+            route(
+                json!({"openai_base_url": "https://api.openai.com/v1"}),
+                Some("http://127.0.0.1:10100/v1")
+            ),
+            Some(UsageRoute::Native)
+        );
+        assert_eq!(
+            route(json!({}), Some("https://api.openai.com/v1")),
+            Some(UsageRoute::Native)
+        );
+        // Like routes_to_native_openai: plain HTTP or another OpenAI host is not Codex's service.
+        assert_eq!(
+            route(json!({}), Some("http://api.openai.com/v1")),
+            routed("http://api.openai.com")
+        );
+        assert_eq!(
+            route(json!({}), Some("https://proxy.openai.com/v1")),
+            routed("https://proxy.openai.com")
+        );
+        assert_eq!(route(json!({}), Some(" ")), Some(UsageRoute::Native));
+        // Unreadable answers decide nothing.
+        assert_eq!(session_usage_route(json!({"config": {}}), None), None);
+        assert_eq!(session_usage_route(json!([]), None), None);
     }
 }

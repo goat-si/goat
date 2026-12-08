@@ -18,6 +18,7 @@ import {
   hubNodeStatusLabel,
   isHubMachinesUnsupportedError,
   isHubNodesUnsupportedError,
+  isUnknownRequestTagError,
 } from "@goat/client-runtime/hub-nodes";
 import {
   HUB_TRANSPORT_LABEL,
@@ -30,10 +31,11 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, HubNode } from "@goat/contracts";
+import { WS_METHODS, type EnvironmentId, type HubNode } from "@goat/contracts";
 import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
+import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -214,13 +216,15 @@ function HubDevicesList({
     statusCurrent: status.isSuccess,
   });
   // Host status is a one-shot read; reread it while shown, so a CLI that appears or vanishes shows,
-  // and faster while a setup, or its verification, is moving.
+  // and faster while a setup, or its verification, is moving. A host without the method (a GOAT 2
+  // host) answers an unknown request tag, which no later read changes, so it is not polled.
   const settingUp = rows.some((row) => row.childSetup?.tone === "progress");
-  const refreshStatus = status.refresh;
-  useEffect(() => {
-    const timer = setInterval(refreshStatus, settingUp ? SETUP_REFRESH_MS : STATUS_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [settingUp, refreshStatus]);
+  const statusUnsupported = isUnknownRequestTagError(status.cause, WS_METHODS.serverGetHostStatus);
+  useFocusedForegroundInterval(
+    status.refresh,
+    settingUp ? SETUP_REFRESH_MS : STATUS_REFRESH_MS,
+    !statusUnsupported,
+  );
   const canCheck = useAtomValue(serverEnvironment.checkHubNodes.permissionAtom(environmentId));
   const canRemove = useAtomValue(serverEnvironment.removeHubNode.permissionAtom(environmentId));
   const canDismiss = useAtomValue(

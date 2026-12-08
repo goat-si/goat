@@ -3,15 +3,17 @@
 #   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets) and changed-crate-scoped
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
-#   changes). Docs/governance-only changes skip both fast code checks; Rust-free UI/mobile/v1 changes skip Rust.
+#   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
+#   hosted runner). Docs/governance-only changes skip both fast code checks; Rust-free UI/mobile/v1 changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
 # * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on goat2 pushes touching Rust manifests/lockfile so fork PRs
 #   restore warm dependencies instead of compiling 48 crates cold.
-# * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Pen, Web & Desktop, Web browser, Mobile)
-#   runs only on manual workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
+# * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Cross-platform: Windows cross-lint,
+#   Windows unit tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
+#   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
 #   goat2-release.yml prepare require those exact job names, which PR/push runs never emit. Routine: docs/RELEASE.md
 #   "Full CI before a release" (scripts/ci-full.sh <sha>).
@@ -31,10 +33,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust, web, mobile, pen, fast, rust-crates, or warm-hosted-cache"
+        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, mobile, pen, fast, rust-crates, or warm-hosted-cache"
         type: choice
         default: full
-        options: [full, rust, web, mobile, pen, fast, rust-crates, warm-hosted-cache]
+        options: [full, rust, windows, macos, web, mobile, pen, fast, rust-crates, warm-hosted-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -60,6 +62,10 @@ jobs:
   # ubuntu-latest (the scaler also cancels an untrusted run that asks for lidge). The box keeps pnpm, Go and cargo
   # registry caches in the slot HOME, so the GitHub caches for those are hosted-only; rust-cache keeps a separate
   # "lidge" key because the box (Ubuntu 26.04) links build scripts against a newer glibc than ubuntu-latest has.
+  # The fast PR subset (Repo Hygiene, Detect changed areas, Fast TypeScript checks, Fast Rust check, PR Fast Gate)
+  # stays on ubuntu-latest, which starts in seconds, unless the repository variable FAST_CI_LIDGE is also on: set it
+  # when the hosted queue backs up (2026-12-08: fast runs queued for 15+ minutes behind the release cache warm-up)
+  # and clear it when hosted runners start promptly again. The same fork rule applies.
   # "Prepare the lidge slot" (self-hosted only, before checkout): a slot keeps _work between jobs (GOAT 1 dev checkouts
   # with .repos/ included) and checkout cannot always switch such a tree (CI run 47241826743), so the workspace is
   # emptied. The box's 32 cores serve up to 14 jobs, so each job is sized like a large hosted runner (CARGO_BUILD_JOBS,
@@ -226,6 +232,197 @@ jobs:
         run: |
           echo "Rust lint: $LINT_RESULT; Rust test shards: $TESTS_RESULT"
           [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
+
+  # Windows and macOS gates (owner 2026-12-08): #[cfg(windows)] and #[cfg(target_os = "macos")] code is otherwise first
+  # compiled and linted by a release build. Full suite only, like Rust; lane=windows and lane=macos run one platform.
+  # "Cross-platform" is the required check name (scripts/goat2-release.ts REQUIRED_CI_JOBS, goat2-release.yml).
+  windows-lint:
+    name: Windows cross-lint
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust' || inputs.lane == 'windows') }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: clippy
+          targets: x86_64-pc-windows-msvc
+      # See rust-lint: keep only the pinned toolchain on hosted images so the cache key stays stable.
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: ./.github/actions/setup-cargo-xwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          cache-on-failure: true
+
+      - name: Lint Windows workspace targets (Clippy)
+        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+
+  # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling; green
+  # once #4476 lands (native probe on 62d0c3e69f99, two identical runs). Integration test binaries are left out: many
+  # start Unix fixtures (sh scripts, chmod +x fakes). Left out until their Windows failures are fixed (same probe):
+  # goat2-engine-sdk (29 lib tests use Unix programs such as /bin/cat), goat2-host-core (7), goat2-host-engines (8),
+  # goat2-host-speech (4), goat2-host-device (3), goat2-host-worktree (1), goat2-host-assets (8), goat2-host-cli (1),
+  # goat2-host-ws (two tests hang), goat2-host-forge (its deadline test waits 600 s on Windows).
+  windows-tests:
+    name: Windows unit tests
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust' || inputs.lane == 'windows') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      WINDOWS_TEST_CRATES: >-
+        goat2-engine-api
+        goat2-engine-acp
+        goat2-engine-claude
+        goat2-engine-codex
+    steps:
+      # Same as goat2-release-cache.yml: Defender scanning every build file roughly doubles a cold Windows build.
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-tests
+          cache-on-failure: true
+
+      - name: Run Windows unit tests
+        run: |
+          set -euo pipefail
+          read -r -a crates <<< "$WINDOWS_TEST_CRATES"
+          args=()
+          for crate in "${crates[@]}"; do args+=(-p "$crate"); done
+          echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
+          cargo test --locked --no-fail-fast --lib "${args[@]}"
+
+  # Clippy for the macOS build of the workspace, plus unit tests (--lib) for the crates with macOS-only code paths. Both
+  # runners are headless (no TCC grants, the runner service is the responsible process, no login keychain prompt), so
+  # the test list holds crates whose macOS tests use fakes for drivers, launchd and permissions; see MACOS_TEST_CRATES.
+  # The mac-studio runner (MAC_STUDIO_RUNNERS on) never takes fork pull request code; everything else uses macos-15.
+  macos:
+    name: macOS lint & tests
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust' || inputs.lane == 'macos') }}
+    runs-on: ${{ vars.MAC_STUDIO_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","goat","mac-studio"]') || 'macos-15' }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      MACOS_TEST_CRATES: >-
+        goat2-host-cua
+        goat2-sandbox
+        goat2-host-kit
+        goat2-fleet
+        goat2-screen-cell
+        goat2-host-worktree
+        goat2-host-service
+    steps:
+      # The mac-studio runner keeps its workspace between jobs (see goat2-release.yml desktop_mac): start empty.
+      - name: Empty the runner workspace
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: clippy
+
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos${{ runner.environment == 'self-hosted' && '-mac-studio' || '' }}
+          cache-on-failure: true
+
+      - name: Check and lint workspace targets (Clippy)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run macOS unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          read -r -a crates <<< "$MACOS_TEST_CRATES"
+          args=()
+          for crate in "${crates[@]}"; do args+=(-p "$crate"); done
+          echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
+          cargo test --locked --no-fail-fast --lib "${args[@]}"
+
+  cross-platform:
+    name: Cross-platform
+    needs: [windows-lint, windows-tests, macos]
+    # always(): a failed, cancelled or skipped platform job turns this check red, as in "Rust".
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require Windows lint, Windows unit tests and macOS
+        env:
+          WINDOWS_LINT_RESULT: ${{ needs.windows-lint.result }}
+          WINDOWS_TESTS_RESULT: ${{ needs.windows-tests.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+        run: |
+          echo "Windows cross-lint: $WINDOWS_LINT_RESULT; Windows unit tests: $WINDOWS_TESTS_RESULT; macOS: $MACOS_RESULT"
+          [ "$WINDOWS_LINT_RESULT" = success ] && [ "$WINDOWS_TESTS_RESULT" = success ] && [ "$MACOS_RESULT" = success ]
+
   pen:
     name: Pen (Go)
     # Full suite only (see the CI policy at the top).
@@ -459,10 +656,26 @@ jobs:
 
   hygiene:
     name: Repo Hygiene
-    # Pure git/python hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds.
-    runs-on: ubuntu-latest
+    # Pure git/python hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds
+    # (FAST_CI_LIDGE moves it to lidge while the hosted queue is backed up; see above jobs).
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - name: Reject *.dSYM bundles
@@ -551,7 +764,7 @@ jobs:
   changes:
     name: Detect changed areas
     if: ${{ github.event_name != 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.detect.outputs.mode }}
@@ -565,6 +778,21 @@ jobs:
       pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -678,11 +906,26 @@ jobs:
     name: Fast TypeScript checks
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web' || inputs.lane == 'fast')) || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.ts == 'true')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
@@ -692,7 +935,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -710,13 +953,28 @@ jobs:
     name: Fast Rust check
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
@@ -736,6 +994,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: fast-check
+          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
@@ -782,6 +1041,83 @@ jobs:
           read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
           echo "+ cargo check --locked --all-targets ${cargo_args[*]}"
           cargo check --locked --all-targets "${cargo_args[@]}"
+
+  # Windows twin of Fast Rust check on the same hosted runner (never lidge): cargo xwin check of the affected crates for
+  # x86_64-pc-windows-msvc, so #[cfg(windows)] breakage shows up on the pull request instead of in the release build.
+  fast-windows:
+    name: Fast Windows Rust check
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: x86_64-pc-windows-msvc
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: ./.github/actions/setup-cargo-xwin
+
+      # A cache of its own: the Windows target builds every dependency again. Written only on goat2, as in fast-rust.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-check-windows
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+          cache-on-failure: true
+
+      # Same selection as fast-rust.
+      - name: Select affected Rust crates
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true' && '1' || '' }}
+          INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_CRATES" ]; then
+              out="$(python3 scripts/ci-select-rust-crates.py --crates "$INPUT_CRATES" --format github-output)"
+            else
+              out="$(printf 'rust=true\nmode=workspace\ncrates=\ntouched=\ncheck_args=--workspace\nrust_deps_changed=false\nreason=dispatch-fast\n')"
+            fi
+          else
+            args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA" --format github-output)
+            if [ -n "$FORCE_WORKSPACE" ]; then
+              args+=(--force-workspace)
+            fi
+            out="$(python3 scripts/ci-select-rust-crates.py "${args[@]}")"
+          fi
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Check affected Windows targets
+        shell: bash
+        env:
+          SELECT_MODE: ${{ steps.select.outputs.mode }}
+          CHECK_ARGS: ${{ steps.select.outputs.check_args }}
+        run: |
+          set -euo pipefail
+          if [ "$SELECT_MODE" = "none" ]; then
+            echo "fast-windows: no Rust crates affected; skipping cargo xwin check"
+            exit 0
+          fi
+          read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
+          echo "+ cargo xwin check --target x86_64-pc-windows-msvc --locked --all-targets ${cargo_args[*]}"
+          cargo xwin check --target x86_64-pc-windows-msvc --locked --all-targets "${cargo_args[@]}"
 
   # Keeps the hosted ubuntu-latest `shared-key: fast-check` cache warm when goat2 runs on self-hosted `lidge`
   # (Ubuntu 26.04 glibc != ubuntu-latest glibc). Without this job, no goat2 push writes the hosted cache and every
@@ -1087,9 +1423,9 @@ jobs:
   # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen]
     if: ${{ always() && github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Verify PR checks
@@ -1100,6 +1436,7 @@ jobs:
           R_CHANGES: ${{ needs.changes.result }}
           R_FAST_TS: ${{ needs.fast-typescript.result }}
           R_FAST_RUST: ${{ needs.fast-rust.result }}
+          R_FAST_WINDOWS: ${{ needs.fast-windows.result }}
           R_PR_RUST_TEST: ${{ needs.pr-rust-test.result }}
           R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
@@ -1107,12 +1444,12 @@ jobs:
           R_PR_PEN: ${{ needs.pr-pen.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-web=$R_PR_WEB pr-mobile=$R_PR_MOBILE pr-pen=$R_PR_PEN"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-web=$R_PR_WEB pr-mobile=$R_PR_MOBILE pr-pen=$R_PR_PEN"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_WEB" "$R_PR_MOBILE" "$R_PR_PEN"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_WEB" "$R_PR_MOBILE" "$R_PR_PEN"; do
             case "$res" in
               success|skipped) ;;
               *)
