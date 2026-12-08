@@ -1,7 +1,9 @@
 import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
 import {
-  HOST_FRAME_MAX_BYTES,
+  hostStatusBotModelPolicy,
+  remoteThreadOp,
+  remoteThreadOpRefusal,
   type LiveViewInputAck,
   type LiveViewInputEvent,
   type MachineRef,
@@ -10,14 +12,22 @@ import {
 } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { ConnectionTransientError } from "../connection/model.ts";
-import { utf8ByteLength } from "@goat2/client";
+import {
+  HOST_SILENCE_TIMEOUT_MS,
+  HOST_TYPES,
+  PHONE_WIRE_PROTOCOL_VERSION,
+  exceedsClientFrameLimit,
+  exceedsHostFrameLimit,
+} from "@goat2/client";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
-import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, DecodedPhoneHello as PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
 
-export const PHONE_WIRE_PROTOCOL_VERSION = 1;
-// WS_MAX_CLIENT_MESSAGE_BYTES in crates/goat2-contracts/src/limits.rs is not generated in TS.
-const CLIENT_FRAME_MAX_BYTES = 8 * 1024 * 1024;
+export {
+  HOST_SILENCE_TIMEOUT_MS,
+  HOST_TYPES,
+  PHONE_WIRE_PROTOCOL_VERSION,
+  exceedsHostFrameLimit,
+};
 export class Goat2WireClosedError extends Data.TaggedError("Goat2WireClosedError")<{ code: number; reason: string }> {}
 export class Goat2WireError extends Data.TaggedError("Goat2WireError")<{ message: string; kind?: "protocol" | "unsupported_version" }> {}
 export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ code: string; reason: string; message: string }> {}
@@ -31,80 +41,6 @@ export class Goat2HostStatusTimeoutError extends ConnectionTransientError {
   }
 }
 
-// Recognized host variants; unknown types are counted but never dispatched.
-// Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
-// counted as unknown and never dispatched). phone_hello is the handshake, handled before dispatch.
-const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> = {
-  agent_cursor: true,
-  browser_tab_owner: true,
-  browser_tab_owners_caught_up: true,
-  appearance_updated: true,
-  artifact_updated: true,
-  attention: true,
-  bot_changed: true,
-  bot_proposal_changed: true,
-  bot_removed: true,
-  bot_work_changed: true,
-  card_changed: true,
-  card_removed: true,
-  cards_caught_up: true,
-  cards_changed: true,
-  cards_reset: true,
-  close_permission_guide: true,
-  command_result: true,
-  computer_use_state: true,
-  error: true,
-  fleet: true,
-  fleet_delta: true,
-  fleet_summary: true,
-  fleet_usage: true,
-  fleet_usage_delta: true,
-  git_action_progress: true,
-  host_status: true,
-  inbox: true,
-  item_started: true,
-  keybindings_updated: true,
-  launch_fold: true,
-  live_view_control_changed: true,
-  memory_status: true,
-  mesh_hello: true,
-  page: true,
-  phone_pairing: true,
-  phone_pairing_ended: true,
-  phones: true,
-  ping: true,
-  preview_frame: true,
-  project_clones: true,
-  projects: true,
-  providers: true,
-  pull_request_changed: true,
-  pull_request_refreshes: true,
-  screen_tab_cancel: true,
-  screen_tab_request: true,
-  settings: true,
-  show_permission_guide: true,
-  storage_cleanup_report: true,
-  storage_cleanup_run: true,
-  terminal_exited: true,
-  terminal_output: true,
-  terminal_resized: true,
-  text_append: true,
-  thread_caught_up: true,
-  thread_event: true,
-  thread_event_batch: true,
-  thread_reset: true,
-  thread_usage: true,
-  usage: true,
-  vcs_branch_changed: true,
-  vcs_commits: true,
-  vcs_diff: true,
-  vcs_diff_file_contents: true,
-  vcs_patch: true,
-  vcs_status_changed: true,
-  workspace_changed: true,
-  workspace_watching: true,
-};
-export const HOST_TYPES: ReadonlySet<string> = new Set(Object.keys(HOST_TYPE_FLAGS));
 export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
 export type LiveViewControlChangedFrame = Extract<HostFrame, { type: "live_view_control_changed" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
@@ -122,15 +58,6 @@ const uuid = () => {
 };
 
 /** Scoped phone frame session. Correlation follows apps/web/src/host/client.ts; no reconnect or retries. */
-// The host emits a ping every 30s (goat2-contracts/src/limits.rs PING_INTERVAL_SECS) and waits
-// 3x (90s) before dropping a silent peer; match that 90s ceiling here so cellular handovers do
-// not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
-export const HOST_SILENCE_TIMEOUT_MS = 90_000;
-// Every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so data.length * 3 <= limit
-// proves the frame fits in O(1) without scanning every character on Hermes.
-export const exceedsHostFrameLimit = (data: string) =>
-  data.length * 3 > HOST_FRAME_MAX_BYTES &&
-  (data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES);
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
   // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
   let self: object | null = null;
@@ -232,10 +159,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return closedError;
     let data: string;
     try { data = JSON.stringify(frame); } catch { return new Goat2WireError({ message: "Cannot serialize frame" }); }
-    if (
-      data.length * 3 > CLIENT_FRAME_MAX_BYTES &&
-      (data.length > CLIENT_FRAME_MAX_BYTES || utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES)
-    ) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
+    if (exceedsClientFrameLimit(data)) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
     if (socket.readyState !== 1) return new Goat2WireError({ message: "Socket is not open" });
     try { socket.send(data); } catch { return new Goat2WireError({ message: "Socket send failed" }); }
   };

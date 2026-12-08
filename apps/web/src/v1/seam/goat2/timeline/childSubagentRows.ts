@@ -6,15 +6,21 @@ import { collectKnownRemoteNodeIds, findThreadCard, matchesThreadParent, threadK
 import type { ThreadCard } from "../../../../host/wire.ts";
 import type { ServerProviderEntry } from "../../../../providers/wire.ts";
 import {
+  buildDelegatedTaskSource,
   childSubagentTitle,
-  delegatedTaskSummary,
+  combineWakeOutcomes,
+  driverNamedByInstance,
   firstLine,
+  formatCoalescedWakeSummary,
   mapChildNotificationOutcome,
   mapChildSubagentStatus,
   parseChildCompletionWakeHeader,
+  resolveChildWakeTitle,
+  shouldClearChildStartedAt,
   validProviderSlug,
   type ChildNotificationOutcome,
   type ChildSubagentStatus,
+  type DelegatedTaskWakeRecord,
   type ParsedChildWakeHeader,
 } from "@goat2/client";
 
@@ -152,7 +158,7 @@ export function applyChildReportedSubagentItem(input: ApplyChildReportedInput): 
   if (input.existing) {
     const existing = input.existing;
     const startedAt = typeof existing["startedAt"] === "string" ? existing["startedAt"] : null;
-    if (startedAt !== null && Date.parse(startedAt) >= Date.parse(input.at)) {
+    if (shouldClearChildStartedAt(startedAt, input.at)) {
       existing["startedAt"] = null;
     }
     existing["status"] = mappedStatus;
@@ -207,69 +213,8 @@ export function subagentItemTitle(entry: EncodedTurnItem | undefined): string | 
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-interface DelegatedTaskWakeRecord {
-  readonly taskId: string;
-  readonly childThreadId?: string | undefined;
-  title: string;
-  outcome: ChildNotificationOutcome;
-}
-
 export interface CoalescedNotificationState {
   readonly records: DelegatedTaskWakeRecord[];
-}
-
-function resolveWakeTitle(
-  childCard: ChildCardMeta | undefined,
-  existingSubagentTitle: string | undefined,
-  childThreadId: string | undefined,
-): string {
-  const cardTitle = childCard?.title.trim();
-  if (cardTitle) return cardTitle;
-  const subagentTitle = existingSubagentTitle?.trim();
-  if (subagentTitle) return subagentTitle;
-  const trimmedChildId = childThreadId?.trim();
-  if (trimmedChildId) return trimmedChildId;
-  return "subagent";
-}
-
-function formatCoalescedWakeSummary(records: readonly DelegatedTaskWakeRecord[]): string {
-  const first = records[0];
-  if (records.length === 1 && first) {
-    return delegatedTaskSummary(first.title, first.outcome);
-  }
-  const titles = records.map((record) => record.title).join(", ");
-  const allFailed = records.every((record) => record.outcome === "failed");
-  if (allFailed) return `${records.length} delegated tasks failed: ${titles}`;
-  const allCancelled = records.every((record) => record.outcome === "cancelled");
-  if (allCancelled) return `${records.length} delegated tasks stopped: ${titles}`;
-  return `${records.length} delegated tasks finished: ${titles}`;
-}
-
-function combineWakeOutcomes(records: readonly DelegatedTaskWakeRecord[]): ChildNotificationOutcome {
-  if (records.some((record) => record.outcome === "failed")) return "failed";
-  if (records.length > 0 && records.every((record) => record.outcome === "cancelled")) return "cancelled";
-  return "completed";
-}
-
-function buildDelegatedTaskSource(records: readonly DelegatedTaskWakeRecord[]): {
-  readonly kind: "delegated_task";
-  readonly taskIds: readonly string[];
-  readonly childThreadId?: string;
-} {
-  const taskIds = records.map((record) => record.taskId);
-  const distinctChildIds = new Set<string>();
-  for (const record of records) {
-    if (record.childThreadId) distinctChildIds.add(record.childThreadId);
-  }
-  const soleChildId =
-    records.length === 1 && distinctChildIds.size === 1
-      ? records[0]?.childThreadId
-      : distinctChildIds.size === 1 && records.every((record) => record.childThreadId !== undefined)
-        ? records[0]?.childThreadId
-        : undefined;
-  return soleChildId
-    ? { kind: "delegated_task", taskIds, childThreadId: soleChildId }
-    : { kind: "delegated_task", taskIds };
 }
 
 export interface AppendChildWakeNotificationInput {
@@ -294,7 +239,7 @@ export function appendOrCoalesceChildWakeNotification(input: AppendChildWakeNoti
   const trimmedChildId = input.childThreadId?.trim() || undefined;
   const taskId = trimmedChildId ?? input.inputId;
   const outcome = mapChildNotificationOutcome(input.reportedStatus);
-  const title = resolveWakeTitle(input.childCard, input.existingSubagentTitle, trimmedChildId);
+  const title = resolveChildWakeTitle(input.childCard?.title, input.existingSubagentTitle, trimmedChildId);
 
   const previous = input.order[input.order.length - 1];
   const previousState = previous && previous.runId === input.runId ? input.coalescedNotices.get(previous) : undefined;
@@ -342,31 +287,6 @@ export function appendOrCoalesceChildWakeNotification(input: AppendChildWakeNoti
 
 /** The provider list of the remote machine a thread runs on (`useMachineProviders`), null when not known. */
 export type ThreadMachineProviders = readonly ServerProviderEntry[] | null;
-
-/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`), as v1 ProviderDriverKind. */
-const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
-  ["claudeagent", "claudeAgent"],
-  ["claude", "claudeAgent"],
-  ["codex", "codex"],
-  ["antigravity", "antigravity"],
-  ["grok", "grok"],
-  ["cursor", "cursor"],
-  ["opencode", "opencode"],
-  ["muse", "muse"],
-  ["omo", "omo"],
-  ["pi", "pi"],
-  ["fx", "fx"],
-];
-const INSTANCE_DRIVER_SEPARATORS = new Set(["-", "_", ":"]);
-
-function driverNamedByInstance(providerInstanceId: string): string | null {
-  const normalized = providerInstanceId.trim().toLowerCase();
-  for (const [prefix, driver] of INSTANCE_DRIVER_PREFIXES) {
-    if (normalized === prefix) return driver;
-    if (normalized.startsWith(prefix) && INSTANCE_DRIVER_SEPARATORS.has(normalized.charAt(prefix.length))) return driver;
-  }
-  return null;
-}
 
 /**
  * The driver a child card runs on: its own machine's catalog entry for the instance (this machine's for a local child,

@@ -24,7 +24,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
+import { MachineInterestCoordinator, collectAcceptedClientRequestIds, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -751,9 +751,7 @@ export class HostClient {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
         const replayRule = cached.replayRules?.[threadId];
-        for (const line of lines) {
-          if (line.type === "input.accepted" && line.clientRequestId) cachedAcceptedIds.add(line.clientRequestId);
-        }
+        for (const id of collectAcceptedClientRequestIds(lines)) cachedAcceptedIds.add(id);
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }) };
       }
@@ -1881,8 +1879,8 @@ export class HostClient {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
     }
     if (frame.type === "thread_event_batch") {
-      const accepted = frame.lines.flatMap((line) => line.type === "input.accepted" ? [(line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId] : []);
-      if (accepted.length > 0) this.outbox.onAccepted(new Set(accepted));
+      const accepted = collectAcceptedClientRequestIds(frame.lines, { includeEmpty: true });
+      if (accepted.size > 0) this.outbox.onAccepted(accepted);
     }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {

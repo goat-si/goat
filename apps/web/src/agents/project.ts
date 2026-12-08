@@ -1,3 +1,4 @@
+import { isNewerSubagentRecord } from '@goat2/client'
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { type HostState } from '../host/store.ts'
 import { deriveThreadCached } from '../host/HostProvider.tsx'
@@ -143,7 +144,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
         firstAt: earliest(old.firstAt, record.firstAt), lastAt: Math.max(old.lastAt, record.lastAt) })
       return
     }
-    const newer = !old || record.lastSeq > old.lastSeq || (record.lastSeq === old.lastSeq && (record.lastAt > old.lastAt || (record.lastAt === old.lastAt && terminal(record.status) && !terminal(old.status))))
+    const newer = !old || isNewerSubagentRecord(
+      { lastSeq: old.lastSeq, updatedAtMs: old.lastAt, isTerminal: terminal(old.status) },
+      { lastSeq: record.lastSeq, updatedAtMs: record.lastAt, isTerminal: terminal(record.status) },
+    )
     if (!old) candidates.set(key, record)
     else if (newer) candidates.set(key, { ...record, firstItemId: old.firstItemId || record.firstItemId })
     else if (!old.firstItemId && record.firstItemId) candidates.set(key, { ...old, firstItemId: record.firstItemId })
