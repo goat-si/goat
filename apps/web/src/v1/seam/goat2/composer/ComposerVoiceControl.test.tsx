@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerVoiceControl } from "./ComposerVoiceControl.tsx";
 import { transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
 import { installFakeMicrophone, type FakeMicrophone } from "../../../../voice/voiceTestFakes.ts";
+import { VOICE_PREFERENCES_STORAGE_KEY, writeVoicePreferences, DEFAULT_VOICE_PREFERENCES } from "../../../../voice/voicePreferences.ts";
 
 vi.mock("../../components/chat/ComposerVoiceButton.tsx", () => ({
-  ComposerVoiceButton: ({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) => createElement("button", { onClick, disabled }, "Voice"),
+  ComposerVoiceButton: ({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) => createElement("button", { onClick, disabled, "data-composer-voice-button": "", "data-voice-state": "ready" }, "Voice"),
   transcribeSpeechAudio: vi.fn(),
 }));
 vi.mock("../../../../voice/pcmCaptureWorkletUrl.ts", () => ({ default: "/assets/pcm-capture-worklet.js" }));
@@ -25,8 +26,9 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
   mic = installFakeMicrophone();
   vi.mocked(transcribeSpeechAudio).mockReset();
+  localStorage.clear();
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
 
 describe("ComposerVoiceControl", () => {
   it("records, stops tracks, sends raw PCM16 and inserts a nonempty transcript", async () => {
@@ -168,5 +170,139 @@ describe("ComposerVoiceControl", () => {
     act(() => root.render(null));
     await tick();
     expect(signals[3]?.aborted).toBe(true);
+  });
+});
+
+describe("ComposerVoiceControl dictation preferences", () => {
+  const stopButton = '[aria-label="Confirm voice text"], [aria-label="Stop recording"]';
+
+  it("sends the input language chosen in Settings to transcription", async () => {
+    localStorage.setItem(VOICE_PREFERENCES_STORAGE_KEY, JSON.stringify({ language: "ko", pushToTalkEnabled: false, transcribeAfterStop: true }));
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("안녕하세요"));
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click("button"); await tick(); act(() => mic.speak(0.1));
+    click(stopButton); await tick();
+    expect(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].locale).toBe("ko-KR");
+  });
+
+  it("keeps the browser language when Settings says automatic or the stored value is malformed", async () => {
+    localStorage.setItem(VOICE_PREFERENCES_STORAGE_KEY, "{not json");
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("hi"));
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click("button"); await tick(); act(() => mic.speak(0.1));
+    click(stopButton); await tick();
+    expect(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].locale).toBe(navigator.language || "en-US");
+  });
+
+  it("with automatic transcription off, keeps the recording after stop and transcribes it only when asked", async () => {
+    localStorage.setItem(VOICE_PREFERENCES_STORAGE_KEY, JSON.stringify({ language: "auto", pushToTalkEnabled: false, transcribeAfterStop: false }));
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("held words"));
+    const insert = vi.fn();
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
+    click("button"); await tick(); act(() => mic.speak(0.5));
+    click(stopButton); await tick();
+    expect(mic.stopped).toHaveBeenCalledOnce();
+    expect(transcribeSpeechAudio).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Recording ready");
+    click('[aria-label="Transcribe recording"]'); await tick();
+    expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    expect(atob(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].audioBase64).length).toBe(24_000);
+    expect(insert).toHaveBeenCalledWith("held words");
+    expect(host.textContent).toBe("Voice");
+  });
+
+  it("with automatic transcription off, a failed transcription keeps the recording so it can be sent again, and Cancel drops it", async () => {
+    writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, transcribeAfterStop: false });
+    vi.mocked(transcribeSpeechAudio).mockResolvedValueOnce({ ok: false, code: "failed", message: "Service failed" });
+    const insert = vi.fn();
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
+    click("button"); await tick(); act(() => mic.speak(0.1));
+    click(stopButton); await tick();
+    click('[aria-label="Transcribe recording"]'); await tick();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Service failed");
+    expect(host.querySelector('[aria-label="Transcribe recording"]')).not.toBeNull();
+    click('[aria-label="Cancel voice recording (Escape)"]'); await tick();
+    expect(host.textContent).toBe("Voice");
+    expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  describe("push-to-talk", () => {
+    let editor: HTMLTextAreaElement;
+    const composer = () => {
+      // The control lives inside the composer form, next to the prompt editor.
+      act(() => root.unmount());
+      const form = document.createElement("div");
+      form.setAttribute("data-chat-composer-form", "true");
+      editor = document.createElement("textarea");
+      const slot = document.createElement("div");
+      form.append(editor, slot);
+      host.append(form);
+      root = createRoot(slot);
+      act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    };
+    const altSpace = (type: "keydown" | "keyup", target: EventTarget, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent(type, { key: " ", code: "Space", altKey: type === "keydown", bubbles: true, cancelable: true, ...init });
+      act(() => { target.dispatchEvent(event); });
+      return event;
+    };
+
+    it("records while Alt+Space is held in this composer and transcribes on release", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+      vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
+      composer();
+      const down = altSpace("keydown", editor); await tick();
+      expect(down.defaultPrevented).toBe(true);
+      expect(host.textContent).toContain("Listening");
+      expect(altSpace("keydown", editor, { repeat: true }).defaultPrevented).toBe(true);
+      act(() => mic.speak(0.1));
+      altSpace("keyup", editor); await tick();
+      expect(mic.stopped).toHaveBeenCalledOnce();
+      expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    });
+
+    it("does nothing while the preference is off, outside the composer, or with other modifiers", async () => {
+      composer();
+      altSpace("keydown", editor); await tick();
+      expect(host.textContent).toBe("Voice");
+      // Turning it on in Settings reaches the open composer without a reload.
+      act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true }));
+      const outside = document.createElement("textarea");
+      document.body.append(outside);
+      expect(altSpace("keydown", outside).defaultPrevented).toBe(false);
+      altSpace("keydown", editor, { ctrlKey: true }); await tick();
+      outside.remove();
+      expect(host.textContent).toBe("Voice");
+      altSpace("keydown", editor); await tick();
+      expect(host.textContent).toContain("Listening");
+    });
+
+    it("drops a press released before the microphone opens", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+      let grant!: (value: unknown) => void;
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementation(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+      composer();
+      altSpace("keydown", editor);
+      altSpace("keyup", editor);
+      await act(async () => { grant({ getTracks: () => [{ stop: mic.stopped }] }); await Promise.resolve(); });
+      await tick();
+      expect(mic.stopped).toHaveBeenCalledOnce();
+      expect(transcribeSpeechAudio).not.toHaveBeenCalled();
+      expect(host.textContent).toBe("Voice");
+    });
+
+    it("stops a held recording on release even after push-to-talk was turned off while it was held", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+      vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
+      composer();
+      altSpace("keydown", editor); await tick();
+      expect(host.textContent).toContain("Listening");
+      act(() => mic.speak(0.1));
+      // Settings › Voice in another window turns push-to-talk off while the shortcut is held here.
+      act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: false }));
+      altSpace("keyup", editor); await tick();
+      expect(mic.stopped).toHaveBeenCalledOnce();
+      expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    });
   });
 });

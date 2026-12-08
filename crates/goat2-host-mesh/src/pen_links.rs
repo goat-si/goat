@@ -315,6 +315,9 @@ pub enum MachineOpError {
     VersionMismatch,
     /// Remote peer could not be reached within the bounded connect wait.
     Unreachable,
+    /// The authenticated link came up, but the peer's host status could not be read and no earlier status is
+    /// cached, so the machine has nothing to show yet. Retrying may succeed.
+    StatusUnavailable,
 }
 
 fn idle_link_status() -> MachineLinkStatus {

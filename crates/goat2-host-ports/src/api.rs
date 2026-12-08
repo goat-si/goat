@@ -225,6 +225,18 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    /// Save the person's Settings > Appearance change (`update_appearance`: theme mode, active
+    /// palette, imported themes): the settings now saved, or why nothing was written. A saved change
+    /// reaches every `watch_appearance` receiver. Hosts that serve `watch_appearance` serve this.
+    fn update_appearance(
+        &self,
+        _patch: goat2_contracts::ClientAppearancePatch,
+    ) -> Result<goat2_contracts::ClientAppearanceSettings, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "appearance settings are not kept by this host",
+        )))
+    }
     fn read_client_preferences(
         &self,
     ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {

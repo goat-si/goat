@@ -1,0 +1,511 @@
+//! The inbound record pump of a Pi session and the Pi process spawn.
+use super::*;
+
+pub(super) async fn pump(
+    mut inbound: mpsc::UnboundedReceiver<Inbound>,
+    mut startup: VecDeque<Inbound>,
+    shared: Arc<Mutex<Shared>>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    client: Arc<Client>,
+) {
+    while let Some(msg) = match startup.pop_front() {
+        Some(msg) => Some(msg),
+        None => inbound.recv().await,
+    } {
+        match msg {
+            Inbound::Closed(reason) => {
+                let mut state = shared.lock().await;
+                if !state.exited
+                    && let Some((key, _)) = state.wake.take()
+                {
+                    let _ = tx.send(EngineEvent::ContinuationWithdrawn { key });
+                }
+                state.exit(reason, &tx);
+                return;
+            }
+            Inbound::Record(record) => {
+                let mut state = shared.lock().await;
+                if state.exited {
+                    // Records Pi wrote before it was stopped are not events of this session.
+                    continue;
+                }
+                if record.get("type").and_then(Value::as_str) == Some("response") {
+                    let id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                    if (state.barriers.contains_key(id) || state.idle_probe.as_deref() == Some(id))
+                        && record.get("success").and_then(Value::as_bool) == Some(true)
+                        && changed_session(&state, &record["data"])
+                    {
+                        let process = state.exit(
+                            "Pi session file changed; cannot safely resume this session",
+                            &tx,
+                        );
+                        drop(state);
+                        if let Some(process) = process {
+                            process.lock().await.kill_group();
+                        }
+                        return;
+                    }
+                    if let Some(barrier) = state.barriers.remove(id) {
+                        let idle = record.get("success").and_then(Value::as_bool) == Some(true)
+                            && (state.wake.is_some()
+                                || (record.pointer("/data/isStreaming").and_then(Value::as_bool)
+                                    == Some(false)
+                                    && record
+                                        .pointer("/data/isCompacting")
+                                        .and_then(Value::as_bool)
+                                        != Some(true)
+                                    && record
+                                        .pointer("/data/pendingMessageCount")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0)
+                                        == 0
+                                    && !state.unowned));
+                        let _ = barrier.send(idle);
+                        continue;
+                    }
+                    if let Some(pending) = state.pending_prompts.remove(id) {
+                        let success = record.get("success").and_then(Value::as_bool) == Some(true);
+                        if let Some(input_ids) = state.steer_inputs.remove(id)
+                            && let Some(turn_id) = state.turn.clone()
+                        {
+                            if !success {
+                                // An accepted compact steer Pi rejects never ran; a rejected
+                                // prompt steer was never accepted (its steer() is Declined).
+                                if matches!(pending, PendingPrompt::CompactSteer) {
+                                    let _ = tx.send(EngineEvent::SteerUpdated {
+                                        turn_id,
+                                        input_ids,
+                                        status: SteerStatus::Cancelled {
+                                            reason: "Pi compact failed.".into(),
+                                        },
+                                    });
+                                }
+                            } else if record.pointer("/data/disposition").and_then(Value::as_str)
+                                == Some("queued")
+                            {
+                                state.unread_steers.push_back(input_ids);
+                            } else {
+                                let _ = tx.send(EngineEvent::SteerUpdated {
+                                    turn_id,
+                                    input_ids,
+                                    status: SteerStatus::Completed,
+                                });
+                            }
+                        }
+                        let is_start = matches!(
+                            pending,
+                            PendingPrompt::Start
+                                | PendingPrompt::CompactStart
+                                | PendingPrompt::CompactTaken { start: true }
+                        );
+                        let is_compact = matches!(
+                            pending,
+                            PendingPrompt::CompactStart
+                                | PendingPrompt::CompactSteer
+                                | PendingPrompt::CompactTaken { .. }
+                        );
+                        if is_start
+                            && record.pointer("/data/disposition").and_then(Value::as_str)
+                                == Some("handled")
+                        {
+                            state.start_user_pending = false;
+                        }
+                        if let PendingPrompt::Steer(sender) = pending {
+                            // Pi's error text is never passed on (fixed reason).
+                            let reason = crate::pi::failure::safe(
+                                record.get("error").and_then(Value::as_str),
+                                "Pi rejected the steer.",
+                            );
+                            let _ = sender.send(if success {
+                                Ok(())
+                            } else {
+                                Err(reason.to_owned())
+                            });
+                        }
+                        // A failed compact steer only settles that steer (Cancelled above, or
+                        // already Completed at compaction_start); the turn continues, as v1
+                        // only logs it (adapter.ts:2046-2054). A failed start fails the turn.
+                        if !success && is_start && !(is_compact && state.compacting) {
+                            if let Some(turn) = state.turn.clone() {
+                                // Pi's compact error text is not passed on (fixed reason).
+                                let reason = if is_compact {
+                                    "Pi compact failed.".to_owned()
+                                } else {
+                                    crate::pi::failure::safe(
+                                        record.get("error").and_then(Value::as_str),
+                                        "Pi rejected the prompt.",
+                                    )
+                                };
+                                if state.written_compact_steers() {
+                                    // Pi may still run a written compact steer: keep the turn
+                                    // until Pi answers it; prompt steers awaiting their ack
+                                    // answer Unknown.
+                                    state.pending_prompts.retain(|_, pending| {
+                                        matches!(
+                                            pending,
+                                            PendingPrompt::CompactSteer
+                                                | PendingPrompt::CompactTaken { start: false }
+                                        )
+                                    });
+                                    let kept: HashSet<String> =
+                                        state.pending_prompts.keys().cloned().collect();
+                                    state.steer_inputs.retain(|id, _| kept.contains(id));
+                                    state.deferred_failure = Some(reason);
+                                } else {
+                                    state.fail_turn(&turn, &reason, &tx);
+                                }
+                            }
+                        } else if let Some(reason) = state.deferred_failure.clone()
+                            && !state.written_compact_steers()
+                        {
+                            if let Some(turn) = state.turn.clone() {
+                                state.fail_turn(&turn, &reason, &tx);
+                            }
+                        } else if state.pending_prompts.is_empty()
+                            && !state.abort_pending
+                            && state.turn.is_some()
+                            && (state.settled.is_some()
+                                || ((is_start || is_compact)
+                                    && !state.saw_activity
+                                    && (state.command_candidate
+                                        || record
+                                            .pointer("/data/disposition")
+                                            .and_then(Value::as_str)
+                                            == Some("handled"))))
+                        {
+                            if state.settled.is_none() {
+                                state.settled = Some(json!({"type":"agent_settled"}));
+                            }
+                            start_probe(&mut state, shared.clone(), client.clone(), tx.clone())
+                                .await;
+                        }
+                        continue;
+                    }
+                    if state.idle_probe.as_deref() == Some(id) {
+                        if record.get("success").and_then(Value::as_bool) != Some(true) {
+                            let marker = client.next_id();
+                            state.idle_probe = Some(marker.clone());
+                            retry_probe(
+                                shared.clone(),
+                                client.clone(),
+                                tx.clone(),
+                                marker,
+                                state.probe_attempt,
+                                PROBE_RETRY_DELAY,
+                            );
+                            continue;
+                        }
+                        state.idle_probe = None;
+                        if record.get("success").and_then(Value::as_bool) == Some(true)
+                            && record.pointer("/data/isStreaming").and_then(Value::as_bool)
+                                == Some(false)
+                            && record
+                                .pointer("/data/isCompacting")
+                                .and_then(Value::as_bool)
+                                != Some(true)
+                            && record
+                                .pointer("/data/pendingMessageCount")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                == 0
+                            && state.pending_prompts.is_empty()
+                            && !state.abort_pending
+                            && !state.compacting
+                            && let Some(turn) = state.turn.clone()
+                        {
+                            let settled = state
+                                .settled
+                                .take()
+                                .unwrap_or_else(|| json!({"type":"agent_settled"}));
+                            let stats_id = client.next_id();
+                            if let Ok(stats) = client
+                                .conn
+                                .call(
+                                    stats_id.clone(),
+                                    &json!({"type":"get_session_stats","id":stats_id}),
+                                    Duration::from_secs(2),
+                                )
+                                .await
+                                && let Some(event) = state.translator.stats_usage(&stats, &turn)
+                            {
+                                let _ = tx.send(event);
+                            }
+                            let events = state.translator.translate(&settled, &turn);
+                            state.cancel_unread(&tx);
+                            state.turn = None;
+                            state.requests.retain(|_, request| request.runless);
+                            state.custom.clear();
+                            for event in events {
+                                let _ = tx.send(event);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+                let dialog = record_type == "extension_ui_request"
+                    && record
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .is_some_and(|method| {
+                            matches!(method, "confirm" | "select" | "input" | "editor")
+                        });
+                if state.turn.is_none() && record_type == "agent_start" && state.wake.is_none() {
+                    let key = client.next_id();
+                    state.unowned = true;
+                    state.wake = Some((key.clone(), vec![record]));
+                    let _ = tx.send(EngineEvent::ContinuationRequested {
+                        key,
+                        text: "Pi background activity".into(),
+                    });
+                    continue;
+                }
+                if state.turn.is_none()
+                    && state.wake.is_some()
+                    && !dialog
+                    && record_type != "response"
+                    && !record_type.starts_with("t3.")
+                {
+                    state.wake.as_mut().expect("wake").1.push(record);
+                    continue;
+                }
+                if state.turn.is_none()
+                    && record.get("type").and_then(Value::as_str) == Some("extension_ui_request")
+                    && record.get("method").and_then(Value::as_str) == Some("setWidget")
+                    && let Some(turn) = state.last_turn.clone()
+                {
+                    for event in state.translator.translate(&record, &turn) {
+                        let _ = tx.send(event);
+                    }
+                    continue;
+                }
+                let runless = state.turn.is_none() && dialog;
+                if let Some(turn) = state
+                    .turn
+                    .clone()
+                    .or_else(|| runless.then(|| "session".into()))
+                {
+                    if record.get("type").and_then(Value::as_str) == Some("message_start")
+                        && record.pointer("/message/role").and_then(Value::as_str) == Some("user")
+                    {
+                        if state.start_user_pending {
+                            state.start_user_pending = false;
+                        } else if let Some(input_ids) = state.unread_steers.pop_front() {
+                            let _ = tx.send(EngineEvent::SteerUpdated {
+                                turn_id: turn.clone(),
+                                input_ids,
+                                status: SteerStatus::Completed,
+                            });
+                        }
+                    }
+                    if record.get("type").and_then(Value::as_str) == Some("agent_start") {
+                        state.saw_activity = true;
+                        state.idle_probe = None;
+                    }
+                    if record.get("type").and_then(Value::as_str) == Some("compaction_start") {
+                        state.idle_probe = None;
+                        state.compacting = true;
+                        if record
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .is_none_or(|reason| reason == "manual")
+                        {
+                            take_compact(&mut state, &turn, &tx);
+                        }
+                    }
+                    if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
+                        state.settled = Some(record);
+                        if state.pending_prompts.is_empty() && !state.abort_pending {
+                            start_probe(&mut state, shared.clone(), client.clone(), tx.clone())
+                                .await;
+                        }
+                        continue;
+                    }
+                    if record.get("type").and_then(Value::as_str) == Some("compaction_end") {
+                        state.compacting = false;
+                        if state.settled.is_some()
+                            && state.pending_prompts.is_empty()
+                            && !state.abort_pending
+                        {
+                            start_probe(&mut state, shared.clone(), client.clone(), tx.clone())
+                                .await;
+                        }
+                    }
+                    if record.get("type").and_then(Value::as_str) == Some("extension_ui_request")
+                        && let (Some(id), Some(method)) = (
+                            record.get("id").and_then(Value::as_str),
+                            record.get("method").and_then(Value::as_str),
+                        )
+                        && matches!(method, "select" | "input" | "editor" | "confirm")
+                    {
+                        if state.requests.contains_key(id) {
+                            continue;
+                        }
+                        if method == "input"
+                            && record.get("placeholder").and_then(Value::as_str) == Some("")
+                        {
+                            let title = record.get("title").and_then(Value::as_str).unwrap_or("");
+                            let prefix = state
+                                .custom
+                                .queues
+                                .keys()
+                                .filter(|p| title.starts_with(p.as_str()))
+                                .max_by_key(|p| p.len())
+                                .cloned();
+                            if let Some(prefix) = prefix {
+                                let answer = state.custom.queues[&prefix]
+                                    .front()
+                                    .cloned()
+                                    .expect("nonempty custom queue");
+                                if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"value":answer})).await {
+                                    let process = state.exit(error.to_string(), &tx);
+                                    drop(state);
+                                    if let Some(process) = process {
+                                        process.lock().await.kill_group();
+                                    }
+                                    return;
+                                }
+                                let queue =
+                                    state.custom.queues.get_mut(&prefix).expect("custom queue");
+                                queue.pop_front();
+                                if queue.is_empty() {
+                                    state.custom.queues.remove(&prefix);
+                                }
+                                state.custom.total -= 1;
+                                CUSTOM_TOTAL.fetch_sub(1, Ordering::Relaxed);
+                                continue;
+                            }
+                        }
+                        let approval_key = (
+                            record
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            record
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        );
+                        if method == "confirm"
+                            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
+                            && state.approvals.contains(&approval_key)
+                        {
+                            if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"confirmed":true})).await {
+                                let process = state.exit(error.to_string(), &tx);
+                                drop(state);
+                                if let Some(process) = process {
+                                    process.lock().await.kill_group();
+                                }
+                                return;
+                            }
+                            continue;
+                        }
+                        let deadline = record
+                            .get("timeout")
+                            .and_then(Value::as_f64)
+                            .filter(|n| *n != 0.0 && n.is_finite())
+                            .and_then(|n| {
+                                tokio::time::Instant::now().checked_add(Duration::from_secs_f64(
+                                    (n.max(0.0) / 1000.0).min(3153600000.0),
+                                ))
+                            });
+                        let token = client.next_id();
+                        let route = state
+                            .translator
+                            .structured_question(&record)
+                            .map(|(_, route)| route);
+                        state.requests.insert(
+                            id.to_owned(),
+                            UiRequest {
+                                runless,
+                                method: method.to_owned(),
+                                approval_key,
+                                token: token.clone(),
+                                deadline,
+                                expiry: None,
+                                route,
+                            },
+                        );
+                        if let Some(deadline) = deadline {
+                            let shared = shared.clone();
+                            let client = client.clone();
+                            let tx = tx.clone();
+                            let expiry_id = id.to_owned();
+                            let task = tokio::spawn(async move {
+                                tokio::time::sleep_until(deadline).await;
+                                let mut state = shared.lock().await;
+                                if state
+                                    .requests
+                                    .get(&expiry_id)
+                                    .is_some_and(|r| r.token == token)
+                                {
+                                    let _ = client.conn.send(&json!({"type":"extension_ui_response","id":expiry_id,"cancelled":true})).await;
+                                    state.requests.remove(&expiry_id);
+                                    if let Some(event) = state.translator.close_request(&expiry_id)
+                                    {
+                                        let _ = tx.send(event);
+                                    }
+                                }
+                            });
+                            if let Some(request) = state.requests.get_mut(id) {
+                                request.expiry = Some(task.abort_handle());
+                            }
+                        }
+                    }
+                    let output = if runless {
+                        state.translator.session_request(&record)
+                    } else {
+                        state.translator.translate(&record, &turn)
+                    };
+                    for event in output {
+                        let event = match event {
+                            EngineEvent::RequestOpened {
+                                key,
+                                item_id,
+                                kind,
+                                summary,
+                                item,
+                                ..
+                            } if runless => EngineEvent::SessionRequestOpened {
+                                key,
+                                item_id,
+                                kind,
+                                summary,
+                                item,
+                            },
+                            other => other,
+                        };
+                        if matches!(event, EngineEvent::TurnFinished { .. }) {
+                            state.cancel_unread(&tx);
+                            state.turn = None;
+                            state.requests.retain(|_, request| request.runless);
+                            state.custom.clear();
+                        }
+                        let _ = tx.send(event);
+                    }
+                }
+            }
+        }
+    }
+}
+pub(in crate::pi) fn spawn(
+    launch: &Launch,
+) -> Result<(ChildProcess, Arc<Client>, mpsc::UnboundedReceiver<Inbound>), EngineError> {
+    let mut child = ChildProcess::spawn(launch)
+        .map_err(|e| EngineError::Unavailable(format!("Pi process could not start: {e}")))?;
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        child.kill_group();
+        return Err(EngineError::StartFailed("Pi process has no stdio".into()));
+    };
+    let (conn, inbound) = Connection::start(stdin, stdout, PiDialect);
+    Ok((
+        child,
+        Arc::new(Client {
+            conn,
+            next: AtomicU64::new(1),
+        }),
+        inbound,
+    ))
+}

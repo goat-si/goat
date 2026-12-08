@@ -1,0 +1,267 @@
+//! Prompt payloads, compaction bookkeeping, the start-ack watchdog and settlement probes.
+use super::*;
+
+pub(super) fn compact_command(inputs: &[EngineInput]) -> Option<Option<String>> {
+    match inputs {
+        [
+            EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Compact { instructions },
+                ..
+            },
+        ] => Some((!instructions.is_empty()).then(|| instructions.clone())),
+        _ => None,
+    }
+}
+pub(super) fn mixed_compact(inputs: &[EngineInput]) -> bool {
+    inputs.len() != 1
+        && inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        })
+}
+pub(super) fn compact_record(id: &str, instructions: Option<String>) -> Value {
+    let mut record = json!({"id":id,"type":"compact"});
+    if let Some(instructions) = instructions {
+        record["customInstructions"] = json!(instructions);
+    }
+    record
+}
+
+pub(super) fn changed_session(state: &Shared, data: &Value) -> bool {
+    data.get("sessionFile")
+        .and_then(Value::as_str)
+        .is_some_and(|file| !file.is_empty() && file != state.session_file)
+}
+
+/// Observed Pi RPC order: after a compact command Pi sends compaction_start (reason manual), and
+/// the compact reply only when compaction ends. A manual compaction_start marks the oldest
+/// untaken compact as taken: a compact steer is reported read, and the start watchdog stops.
+pub(super) fn take_compact(
+    state: &mut Shared,
+    turn_id: &str,
+    tx: &mpsc::UnboundedSender<EngineEvent>,
+) {
+    let order = |id: &String| {
+        id.rsplit('-')
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    };
+    let Some(id) = state
+        .pending_prompts
+        .iter()
+        .filter(|(_, pending)| {
+            matches!(
+                pending,
+                PendingPrompt::CompactStart | PendingPrompt::CompactSteer
+            )
+        })
+        .map(|(id, _)| id.clone())
+        .min_by_key(|id| (order(id), id.clone()))
+    else {
+        return;
+    };
+    match state.pending_prompts.remove(&id) {
+        Some(PendingPrompt::CompactSteer) => {
+            if let Some(input_ids) = state.steer_inputs.remove(&id) {
+                let _ = tx.send(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Completed,
+                });
+            }
+            state
+                .pending_prompts
+                .insert(id, PendingPrompt::CompactTaken { start: false });
+        }
+        Some(_) => {
+            state
+                .pending_prompts
+                .insert(id, PendingPrompt::CompactTaken { start: true });
+        }
+        None => {}
+    }
+}
+
+pub(super) fn watch_start_ack(
+    shared: Arc<Mutex<Shared>>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    id: String,
+) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    tokio::spawn(async move {
+        let mut deadline = deadline;
+        loop {
+            tokio::time::sleep_until(deadline).await;
+            let mut state = shared.lock().await;
+            if !matches!(
+                state.pending_prompts.get(&id),
+                Some(PendingPrompt::Start | PendingPrompt::CompactStart)
+            ) {
+                return;
+            }
+            if !state.requests.is_empty() {
+                deadline = tokio::time::Instant::now() + TIMEOUT;
+                continue;
+            }
+            let process = state.exit(
+                "Pi did not acknowledge the prompt; delivery is unknown",
+                &tx,
+            );
+            drop(state);
+            if let Some(process) = process {
+                process.lock().await.kill_group();
+            }
+            return;
+        }
+    });
+}
+pub(super) async fn prompt_payload(
+    inputs: &[EngineInput],
+    thread: &ThreadId,
+    cwd: &std::path::Path,
+    resolver: Option<&AttachmentResolver>,
+) -> Result<(String, Vec<Value>), String> {
+    let mut message = inputs
+        .iter()
+        .map(|i| i.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut images = Vec::new();
+    for attachment in inputs.iter().flat_map(|input| &input.attachments) {
+        let kind = match attachment.kind {
+            goat2_contracts::ChatAttachmentType::Image => "image",
+            goat2_contracts::ChatAttachmentType::File => "file",
+            goat2_contracts::ChatAttachmentType::Unknown(ref kind) => {
+                return Err(format!("Unsupported attachment type: {kind}"));
+            }
+        };
+        let path = resolver
+            .and_then(|resolve| resolve(thread, attachment))
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    cwd.join(path)
+                }
+            });
+        let context = if let Some(path) = path {
+            if attachment.mime_type.starts_with("image/") {
+                let bytes = tokio::fs::read(&path).await.map_err(|error| {
+                    format!(
+                        "Unable to read attachment '{}' at {}: {error}",
+                        attachment.name,
+                        path.display()
+                    )
+                })?;
+                images.push(
+                    json!({"type":"image", "data":base64(&bytes), "mimeType":attachment.mime_type}),
+                );
+            }
+            format!(
+                "[Attached {kind} \"{}\" is saved at: {}]",
+                attachment.name,
+                path.display()
+            )
+        } else {
+            format!(
+                "[Attached {kind} \"{}\" is unavailable: could not resolve a saved path for attachment '{}'.]",
+                attachment.name, attachment.id
+            )
+        };
+        if !message.is_empty() {
+            message.push_str("\n\n");
+        }
+        message.push_str(&context);
+    }
+    Ok((message, images))
+}
+
+pub(super) fn retry_probe(
+    shared: Arc<Mutex<Shared>>,
+    client: Arc<Client>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    marker: String,
+    attempt: u8,
+    delay: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + delay;
+    tokio::spawn(async move {
+        tokio::time::sleep_until(deadline).await;
+        let mut state = shared.lock().await;
+        if state.idle_probe.as_deref() != Some(&marker) || state.turn.is_none() {
+            return;
+        }
+        if attempt >= PROBE_ATTEMPTS {
+            let process = state.exit("Pi settlement state check failed after retries", &tx);
+            drop(state);
+            if let Some(process) = process {
+                process.lock().await.kill_group();
+            }
+            return;
+        }
+        let id = client.next_id();
+        state.idle_probe = Some(id.clone());
+        state.probe_attempt = attempt + 1;
+        let sent = client.conn.send(&json!({"type":"get_state","id":id})).await;
+        if sent.is_ok() {
+            watch_probe(shared.clone(), client.clone(), tx.clone(), id, attempt + 1);
+        } else {
+            retry_probe(
+                shared.clone(),
+                client.clone(),
+                tx.clone(),
+                id,
+                attempt + 1,
+                PROBE_RETRY_DELAY,
+            );
+        }
+    });
+}
+
+pub(super) fn watch_probe(
+    shared: Arc<Mutex<Shared>>,
+    client: Arc<Client>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    id: String,
+    attempt: u8,
+) {
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    tokio::spawn(async move {
+        tokio::time::sleep_until(deadline).await;
+        let mut state = shared.lock().await;
+        if state.idle_probe.as_deref() != Some(&id) || state.turn.is_none() {
+            return;
+        }
+        let marker = client.next_id();
+        state.idle_probe = Some(marker.clone());
+        retry_probe(
+            shared.clone(),
+            client.clone(),
+            tx.clone(),
+            marker,
+            attempt,
+            PROBE_RETRY_DELAY,
+        );
+    });
+}
+
+pub(super) async fn start_probe(
+    state: &mut Shared,
+    shared: Arc<Mutex<Shared>>,
+    client: Arc<Client>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+) {
+    let id = client.next_id();
+    state.idle_probe = Some(id.clone());
+    state.probe_attempt = 1;
+    let sent = client.conn.send(&json!({"type":"get_state","id":id})).await;
+    if sent.is_ok() {
+        watch_probe(shared, client, tx, id, 1);
+    } else {
+        retry_probe(shared, client, tx, id, 1, PROBE_RETRY_DELAY);
+    }
+}

@@ -65,6 +65,7 @@
   "settings.machines.onThisMac": "这台设备",
   "settings.machines.pairing": "配对",
   "settings.machines.peerConnect": "连接",
+  "settings.machines.peerConnectRetry": "重试",
   "settings.machines.peerConnected": "已连接",
   "settings.machines.peerConnecting": "正在连接…",
   "settings.machines.phoneNotificationsLine": "将机器人活动以通知和实时活动的形式发送到你的手机。",

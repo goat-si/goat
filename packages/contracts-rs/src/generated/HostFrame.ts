@@ -271,6 +271,14 @@ remoteMcpEdit?: boolean,
  */
 keybindings?: boolean,
 /**
+ * This host keeps this machine's appearance settings for its local windows
+ * (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
+ * saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
+ * true. Sent to local UI connections only; omitted when false, as a host before this field
+ * sends.
+ */
+appearanceSync?: boolean,
+/**
  * This host accepts `measure_storage`. Omitted on older hosts.
  */
 storageMeasure?: boolean,

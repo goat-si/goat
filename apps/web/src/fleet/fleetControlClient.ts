@@ -34,6 +34,9 @@ export interface FleetDrainMutationResult {
 
 type FetchLike = typeof fetch;
 
+/** How often a live host's drain states are re-read while any machine is draining (draining -> drained/active). */
+export const FLEET_DRAINING_REFRESH_MS = 5_000;
+
 function parseDrainStateValue(value: unknown): HostDrainState | null {
   if (typeof value !== "string") return null;
   switch (value.trim().toLowerCase()) {
@@ -248,6 +251,8 @@ export interface FleetControlSyncResult {
   readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
   readonly onHideMachine: ((machineId: string, hidden: boolean) => Promise<void>) | undefined;
   readonly fallbackNotices: Readonly<Record<string, FleetFallbackNotice | undefined>>;
+  /** Finishes a draining machine (`POST /api/fleet/complete-drain`); rejects with the host's reason when refused. */
+  readonly onCompleteDrain: ((machineId: string) => Promise<void>) | undefined;
   readonly onRetryControlPlane: (() => void) | undefined;
 }
 
@@ -268,6 +273,7 @@ export function useFleetControlSync(
   const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetFallbackNotice | undefined>>>({});
 
   const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
+  const anyDraining = drainStates !== null && Object.values(drainStates).includes("draining");
 
   // oxlint-disable-next-line goat/react-effect-budget -- syncs live host /api/fleet/drain-state and /health control-plane status when FleetMode connects, machine membership changes, or user refreshes
   useEffect(() => {
@@ -292,6 +298,23 @@ export function useFleetControlSync(
     };
   }, [baseUrl, token, live, machineIdsKey, refreshTick]);
 
+  // oxlint-disable-next-line goat/react-effect-budget -- polls live host /api/fleet/drain-state on a fixed interval only while a machine is draining, cleared when none drains or on unmount
+  useEffect(() => {
+    if (baseUrl === null || !live || !anyDraining) return;
+    let cancelled = false;
+    const config: FleetHostHttpConfig = { baseUrl, token };
+    const timer = setInterval(() => {
+      void fetchFleetDrainStates(config).then((drainRes) => {
+        if (cancelled || drainRes === null) return;
+        setDrainStates(drainRes.drainStates);
+      });
+    }, FLEET_DRAINING_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [baseUrl, token, live, anyDraining]);
+
   if (httpConfig === null) {
     return {
       snapshot,
@@ -300,16 +323,13 @@ export function useFleetControlSync(
       onDrainMachine: undefined,
       onHideMachine: undefined,
       fallbackNotices,
+      onCompleteDrain: undefined,
       onRetryControlPlane: undefined,
     };
   }
 
-  const onCordonMachine = async (machineId: string, cordoned: boolean): Promise<void> => {
-    const result = await mutateFleetDrainState(
-      httpConfig,
-      cordoned ? "cordon" : "uncordon",
-      machineId,
-    );
+  const applyMutation = async (action: FleetDrainMutationAction, machineId: string): Promise<void> => {
+    const result = await mutateFleetDrainState(httpConfig, action, machineId);
     setFallbackNotices((current) => ({ ...current, [machineId]: fallbackNoticeOf(result) }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
@@ -323,24 +343,13 @@ export function useFleetControlSync(
     setRefreshTick((n) => n + 1);
   };
 
-  const onDrainMachine = async (machineId: string, draining: boolean): Promise<void> => {
-    const result = await mutateFleetDrainState(
-      httpConfig,
-      draining ? "drain" : "uncordon",
-      machineId,
-    );
-    setFallbackNotices((current) => ({ ...current, [machineId]: fallbackNoticeOf(result) }));
-    setDrainStates((current) => {
-      const next: Record<string, HostDrainState> = { ...(current ?? {}) };
-      if (result.drainState === "active") {
-        delete next[machineId];
-      } else {
-        next[machineId] = result.drainState;
-      }
-      return next;
-    });
-    setRefreshTick((n) => n + 1);
-  };
+  const onCordonMachine = (machineId: string, cordoned: boolean): Promise<void> =>
+    applyMutation(cordoned ? "cordon" : "uncordon", machineId);
+
+  const onDrainMachine = (machineId: string, draining: boolean): Promise<void> =>
+    applyMutation(draining ? "drain" : "uncordon", machineId);
+
+  const onCompleteDrain = (machineId: string): Promise<void> => applyMutation("complete-drain", machineId);
 
   const onRetryControlPlane = () => {
     setRefreshTick((n) => n + 1);
@@ -353,6 +362,7 @@ export function useFleetControlSync(
     onDrainMachine,
     onHideMachine: (machineId, hidden) => mutateFleetVisibility(httpConfig, machineId, hidden),
     fallbackNotices,
+    onCompleteDrain,
     onRetryControlPlane,
   };
 }

@@ -1,0 +1,683 @@
+//! Host TCC responsibility attribution, cross-platform `PermissionStatus` parsing,
+//! not-ready error construction, and per-session Screen Recording guide gating.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::api::{ErrorCode, SurfaceError};
+
+use super::macos_diagnostics::{AutomationDiagnostics, PermissionDiagnostics};
+#[cfg(target_os = "macos")]
+use super::signature::signature_of_main_executable;
+use super::signature::{
+    BundleTrustMode, GOAT_APP_BUNDLE_IDS, GOAT_DEVELOPER_ID_TEAM, evaluate_goat_identity,
+    is_dev_goat_bundle_id,
+};
+
+/// Whose TCC grants count for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostTcc {
+    /// macOS: the process macOS holds responsible for the host (TCC charges it), and the bundle
+    /// id + Developer ID Team ID the host itself read from that process's app bundle, accepted
+    /// only when the bundle's code signature verifies, its signing identifier is that bundle id,
+    /// and GOAT's Team-ID pin policy passes ([super::signed_bundle_info]; None for a bare binary, an
+    /// unreadable bundle or a broken / mismatched / untrusted signature). Grants count only when
+    /// this bundle is a GOAT app ([GOAT_APP_BUNDLE_IDS]) satisfying the Team-ID pin and the driver
+    /// reports this same responsible pid.
+    Responsible {
+        pid: u32,
+        bundle_id: Option<String>,
+        team_id: Option<String>,
+    },
+    /// macOS, but the host could not read its own responsible process: nothing is accepted.
+    Unknown,
+    /// Not macOS: there is no TCC responsibility chain to prove; only the grants are read.
+    NotApplicable,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    // libsystem (the same call goat-cu's responsibility.rs makes for the driver).
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+impl HostTcc {
+    /// This process's own answer.
+    pub fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: both calls only read kernel state for a pid; getpid cannot fail and a
+            // failed lookup returns <= 0, which is handled.
+            let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
+            match u32::try_from(responsible) {
+                Ok(pid) if pid > 1 => {
+                    let sig = executable_of(pid).and_then(|exe| signature_of_main_executable(&exe));
+                    HostTcc::Responsible {
+                        pid,
+                        bundle_id: sig.as_ref().map(|s| s.bundle_id.clone()),
+                        team_id: sig.and_then(|s| s.team_id),
+                    }
+                }
+                _ => HostTcc::Unknown,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            HostTcc::NotApplicable
+        }
+    }
+}
+
+impl HostTcc {
+    /// Developer ID Team ID of the host's responsible bundle, if signed with one.
+    pub fn team_id(&self) -> Option<&str> {
+        match self {
+            HostTcc::Responsible { team_id, .. } => team_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// True when the host's responsible bundle is signed by GOAT's Developer ID Team (`U9ATA49N28`).
+    pub fn is_team_signed(&self) -> bool {
+        self.team_id() == Some(GOAT_DEVELOPER_ID_TEAM)
+    }
+
+    /// The trust mode derived from this host's own responsible bundle: ad-hoc dev only for an
+    /// ad-hoc `.dev` app; strict Team-ID pin for Developer ID signed apps (including dev signed
+    /// mode) and all release/nightly apps.
+    pub fn trust_mode(&self) -> BundleTrustMode {
+        match self {
+            HostTcc::Responsible {
+                bundle_id: Some(id),
+                team_id: None,
+                ..
+            } if is_dev_goat_bundle_id(id) => BundleTrustMode::AllowAdHocDevOnly,
+            _ => BundleTrustMode::StrictTeamPin,
+        }
+    }
+
+    /// True when the responsible process is a GOAT app the host itself identified and its Team ID
+    /// satisfies the GOAT signing policy (release/nightly ALWAYS require `U9ATA49N28`; `.dev`
+    /// allows `U9ATA49N28` or ad-hoc and refuses arbitrary third-party teams).
+    pub fn is_goat_app(&self) -> bool {
+        self.is_goat_app_with_mode(BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [HostTcc::is_goat_app], under an explicit [BundleTrustMode] (pass
+    /// [BundleTrustMode::StrictTeamPin] to refuse ad-hoc `.dev` hosts too).
+    pub fn is_goat_app_with_mode(&self, mode: BundleTrustMode) -> bool {
+        let HostTcc::Responsible {
+            bundle_id: Some(id),
+            team_id,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        if !GOAT_APP_BUNDLE_IDS.contains(&id.as_str()) {
+            return false;
+        }
+        evaluate_goat_identity(id, team_id.as_deref(), mode).is_ok()
+    }
+}
+
+/// The executable of a running process (proc_pidpath).
+#[cfg(target_os = "macos")]
+pub(super) fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is writable for its full length, which is passed as the size.
+    let len = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            buffer.as_mut_ptr().cast(),
+            u32::try_from(buffer.len()).ok()?,
+        )
+    };
+    let len = usize::try_from(len).ok().filter(|n| *n > 0)?;
+    Some(std::ffi::OsStr::from_bytes(&buffer[..len]).into())
+}
+
+/// A macOS privacy grant computer use needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// Reading other apps' windows and sending them input.
+    Accessibility,
+    /// Window pictures (get_window_state screenshots, zoom, visual evidence).
+    ScreenRecording,
+}
+
+impl Permission {
+    /// The System Settings > Privacy & Security list the person opens.
+    pub fn settings_pane(self) -> &'static str {
+        match self {
+            Permission::Accessibility => "Accessibility",
+            Permission::ScreenRecording => "Screen & System Audio Recording",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Permission::Accessibility => "accessibility",
+            Permission::ScreenRecording => "screen_recording",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawPermissionStatus {
+    #[serde(default)]
+    accessibility: Option<bool>,
+    #[serde(default)]
+    screen_recording: Option<bool>,
+    #[serde(default)]
+    automation: Option<AutomationDiagnostics>,
+    #[serde(default, alias = "inputMonitoring")]
+    input_monitoring: Option<bool>,
+    #[serde(default)]
+    source: Option<Value>,
+    // Windows `check_permissions` fields (`goat-cu` `platform-windows`):
+    #[serde(default)]
+    elevated: Option<bool>,
+    #[serde(default, alias = "helperElevated")]
+    helper_elevated: Option<bool>,
+    #[serde(default)]
+    integrity_level: Option<String>,
+    #[serde(default)]
+    integrity_level_rid: Option<u32>,
+    #[serde(default)]
+    uia: Option<bool>,
+    #[serde(default)]
+    post_message: Option<bool>,
+    #[serde(default, alias = "inputDesktop")]
+    input_desktop: Option<String>,
+    #[serde(default, alias = "connectState")]
+    connect_state: Option<String>,
+    #[serde(default, alias = "interactiveSession")]
+    session_interactive: Option<bool>,
+    // Linux `check_permissions` fields (`goat-cu` `platform-linux`):
+    #[serde(default)]
+    x11: Option<bool>,
+    #[serde(default)]
+    wayland: Option<bool>,
+    #[serde(default)]
+    wayland_enabled: Option<bool>,
+    #[serde(default)]
+    atspi: Option<bool>,
+    #[serde(default)]
+    atspi_bus_address: Option<String>,
+    #[serde(default)]
+    toolkit_accessibility: Option<bool>,
+    #[serde(default)]
+    accessibility_enabled_env: Option<String>,
+    #[serde(default)]
+    dbus_session_bus_address: Option<String>,
+    #[serde(default)]
+    xsend_event: Option<bool>,
+    #[serde(default)]
+    portal_capture: Option<bool>,
+}
+
+/// Windows-specific fields reported by `goat-cu`'s `check_permissions` (`platform-windows`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsPermissionStatus {
+    pub elevated: Option<bool>,
+    pub helper_elevated: Option<bool>,
+    pub integrity_level: Option<String>,
+    pub integrity_level_rid: Option<u32>,
+    pub uia: Option<bool>,
+    pub post_message: Option<bool>,
+    pub input_desktop: Option<String>,
+    pub connect_state: Option<String>,
+    pub session_interactive: Option<bool>,
+}
+
+/// Linux-specific fields reported by `goat-cu`'s `check_permissions` (`platform-linux`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxPermissionStatus {
+    pub x11: Option<bool>,
+    pub wayland: Option<bool>,
+    pub wayland_enabled: Option<bool>,
+    pub atspi: Option<bool>,
+    pub atspi_bus_address: Option<String>,
+    pub toolkit_accessibility: Option<bool>,
+    pub accessibility_enabled_env: Option<String>,
+    pub dbus_session_bus_address: Option<String>,
+    pub xsend_event: Option<bool>,
+    pub portal_capture: Option<bool>,
+}
+
+/// The driver's `check_permissions` structuredContent (macOS TCC grants, Windows integrity/UIA
+/// status, and Linux X11/Wayland/AT-SPI/portal status).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "RawPermissionStatus")]
+pub struct PermissionStatus {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+    /// Explicit macOS `accessibility` value when reported by the driver (`None` on Windows/Linux).
+    pub accessibility_grant: Option<bool>,
+    /// Explicit macOS `screen_recording` value when reported by the driver (`None` on Windows/Linux).
+    pub screen_recording_grant: Option<bool>,
+    pub automation: Option<AutomationDiagnostics>,
+    /// Optional Input Monitoring grant status (non-blocking; used for physical Esc emergency stop).
+    pub input_monitoring: Option<bool>,
+    /// Who the grants belong to (`attribution`, `embedded`, responsible process).
+    pub source: Option<Value>,
+    /// Populated when the driver answered with Windows `check_permissions` fields.
+    pub windows: Option<Box<WindowsPermissionStatus>>,
+    /// Populated when the driver answered with Linux `check_permissions` fields.
+    pub linux: Option<Box<LinuxPermissionStatus>>,
+    /// The helper service the driver ran under (G36), from its hello; None for a driver the
+    /// host started directly. Set by the host, never read from the driver's answer.
+    pub helper: Option<crate::cua::driver::HelperHello>,
+}
+
+impl From<RawPermissionStatus> for PermissionStatus {
+    fn from(raw: RawPermissionStatus) -> Self {
+        let has_windows = raw.elevated.is_some()
+            || raw.helper_elevated.is_some()
+            || raw.integrity_level.is_some()
+            || raw.integrity_level_rid.is_some()
+            || raw.uia.is_some()
+            || raw.post_message.is_some()
+            || raw.input_desktop.is_some()
+            || raw.connect_state.is_some()
+            || raw.session_interactive.is_some();
+        let has_linux = raw.x11.is_some()
+            || raw.wayland.is_some()
+            || raw.wayland_enabled.is_some()
+            || raw.atspi.is_some()
+            || raw.atspi_bus_address.is_some()
+            || raw.toolkit_accessibility.is_some()
+            || raw.accessibility_enabled_env.is_some()
+            || raw.dbus_session_bus_address.is_some()
+            || raw.xsend_event.is_some()
+            || raw.portal_capture.is_some();
+        let windows = has_windows.then(|| {
+            Box::new(WindowsPermissionStatus {
+                elevated: raw.elevated,
+                helper_elevated: raw.helper_elevated,
+                integrity_level: raw.integrity_level,
+                integrity_level_rid: raw.integrity_level_rid,
+                uia: raw.uia,
+                post_message: raw.post_message,
+                input_desktop: raw.input_desktop,
+                connect_state: raw.connect_state,
+                session_interactive: raw.session_interactive,
+            })
+        });
+        let linux = has_linux.then(|| {
+            Box::new(LinuxPermissionStatus {
+                x11: raw.x11,
+                wayland: raw.wayland,
+                wayland_enabled: raw.wayland_enabled,
+                atspi: raw.atspi,
+                atspi_bus_address: raw.atspi_bus_address,
+                toolkit_accessibility: raw.toolkit_accessibility,
+                accessibility_enabled_env: raw.accessibility_enabled_env,
+                dbus_session_bus_address: raw.dbus_session_bus_address,
+                xsend_event: raw.xsend_event,
+                portal_capture: raw.portal_capture,
+            })
+        });
+        Self {
+            accessibility: raw.accessibility.unwrap_or(false),
+            screen_recording: raw.screen_recording.unwrap_or(false),
+            accessibility_grant: raw.accessibility,
+            screen_recording_grant: raw.screen_recording,
+            automation: raw.automation,
+            input_monitoring: raw.input_monitoring,
+            source: raw.source,
+            windows,
+            linux,
+            helper: None,
+        }
+    }
+}
+
+impl PermissionStatus {
+    /// True when the driver reported Windows or Linux platform fields without macOS TCC grants.
+    pub fn is_non_macos_platform(&self) -> bool {
+        self.accessibility_grant.is_none()
+            && self.screen_recording_grant.is_none()
+            && (self.windows.is_some() || self.linux.is_some())
+    }
+
+    pub fn diagnostics(&self) -> PermissionDiagnostics {
+        PermissionDiagnostics {
+            accessibility: self.accessibility,
+            screen_recording: self.screen_recording,
+            automation: self.automation.clone().unwrap_or_default(),
+            gatekeeper: None,
+        }
+    }
+    /// Missing macOS TCC grants, Accessibility first. Empty for Windows/Linux payloads that have
+    /// no macOS TCC grants.
+    pub fn missing(&self) -> Vec<Permission> {
+        if self.is_non_macos_platform() {
+            return Vec::new();
+        }
+        let mut missing = Vec::new();
+        if !self.accessibility {
+            missing.push(Permission::Accessibility);
+        }
+        if !self.screen_recording {
+            missing.push(Permission::ScreenRecording);
+        }
+        missing
+    }
+
+    /// True only when the grants are provably a GOAT app's: embedded mode, host attribution, the
+    /// driver's responsible process is exactly the host's own and not the driver itself, the
+    /// host itself read that process's bundle id as a GOAT app's, and the driver, when it names
+    /// the responsible bundle, names the same one. The driver says "host" in embedded mode
+    /// whatever launched it; a launcher that disclaims responsibility makes it its own
+    /// responsible process (real answer in the tests); a terminal or any other app as the
+    /// responsible process says nothing about GOAT.
+    ///
+    /// Through the computer use helper the grants are the helper's: the host must still run in a
+    /// GOAT app, the helper must have said it is an accepted GOAT helper
+    /// ([crate::cua::driver::HELPER_BUNDLE_IDS], its signature checked when it was found), and the
+    /// driver's responsible process must be exactly that helper service (its launcher disclaims
+    /// responsibility, so the service is its own), naming the same bundle when it names one.
+    pub fn host_attributed(&self, host: &HostTcc) -> bool {
+        self.host_attributed_with_mode(host, BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [PermissionStatus::host_attributed], under an explicit [BundleTrustMode] (e.g.
+    /// [BundleTrustMode::StrictTeamPin] to require Developer ID `U9ATA49N28` even for `.dev`).
+    pub fn host_attributed_with_mode(&self, host: &HostTcc, mode: BundleTrustMode) -> bool {
+        let HostTcc::Responsible {
+            pid: host_pid,
+            bundle_id: Some(host_bundle),
+            ..
+        } = host
+        else {
+            return false;
+        };
+        if !host.is_goat_app_with_mode(mode) {
+            return false;
+        }
+        let (expected, expected_bundle) = match &self.helper {
+            None => (*host_pid, host_bundle.as_str()),
+            Some(helper)
+                if crate::cua::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) =>
+            {
+                (helper.pid, helper.bundle_id.as_str())
+            }
+            Some(_) => return false,
+        };
+        let host_bundle = expected_bundle;
+        let Some(source) = self.source.as_ref() else {
+            return false;
+        };
+        let pid = source.get("pid").and_then(Value::as_u64);
+        let responsible = source.get("responsible_pid").and_then(Value::as_u64);
+        let driver_bundle_agrees = match source.get("responsible_bundle_id") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(id)) => id == host_bundle,
+            Some(_) => false,
+        };
+        source.get("embedded").and_then(Value::as_bool) == Some(true)
+            && source.get("attribution").and_then(Value::as_str) == Some("host")
+            && matches!((pid, responsible), (Some(pid), Some(r)) if r == u64::from(expected) && r != pid)
+            && driver_bundle_agrees
+    }
+
+    /// Not-ready answer when the grants are not provably `app_name`'s (macOS) or one is
+    /// missing; None when computer use may run.
+    pub fn not_ready(&self, app_name: &str, host: &HostTcc) -> Option<SurfaceError> {
+        self.not_ready_for_os(app_name, host, std::env::consts::OS)
+    }
+
+    /// Platform-aware [Self::not_ready] for deterministic cross-OS tests (`WL-108` / `WL-210`).
+    pub fn not_ready_for_os(
+        &self,
+        app_name: &str,
+        host: &HostTcc,
+        os: &str,
+    ) -> Option<SurfaceError> {
+        if *host != HostTcc::NotApplicable && !self.host_attributed(host) {
+            return Some(identity_unverified_error(self.source.as_ref(), app_name));
+        }
+        let missing = self.missing();
+        if missing.is_empty() {
+            return None;
+        }
+        Some(not_ready_error_for_os(&missing, app_name, os))
+    }
+}
+
+/// `computer_use_identity_unverified`: the driver is not running inside `app_name`'s
+/// responsibility chain, so its permission answer says nothing about `app_name`.
+pub fn identity_unverified_error(source: Option<&Value>, app_name: &str) -> SurfaceError {
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_identity_unverified",
+        format!(
+            "The computer use driver is not running under {app_name}, so its screen permissions cannot be checked; no app was touched."
+        ),
+        false,
+    );
+    error.details = Some(json!({
+        "responsibleExecutable": source.and_then(|s| s.get("responsible_executable")).cloned(),
+        "nextStep": format!("Use computer use from {app_name}, then make a new request."),
+    }));
+    error
+}
+
+/// `computer_use_permission_missing`: nothing ran; a person turns the grants on for `app_name`.
+pub fn not_ready_error(missing: &[Permission], app_name: &str) -> SurfaceError {
+    not_ready_error_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware `computer_use_permission_missing` error (`WL-108` / `WL-210`), ensuring Windows
+/// and Linux never emit macOS or System Settings copy.
+pub fn not_ready_error_for_os(missing: &[Permission], app_name: &str, os: &str) -> SurfaceError {
+    let panes: Vec<&str> = missing.iter().map(|p| p.settings_pane()).collect();
+    let message = match os {
+        "windows" => format!(
+            "{app_name} cannot access Windows desktop controls or capture ({}); no app was touched.",
+            panes.join(", ")
+        ),
+        "linux" => format!(
+            "{app_name} cannot access Linux desktop controls or capture ({}); no app was touched.",
+            panes.join(", ")
+        ),
+        _ => format!(
+            "{app_name} does not have macOS permission to use the screen ({}); no app was touched.",
+            panes.join(", ")
+        ),
+    };
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_permission_missing",
+        message,
+        false,
+    );
+    error.details = Some(json!({
+        "missing": missing.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        "nextStep": next_step_for_os(missing, app_name, os),
+    }));
+    error
+}
+
+/// `computer_use_permission_missing` enriched with the single authoritative helper bundle path,
+/// exact `CFBundleDisplayName`, and per-session `showPermissionGuide` flag (`DF-703`).
+pub fn not_ready_error_for_bundle(
+    missing: &[Permission],
+    app_name: &str,
+    bundle_path: Option<&std::path::Path>,
+    show_permission_guide: bool,
+) -> SurfaceError {
+    let mut error = not_ready_error_for_os(missing, app_name, std::env::consts::OS);
+    let bundle_path_str = bundle_path.map(|p| p.display().to_string());
+    let mut next = next_step_for_os(missing, app_name, std::env::consts::OS);
+    if let Some(ref path) = bundle_path_str {
+        next = format!("{next} Bundle path: {path}.");
+    }
+    error.details = Some(json!({
+        "missing": missing.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        "displayName": app_name,
+        "bundlePath": bundle_path_str,
+        "settingsPanes": missing.iter().map(|p| p.settings_pane()).collect::<Vec<_>>(),
+        "showPermissionGuide": show_permission_guide,
+        "nextStep": next,
+    }));
+    error
+}
+
+/// Structured Screen Recording permission guide payload emitted by [ScreenRecordingGuideGate]
+/// (`DF-703`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenRecordingGuideDetails {
+    pub display_name: String,
+    pub bundle_path: Option<String>,
+    pub settings_pane: &'static str,
+    pub next_step: String,
+    /// True only on the first denied check in a session so repeated CUA calls never re-trigger
+    /// macOS TCC prompt loops.
+    pub show_permission_guide: bool,
+}
+
+/// Per-session 1x Screen Recording permission guide gate (`DF-703`).
+///
+/// When `CGPreflightScreenCaptureAccess() == false`, callers evaluate this gate so the UI shows
+/// the permission guide card (naming the exact `CFBundleDisplayName` and single bundle path) at
+/// most once per session instead of triggering endless OS TCC prompt loops on every CUA action.
+#[derive(Debug, Default)]
+pub struct ScreenRecordingGuideGate {
+    shown_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl ScreenRecordingGuideGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn evaluate(
+        &self,
+        session_id: &str,
+        screen_recording_granted: bool,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> Option<ScreenRecordingGuideDetails> {
+        let mut shown = self
+            .shown_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if screen_recording_granted {
+            shown.remove(session_id);
+            return None;
+        }
+        let first_in_session = shown.insert(session_id.to_owned());
+        let bundle_path_str = bundle_path.map(|p| p.display().to_string());
+        let mut next = next_step_for_os(&[Permission::ScreenRecording], display_name, "macos");
+        if let Some(ref path) = bundle_path_str {
+            next = format!("{next} Bundle path: {path}.");
+        }
+        Some(ScreenRecordingGuideDetails {
+            display_name: display_name.to_owned(),
+            bundle_path: bundle_path_str,
+            settings_pane: Permission::ScreenRecording.settings_pane(),
+            next_step: next,
+            show_permission_guide: first_in_session,
+        })
+    }
+
+    pub fn reset_session(&self, session_id: &str) {
+        let mut shown = self
+            .shown_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        shown.remove(session_id);
+    }
+
+    pub fn to_surface_error(
+        &self,
+        session_id: &str,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> SurfaceError {
+        let details = self
+            .evaluate(session_id, false, display_name, bundle_path)
+            .expect("denied evaluation always returns guide details");
+        not_ready_error_for_bundle(
+            &[Permission::ScreenRecording],
+            &details.display_name,
+            bundle_path,
+            details.show_permission_guide,
+        )
+    }
+}
+
+/// What a person does, in order. macOS applies a new Screen Recording grant only after the app
+/// restarts.
+pub fn next_step(missing: &[Permission], app_name: &str) -> String {
+    next_step_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware [next_step] (`WL-108` / `WL-210`).
+pub fn next_step_for_os(missing: &[Permission], app_name: &str, os: &str) -> String {
+    let mut steps = grant_steps_for_os(missing, app_name, os);
+    steps.push("Then make a new request.".into());
+    steps.join(" ")
+}
+
+/// The steps that turn the `missing` grants on for `app_name` (one per pane, then the restart
+/// Screen Recording needs), without the closing step.
+pub fn grant_steps(missing: &[Permission], app_name: &str) -> Vec<String> {
+    grant_steps_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware [grant_steps] (`WL-108` / `WL-210`).
+pub fn grant_steps_for_os(missing: &[Permission], app_name: &str, os: &str) -> Vec<String> {
+    match os {
+        "windows" => {
+            let mut steps = Vec::new();
+            if missing.contains(&Permission::Accessibility) {
+                steps.push(format!(
+                    "Ensure {app_name} is running unelevated in an active Windows desktop session with UI Automation available."
+                ));
+            }
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Unlock the Windows desktop and confirm {app_name} can capture the active screen."
+                ));
+            }
+            steps
+        }
+        "linux" => {
+            let mut steps = Vec::new();
+            if missing.contains(&Permission::Accessibility) {
+                steps.push(
+                    "Enable Linux desktop accessibility (AT-SPI2: gsettings set org.gnome.desktop.interface toolkit-accessibility true)."
+                        .to_owned(),
+                );
+            }
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Confirm your X11 or Wayland session allows desktop screen capture for {app_name}."
+                ));
+            }
+            steps
+        }
+        _ => {
+            let mut steps: Vec<String> = missing
+                .iter()
+                .map(|p| {
+                    format!(
+                        "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
+                        p.settings_pane()
+                    )
+                })
+                .collect();
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Quit and reopen {app_name} so macOS applies Screen Recording."
+                ));
+            }
+            steps
+        }
+    }
+}

@@ -221,6 +221,7 @@ export interface FleetMachinesTableProps {
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
   readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
   readonly machineLine: (view: Goat2FleetView, machine: FleetMachine, live: boolean) => string;
 }
@@ -406,6 +407,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             controlMode={controlMode}
             onToggleCordon={props.onToggleCordon}
             onToggleDrain={props.onToggleDrain}
+            onFinishDrain={props.onFinishDrain}
             onOpenSettings={props.onOpenSettings}
             hidden={isHidden(machine.id)}
             onHideMachine={machine.id !== view.currentMachineId ? props.onHideMachine : undefined}

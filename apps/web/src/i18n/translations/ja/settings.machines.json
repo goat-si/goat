@@ -65,6 +65,7 @@
   "settings.machines.onThisMac": "このマシン",
   "settings.machines.pairing": "ペアリング",
   "settings.machines.peerConnect": "接続",
+  "settings.machines.peerConnectRetry": "再試行",
   "settings.machines.peerConnected": "接続済み",
   "settings.machines.peerConnecting": "接続中…",
   "settings.machines.phoneNotificationsLine": "ボットのアクティビティを、通知とライブアクティビティとしてスマートフォンに送ります。",

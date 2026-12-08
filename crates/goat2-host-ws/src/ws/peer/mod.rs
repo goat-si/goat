@@ -1,0 +1,268 @@
+//! The peer router: what another machine of this mesh reaches over the Pen 2 service stream
+//! `goat2`. A separate axum Router on the same host state, never mounted on the UI listener and fed
+//! only Pen-delivered streams ([serve_peers]); the caller is the Pen node the delivery proved,
+//! never a bearer token. Card streams force `includeRemote` off so cards never travel two hops,
+//! and every stream shares the host's queue cap, frame cap, and listener caps. Authorization is
+//! enforced fail-closed in [PeerAccess::peer_may] by member role ([PeerRole]) and explicit member
+//! revocation; any member leaving the mesh, losing its role capability, or being revoked has its
+//! affected open streams closed immediately. Local cordon/drain state
+//! ([goat2_fleet::admission::DrainState]) is reported authoritatively on `/mesh/host_status` and
+//! enforced fail-closed on new placements (`handle_remote_launch`), while keeping open `/mesh/rpc`
+//! streams alive so in-flight runs and receipt replays complete cleanly.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
+use axum::response::{IntoResponse, Response};
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{ClientFrame, HostFrame};
+use tokio::sync::{mpsc, watch};
+
+use super::{AFTER_CARDS_SENT, Tx, WsHost, WsOptions, cards, error, send};
+
+mod feeds;
+mod mux;
+mod panel;
+mod panel_stream;
+mod rpc;
+mod thread;
+
+use feeds::*;
+use mux::*;
+use panel::*;
+use panel_stream::*;
+use rpc::*;
+use thread::*;
+
+// Protocol constants, wire types, peer identity and roles, and the peer stream type live in
+// goat2-host-peer (PART_HOT Wave 0b); this path keeps resolving them.
+pub use goat2_host_peer::peer::*;
+// The peer gate (`PeerAccess` and its `DrainSource` port) and this host's default `mesh_hello` live
+// in goat2-host-peer too (PART_HOT Wave 2 W2-boot).
+pub use goat2_host_peer::access::{DrainSource, PeerAccess};
+pub use goat2_host_peer::hello::this_hello;
+
+/// Builds `mesh_hello` for `host`, advertising [MESH_CAP_REMOTE_UPDATE] only when both the
+/// coordinator and a live remote-update transport executor are configured.
+pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
+    let mut hello = this_hello();
+    if host.remote_update().is_some() && host.remote_update_executor().is_configured() {
+        hello.capabilities.push(MESH_CAP_REMOTE_UPDATE.to_owned());
+    }
+    if host.bot_model_policy() {
+        hello
+            .capabilities
+            .push(goat2_contracts::BOT_MODEL_POLICY_CAPABILITY.to_owned());
+    }
+    hello
+}
+
+// `build_peer_host_status` and `build_peer_host_status_with_telemetry` live in goat2-host-ports (PART_HOT Wave 2
+// W2-ports): the peer router and the MCP host status both build the snapshot with them.
+pub use goat2_host_ports::ws::peer::{
+    build_peer_host_status, build_peer_host_status_with_telemetry,
+};
+
+/// A proved Pen delivery as a peer stream, or None (dropped: the connection closes) when this
+/// caller has no peer capability (phone, revoked, self, or non-member). The listener already
+/// proved it and holds its place.
+pub fn accept_delivery(
+    access: &PeerAccess,
+    delivery: goat2_mesh::pen::Delivery,
+) -> Option<(PeerIo, Peer)> {
+    // a phone's or a pairing's delivery never reaches the peer router (it serves members only)
+    let Some(caller) = delivery.identity.caller() else {
+        tracing::info!("peer stream refused: not a member delivery");
+        return None;
+    };
+    if !access.peer_has_any_capability(&caller.node_id) {
+        tracing::info!(
+            node = %caller.node_id,
+            "peer stream refused: caller has no peer capability"
+        );
+        return None;
+    }
+    let peer = Peer {
+        node_id: caller.node_id.clone(),
+        name: caller.name.clone(),
+    };
+    tracing::info!(node = %peer.node_id, "peer stream accepted");
+    Some((peer_io(delivery.rest, delivery.stream), peer))
+}
+
+/// Peer streams as an axum listener: each accepted stream comes with the peer Pen proved.
+struct PeerListener {
+    rx: mpsc::Receiver<(PeerIo, Peer)>,
+}
+
+#[derive(Debug, Clone)]
+struct PeerAddr(Arc<Peer>);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PeerListener>>
+    for PeerAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, PeerListener>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
+impl axum::serve::Listener for PeerListener {
+    type Io = PeerIo;
+    type Addr = PeerAddr;
+
+    async fn accept(&mut self) -> (PeerIo, PeerAddr) {
+        match self.rx.recv().await {
+            Some((io, peer)) => (io, PeerAddr(Arc::new(peer))),
+            // no more streams: this listener stops accepting (its server runs until dropped)
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<PeerAddr> {
+        Ok(PeerAddr(Arc::new(Peer {
+            node_id: String::new(),
+            name: String::new(),
+        })))
+    }
+}
+
+#[derive(Clone)]
+struct PeerApp {
+    host: Arc<dyn WsHost>,
+    access: Arc<PeerAccess>,
+    options: WsOptions,
+    search_gate: crate::search::ws::Gate,
+}
+
+/// The peer router (only ever served by [serve_peers]).
+pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOptions) -> Router {
+    Router::new()
+        .route(PEER_CARDS_PATH, axum::routing::get(upgrade))
+        .route(PEER_THREAD_PATH, axum::routing::get(upgrade_thread))
+        .route(
+            PEER_PANEL_STREAM_PATH,
+            axum::routing::get(upgrade_panel_stream),
+        )
+        .route(
+            PEER_HOST_STATUS_PATH,
+            axum::routing::get(upgrade_host_status),
+        )
+        .route(PEER_LIVE_HEADS_PATH, axum::routing::get(upgrade_live_heads))
+        .route(PEER_USAGE_PATH, axum::routing::get(upgrade_usage))
+        .route(PEER_MUX_PATH, axum::routing::get(upgrade_mux))
+        .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
+        .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
+        .route(PEER_SEARCH_PATH, axum::routing::get(upgrade_search))
+        .route(
+            PEER_REMOTE_UPDATE_PATH,
+            axum::routing::get(upgrade_remote_update),
+        )
+        .with_state(PeerApp {
+            host,
+            access,
+            options,
+            search_gate: crate::search::ws::Gate::default(),
+        })
+}
+
+async fn upgrade_memory(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::MemorySync)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(memory) = app.host.memory() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !memory.is_sync_enabled() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let members = app.access.subscribe_members();
+    let access = app.access.clone();
+    let expected_device_id = app.host.peer_device_id(&peer.node_id);
+    ws.max_message_size(goat2_contracts::limits::HOST_FRAME_MAX_BYTES)
+        .max_frame_size(goat2_contracts::limits::HOST_FRAME_MAX_BYTES)
+        .on_upgrade(move |socket| {
+            crate::memory::peer::serve_peer_memory_connection(
+                socket,
+                memory,
+                access,
+                members,
+                peer,
+                machine,
+                expected_device_id,
+            )
+        })
+}
+
+/// Serves peer streams (Pen deliveries that passed [accept_delivery]) with [peer_router] until dropped.
+pub async fn serve_peers(streams: mpsc::Receiver<(PeerIo, Peer)>, router: Router) {
+    let listener = PeerListener { rx: streams };
+    let _ = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<PeerAddr>(),
+    )
+    .await;
+}
+
+async fn upgrade(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadCards)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| peer_connection(socket, app, peer))
+}
+
+fn thread_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
+    !device_id.trim().is_empty()
+        && app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ReadThreads)
+        && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
+}
+
+fn panel_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
+    !device_id.trim().is_empty()
+        && app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
+        && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
+}
+
+fn settings_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
+    !device_id.trim().is_empty()
+        && app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ManageSettings)
+        && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
+}
+
+fn panel_stream_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
+    panel_peer_allowed(app, peer, device_id) || settings_peer_allowed(app, peer, device_id)
+}
+
+#[cfg(test)]
+mod peer_terminal_gate_tests;
+
+#[cfg(test)]
+mod peer_rpc_security_tests;
