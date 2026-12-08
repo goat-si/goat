@@ -94,6 +94,19 @@ it("accepts a GOAT 2 hello and exposes its environment", async () => {
   expect(host.sent).toEqual([]);
 });
 
+it("opens one host_status subscription per identified session", async () => {
+  const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+  const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+  const host = makeHostDouble({ subscriptions: { subscribe_host_status: [{ type: "host_status" } as never] } });
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket);
+    yield* session.ready;
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+  })));
+  expect(host.sent.filter((frame) => frame.type === "subscribe_host_status")).toHaveLength(1);
+});
+
 it("rejects a mismatched environment", async () => {
   const target = new Goat2PenConnectionTarget({
     environmentId: EnvironmentId.make("different"),
