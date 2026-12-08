@@ -209,6 +209,7 @@ impl CuaDriver {
                 .bundle_id
                 .unwrap_or_else(|| descriptor.bundle_id.clone()),
             features: descriptor.features.clone(),
+            input_monitoring: None,
         };
         if let Err(why) = crate::cua::helper::require_goat2_helper_features(&helper_hello) {
             drop(overlay_tasks);

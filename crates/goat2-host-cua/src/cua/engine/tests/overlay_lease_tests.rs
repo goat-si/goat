@@ -487,6 +487,106 @@ async fn helper_mode_escape_tap_comes_from_helper_and_unlock_never_overwrites_wi
     assert!(engine.cua_activity_state().escape_tap_available);
 }
 
+/// A helper engine whose fake helper's hello reports `inputMonitoring` as `input_monitoring`
+/// (a Python literal, or None to leave the key out).
+#[cfg(unix)]
+fn helper_engine_with_hello_input_monitoring(
+    dir: &std::path::Path,
+    input_monitoring: Option<&str>,
+) -> (CuaAppEngine, std::path::PathBuf) {
+    let log = dir.join("calls.jsonl");
+    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let mut script =
+        fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, Some(bundle_id), &log, "");
+    if let Some(value) = input_monitoring {
+        let features = "'features':['watch','sessions','overlayAck']";
+        assert!(script.contains(features), "fake helper hello changed shape");
+        script = script.replacen(
+            features,
+            &format!("{features},'inputMonitoring':{value}"),
+            1,
+        );
+    }
+    let exe = write_fake_mcp_executable(dir, "fake-helper-escape", &script);
+    let helper = super::super::driver::HelperApp {
+        app: dir.join("FakeHelper.app"),
+        executable: exe,
+        bundle_id: bundle_id.to_owned(),
+        source: super::super::helper::HelperSource::Bundled,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(
+        Some(DriverLaunch::through(helper, dir.join("cua"))),
+        None,
+        desk,
+    );
+    (engine, log)
+}
+
+/// NEW-P1-ESC: the helper's hello says whether the helper holds Input Monitoring, i.e. whether
+/// its own tap catches a physical Esc while ignoring the driver's synthesized one. Dropping it
+/// kept `escapeTapAvailable` false, so the desktop shell registered a bare global Escape that
+/// fired the emergency stop on the driver's own Esc key presses.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_started_helper_hello_with_input_monitoring_makes_the_escape_tap_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, log) = helper_engine_with_hello_input_monitoring(dir.path(), Some("True"));
+    let mut rx = engine.watch_cua_activity();
+    assert!(!rx.borrow_and_update().escape_tap_available);
+
+    let _ = wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind_app starts the driver through the helper");
+
+    assert!(
+        engine.cua_activity_state().escape_tap_available,
+        "a helper hello with inputMonitoring:true must make escape_tap_available true"
+    );
+    assert!(
+        rx.borrow_and_update().escape_tap_available,
+        "the activity stream the desktop shell reads must carry escapeTapAvailable:true"
+    );
+    // The driver just started with this grant, so its tap is already in place: no restart.
+    assert!(
+        !engine
+            .restart_driver
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the hello of the driver that just started must not arm a driver restart"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_started_helper_hello_without_input_monitoring_keeps_the_escape_fallback() {
+    for value in [Some("False"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, log) = helper_engine_with_hello_input_monitoring(dir.path(), value);
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind_app starts the driver through the helper");
+        assert!(
+            !engine.cua_activity_state().escape_tap_available,
+            "hello inputMonitoring {value:?} must leave the desktop Escape fallback on"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn list_windows_with_pid_falls_back_to_unfiltered_listing_when_app_not_admitted() {

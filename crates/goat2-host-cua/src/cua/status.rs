@@ -138,14 +138,7 @@ pub async fn read_with_meta_and_input_monitoring(
         None => Probe::NoDriver,
         Some(launch) => probe(&launch).await,
     };
-    let input_monitoring = match &probe {
-        Probe::Answered(status)
-            if host == HostTcc::NotApplicable || status.host_attributed(&host) =>
-        {
-            status.input_monitoring
-        }
-        _ => None,
-    };
+    let input_monitoring = probed_input_monitoring(&probe, &host);
     let answered_status = match &probe {
         Probe::Answered(status) => Some(status.clone()),
         _ => None,
@@ -180,6 +173,25 @@ pub async fn read_with_meta_and_input_monitoring(
         input_monitoring,
         secure_desktop,
         preflight_block,
+    }
+}
+
+/// The Input Monitoring status a probe proves for the process that would catch a physical Esc.
+/// Through a helper that is the helper's own hello (its tap tells a person's Esc from the
+/// driver's); otherwise the driver's answer, when it is attributed to this host.
+fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
+    if let Probe::Answered(status) = probe
+        && let Some(said) = status.helper.as_ref().and_then(|h| h.input_monitoring)
+    {
+        return Some(said);
+    }
+    match probe {
+        Probe::Answered(status)
+            if *host == HostTcc::NotApplicable || status.host_attributed(host) =>
+        {
+            status.input_monitoring
+        }
+        _ => None,
     }
 }
 
@@ -739,6 +751,48 @@ mod tests {
         assert_eq!(app_name(&goat("si.goat.goat2")), "GOAT 2");
     }
 
+    /// The physical Esc tap lives in the helper, so a probe through the helper takes the Input
+    /// Monitoring preflight from the helper's hello; the driver's check_permissions answer may not
+    /// report it, and a missing value meant the desktop shell grabbed every Esc, the driver's too.
+    #[test]
+    fn a_probe_through_the_helper_takes_input_monitoring_from_its_hello() {
+        let with_hello = |input_monitoring: Option<bool>| {
+            let mut through = status(true, true, 4242);
+            through.helper = Some(super::super::driver::HelperHello {
+                pid: 4242,
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                features: Vec::new(),
+                input_monitoring,
+            });
+            Probe::Answered(through)
+        };
+        let host = goat("si.goat.goat2.dev");
+        assert_eq!(
+            probed_input_monitoring(&with_hello(Some(true)), &host),
+            Some(true)
+        );
+        assert_eq!(
+            probed_input_monitoring(&with_hello(Some(false)), &host),
+            Some(false)
+        );
+        // The hello is the helper's own word: it counts even when the driver's answer is not
+        // attributed to this host.
+        assert_eq!(
+            probed_input_monitoring(&with_hello(Some(true)), &HostTcc::Unknown),
+            Some(true)
+        );
+        // An older helper that does not say keeps the attributed driver answer (none here).
+        assert_eq!(probed_input_monitoring(&with_hello(None), &host), None);
+        // Without a helper an unattributed driver answer still proves nothing.
+        let mut direct = status(true, true, 4242);
+        direct.input_monitoring = Some(true);
+        assert_eq!(
+            probed_input_monitoring(&Probe::Answered(direct), &HostTcc::Unknown),
+            None
+        );
+        assert_eq!(probed_input_monitoring(&Probe::NoDriver, &host), None);
+    }
+
     fn status(
         accessibility: bool,
         screen_recording: bool,
@@ -895,6 +949,7 @@ mod tests {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
+            input_monitoring: None,
         });
         let v = wire(&answer_with_meta_for_os(
             &Probe::Answered(through),
@@ -924,6 +979,7 @@ mod tests {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
+            input_monitoring: None,
         });
         let terminal = wire(&answer(
             &Probe::Answered(from_terminal),
@@ -1048,6 +1104,7 @@ mod tests {
             pid: 4242,
             bundle_id: "si.goat.goat2.nightly.computer-use".into(),
             features: Vec::new(),
+            input_monitoring: None,
         });
         let helper_app = HelperApp {
             app: PathBuf::from(
@@ -1097,6 +1154,7 @@ mod tests {
             pid: 4242,
             bundle_id: "si.goat.desktop.nightly.computer-use".into(),
             features: Vec::new(),
+            input_monitoring: None,
         });
         let lv = wire(&answer(
             &Probe::Answered(legacy),
@@ -1255,6 +1313,7 @@ mod tests {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: vec!["sessions".into(), "overlayAck".into()],
+            input_monitoring: None,
         };
         let finalized_helper = finalize_probe_status(
             status(true, true, 4242),

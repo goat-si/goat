@@ -958,14 +958,30 @@ pub async fn run_observe(
     } else {
         bound.window_bounds
     };
-    // The app's other windows on screen, such as a chat an input opened, as this cell listed them.
+    // The app's other windows on screen, such as a chat an input opened or an alert in front, as
+    // they stand at this read. The cell's own listing can be from before the window opened (a
+    // bind in an earlier cell, an input's after-list) or absent (a launch binds without one), so
+    // the read lists the app again while time allows and keeps the cell's listing as fallback.
     let other_windows: Vec<Value> = if capture {
         Vec::new()
     } else {
-        other_windows_of(deps.known_windows, &[bound.window_id, expected_window_id])
-            .into_iter()
-            .map(|(id, title)| json!({"window_id": id, "title": title}))
-            .collect()
+        let fresh = if call.deadline_ms - driver.now_ms() - CELL_RESERVE_MS >= MIN_CALL_MS {
+            listed_windows(driver, bound.pid, call.deadline_ms).await?
+        } else {
+            None
+        };
+        // A listing without the window this read just described is not trusted over the cell's.
+        let fresh = fresh.filter(|list| {
+            list.iter()
+                .any(|w| w.window_id == expected_window_id || w.window_id == bound.window_id)
+        });
+        other_windows_of(
+            fresh.as_deref().or(deps.known_windows),
+            &[bound.window_id, expected_window_id],
+        )
+        .into_iter()
+        .map(|(id, title)| json!({"window_id": id, "title": title}))
+        .collect()
     };
     let len = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len());
     let warning_bytes = if reader.warnings.is_empty() {

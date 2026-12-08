@@ -276,6 +276,72 @@ async fn observe(
     run_observe(fake, &mut deps, bound, &call(capture), &args(a)).await
 }
 
+/// The bound window (7), an untitled app-modal alert in front of it at layer 8, and a window that
+/// opened after the cell's last listing, as the pinned macOS driver lists them for a pid.
+fn front_modal_listing() -> Value {
+    json!({"windows": [
+        {"window_id": 7, "pid": 42, "title": "Untitled", "layer": 0, "z_index": 1, "is_on_screen": true,
+         "bounds": {"x": 100, "y": 50, "width": 400, "height": 300}},
+        {"window_id": 56, "pid": 42, "title": "Share ETA", "layer": 0, "z_index": 0, "is_on_screen": true,
+         "bounds": {"x": 600, "y": 50, "width": 300, "height": 300}},
+        {"window_id": 55, "pid": 42, "title": "", "layer": 8, "z_index": 2, "is_on_screen": true,
+         "bounds": {"x": 150, "y": 100, "width": 300, "height": 150}}
+    ]})
+}
+
+// A launch-bound handle has no listing in the cell; the read lists the app's windows itself.
+#[tokio::test]
+async fn other_windows_list_a_front_modal_without_a_cell_listing() {
+    let fake = Fake::new(vec![state(7, json!({}))]).with_windows(front_modal_listing());
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Maps".into());
+    let out = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.value["otherWindows"],
+        json!([{"window_id": 55, "title": ""}, {"window_id": 56, "title": "Share ETA"}]),
+        "{}",
+        out.value
+    );
+}
+
+// The cell's listing is older than the read: a window that opened since still shows.
+#[tokio::test]
+async fn other_windows_are_not_limited_to_a_stale_cell_listing() {
+    let fake = Fake::new(vec![state(7, json!({}))]).with_windows(front_modal_listing());
+    let known = super::windows::parse_window_list(
+        Some(&json!({"windows": [{"window_id": 7, "pid": 42, "title": "Untitled", "layer": 0}]})),
+        42,
+        None,
+    )
+    .unwrap();
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Maps".into());
+    let mut epoch = 1;
+    let mut deps = ObserveDeps {
+        observations: &mut observations,
+        known_windows: Some(&known),
+        epoch: &mut epoch,
+    };
+    let out = run_observe(&fake, &mut deps, &mut bound, &call(false), &args(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.value["otherWindows"][0],
+        json!({"window_id": 55, "title": ""}),
+        "{}",
+        out.value
+    );
+}
+
 #[tokio::test]
 async fn a_whole_read_renders_v1_observation_and_keeps_its_state() {
     let fake = Fake::new(vec![state(7, json!({}))]);

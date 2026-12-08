@@ -313,6 +313,23 @@ impl CuaAppEngine {
             .and_then(|l| l.helper)
     }
 
+    /// Takes the Input Monitoring preflight from the hello of the helper a driver just started
+    /// through: true means the helper's own tap stops on a person's physical Esc and ignores the
+    /// Esc the driver synthesizes, so the desktop shell must not register its bare global Escape
+    /// (it cannot tell the two apart). The driver started with this grant, so no restart is armed.
+    /// A driver without a helper, or a hello that does not say, changes nothing.
+    pub(super) fn apply_started_helper_escape_tap(
+        &self,
+        hello: Option<&crate::cua::driver::HelperHello>,
+    ) {
+        let Some(available) = hello.and_then(|h| h.input_monitoring) else {
+            return;
+        };
+        self.escape_tap_available
+            .store(available, std::sync::atomic::Ordering::SeqCst);
+        self.publish_activity();
+    }
+
     /// Prompts as the grants' owner when helper grants are missing: opens the person-only
     /// request, has the helper raise macOS prompts once per run, and rechecks until grants
     /// arrive (restarting the driver so the call continues) or the cell deadline expires.

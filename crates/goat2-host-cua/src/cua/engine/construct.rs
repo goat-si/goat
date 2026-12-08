@@ -66,6 +66,7 @@ impl CuaAppEngine {
                 zero_rt_consecutive_crashes: 0,
                 crash_loop_cooldown_until: None,
                 respawn_timestamps: VecDeque::new(),
+                reconfigure_restart_pending: false,
                 last_ended_turn_rank: HashMap::new(),
                 unconfirmed_stops: Vec::new(),
                 approvals: AppApprovals::default(),
