@@ -37,7 +37,7 @@ jobs:
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
-            const { assess } = require('./.github/scripts/pr-evidence.cjs');
+            const { assess, evidenceMessage, headEvidenceAssets } = require('./.github/scripts/pr-evidence.cjs');
             const { owner, repo } = context.repo;
             const pull_number = context.issue.number;
             const params = { owner, repo, pull_number };
@@ -45,6 +45,18 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pull_number, per_page: 100 });
             const last = (await github.rest.pulls.get(params)).data;
+            // Mobile evidence must be a scripts/pr-evidence-upload.sh asset for this head that exists.
+            const headSha = last.head.sha;
+            let mobileEvidence = false;
+            for (const asset of headEvidenceAssets(last.body, { repo: `${owner}/${repo}`, number: pull_number, headSha })) {
+              if (mobileEvidence) break;
+              try {
+                await github.rest.repos.getContent({ owner, repo, path: asset.path, ref: asset.commit });
+                mobileEvidence = true;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
             const result = assess({
               paths: files.flatMap(f => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]),
               listedLength: files.length,
@@ -54,11 +66,11 @@ jobs:
               labels: last.labels.map(label => label.name),
               comments,
               author: last.user.login,
+              mobileEvidence,
             });
             if (result) {
-              const reason = result === 'incomplete_files'
-                ? 'The changed-file list was incomplete or the PR changed during this check. Re-run the job on the current head.'
-                : 'Drag an image or short video of the UI change into the PR description. Never commit screenshots to the branch. A maintainer may apply the ui-screenshot-waived label or comment “no UI change”; after a comment, re-run this job.';
-              await core.summary.addHeading('UI screenshot evidence required').addRaw(reason).write();
-              core.setFailed(reason);
+              // missing_mobile_simulator_screenshot asks for an iOS Simulator boot past the splash screen.
+              const { heading, reason } = evidenceMessage(result);
+              await core.summary.addHeading(heading).addRaw(reason).write();
+              core.setFailed(`${heading}: ${reason}`);
             }

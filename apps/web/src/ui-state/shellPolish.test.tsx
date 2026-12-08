@@ -654,9 +654,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const sideChatSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/sideChat/V1SideChatSurface.tsx"), "utf8");
     expect(sideChatSrc).toContain('containerType: "inline-size"');
 
-    const threadModeSrc = fs.readFileSync(path.join(srcRoot, "threads/ThreadMode.tsx"), "utf8");
-    expect(threadModeSrc).toContain('data-thread-main=""');
-    expect(threadModeSrc).toContain('containerType: "inline-size"');
+    const threadColumnSrc = fs.readFileSync(path.join(srcRoot, "threads/thread-mode/ThreadColumn.tsx"), "utf8");
+    expect(threadColumnSrc).toContain('data-thread-main=""');
+    expect(threadColumnSrc).toContain('containerType: "inline-size"');
 
     const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/components/chat/ExpandedImageDialog.tsx"), "utf8");
     expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
@@ -668,7 +668,10 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     // DECISIONS 2143e084920: no left-rail Search icon, sole RailAccountMenu pinned to rail bottom on every screen.
     // Compact Option 1 redesign: RailAccountMenu no longer dumps all 14 LIVE_SETTINGS_SECTIONS in the popover.
-    const appSrc = fs.readFileSync(path.join(srcRoot, "App.tsx"), "utf8");
+    // The app shell is App.tsx and the modules it re-exports from src/app/.
+    const appSrc = [path.join(srcRoot, "App.tsx"), ...fs.readdirSync(path.join(srcRoot, "app")).filter((f) => f.endsWith(".tsx")).map((f) => path.join(srcRoot, "app", f))]
+      .map((file) => fs.readFileSync(file, "utf8"))
+      .join("\n");
     expect(appSrc).not.toContain("P.RailSearch");
     expect(appSrc).not.toContain("LIVE_SETTINGS_SECTIONS");
     expect(appSrc).toContain("settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}");

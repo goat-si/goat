@@ -1866,10 +1866,17 @@ pub async fn run_stacked_action_with_text_options(
                 push_step = step;
                 pushed_head = Some((remote, head));
             }
-            Err(err) => {
-                push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
+            Err(failure) => {
+                push_step.status = if failure.pushed {
+                    GitPushStepStatus::Pushed
+                } else {
+                    GitPushStepStatus::Unknown("failed".to_owned())
+                };
+                if failure.pushed {
+                    push_step.branch = Some(branch.clone());
+                }
                 return Err(fail(
-                    err,
+                    failure.error,
                     true,
                     &branch_step,
                     &commit_step,
@@ -1924,7 +1931,10 @@ pub async fn run_stacked_action_with_text_options(
                 &pr_step,
             ));
         }
-        if !details.has_upstream {
+        if !(details.has_upstream
+            || input.validated_fork_target.is_some()
+                && push_step.status == GitPushStepStatus::Pushed)
+        {
             return Err(fail(
                 GitActionError::Precondition(
                     "Current branch has not been pushed. Push before creating a PR.".to_owned(),

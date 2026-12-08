@@ -185,6 +185,19 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   Gradle builds inside the worktree. Both are removed with the lane (`scripts/sweep-lane.sh`).
 - **Anything you created, you delete.** A simulator/AVD a task had to create (a specific OS/device not covered by the two
   shared ones) is deleted by that task when it ends (`xcrun simctl delete <id>`, `avdmanager delete avd -n <name>`).
+- **Mobile PRs boot the simulator and show it (owner 2026-12-08).** #4433 changed only
+  `apps/mobile/src/i18n/safeGT.ts` and its Hermes splash-screen crash reached TestFlight. Every PR that changes production
+  code under `apps/mobile/` (`src/**`, `modules/**`, `plugins/**`, `app.config.*`, `index.*`, assets, package and
+  build config; tests, `__tests__`, Markdown and the `modules/*/go` bridge are exempt) boots `GOAT Dev iPhone` (or
+  `iPhone 17e`) with the Hermes build of its head, checks the app gets past the splash screen into the live UI with no JS
+  errors, and embeds a real simulator screenshot in the PR description with
+  `scripts/pr-evidence-upload.sh <pr-number> <png>` run from that head (for a fork without push access, a maintainer
+  boots the head and uploads). The PR Evidence check fails these PRs with
+  `missing_mobile_simulator_screenshot` until evidence for the current head is there: after every push, boot and upload
+  again. Any other image or a "no UI change" comment does not count. Never ask
+  for or apply `ui-screenshot-waived` on a mobile runtime, i18n, UI or startup change: it is only for test or refactor PRs
+  with zero runtime change. TestFlight uploads add the Release-build gate in
+  `docs/operations/mobile-testflight-goat2.md`.
 - **Weekly sweep (owner routine, every machine):** `xcrun simctl delete unavailable`; delete non-shared named
   simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
@@ -312,6 +325,6 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `pac
 ## Issues, pull requests, branch & security hygiene
 
 - **Branches:** `goat2` is the default branch and single integration line for GOAT 2 (Rust + pnpm + Go `pen/`; `dev` is GOAT 1 maintenance only). Stacked child PRs targeting another open PR's head are retargeted to `goat2` once the parent lands.
-- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). Put UI screenshots in the PR description, never committed to the branch. Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
+- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). Put UI screenshots in the PR description (`scripts/pr-evidence-upload.sh`), never committed to the branch; mobile production PRs need an iOS Simulator screenshot taken past the splash screen (section 8). Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
 - **Security & workflow trust boundaries:** pre-disclosure security working notes belong only in scratch space (`~/.cache/goat2/scratch/` or `mktemp -d`), never in tracked directories. GitHub Actions edits must use least-privilege `permissions:`, `persist-credentials: false`, expressions passed via `env:` (never raw `${{ ... }}` in `run:`), and zero untrusted PR-head execution on self-hosted runners or with write tokens.
 - Authoritative governance and contributor rules: [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`MAINTAINERS.md`](./MAINTAINERS.md).

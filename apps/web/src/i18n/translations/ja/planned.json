@@ -3,7 +3,6 @@
   "planned.aria": "予定: {what}",
   "planned.files-archive": "zip アーカイブと SQLite ファイルの内容をリストする",
   "planned.files-office": "Word、Excel、PowerPoint ファイルをプレビューする",
-  "planned.machines": "ボットが実行されるマシンを選択して起動します",
   "planned.machines-add": "SSH またはペアリング リンク経由でマシンを追加する",
   "planned.machines-connect": "携帯電話とコンピュータをこのマシンとペアリングさせます",
   "planned.machines-pairing": "デバイスのペアリングと取り消し",
@@ -11,7 +10,6 @@
   "planned.machines-run-agents": "このマシンでエージェントを実行するかどうかを選択します",
   "planned.panel-pull-requests": "スレッドのプルリクエスト",
   "planned.pull-requests": "ボットがオープンまたはレビューしたプル リクエスト",
-  "planned.routines": "ボットを起動するスケジュールとトリガー",
   "planned.tooltip": "{what} · まだ利用できません",
   "planned.undecided": "未定"
 }

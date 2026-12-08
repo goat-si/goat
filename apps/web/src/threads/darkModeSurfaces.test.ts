@@ -73,6 +73,10 @@ describe("dark mode surface tokens", () => {
       "shell/TopBar.tsx",
       "threads/ThreadFrame.tsx",
       "threads/ThreadMode.tsx",
+      "threads/thread-mode/ThreadColumn.tsx",
+      "threads/thread-mode/useMainComposerBridge.tsx",
+      "threads/thread-mode/remotePending.tsx",
+      "threads/thread-mode/agentsPanel.tsx",
       "threads/StatusBanners.tsx",
       "threads/ContextUsageRing.tsx",
       "providers/ModelChip.tsx",
@@ -80,6 +84,12 @@ describe("dark mode surface tokens", () => {
       "v1/seam/goat2/composer/V1ThreadComposer.tsx",
       "v1/seam/goat2/composer/ComposerPromptEditor.tsx",
       "App.tsx",
+      "app/AppRoot.tsx",
+      "app/Workspace.tsx",
+      "app/workspaceParts.tsx",
+      "app/rail.tsx",
+      "app/hostedGate.tsx",
+      "app/BotChat.tsx",
     ];
 
     for (const file of checkedFiles) {

@@ -1,0 +1,836 @@
+// The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
+import { startWorkspaceFocus } from "@v1/surfaces";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
+import { openPaletteProject } from "../v1/seam/goat2/palette/openPaletteProject.ts";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as P from "../paper/parts.tsx";
+import { useArtifactsFeed } from "../artifacts/api.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "../artifacts/navigation.ts";
+import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostProjects } from "../host/useHostProjects.ts";
+import { botRows, type BotRowData } from "../host/store.ts";
+import { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
+import { activeBotChat, rememberBotChat, useRememberedBotChat } from "../bot-home/botChatTabs.ts";
+import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
+import { hiddenProps } from "../planned/Planned.tsx";
+import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
+import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
+import { bindUiHistory } from "../ui-state/history.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand } from "../ui-state/v1ShortcutsDispatch.ts";
+import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
+import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
+import { Face } from "../bot-home/Face.tsx";
+import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
+import { BotSidebar } from "../bot-home/BotSidebar.tsx";
+import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
+import { BotInspector } from "../bot-home/BotInspector.tsx";
+import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
+import { needsYouCount } from "../requests/needsYouCount.ts";
+import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
+import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
+import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
+import { ThreadMode } from "../threads/ThreadMode.tsx";
+import { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
+import { SplitThreadDialog } from "../bot-home/SplitThreadDialog.tsx";
+import { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
+import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
+import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
+import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
+import { isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
+import { setProvidersOpener } from "../providers/navigation.ts";
+import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
+import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
+import { modShortcutLabel } from "../ui-state/shortcuts.ts";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
+import { routineBotOptions } from "../settings/routines/types.ts";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
+import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
+import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
+import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
+import { CloudAuthGate, shouldShowCloudAuthGate } from "../auth/CloudAuthGate.tsx";
+import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
+import { startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
+import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
+import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
+import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
+import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
+import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
+import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
+import { BotChat } from "./BotChat.tsx";
+
+const SettingsRouteContent = lazy(() => import("../settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
+
+const FleetMode = lazy(() => import("../fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
+const InboxMode = lazy(() => import("../inbox/InboxMode.tsx").then((m) => ({ default: m.InboxMode })));
+const PullsMode = lazy(() => import("../pulls/PullsMode.tsx").then((m) => ({ default: m.PullsMode })));
+const UsageMode = lazy(() => import("../usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
+const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
+const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
+const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
+
+export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  const dreamReview = useMemoryDreamReview();
+  const locale = useWebLocale();
+  const webT = useWebT();
+  const [ui, setUi] = useUi(store);
+  // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
+  useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
+  // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
+  useEffect(() => bindUiHistory(store), [store]);
+  // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
+  const inbox = useV1InboxSummary();
+  // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
+  // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
+  // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
+  const rows = useHostSelector((s) => botRows(s.state), botRowsEqual);
+  const hostBots = useHostSelector((s) => s.state.bots, Object.is);
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  const demo = useHostSelector((s) => s.demo, Object.is);
+  const client = useClient();
+  const { desktop, build, now } = useHostContext();
+  const { projects, unavailable: projectsUnavailable } = useHostProjects();
+  // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
+  usePublishHostProjects(projects, projectsUnavailable);
+  const hostSearcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
+  // The model picker's "Open Providers" and "+" (providers/navigation.ts).
+  useEffect(() => {
+    setProvidersOpener((target) =>
+      setUi((s) => ({
+        mode: "settings",
+        settingsPath: SETTINGS_PROVIDERS_PATH,
+        settingsSearch: withPreservedScope(
+          s.settingsSearch,
+          target.view ? { view: target.view } : target.instanceId ? { instanceId: target.instanceId } : {},
+        ),
+      })),
+    );
+    return () => setProvidersOpener(null);
+  }, [setUi]);
+  // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
+  // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
+  // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
+  const [settingsHash, setSettingsHash] = useState("");
+  useEffect(() => {
+    setV1Navigator((to) => {
+      // Target cleanup can run in a child ref before the v1 location catches up to this render.
+      // A hash-only navigation must not route using that potentially stale location.
+      const cur = shortcutStateRef.current;
+      const patch = resolveV1Navigation(to, { bots: cur.rows, projects: cur.projects });
+      if (to.hashOnly) setSettingsHash(to.hash);
+      if (patch) {
+        setSettingsHash(to.hash ?? "");
+        if (patch.mode === "settings") {
+          setUi((s) => ({
+            ...patch,
+            settingsSearch: withPreservedScope(s.settingsSearch, patch.settingsSearch ?? {}),
+          }));
+        } else {
+          setUi(patch);
+        }
+      }
+    });
+  }, [setUi]);
+  // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
+  // targets) follow the GOAT 2 frame instead of the seam's default /settings/general.
+  const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_GENERAL_PATH : null;
+  const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
+  useEffect(() => {
+    if (settingsPath !== null) {
+      setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
+    }
+  }, [settingsPath, settingsSearch, settingsHash]);
+  const main = rows.find((r) => r.role === "main") ?? null;
+  const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
+  // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.
+  const selectedProfile = selectedBot ? hostBots[selectedBot.botId] : undefined;
+  const rememberedChat = useRememberedBotChat(selectedBot?.botId ?? "");
+  const activeChat = selectedProfile ? activeBotChat(selectedProfile, rememberedChat) : null;
+  const tabCard = useHostSelector(
+    (s) => (activeChat && selectedProfile && activeChat !== selectedProfile.sessionThreadId ? s.state.cards[activeChat] ?? null : null),
+    Object.is,
+  );
+  const bot: BotRowData | null =
+    selectedBot && tabCard ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id } : selectedBot;
+  const showBotChatTabs = Boolean(selectedProfile && !selectedBot?.card?.machine && !selectedProfile.archivedAt && (client.botChatTabs() || (selectedProfile.chatTabs?.length ?? 0) > 0));
+  const needsCount = rows.filter((r) => railCount(r) > 0).length;
+  const [railSearch, setRailSearch] = useState(false);
+  const railMoreRef = useRef<HTMLDivElement>(null);
+  const [newBot, setNewBot] = useState(scene === "2PU-1" || hasChunkReloadGuard("new-bot"));
+  const [splitDialog, setSplitDialog] = useState(false);
+  const splitOriginMessage = useRef<string | null>(null);
+  const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
+  const [botWorkFocusNonce, setBotWorkFocusNonce] = useState(0);
+  const botDiffPanel = useThreadRightPanel(botDiffThreadId);
+  const openPalette = useCallback(() => openCommandPalette(), []);
+
+  const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
+  const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
+  const toggleSidebar = responsiveSidebar.toggle;
+  const closeSidebarOverlay = responsiveSidebar.closeOverlay;
+  const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
+  const sharedSidebarWidth = useThreadSidebarWidth({
+    insetLeft: TITLEBAR_INSET_LEFT,
+    railWidth: RAIL_WIDTH,
+    bellCount: globalNeedsYouCount,
+  });
+  const modeHasSidebar = ui.mode !== "fleet";
+  const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
+  // UX audit R13: the bot's right panel is a sheet below 1024 px, or wherever docking it would leave the chat under 480 px.
+  const botPanelQuery = botPanelSheetQuery(responsiveSidebar.inlineOpen && modeHasSidebar ? sharedSidebarWidth.width : 0);
+  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
+  const toggleBotRightPanel = responsiveRightPanel.toggle;
+  const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
+  const splitThreadId = ui.splitThreadId;
+  const splitPanelOpen = ui.panelOpen;
+  const openSplitOverlay = responsiveRightPanel.openOverlay;
+  // ratchet-allow react-effect-hooks -- restores/opens the narrow split overlay only when selection, openness or viewport changes.
+  useEffect(() => {
+    if (splitThreadId && splitPanelOpen) openSplitOverlay();
+  }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
+  useEffect(() => {
+    if (ui.mode !== "bots") closeRightPanelOverlay();
+    if (!modeHasSidebar) closeSidebarOverlay();
+  }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
+  const sidebarActivity = useSidebarActivityToggle();
+  const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
+  const sidebarActivityRef = useRef(sidebarActivity);
+  sidebarActivityRef.current = sidebarActivity;
+  const expandedWithSidebar = responsiveSidebar.inlineOpen && modeHasSidebar;
+  // Shortcuts and the palette read the cards when they fire, from the store (the workspace holds no cards).
+  const shortcutState = () => ({
+    ui,
+    rows,
+    main,
+    bot,
+    get cards() { return client.getSnapshot().state.cards; },
+    projects,
+    rightPanelOpen: responsiveRightPanel.effectiveOpen,
+    rightPanelOverlayOpen: responsiveRightPanel.overlayOpen,
+  });
+  const shortcutStateRef = useRef(shortcutState());
+  shortcutStateRef.current = shortcutState();
+  useEffect(() => {
+    const stopFocus = startWorkspaceFocus();
+    const deps = () => ({
+      state: shortcutStateRef.current,
+      client,
+      setUi,
+      toggleSidebar: () => {
+        const mode = shortcutStateRef.current.ui.mode;
+        if (mode !== "fleet") toggleSidebar();
+      },
+      toggleSidebarActivity: () => {
+        void sidebarActivityRef.current.toggleActivity();
+      },
+      toggleBotRightPanel,
+      closeRightPanelOverlay,
+    });
+    const onKey = (e: KeyboardEvent) => {
+      dispatchDailyShortcut(e, deps());
+    };
+    window.addEventListener("keydown", onKey);
+    // Chords pressed in a focused web page reach the app as forwarded menu actions (Goat2BrowserHost asks for them).
+    const unsubscribeForwarded = window.goat2Desktop?.onMenuAction?.((command) => {
+      dispatchForwardedCommand(command, deps());
+    });
+    return () => {
+      stopFocus();
+      window.removeEventListener("keydown", onKey);
+      unsubscribeForwarded?.();
+    };
+  }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
+
+  const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
+  const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
+  const toggleSidebarActivity = () => {
+    if (shortcutStateRef.current.ui.mode !== "threads") return;
+    void sidebarActivity.toggleActivity();
+  };
+  const toggleModeSidebar = () => {
+    if (modeHasSidebar) toggleSidebar();
+  };
+  const stamp = build ? (
+    <span data-build-stamp="" title={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+      {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
+    </span>
+  ) : demo ? (
+    <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
+  ) : null;
+  const hostedSnap = useHostedWorkspaceStore();
+  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
+    const mergedActions = hostedSnap.active ? (
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <HostedHostSwitcher hosts={hostedSnap.hosts} activeNodeId={hostedSnap.activeNodeId} />
+        <HostedConnectionPill
+          path={hostedSnap.path}
+          relayHost={hostedSnap.relayHost}
+          activeNodeId={hostedSnap.activeNodeId}
+        />
+        {actions}
+      </div>
+    ) : actions;
+    return (
+      <TopBar
+        lights={lights}
+        sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
+        sidebarToggleDisabled={!modeHasSidebar}
+        expandedWithSidebar={expandedWithSidebar}
+        showBell={showBell}
+        bellCount={globalNeedsYouCount}
+        onToggleSidebar={toggleModeSidebar}
+        onOpenGoat={openGoatHome}
+        onToggleActivity={toggleSidebarActivity}
+        activityActive={sidebarActivity.activityActive}
+        activityShortcutLabel={sidebarActivityShortcutLabel}
+        title={title}
+        actions={mergedActions}
+      />
+    );
+  };
+  const botTopBar = renderTopBar(
+    bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
+    <P.TopActions split={btn(webT("split.open"), () => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); }, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
+      panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
+  );
+
+  const forgeEnabled = useForgeCapability(client);
+  const artifactsFeed = useArtifactsFeed(client);
+  // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
+  const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
+  const resolvedRailDestinations = useMemo(() => {
+    const base = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
+    const explicitlyHidden = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
+    return base.map((item) =>
+      item.id === "scheduled" && !explicitlyHidden ? { ...item, shown: true } : item,
+    );
+  }, [artifactsAvailable, forgeEnabled, ui.railPrefs]);
+  const railCustomized = useMemo(
+    () => isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }),
+    [artifactsAvailable, forgeEnabled, ui.railPrefs],
+  );
+
+  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox, locale, setUi, ui });
+
+  const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
+    () =>
+      resolvedRailDestinations.map((entry) => {
+        const meta = railDestinationMeta[entry.id];
+        return {
+          id: entry.id,
+          label: meta.label,
+          shown: entry.shown,
+          live: meta.live,
+          ...(meta.badgeCount !== undefined ? { badgeCount: meta.badgeCount } : {}),
+          icon: meta.icon,
+          onOpen: meta.onOpen,
+        };
+      }),
+    [railDestinationMeta, resolvedRailDestinations],
+  );
+
+  const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
+    <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
+      button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
+  ));
+  const rail = (
+    <P.Rail
+      main={main ? <RailDestinationTooltip label={main.name}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger)} />}</RailDestinationTooltip> : null}
+      extra={railExtra}
+      home={<RailDestinationTooltip label={webT("nav.threads")}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
+      more={<div ref={railMoreRef} style={{ position: "relative" }}>
+        <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
+        {railSearch && (
+          <RailMorePopover
+            bots={rows.map((r) => ({
+              botId: r.botId,
+              name: r.name,
+              line: r.line,
+              role: r.role,
+              face: <Face bot={r} size={28} />,
+            }))}
+            railBots={ui.railBots}
+            onPinBot={(id) => setUi((s) => addToRail(s, id))}
+            onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
+            destinations={railMoreDestinations}
+            onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
+            onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
+            onResetDestinations={() => setUi(() => resetRailPrefs())}
+            isCustomized={railCustomized}
+            anchorRef={railMoreRef}
+            onClose={() => setRailSearch(false)}
+          />
+        )}
+      </div>}
+      nav={
+        <div
+          data-rail-nav-scroll=""
+          style={{
+            alignItems: "center",
+            display: "flex",
+            flexDirection: "column",
+            flexGrow: 0,
+            flexShrink: 1,
+            gap: 4,
+            marginTop: -4,
+            minHeight: 0,
+            overflowY: "auto",
+            paddingTop: 4,
+            scrollbarWidth: "none",
+            width: "100%",
+          }}
+        >
+          {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
+            <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
+              <RailDestinationTooltip label={item.id === "usage" ? webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale) : railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
+            </div>
+          ))}
+        </div>
+      }
+      bottom={
+        <div data-rail-footer="" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, flexShrink: 0 }}>
+        <V1Boundary><RailHostPressureWarning /></V1Boundary>
+        <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
+        <RailAccountMenu
+          active={ui.mode === "settings"}
+          build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
+          settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
+          onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+          onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+        />
+        </div>
+      }
+    />
+  );
+
+  const wrapFrameSidebar = (content: ReactNode): ReactNode => {
+    if (responsiveSidebar.overlayOpen) {
+      return (
+        <>
+          <div
+            data-sidebar-scrim=""
+            aria-hidden="true"
+            onClick={responsiveSidebar.closeOverlay}
+            style={{
+              backgroundColor: "var(--goat2-backdrop, #F2F2F3)",
+              inset: 0,
+              opacity: 0.65,
+              position: "absolute",
+              zIndex: 35,
+            }}
+          />
+          <div
+            data-sidebar-overlay="true"
+            data-resizable-sidebar=""
+            style={{
+              bottom: 0,
+              boxShadow: "var(--goat2-shadow-dialog)",
+              display: "flex",
+              left: 0,
+              maxWidth: "calc(100% - 16px)",
+              position: "absolute",
+              top: 0,
+              width: "var(--goat2-sidebar-width, 256px)",
+              zIndex: 40,
+            }}
+          >
+            {content}
+          </div>
+        </>
+      );
+    }
+    if (!responsiveSidebar.inlineOpen) return null;
+    return (
+      <div data-resizable-sidebar="">
+        {content}
+        <SidebarResizeHandle
+          width={sharedSidebarWidth.width}
+          minWidth={sharedSidebarWidth.minWidth}
+          maxWidth={sharedSidebarWidth.maxWidth}
+          onCommitWidth={sharedSidebarWidth.setWidth}
+          onReset={sharedSidebarWidth.resetWidth}
+        />
+      </div>
+    );
+  };
+
+  // Leaving a bot chat for a connection or settings flow (PRD v3 A4): the chat becomes the return target, so Settings
+  // and Routines show a return control back to it while preserving any active ?scopeMachine=.
+  const leaveBotFor = (patch: Partial<UiState>) => {
+    responsiveRightPanel.closeOverlay();
+    if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
+    setUi((s) => ({
+      ...patch,
+      ...(patch.mode === "settings" ? { settingsSearch: withPreservedScope(s.settingsSearch, patch.settingsSearch ?? {}) } : {}),
+      returnTo: s.mode === "bots" && bot ? { botId: bot.botId } : s.returnTo ?? null,
+    }));
+  };
+  const sidebar = responsiveSidebar.effectiveOpen
+    ? wrapFrameSidebar(
+        <BotSidebar
+          rows={rows}
+          ui={ui}
+          setUi={setUi}
+          connection={connection}
+          onNewBot={() => {
+            setNewBot(true);
+            if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
+          }}
+          onOpenPalette={() => openPalette()}
+          onSelectBot={() => {
+            if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
+          }}
+          connectHub={<HostConnectHub
+            onOpenComputers={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
+            onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: {} })} />}
+        />,
+      )
+    : null;
+  const closeSplitPane = () => {
+    setUi({ splitThreadId: null, panelOpen: false });
+    responsiveRightPanel.closeOverlay();
+    requestAnimationFrame(() => restoreSplitFocus(splitOriginMessage.current));
+  };
+  // P1-04.1 (GOAT 1 #3367): the panel stays mounted, in one place in the tree, across the docked/sheet breakpoint, so a
+  // typed search or an open tab survives the window crossing it (v1 goatBotLayout.ts:212-246 keeps an open Home open).
+  // Narrowing hides an open docked panel instead of covering the chat with its sheet (it is open by default here, unlike
+  // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
+  const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
+  const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
+  const botRightPanelContent = bot && (botPanelShown || botPanelKept)
+    ? (splitThreadId
+        ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} />} />
+        : ui.panelThreadId
+        ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
+        : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
+          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--goat2-border)", backgroundColor: "var(--goat2-surface)" }}>
+                <button type="button" className="goat2-btn goat2-btn--ghost goat2-btn--sm" onClick={() => setBotDiffThreadId(null)}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+                  {webTForLocale("botHome.peekBack", undefined, locale)}
+                </button>
+              </div>
+              <V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} />
+            </V1Boundary>
+          : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
+              focusWorkNonce={botWorkFocusNonce}
+              onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
+              onOpenTask={(id) => setUi({ panelThreadId: id })}
+              onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })}
+              onEdit={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })}
+              onOpenMachines={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
+              onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
+              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } })} />)
+    : null;
+  const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
+  // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
+  // size themselves.
+  const botPanelResizable = !botPanelSheet && !splitThreadId && !(bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open);
+  const botRightPanel = !botRightPanelContent ? null : (
+    <>
+      {botPanelSheet ? <div
+        data-right-panel-scrim=""
+        aria-hidden="true"
+        onClick={responsiveRightPanel.closeOverlay}
+        style={{
+          backgroundColor: "var(--goat2-backdrop, #F2F2F3)",
+          inset: 0,
+          opacity: 0.65,
+          position: "absolute",
+          zIndex: 35,
+        }}
+      /> : null}
+      <div
+        data-right-panel-overlay={botPanelSheet ? "true" : undefined}
+        {...(botPanelSheet && bot ? { role: "dialog", "aria-modal": true, "aria-label": bot.name, tabIndex: -1 } : {})}
+        hidden={!botPanelShown}
+        style={!botPanelShown ? { display: "none" } : !botPanelSheet ? { display: "contents" } : {
+          backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+          bottom: 0,
+          boxShadow: "var(--goat2-shadow-dialog)",
+          display: "flex",
+          maxWidth: "calc(100% - 16px)",
+          position: "absolute",
+          right: 0,
+          top: 0,
+          zIndex: 40,
+        }}
+      >
+        <BotPanelDock resizable={botPanelResizable}>{botRightPanelContent}</BotPanelDock>
+      </div>
+    </>
+  );
+  const mainArea = bot
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} /></div>} panel={botRightPanel} />
+    : <P.Main chat={<Disconnected />} panel={null} />;
+
+  const projectsUnavailableRef = useRef(projectsUnavailable);
+  projectsUnavailableRef.current = projectsUnavailable;
+  const paletteBots = useMemo(
+    () =>
+      rows.map((r) => ({
+        botId: r.botId,
+        name: r.name,
+        purpose: r.purpose,
+        role: r.role,
+        threadId: r.threadId,
+      })),
+    [rows],
+  );
+  const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
+  const activePaletteCwd =
+    useHostSelector((s) => activePaletteThreadId ? effectiveThreadCwd(s.state.cards[activePaletteThreadId]) : null, Object.is);
+
+  const commandPalette = (
+    <V1CommandPalette
+      browse={async (partialPath, cwd, machine) => {
+        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
+        return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
+      }}
+      cloneProject={async (input) => {
+        const result = await client.cloneProject(input);
+        const started = result.value?.projectCloneStarted;
+        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? "Clone did not start." };
+      }}
+      cancelProjectClone={async (cloneId) => {
+        const result = await client.cancelProjectClone(cloneId);
+        const action = result.value?.projectCloneAction;
+        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
+      }}
+      openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
+      cards={() => shortcutStateRef.current.cards}
+      openThread={(threadId) => setUi({ mode: "threads", threadId })}
+      openNewThread={() => setUi({ mode: "threads", threadId: null })}
+      openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
+      stepBot={(direction) => {
+        const cur = shortcutStateRef.current;
+        const target = stepBotId(botNavigationIds(cur.rows, cur.ui.pinned), cur.ui.mode === "bots" ? cur.ui.botId : null, direction);
+        if (target) setUi({ mode: "bots", botId: target, panelThreadId: null });
+      }}
+      projectsUnavailable={() => projectsUnavailableRef.current}
+      searcher={hostSearcher}
+      connected={connection === "open"}
+      bots={paletteBots}
+      cwd={activePaletteCwd}
+      activeThreadId={activePaletteThreadId}
+      isNewChatOpen={() => shortcutStateRef.current.ui.mode === "threads" && shortcutStateRef.current.ui.threadId === null}
+      onToggleRightPanel={() => {
+        if (shortcutStateRef.current.ui.mode === "threads") {
+          toggleThreadRightPanel(shortcutStateRef.current.ui.threadId);
+        } else {
+          toggleBotRightPanel();
+        }
+      }}
+    />
+  );
+
+  const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
+  const returnBot = ui.returnTo ? rows.find((r) => r.botId === ui.returnTo?.botId) ?? null : null;
+  const routineDraftThreadId = ui.routineDraftBotId ? rows.find((r) => r.botId === ui.routineDraftBotId)?.threadId ?? null : null;
+  let screen: ReactNode;
+  if (ui.mode === "routines") {
+    screen = (
+      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
+        top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={wrapFrameSidebar}
+        bots={routineBotOptions(hostBots)}
+        returnBanner={returnBot ? {
+          targetId: returnBot.botId,
+          label: returnBot.name,
+          onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
+          onDismiss: () => setUi({ returnTo: null, returnContext: null }),
+        } : null}
+        {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
+        onOpenThread={(threadId) => {
+          const botRow = rows.find((r) => r.threadId === threadId);
+          setUi(
+            botRow
+              ? { mode: "bots", botId: botRow.botId, panelThreadId: null }
+              : { mode: "threads", threadId },
+          );
+        }}
+      /><LazyRouteLoaded route="routines-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "threads") {
+    screen = (
+      <ThreadMode
+        ui={ui}
+        setUi={setUi}
+        rail={rail}
+        lights={desktop ? null : <P.ThreadTrafficLights />}
+        stamp={stamp}
+        toggleSidebar={toggleSidebar}
+        sidebarOpen={responsiveSidebar.effectiveOpen}
+        sidebarOverlay={responsiveSidebar.overlayOpen}
+        onDismissOverlay={responsiveSidebar.closeOverlay}
+        sidebarWidth={sharedSidebarWidth}
+        bellCount={globalNeedsYouCount}
+        activityActive={sidebarActivity.activityActive}
+        onToggleActivity={toggleSidebarActivity}
+        activityShortcutLabel={sidebarActivityShortcutLabel}
+      />
+    );
+  } else if (ui.mode === "fleet") {
+    screen = (
+      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
+        returnBanner={returnBot ? {
+          targetId: returnBot.botId,
+          label: returnBot.name,
+          onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
+          onDismiss: () => setUi({ returnTo: null, returnContext: null }),
+        } : null}
+        onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
+        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "artifacts") {
+    screen = (
+      <LazyRouteBoundary route="artifacts-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><ArtifactsMode
+        top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
+        projectTitle={(machine, projectId) => (machine ? null : projects?.find((p) => p.id === projectId)?.title ?? null)}
+        now={now}
+      /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "pulls") {
+    screen = (
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "usage") {
+    screen = (
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
+        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "inbox") {
+    screen = (
+      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
+        top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
+        onOpenThread={(threadId) => {
+          const bot = rows.find((r) => r.threadId === threadId);
+          // A bot's chat tab (#4246) opens in its bot, on that tab.
+          const tabOwner = bot ? undefined : Object.values(hostBots).find((b) => b.chatTabs?.some((t) => t.threadId === threadId));
+          if (tabOwner) rememberBotChat(tabOwner.botId, threadId);
+          const botId = bot?.botId ?? tabOwner?.botId;
+          setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
+        }}
+        onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "settings") {
+    screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
+      <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
+        wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
+        rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
+    </Suspense>;
+  } else {
+    screen = (
+      <>
+        <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
+        {splitDialog && <WithHostCards render={(cards) => <SplitThreadDialog cards={cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />} />}
+        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null, pinSuggestion: botId }); }}
+          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /><LazyRouteLoaded route="new-bot" /></Suspense></LazyRouteBoundary>}
+      </>
+    );
+  }
+  const [authGateDismissed, setAuthGateDismissed] = useState(false);
+  const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
+  const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
+  const hostedAuthSnap = useHostedAuthStore();
+  const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(isHostedLive, hostedAuthSnap);
+  const hostedAuthBlocking = hostedAuthGateSnap !== null;
+  const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
+  const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
+  const cloudAccountSnap = useCloudAccountStore(authGateEligible);
+  const authGateBlocking =
+    hostedAuthBlocking ||
+    (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
+
+  const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
+  const showHostedMobileHandoff =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-handoff" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "handoff"));
+  const showHostedMobileLite =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-lite" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
+  const hostedFullScreenOverlay: ReactNode = hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, hostedSnap, isHostedLive, setAuthGateDismissed, showHostedMobileHandoff, showHostedMobileLite });
+  const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
+
+  return (
+    <div
+      data-desktop={desktop ? "" : undefined}
+      data-shell-root=""
+      data-shell-sidebar-open={expandedWithSidebar ? "true" : "false"}
+      data-sidebar-state={expandedWithSidebar ? "expanded" : "collapsed"}
+      data-shell-narrow={responsiveSidebar.isNarrow ? "true" : "false"}
+      style={{
+        height: "100%",
+        ["--goat2-sidebar-width" as string]: `${sharedSidebarWidth.width}px`,
+        ["--workspace-titlebar-content-left" as string]: `${sharedSidebarWidth.collapsedInset}px`,
+        ["--workspace-collapsed-brand-inline-size" as string]: "0px",
+      }}
+    >
+      <div
+        data-shell-workspace=""
+        inert={workspaceBlocked}
+        aria-hidden={workspaceBlocked || undefined}
+        style={{
+          height: "100%",
+          display: workspaceBlocked ? "none" : hostedSnap.active ? "flex" : undefined,
+          flexDirection: hostedSnap.active ? "column" : undefined,
+        }}
+      >
+        {hostedSnap.active && hostedSnap.gate === "ready" ? (
+          <PrimaryHubOfflineBanner
+            hosts={hostedSnap.hosts}
+            activeNodeId={hostedSnap.activeNodeId}
+            retrying={hostedSnap.retrying}
+          />
+        ) : null}
+        <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
+          {ui.mode === "settings"
+            ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+        </div>
+        {!scene && !isHostedLive ? <DevImportOfferBanner /> : null}
+        {!scene && !isHostedLive ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+        {!scene && !isHostedLive ? <CodeJoinGate /> : null}
+        {!scene && !isHostedLive ? <CodeJoinDock /> : null}
+        {commandPalette}
+      </div>
+      {!authGateBlocking && hostedFullScreenOverlay ? (
+        <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
+          {hostedFullScreenOverlay}
+        </div>
+      ) : null}
+      {hostedAuthGateSnap ? (
+        <CloudAuthGate
+          forceVisible
+          hideLocalSkip
+          snapshotOverride={hostedAuthGateSnap}
+          onHostedSignIn={(provider) => startHostedProviderSignIn(provider)}
+        />
+      ) : authGateEligible && !authGateDismissed ? (
+        <CloudAuthGate
+          forceVisible={isForcedAuthGate}
+          onUnlocked={() => setAuthGateDismissed(true)}
+        />
+      ) : null}
+      <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
+      <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
+        {sharedSidebarWidth.probe}
+      </V1Boundary>
+    </div>
+  );
+}

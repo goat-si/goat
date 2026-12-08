@@ -1,0 +1,358 @@
+//! Publishing a staged version and switching the install prefix launchers to it.
+use super::*;
+
+/// Publish the staged version without replacing an existing directory.
+pub fn publish_version(stage: &Stage, versions: &Path, version: &str) -> Result<PathBuf, String> {
+    if !valid_version(version) {
+        return Err("invalid version".into());
+    }
+    let source = stage.root.join("version");
+    let target = versions.join(version);
+    match rename_noreplace(&source, &target) {
+        Ok(()) => Ok(target),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err("existing version is not a directory".into());
+            }
+            // A Linux or Windows server version is compared whole (install-goat2-server.sh
+            // `diff -r`): a changed, missing or extra file anywhere, helper node_modules included,
+            // means the installed version is not this archive.
+            if required_entries_here().is_some() {
+                if let Some(path) = server_archive::first_difference(&source, &target)? {
+                    return Err(format!(
+                        "version {version} already exists with different contents ({})",
+                        path.display()
+                    ));
+                }
+                return Ok(target);
+            }
+            let name = if cfg!(windows) {
+                "goat2-host.exe"
+            } else {
+                "goat2-host"
+            };
+            let existing = target.join(name);
+            let metadata = fs::symlink_metadata(&existing)
+                .map_err(|_| "existing version has no host binary")?;
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || digest(&existing)? != digest(&source.join(name))?
+            {
+                return Err(format!(
+                    "version {version} already exists with different contents"
+                ));
+            }
+            #[cfg(unix)]
+            {
+                let alias = target.join("goat2");
+                let meta = fs::symlink_metadata(&alias)
+                    .map_err(|_| "existing version has no goat2 alias")?;
+                if meta.file_type().is_symlink() {
+                    if fs::canonicalize(&alias).ok() != fs::canonicalize(&existing).ok() {
+                        return Err("existing version has a different goat2 alias".into());
+                    }
+                    if digest(&alias)? != digest(&source.join("goat2"))? {
+                        return Err("existing version has a different goat2 alias".into());
+                    }
+                } else if !meta.is_file() || digest(&alias)? != digest(&source.join("goat2"))? {
+                    return Err("existing version has a different goat2 alias".into());
+                }
+            }
+            let optional_bins: &[&str] = if cfg!(windows) {
+                &[
+                    "goat2.exe",
+                    "goat2-acp-mcp-bridge.exe",
+                    "goat2-screen-cell.exe",
+                ]
+            } else {
+                &["goat2-acp-mcp-bridge", "goat2-screen-cell"]
+            };
+            for bin in optional_bins {
+                let staged_bin = source.join(bin);
+                let existing_bin = target.join(bin);
+                match (
+                    fs::symlink_metadata(&staged_bin),
+                    fs::symlink_metadata(&existing_bin),
+                ) {
+                    (Ok(_), Ok(meta)) => {
+                        if !meta.is_file()
+                            || meta.file_type().is_symlink()
+                            || digest(&existing_bin)? != digest(&staged_bin)?
+                        {
+                            return Err(format!(
+                                "version {version} already exists with different {bin}"
+                            ));
+                        }
+                    }
+                    (Ok(_), Err(_)) => {
+                        return Err(format!("version {version} already exists without {bin}"));
+                    }
+                    (Err(_), Ok(_)) => {
+                        return Err(format!(
+                            "version {version} already exists with unexpected {bin}"
+                        ));
+                    }
+                    (Err(_), Err(_)) => {}
+                }
+            }
+            Ok(target)
+        }
+        Err(e) => Err(format!("cannot publish version: {e}")),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::other("NUL in path"))?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::other("NUL in path"))?;
+    #[cfg(target_os = "linux")]
+    // SAFETY: both strings are NUL-terminated and live through this syscall.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: both strings are NUL-terminated and live through this syscall.
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both paths are terminated UTF-16 buffers live through the call.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    }
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub(super) fn rename_noreplace(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::Error::other(
+        "atomic version install is unsupported on this OS",
+    ))
+}
+
+/// Switch only launchers that belong to this installation, checking both names first.
+#[cfg(unix)]
+pub(super) fn check_launchers(prefix: &Path, bin: &Path) -> Result<(), String> {
+    let versions = fs::canonicalize(prefix.join("versions")).map_err(|e| e.to_string())?;
+    for name in ["goat2-host", "goat2"] {
+        let path = bin.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && fs::canonicalize(&path)
+                        .is_ok_and(|p| p.starts_with(&versions) && p.is_file()) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "another launcher is already at {}; it was left unchanged",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn check_launchers(prefix: &Path, _: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    for name in ["goat2-host", "goat2"] {
+        let path = prefix.join("bin").join(format!("{name}.cmd"));
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m)
+                if m.is_file()
+                    && m.file_attributes() & 0x400 == 0
+                    && fs::read_to_string(&path).ok().is_some_and(|s| {
+                        s.lines().next() == Some("@rem GOAT2-HOST INSTALLER SHIM v1")
+                    }) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "another launcher is already at {}; it was left unchanged",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn check_launchers(_: &Path, _: &Path) -> Result<(), String> {
+    Err("launcher updates are unsupported on this OS".into())
+}
+
+#[cfg(unix)]
+pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    fs::create_dir_all(bin).map_err(|e| e.to_string())?;
+    let versions = fs::canonicalize(prefix.join("versions")).map_err(|e| e.to_string())?;
+    let target = fs::canonicalize(target).map_err(|e| e.to_string())?;
+    if !target.starts_with(&versions) {
+        return Err("target is outside managed versions".into());
+    }
+    let check = |path: &Path| -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && fs::canonicalize(path)
+                        .is_ok_and(|p| p.starts_with(&versions) && p.is_file()) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(format!(
+                "another launcher is already at {}; it was left unchanged",
+                path.display()
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    for name in ["goat2-host", "goat2"] {
+        check(&bin.join(name))?;
+    }
+    let mut names = vec!["goat2-host", "goat2"];
+    // Atomically sync bundled `goat2-pen` launcher when shipped in the version dir and the slot is
+    // absent or already managed under `<prefix>/versions` (never clobbering an unmanaged install).
+    let bundled_pen = target.join("goat2-pen");
+    if fs::symlink_metadata(&bundled_pen).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        && check(&bin.join("goat2-pen")).is_ok()
+    {
+        names.push("goat2-pen");
+    }
+    for name in names {
+        let path = bin.join(name);
+        let staged = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
+        symlink(target.join(name), &staged).map_err(|e| e.to_string())?;
+        let result =
+            check(&path).and_then(|()| fs::rename(&staged, &path).map_err(|e| e.to_string()));
+        let _ = fs::remove_file(&staged);
+        result?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn windows_launcher_target(launcher_name: &str, has_cli_exe: bool) -> &'static str {
+    if launcher_name == "goat2-pen" {
+        "goat2-pen.exe"
+    } else if launcher_name == "goat2" && has_cli_exe {
+        "goat2.exe"
+    } else {
+        "goat2-host.exe"
+    }
+}
+
+#[cfg(windows)]
+pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(), String> {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    const MARKER: &str = "@rem GOAT2-HOST INSTALLER SHIM v1";
+    let versions = fs::canonicalize(prefix.join("versions")).map_err(|e| e.to_string())?;
+    let target = fs::canonicalize(target).map_err(|e| e.to_string())?;
+    if target.parent() != Some(versions.as_path()) {
+        return Err("target is outside managed versions".into());
+    }
+    let version = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid version")?;
+    if !valid_version(version) {
+        return Err("invalid version".into());
+    }
+    let has_cli_exe = fs::symlink_metadata(target.join("goat2.exe"))
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
+    let bin = prefix.join("bin");
+    fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let check = |path: &Path| -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(m)
+                if m.is_file()
+                    && m.file_attributes() & 0x400 == 0
+                    && fs::read_to_string(path)
+                        .ok()
+                        .is_some_and(|s| s.lines().next() == Some(MARKER)) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(format!(
+                "another launcher is already at {}; it was left unchanged",
+                path.display()
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    for name in ["goat2-host", "goat2"] {
+        check(&bin.join(format!("{name}.cmd")))?;
+    }
+    let mut names = vec!["goat2-host", "goat2"];
+    let has_pen_exe = fs::symlink_metadata(target.join("goat2-pen.exe"))
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
+    if has_pen_exe && check(&bin.join("goat2-pen.cmd")).is_ok() {
+        names.push("goat2-pen");
+    }
+    for name in names {
+        let path = bin.join(format!("{name}.cmd"));
+        let tmp = bin.join(format!(".goat2-link.{}.cmd", uuid::Uuid::new_v4().simple()));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let exe = windows_launcher_target(name, has_cli_exe);
+        write!(
+            f,
+            "{MARKER}\r\n@echo off\r\n\"%~dp0..\\versions\\{version}\\{exe}\" %*\r\n"
+        )
+        .map_err(|e| e.to_string())?;
+        drop(f);
+        let result = check(&path).and_then(|()| {
+            let a: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+            let b: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            // SAFETY: UTF-16 paths are NUL-terminated and valid throughout the call.
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+            }
+            if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 1) } == 0 {
+                Err(io::Error::last_os_error().to_string())
+            } else {
+                Ok(())
+            }
+        });
+        let _ = fs::remove_file(&tmp);
+        result?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn switch_launchers(_: &Path, _: &Path, _: &Path) -> Result<(), String> {
+    Err("launcher updates are unsupported on this OS".into())
+}

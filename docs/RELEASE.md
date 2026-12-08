@@ -205,6 +205,18 @@ macOS Developer ID signing and Apple notarization run exclusively on the self-ho
     - **`goat2-release-assemble`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`; holds `GOAT2_RELEASE_ED25519_PRIVATE_KEY` as an environment secret.
     - **`goat2-release-publish`**: deployment tags strictly `goat2-v*` (never `goat2-dryrun-v*`). (`GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` remain repository-level secrets because v1 release workflows also read them.)
 
+## iOS TestFlight: Simulator Boot Gate
+
+The iOS app ships through TestFlight separately from the desktop release (runbook:
+[`docs/operations/mobile-testflight-goat2.md`](./operations/mobile-testflight-goat2.md)). Before any
+TestFlight upload, the same head must pass the simulator boot gate:
+`node scripts/mobile-testflight.ts --simulator` builds the Hermes Release bundle as an unsigned
+simulator app, which is installed and launched on `GOAT Dev iPhone` (or `iPhone 17e`). It must get past
+the splash screen into the live UI with 0 JS errors, and its screenshot is kept as evidence. A failed or
+skipped gate blocks the upload: Build 29945313 crashed on the splash screen because of a Hermes-only
+`Intl.PluralRules` path (#4433). Mobile PRs also carry a simulator screenshot (the PR Evidence check
+enforces it).
+
 ## Step-by-Step Release Commands
 
 Always run from a clean checkout at the exact commit you are releasing (`git fetch origin && git checkout <sha>`).
