@@ -123,7 +123,11 @@ export function V1ThreadPrChip({
   const scopeMatches = prEntry.scope === currentScope;
   const effectiveCurrentBranch =
     workspaceBranch ?? (gitStatusBranch.scope === currentScope ? gitStatusBranch.branch : null);
-  const rawPullRequests = scopeMatches ? prEntry.pullRequests : [];
+  const rawPullRequests = scopeMatches
+    ? !popoverOpen && card
+      ? (card.pullRequests ?? []).map((pr) => ({ ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "" }))
+      : prEntry.pullRequests
+    : [];
   const linkedPullRequests =
     rawPullRequests.length > 0
       ? resolveThreadPullRequests(
@@ -171,6 +175,11 @@ export function V1ThreadPrChip({
       setPrEntry({ scope: currentScope, pullRequests });
       return;
     }
+    // A connected host may not have delivered the card yet. Wait for its card event.
+    if (client) {
+      setPrEntry({ scope: currentScope, pullRequests: [] });
+      return;
+    }
     let cancelled = false;
     const request = port.getThreadPullRequest({ threadId });
     void request
@@ -205,7 +214,7 @@ export function V1ThreadPrChip({
     return () => {
       cancelled = true;
     };
-  }, [enabled, threadId, cwd, currentScope, listVersion, port, workspaceBranch, card]);
+  }, [enabled, threadId, cwd, currentScope, listVersion, port, workspaceBranch, card, client]);
 
   const inspectedHost = inspectedSummary?.host ?? null;
   const inspectedRepo = inspectedSummary?.repository ?? null;
@@ -213,7 +222,7 @@ export function V1ThreadPrChip({
 
   // ratchet-allow react-effect-hooks -- subscribes to live pull_request_changed frames for the active PR
   useEffect(() => {
-    if (!enabled || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) return;
+    if (!enabled || !activePopoverOpen || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) return;
     const reference = { host: inspectedHost, repository: inspectedRepo, number: inspectedNumber };
     const expectedKey = pullRequestKey(reference);
     return port.subscribePullRequest(
@@ -229,7 +238,7 @@ export function V1ThreadPrChip({
         setDetailsByKey((prev) => ({ ...prev, [incomingKey]: nextDetail }));
       },
     );
-  }, [enabled, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
+  }, [enabled, activePopoverOpen, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
 
   // ratchet-allow react-effect-hooks -- lazily loads PR checks via pull_request_get when popover opens or inspected PR switches
   useEffect(() => {
@@ -272,12 +281,13 @@ export function V1ThreadPrChip({
   if (!enabled || !primarySummary || !inspectedSummary) return null;
 
   const extraCount = linkedPullRequests.length - 1;
-  const worstStatus = deriveWorstPullRequestStatus(linkedPullRequests, detailsByKey);
+  const displayDetails = activePopoverOpen ? detailsByKey : {};
+  const worstStatus = deriveWorstPullRequestStatus(linkedPullRequests, displayDetails);
   const inspectedKey = pullRequestKey(summaryToRef(inspectedSummary));
-  const matchingDetail = detailsByKey[inspectedKey] ?? null;
+  const matchingDetail = displayDetails[inspectedKey] ?? null;
   const activeSummary = matchingDetail?.summary ?? inspectedSummary;
   const primaryKey = pullRequestKey(summaryToRef(primarySummary));
-  const primaryEffective = detailsByKey[primaryKey]?.summary ?? primarySummary;
+  const primaryEffective = displayDetails[primaryKey]?.summary ?? primarySummary;
   const primaryStateLabel = webT(prStateLabelKey(primaryEffective));
   const activeChecksState =
     (matchingDetail?.checks ? deriveChecksState(matchingDetail.checks) : null) ??
@@ -288,7 +298,7 @@ export function V1ThreadPrChip({
     : undefined;
   const activeChecksLabel = webT(activeChecksLabelKey ?? "threadPr.checks.heading");
   const primaryChecksState =
-    (detailsByKey[primaryKey]?.checks ? deriveChecksState(detailsByKey[primaryKey].checks) : null) ??
+    (displayDetails[primaryKey]?.checks ? deriveChecksState(displayDetails[primaryKey].checks) : null) ??
     primaryEffective.checksState ??
     null;
   const primaryChecksShortKey = primaryChecksState
@@ -337,7 +347,7 @@ export function V1ThreadPrChip({
     const pickedKey = pullRequestKey(summaryToRef(pr));
     setSelectedKeyEntry({ scope: currentScope, key: pickedKey });
     setPopoverOpen(false);
-    onOpenPullRequest(detailsByKey[pickedKey]?.summary ?? pr);
+    onOpenPullRequest(displayDetails[pickedKey]?.summary ?? pr);
   };
 
   // v1 ThreadPullRequestsPanel.tsx "Unlink from thread" (@916b5ccc1b2): unlink the PR the popover shows.
@@ -610,8 +620,8 @@ export function V1ThreadPrChip({
   if (layout === "rows") {
     return (
       <V1ThreadPrRows
-        pullRequests={linkedPullRequests.map((pr) => detailsByKey[pullRequestKey(summaryToRef(pr))]?.summary ?? pr)}
-        detailsByKey={detailsByKey}
+        pullRequests={linkedPullRequests.map((pr) => displayDetails[pullRequestKey(summaryToRef(pr))]?.summary ?? pr)}
+        detailsByKey={displayDetails}
         onOpenPullRequest={onOpenPullRequest}
         moreControl={popoverNode}
       />

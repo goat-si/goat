@@ -24,8 +24,11 @@ const CLOSED: PullRequestSummary = { ...PR_OPEN, number: 7714, url: "https://git
 it("shows the linked pull requests as GOAT 1's rows: glyph, two-line title, #N with checks, Show N more", async () => {
   await page.viewport(1440, 900);
   const base = createTestForgePort({ enabled: true });
-  installForgePort({ ...base, getThreadPullRequest: async () => ({ pullRequest: PR_OPEN, pullRequests: [PR_OPEN, MERGED, CLOSED] }) });
-  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  let subscriptions = 0;
+  installForgePort({ ...base, subscribePullRequest: () => { subscriptions++; return () => { subscriptions--; }; }, getThreadPullRequest: async () => ({ pullRequest: PR_OPEN, pullRequests: [PR_OPEN, MERGED, CLOSED] }) });
+  const world = demoWorld();
+  world.threads["t-billing"]!.card = { ...world.threads["t-billing"]!.card, pullRequests: [PR_OPEN, MERGED, CLOSED] };
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "integration" });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef("t-billing"), "inline", false);
@@ -59,11 +62,14 @@ it("shows the linked pull requests as GOAT 1's rows: glyph, two-line title, #N w
     expect(more.getAttribute("aria-expanded")).toBe("true");
     // The chevron on the "#7712" line opens the checks and link menu on #7712, even after another was inspected there.
     const chevron = meta.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")!;
+    expect(subscriptions).toBe(0);
     await userEvent.click(chevron);
+    await vi.waitFor(() => expect(subscriptions).toBe(1));
     await vi.waitFor(() => expect(document.querySelector('[data-thread-pr-switcher-item="7713"]')).not.toBeNull());
     await userEvent.hover(document.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-item="7713"]')!);
     await vi.waitFor(() => expect(document.querySelector("[data-thread-pr-popover]")?.textContent).toContain("#7713 docs: the second linked pull request"));
     await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(subscriptions).toBe(0));
     await userEvent.click(chevron);
     await vi.waitFor(() => expect(document.querySelector("[data-thread-pr-popover]")?.textContent).toContain("#7712 S12 forge UI slice"));
     await userEvent.keyboard("{Escape}");

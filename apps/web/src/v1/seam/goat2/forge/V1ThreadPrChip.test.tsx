@@ -73,12 +73,19 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     await act(async () => { root.render(<><V1ThreadPrChip threadId="card-thread" cwd="/repo" onOpenPullRequest={(pr) => opened.push(pr)} /><V1ThreadPrChip threadId="card-thread" cwd="/repo" onOpenPullRequest={(pr) => opened.push(pr)} /></>); });
     await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
     expect(calls).toEqual([]);
+    expect(updates.size).toBe(0);
     expect(container.textContent).toContain(`#${PR_OPEN.number}`);
     await act(async () => { card = { ...card, pullRequests: [{ ...PR_OPEN, number: 777 }] }; for (const listener of listeners) listener(); });
     expect(container.textContent).toContain("#777");
-    await act(async () => { for (const update of updates) update({ ...PR_DETAIL, summary: { ...PR_OPEN, number: 777, title: "Updated from event" } }); });
+    expect(updates.size).toBe(0);
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
+    expect(updates.size).toBe(1);
+    await act(async () => { for (const update of updates) update({ ...PR_DETAIL, summary: { ...PR_OPEN, number: 777, title: "Updated from event", checksState: "passing" }, checks: [{ name: "CI", status: "success" }] }); });
     await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-chip-open]")?.click(); });
     expect(opened[0]?.title).toBe("Updated from event");
+    await act(async () => { document.body.querySelector<HTMLElement>("[data-thread-pr-popover]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(updates.size).toBe(0);
+    expect(container.textContent).toContain("Checks failing");
     await act(async () => { card = { ...card, pullRequests: [{ ...PR_OPEN, number: 777, title: "Updated from card" }] }; for (const listener of listeners) listener(); });
     await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-chip-open]")?.click(); });
     expect(opened[1]?.title).toBe("Updated from card");
@@ -91,13 +98,17 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     vi.spyOn(Date, "now").mockImplementation(() => now);
     // Host model: discovery links the branch PR again whenever the thread has none (host.rs thread_pull_request).
     let linked: PullRequestSummary[] = [PR_OPEN];
+    let card = { id: "unlink-thread", pullRequests: linked };
+    const cardListeners = new Set<() => void>();
     const unlinkCalls: unknown[] = [];
     host.client = {
-      subscribe: () => () => {},
-      getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+      subscribe: (listener: () => void) => { cardListeners.add(listener); return () => { cardListeners.delete(listener); }; },
+      getSnapshot: () => ({ connection: "open", state: { cards: { "unlink-thread": card } } }),
       unlinkThreadPullRequest: async (input: unknown) => {
         unlinkCalls.push(input);
         linked = [];
+        card = { ...card, pullRequests: linked };
+        for (const listener of cardListeners) listener();
         return { ok: true, value: {} };
       },
     } as unknown as HostClient;
