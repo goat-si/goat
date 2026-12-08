@@ -1,0 +1,26 @@
+{
+  "type": "update_appearance",
+  "reqId": "req-ap-2",
+  "clientRequestId": "ap-update-1",
+  "themeMode": "dark",
+  "themeId": "custom-dusk",
+  "customThemes": [
+    {
+      "id": "custom-dusk",
+      "label": "Dusk",
+      "appearance": "dark",
+      "colors": {
+        "accent": "#7aa2f7",
+        "canvas": "#101014",
+        "text": "#f5f5f5"
+      },
+      "variants": {
+        "light": {
+          "canvas": "#ffffff",
+          "text": "#111111"
+        }
+      },
+      "updatedAt": "2026-12-08T00:00:00.000Z"
+    }
+  ]
+}

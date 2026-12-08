@@ -2,8 +2,9 @@
 //!
 //! Persisted under `<dataDir>/settings/client.json` ([ClientAppearanceSettingsFile]) and
 //! `<dataDir>/keybindings.json` ([KeybindingsFile]). Appearance is served to agents via
-//! `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`; keybindings to the
-//! local UI only (`keybindings_get` / `keybindings_save`, Settings > Shortcuts).
+//! `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`, and to the local UI
+//! (`read_appearance` / `update_appearance`, Settings > Appearance); keybindings to the local UI
+//! only (`keybindings_get` / `keybindings_save`, Settings > Shortcuts).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,6 +30,21 @@ pub const MAX_KEYBINDING_WHEN_LENGTH: usize = 256;
 
 /// Maximum byte length allowed for custom theme CSS.
 pub const THEME_CSS_MAX_BYTES: usize = 20_000;
+
+/// Most imported custom themes one machine keeps (`update_appearance` `customThemes`).
+pub const MAX_CUSTOM_THEMES: usize = 256;
+/// Most color roles in one color map of a custom theme (its `colors` or one of its `variants`).
+pub const MAX_THEME_COLOR_ROLES: usize = 256;
+
+/// The person's appearance change from Settings > Appearance (`update_appearance`), as decoded from
+/// the frame. Only these three fields belong to the person; the environment theme and machine color
+/// stay agent-owned. `None` leaves a field as saved; `theme_id: Some(None)` clears the palette.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientAppearancePatch {
+    pub theme_mode: Option<String>,
+    pub theme_id: Option<Option<String>>,
+    pub custom_themes: Option<Vec<EnvironmentThemeRecord>>,
+}
 
 /// Canonical rejection codes produced by the host appearance CSS and color sanitizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]

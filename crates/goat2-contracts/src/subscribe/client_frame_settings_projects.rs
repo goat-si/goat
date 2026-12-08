@@ -92,6 +92,54 @@ macro_rules! client_frame_settings_projects {
                 #[schemars(with = "bool")]
                 if_absent: Option<bool>,
             },
+            /// Read this machine's appearance settings (Settings > Appearance;
+            /// `<dataDir>/settings/client.json`): theme mode, active palette, imported themes and the
+            /// agent-owned environment theme and machine color. Answered by `command_result` with
+            /// `value.appearance`. Local UI connections only; clients send it only when
+            /// `host_status.appearanceSync` is true.
+            #[serde(deserialize_with = "closed_read_appearance")]
+            #[schemars(extend("additionalProperties" = false))]
+            ReadAppearance {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Save the person's appearance change from Settings > Appearance: `themeMode`
+            /// (`system`, `light` or `dark`), `themeId` (the active palette; null or a blank id
+            /// clears it, an id is trimmed) and `customThemes` (the whole list of imported themes,
+            /// replaced). Absent fields stay as saved; the agent-owned `environmentTheme` and
+            /// `machineColor` (`appearance.theme_set`, `machine.color_set`) are never changed here.
+            /// The host checks every field first ([crate::MAX_CUSTOM_THEMES] themes with unique ids,
+            /// safe colors, sanitized CSS) and refuses invalid input `invalid_params`, and a settings
+            /// file it cannot safely overwrite `not_available`; nothing is written then. Otherwise it
+            /// writes the file atomically, answers `command_result` with the saved
+            /// `value.appearance`, and sends `appearance_updated` to every local UI connection. Local
+            /// UI connections only, sent only when `host_status.appearanceSync` is true.
+            #[serde(deserialize_with = "closed_update_appearance")]
+            #[schemars(extend("additionalProperties" = false))]
+            UpdateAppearance {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                theme_mode: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::serde_util::Nullable<String>")]
+                theme_id: Option<Option<String>>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::EnvironmentThemeRecord>", length(max = 256))]
+                custom_themes: Option<Vec<crate::EnvironmentThemeRecord>>,
+            },
             /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
             #[serde(deserialize_with = "closed_subscribe_projects")]
             #[schemars(extend("additionalProperties" = false))]
