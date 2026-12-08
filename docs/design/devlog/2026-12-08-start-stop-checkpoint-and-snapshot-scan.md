@@ -19,10 +19,13 @@ Two defects found on a live host:
   warning on every missing folder and every git failure. The 3-strike breaker counted only folders that did not answer.
 
 ## Decisions
-- The start's stop watch is registered right after `run.started`, before the checkpoint, and the checkpoint is raced
-  against it. On Stop the checkpoint future is dropped. That is the same cancellation the budget timeout already
-  performs: git children are `kill_on_drop`, and a run without a reservation has no known start. The start then ends
-  as stopped before dispatch, through the existing path. Publishing the run clears the first registration, so a Stop
+- The start's stop watch is registered right after `run.started`, before the checkpoint. The checkpoint runs on its
+  own task and the actor races its end against the stop watch. A Stop ends only the actor's wait: the checkpoint still
+  finishes every step (the start mark, the revert Undo invalidation, the undo ref archive, the baseline under its
+  budget), because those first steps run outside the budget and cancelling them would leave a stale Undo behind a
+  durable `run.started` (review round 1). The next start on the thread waits for a checkpoint left running this way,
+  so one thread's checkpoints stay in order. A start dropped by shutdown aborts its checkpoint task, as the inline
+  wait was dropped before. The start then ends as stopped before dispatch, through the existing path. Publishing the run clears the first registration, so a Stop
   it caught is applied again to the second one (`Host::stop_pending_start`).
 - The registration holds the engine session in the host's runtime. A start dropped before it clears the registration
   (shutdown drops the actor mid-start) now clears it through a drop guard. Without the guard the earlier registration
@@ -40,11 +43,14 @@ Two defects found on a live host:
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_wave_e_actor_stall_worktree_scan_v2 | wave E | actor start, checkpoint capture, snapshot scan | see the PR (2026-12-08) |
+| this PR's branch | this PR | actor start, checkpoint capture, snapshot scan | see the PR (2026-12-08) |
 
 ## Verification Proofs
 - `core::actor::checkpoint_stop_tests::a_stop_during_a_slow_pre_run_checkpoint_answers_without_waiting_for_it` fails on
   the baseline `begin_run.rs` (`Stop waited behind the pre-run checkpoint: Elapsed(())`, 5.56 s) and passes after (0.66 s).
+- `core::actor::checkpoint_stop_tests::a_stop_in_the_checkpoints_first_steps_still_archives_the_revert_undo` (Stop while
+  the start is held right after its start mark, with a revert's undo ref present) fails when Stop cancels the whole
+  checkpoint (the undo ref is never archived) and passes after.
 - `checkpoint::capture::io_tests` (4 tests): fail on the baseline (steps ran on the worker thread; a dropped capture
   left `goat-checkpoint-index-*` without the shared guard) and pass after.
 - `worktree::wiring::scan_tests` (3 tests): fail on the baseline (`(0, 6)` skips for missing folders, 4 scans of one

@@ -300,6 +300,15 @@ pub struct CheckpointService {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Test-only barrier a run start awaits right after it marked the start under way, before it
+    /// invalidates the thread's revert Undo.
+    #[cfg(any(test, feature = "test-support"))]
+    test_start_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
@@ -489,6 +498,8 @@ impl CheckpointService {
             #[cfg(any(test, feature = "test-support"))]
             test_seal_pause: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
+            test_start_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
@@ -596,6 +607,39 @@ impl CheckpointService {
         {
             let pause = self
                 .test_seal_pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
+    }
+
+    /// Holds the next run start right after it marked the start under way, before the revert Undo
+    /// is invalidated and the undo refs are archived: answers (entered, release).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_start_pause(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_start_pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    async fn start_pause_point(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let pause = self
+                .test_start_pause
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
@@ -1085,6 +1129,7 @@ impl CheckpointService {
         // same folder, one inside it or one around it, even if the restore runs longer than the 5 s
         // baseline budget (R2 P1-1); a restore that begins meanwhile waits for this start (#3703).
         let _starting = self.enter_start(cwd).await;
+        self.start_pause_point().await;
         // A new run start: an Undo can no longer re-apply a revert it took back (its undo ref goes).
         self.update_reverts(thread, reverts::Reverts::run_started);
         // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the

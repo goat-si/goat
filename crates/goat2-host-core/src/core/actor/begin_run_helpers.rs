@@ -37,6 +37,31 @@ pub(super) async fn run_unless_stopped(
     }
 }
 
+/// A start's pre-run checkpoint task. Aborted when the start itself is dropped (the host shutting
+/// down drops the actor mid-start, as it dropped the inline wait before); a start that stops
+/// waiting for it takes it out ([Self::0]) so it runs to its end.
+pub(super) struct AbortOnDrop(pub(super) Option<tokio::task::JoinHandle<()>>);
+
+impl AbortOnDrop {
+    /// Waits for the task's end; a panic in it is logged, never raised in the actor.
+    pub(super) async fn join(&mut self) {
+        if let Some(task) = self.0.as_mut()
+            && let Err(error) = task.await
+        {
+            tracing::warn!(%error, "the pre-run checkpoint task failed");
+        }
+        // A finished handle is never polled again: dropping it below is a no-op abort.
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
 /// Clears a start's stop registration ([Host::set_start_hold_pending]) when the start is dropped
 /// before it clears the registration itself; [Self::disarm] once it has.
 pub(super) struct StartWatchGuard {

@@ -167,25 +167,33 @@ impl Actor {
         // the guard clears it, so the session cannot keep the host alive.
         let mut start_watch = helpers::StartWatchGuard::new(&self.host, &self.id, &run_id);
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
-        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run. A Stop
-        // abandons it: its git children are killed on drop and nothing is reserved, exactly as
-        // when the budget runs out, and no run of this start reaches the engine.
+        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run. It runs on its
+        // own task, after any checkpoint an earlier stopped start left running, so checkpoints of
+        // one thread stay in order. A Stop ends only this start's wait: the checkpoint still
+        // finishes (the revert Undo is invalidated and the undo refs archived, as for any run that
+        // was written as started), and no run of this start reaches the engine.
         match &checkpoint_cwd {
             Ok(cwd) => {
-                let checkpoint = self.host.inner.checkpoints.before_run_with(
-                    &self.id,
-                    cwd,
-                    &run_id,
-                    previous_run,
-                );
+                let earlier = self.abandoned_checkpoint.take();
+                let checkpoints = Arc::clone(&self.host.inner.checkpoints);
+                let (thread, folder, run) = (self.id.clone(), cwd.clone(), run_id.clone());
+                let mut checkpoint = helpers::AbortOnDrop(Some(tokio::spawn(async move {
+                    if let Some(earlier) = earlier {
+                        let _ = earlier.await;
+                    }
+                    checkpoints
+                        .before_run_with(&thread, &folder, &run, previous_run)
+                        .await;
+                })));
                 if !helpers::run_unless_stopped(
                     &stopped_before_publish,
                     &checkpoint_stop_notify,
-                    checkpoint,
+                    checkpoint.join(),
                 )
                 .await
                 {
-                    tracing::info!(thread = %self.id, run = %run_id, "stopped during the pre-run checkpoint; the checkpoint was abandoned");
+                    self.abandoned_checkpoint = checkpoint.0.take();
+                    tracing::info!(thread = %self.id, run = %run_id, "stopped during the pre-run checkpoint; the checkpoint finishes on its own");
                 }
             }
             Err(err) => {

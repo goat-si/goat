@@ -568,7 +568,7 @@ async fn scan_roots(
 ) -> (Vec<PathBuf>, usize) {
     // Background work must not pile up stuck probes: after a few folders that did not answer, the
     // rest of this pass is skipped (every worktree on one stuck volume would otherwise each hold a
-    // blocking thread; macmini 2026-12-05).
+    // blocking thread; seen on a host on 2026-12-05).
     const STOP_AFTER_NOT_RESPONDING: usize = 3;
     let mut not_responding = 0;
     let mut skipped = 0;
@@ -581,7 +581,7 @@ async fn scan_roots(
         }
         // A folder that does not answer (stuck disk, share or macOS permission prompt) is skipped
         // after one bounded probe, and at once while it is known not to answer: no git is started
-        // there to hang until its deadline and leave a stuck process behind (macmini 2026-12-05
+        // there to hang until its deadline and leave a stuck process behind (a host on 2026-12-05
         // logged one TimedOut scan every 30 s, one per root on the stuck volume).
         let probe_root = root.clone();
         let probed = goat2_host_worktree::fs_gate::probe(root.clone(), move || {
