@@ -91,8 +91,14 @@ build (reads nothing there by design); mobile simulator (mobile reads the same s
 ## Open Gaps
 1. Muse: confirm with a signed-in run what `modelVisibleContent[].path` names and whether `item/readOutput` serves
    the image bytes; then show them the same way.
+   Follow-up 2026-12-08: still blocked. The `muse` provider instance is disabled on this lane host and on mbp-hub
+   (`provider.diagnose`: enabling is a person's action), the CLI's meta provider answered 402 (billing), and the
+   stored Muse sessions on this Mac hold no image tool calls.
 2. ACP agents that answer a read with an image outside the workspace (their own cache) stay text until one is seen.
 3. Command and file-change rows still cannot carry images (no image field in their contract).
-4. The engine helper's output redaction also walks image base64 (`apps/engine-helper/src/redact.ts`); a configured
-   secret that happens to occur inside an image's base64 would corrupt that image. Rare; fix forward by skipping
-   validated image blocks there.
+4. Fixed 2026-12-08: the engine helper's redaction (`apps/engine-helper/src/redact.ts` `createSafeHost`) drops an
+   image block whose base64 holds a known secret as `{"type": "image_omitted", "reason": "redacted"}`, wherever it
+   sits (output, input, nested), instead of replacing bytes inside it; other images pass unchanged and text is
+   redacted as before. A first version exempted image bytes from redaction; the review (Codex gpt-6.1-terra xhigh)
+   found a planted secret after a valid header would pass (P1), so no image bytes skip redaction now
+   (`apps/engine-helper/test/tool-images.test.ts`, failed before the fix).

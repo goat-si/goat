@@ -8,6 +8,7 @@ import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineEvent } from "../src/protocol.ts";
 import { CursorProjection } from "../src/engines/cursor/projection.ts";
 import { projectTool } from "../src/engines/opencode/project.ts";
+import { createSafeHost, MIN_REDACTABLE_SECRET_LEN } from "../src/redact.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOQk7sDRAwQCgAbtgRhi9/FKQAAAABJRU5ErkJggg==";
 const host = { emit: () => {}, now: () => "2026-01-01T00:00:00Z", log: () => {}, fail: () => {} };
@@ -61,4 +62,32 @@ test("Cursor generateImage shows the generated image with its path", () => {
   // No image to show: the file row as before.
   assert.equal(bad.type, "file_change");
   assert.equal(failed.type, "file_change");
+});
+
+test("an image whose bytes hold a known secret is dropped whole: never leaked, never corrupted", () => {
+  // A configured secret that occurs inside an image's base64, by chance or planted (lane ENG-MEDIA).
+  const secret = PNG.slice(20, 36);
+  const other = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  assert.ok(secret.length >= MIN_REDACTABLE_SECRET_LEN && PNG.includes(secret) && !other.includes(secret));
+  const events: EngineEvent[] = [];
+  const safe = createSafeHost({ ...host, emit: (event: EngineEvent) => events.push(event) }, { env: {}, extraSecrets: [secret] });
+  const output = [
+    { type: "text", text: "key " + secret + " in text" },
+    { type: "image", mimeType: "image/png", data: PNG },
+    { type: "image", mimeType: "image/png", data: other },
+  ];
+  // A planted secret after a valid header, in a tool's input and nested in its output.
+  const planted = { type: "image", mimeType: "image/png", data: "iVBORw0KGgoA" + secret };
+  safe.emit({ type: "item_completed", turnId: "turn", locator: null,
+    item: { id: "i", providerTurnId: "turn", nativeItemRef: { driver: "cursor", nativeId: null, strength: "none" }, parentItemId: null, status: "completed", title: null, startedAt: null, completedAt: null, updatedAt: "2026-01-01T00:00:00Z", type: "dynamic_tool", toolName: "snap", input: { args: { shot: planted } }, output: { content: output, structuredContent: { nested: [planted] } } } as never });
+  const emitted = events.find((e) => e.type === "item_completed");
+  assert.ok(emitted && emitted.type === "item_completed" && emitted.item.type === "dynamic_tool");
+  assert.ok(!JSON.stringify(emitted).includes(secret), "no secret anywhere in the event");
+  const item = emitted.item as unknown as { input: { args: { shot: unknown } }; output: { content: Array<Record<string, string>>; structuredContent: { nested: unknown[] } } };
+  const omitted = { type: "image_omitted", mimeType: "image/png", reason: "redacted" };
+  assert.equal(item.output.content[0]!.text, "key [redacted] in text");
+  assert.deepEqual(item.output.content[1], omitted);
+  assert.deepEqual(item.output.content[2], { type: "image", mimeType: "image/png", data: other });
+  assert.deepEqual(item.input.args.shot, omitted);
+  assert.deepEqual(item.output.structuredContent.nested[0], omitted);
 });
