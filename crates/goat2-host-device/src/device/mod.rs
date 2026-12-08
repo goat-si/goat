@@ -198,6 +198,10 @@ struct DeviceServiceInner {
     /// off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is its own row and needs its own
     /// grant; revoking one revokes every grant not proven to be a different phone.
     android_control_grants: HashMap<(String, String), Option<String>>,
+    /// Bumped by every Android control revoke (operator, adb disconnect, device support off,
+    /// shutdown). A grant that read the phone's identity before a revoke landed is refused, so an
+    /// in-flight grant can never undo a revoke that already returned.
+    android_control_generation: u64,
     shutting_down: bool,
 }
 
@@ -507,6 +511,7 @@ impl DeviceService {
             paused_devices: std::collections::HashSet::new(),
             android_avd_aliases: HashMap::new(),
             android_control_grants: HashMap::new(),
+            android_control_generation: 0,
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -1725,6 +1730,7 @@ impl DeviceService {
         serial: &str,
         allow_control: bool,
         hardware_serial: Option<String>,
+        observed_generation: u64,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
         let revoked: Vec<String> = {
@@ -1746,6 +1752,14 @@ impl DeviceService {
                 ));
             }
             if allow_control {
+                if guard.android_control_generation != observed_generation {
+                    return Err(DeviceError::operation_failed(
+                        "control mode",
+                        "control_changed",
+                        "Device control was revoked while this request was in flight. Try again.",
+                        true,
+                    ));
+                }
                 guard.android_control_grants.insert(
                     (host.to_owned(), serial.to_owned()),
                     hardware_serial.filter(|s| !s.is_empty()),
@@ -1788,6 +1802,15 @@ impl DeviceService {
         }
         self.revoke_phone_control(&notify).await;
         revoked
+    }
+
+    /// The current Android control revocation generation; pass it back to
+    /// [`Self::set_physical_android_control`] so a grant prepared before a revoke is refused.
+    pub fn android_control_generation(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_generation
     }
 
     /// Whether any physical Android phone on `host_id` holds an operator control grant.
@@ -3333,6 +3356,7 @@ fn overlay_android_control(
 /// (device support off, shutdown).
 fn clear_android_control_grants_locked(inner: &mut DeviceServiceInner) {
     inner.android_control_grants.clear();
+    inner.android_control_generation = inner.android_control_generation.wrapping_add(1);
     overlay_android_control(&mut inner.state, &inner.android_control_grants);
 }
 
@@ -3353,6 +3377,7 @@ fn revoke_android_grants_locked(
         .get(&(host.to_owned(), serial.to_owned()))
         .cloned()
         .flatten();
+    inner.android_control_generation = inner.android_control_generation.wrapping_add(1);
     let mut revoked = Vec::new();
     inner.android_control_grants.retain(|(h, s), hw| {
         if h != host {

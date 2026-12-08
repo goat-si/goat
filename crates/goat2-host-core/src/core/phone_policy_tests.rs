@@ -677,7 +677,13 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
 
     // Operator grant -> mutations allowed for permitted projects only.
     devices
-        .set_physical_android_control(None, SERIAL, true, None)
+        .set_physical_android_control(
+            None,
+            SERIAL,
+            true,
+            None,
+            devices.android_control_generation(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -716,7 +722,13 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
     // Revoke: the next mutation is denied and the engine drops its lease before the call returns.
     spy.revoked_devices.lock().unwrap().clear();
     devices
-        .set_physical_android_control(None, SERIAL, false, None)
+        .set_physical_android_control(
+            None,
+            SERIAL,
+            false,
+            None,
+            devices.android_control_generation(),
+        )
         .await
         .unwrap();
     assert!(
@@ -734,7 +746,13 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
 
     // Device support off denies everything; re-enabling starts the phone read-only again.
     devices
-        .set_physical_android_control(None, SERIAL, true, None)
+        .set_physical_android_control(
+            None,
+            SERIAL,
+            true,
+            None,
+            devices.android_control_generation(),
+        )
         .await
         .unwrap();
     devices

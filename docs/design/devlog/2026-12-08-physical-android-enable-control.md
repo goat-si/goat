@@ -35,6 +35,10 @@ phone always answered `control_disabled`, and nothing in the product could chang
   Serials that derive from each other (USB serial and its mDNS name) always count as the same phone. adb never runs on
   a revoke path, so no alias stays usable while a revoke waits on adb. Round 1 review (P1 x2) found the earlier
   version left an `ip:port` grant live when adb discovery failed and skipped hardware aliases on disconnect.
+- **No stale grant after a revoke**: every revoke (operator, adb disconnect, device support off, shutdown) bumps a
+  host-wide generation. The route reads it before the adb identity lookup and the grant is refused with 409
+  `control_changed` if a revoke landed meanwhile (round 2 review P1). Red first: without the check both race
+  tests fail.
 - **Route**: `POST /api/device/android/control-mode {serial, allowControl, hostId?}` with the same UI-bearer and origin
   checks as `/api/device/android/resume` (agent tokens refused), `deny_unknown_fields`, 4096 B body cap. Unknown
   serial 404, emulator or bad serial 400, other host 503, device support off 403 `device_support_disabled`.
@@ -51,11 +55,12 @@ phone always answered `control_disabled`, and nothing in the product could chang
 Observed on the branch before commit:
 
 - `cargo test -p goat2-host-device -p goat2-host-core`: 243 and 1451 passed, 0 failed.
-- New tests: `device::android_control_tests` (4), `android_routes::tests::android_control_mode_route_is_operator_only_and_validates_the_device`,
+- New tests: `device::android_control_tests` (5), `android_routes::tests::android_control_mode_route_is_operator_only_and_validates_the_device` and `a_revoke_during_a_pending_grant_wins`,
   `phone_policy::tests::host_phone_access_policy_gates_physical_android_on_operator_grant`. Red first: with the publish
   overlay disabled the host-core policy test fails.
 - Web: vitest on the device, preview-session and settings suites (103 files, 808 tests) green; red first, 12 new
   assertions failed on the old UI.
 
-NOT RUN: a live physical Android phone end to end; the Pen 2 remote Settings toggle (not built in this change).
+NOT RUN: a live physical Android phone end to end; a route-level `adb/disconnect` test (it would run real adb; the
+service revoke it calls is covered, review P2 fix-forward); the Pen 2 remote Settings toggle (not built in this change).
 

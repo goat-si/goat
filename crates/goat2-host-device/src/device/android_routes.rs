@@ -76,6 +76,24 @@ impl AndroidIdentityLookup {
         }))
     }
 
+    /// A lookup that answers only after `release` is notified, and notifies `started` first.
+    #[cfg(test)]
+    pub(crate) fn gated(
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        Self(Arc::new(move |_serial| {
+            let started = started.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                let released = release.notified();
+                started.notify_one();
+                released.await;
+                None
+            })
+        }))
+    }
+
     async fn hardware_serial(&self, serial: &str) -> Option<String> {
         (self.0)(serial.to_owned()).await
     }
@@ -373,6 +391,8 @@ pub(crate) async fn post_android_control_mode(
         );
     }
     let host_id = req.host_id.as_deref();
+    // Read before the identity lookup: a revoke that lands while adb answers makes this grant stale.
+    let generation = state.service.android_control_generation();
     let hardware_serial = if req.allow_control {
         state.android_identity.hardware_serial(&req.serial).await
     } else {
@@ -380,9 +400,24 @@ pub(crate) async fn post_android_control_mode(
     };
     if let Err(err) = state
         .service
-        .set_physical_android_control(host_id, &req.serial, req.allow_control, hardware_serial)
+        .set_physical_android_control(
+            host_id,
+            &req.serial,
+            req.allow_control,
+            hardware_serial,
+            generation,
+        )
         .await
     {
+        if err.reason == "control_changed" {
+            return error(
+                &state,
+                &headers,
+                StatusCode::CONFLICT,
+                &err.reason,
+                &err.message,
+            );
+        }
         if err.code == "permission_denied" {
             return error(
                 &state,
@@ -785,6 +820,83 @@ mod tests {
         assert_eq!(off.status(), StatusCode::FORBIDDEN);
         let body: serde_json::Value = off.json().await.unwrap();
         assert_eq!(body["code"], "device_support_disabled");
+        assert!(!svc.has_physical_android_control_grants(None));
+        server.abort();
+        svc.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_revoke_during_a_pending_grant_wins() {
+        use crate::device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+        let fake = FakeDeviceHost::with_android(vec![
+            FakeHubDevice::android("R5CT1", "Pixel").booted().physical(),
+            FakeHubDevice::android("192.168.0.7:5555", "Pixel")
+                .booted()
+                .physical(),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake);
+        enable_device_support(&svc, true).await;
+        svc.set_physical_android_control(
+            None,
+            "R5CT1",
+            true,
+            None,
+            svc.android_control_generation(),
+        )
+        .await
+        .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        state.android_identity = AndroidIdentityLookup::gated(started.clone(), release.clone());
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/device/android/control-mode");
+
+        // Enabling the Wi-Fi row blocks in the identity lookup.
+        let pending = tokio::spawn({
+            let client = client.clone();
+            let url = url.clone();
+            async move {
+                client
+                    .post(&url)
+                    .bearer_auth("test-token")
+                    .body(r#"{"serial":"192.168.0.7:5555","allowControl":true}"#)
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), started.notified())
+            .await
+            .expect("grant reached the identity lookup");
+        // Meanwhile the operator turns USB control off; the revoke answers first.
+        let revoke = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(r#"{"serial":"R5CT1","allowControl":false}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke.status(), StatusCode::OK);
+        release.notify_one();
+        let late = tokio::time::timeout(Duration::from_secs(10), pending)
+            .await
+            .expect("pending grant answered")
+            .unwrap();
+        assert_eq!(late.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value = late.json().await.unwrap();
+        assert_eq!(body["code"], "control_changed");
+        let devices = svc.state().await.devices;
+        for id in ["R5CT1", "192.168.0.7:5555"] {
+            let row = devices.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(row.allow_control, Some(false), "{id}");
+        }
         assert!(!svc.has_physical_android_control_grants(None));
         server.abort();
         svc.shutdown_all().await;

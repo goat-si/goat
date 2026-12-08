@@ -65,17 +65,23 @@ async fn physical_android_starts_read_only_and_grants_follow_the_connection() {
 
     // Emulators, unknown serials and other hosts are refused and grant nothing.
     let err = svc
-        .set_physical_android_control(None, EMULATOR, true, None)
+        .set_physical_android_control(None, EMULATOR, true, None, svc.android_control_generation())
         .await
         .unwrap_err();
     assert_eq!(err.code, "invalid_input");
     let err = svc
-        .set_physical_android_control(None, "NOPE1", true, None)
+        .set_physical_android_control(None, "NOPE1", true, None, svc.android_control_generation())
         .await
         .unwrap_err();
     assert_eq!(err.code, "device_not_found");
     let err = svc
-        .set_physical_android_control(Some("remote-a"), USB, true, None)
+        .set_physical_android_control(
+            Some("remote-a"),
+            USB,
+            true,
+            None,
+            svc.android_control_generation(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code, "device_host_unavailable");
@@ -84,7 +90,7 @@ async fn physical_android_starts_read_only_and_grants_follow_the_connection() {
     // Grant, publish, and keep it across a discovery refresh while the phone stays connected.
     let rev_before = svc.state().await.revision;
     let state = svc
-        .set_physical_android_control(None, USB, true, None)
+        .set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(true)));
@@ -105,17 +111,17 @@ async fn physical_android_starts_read_only_and_grants_follow_the_connection() {
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
 
     // Revoke after a grant publishes read-only.
-    svc.set_physical_android_control(None, USB, true, None)
+    svc.set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap();
     let state = svc
-        .set_physical_android_control(None, USB, false, None)
+        .set_physical_android_control(None, USB, false, None, svc.android_control_generation())
         .await
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
 
     // Device support off drops every grant; turning it back on starts read-only.
-    svc.set_physical_android_control(None, USB, true, None)
+    svc.set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap();
     let off = DeviceConfigureInput {
@@ -128,7 +134,7 @@ async fn physical_android_starts_read_only_and_grants_follow_the_connection() {
     svc.configure(off).await.unwrap();
     assert!(!svc.has_physical_android_control_grants(None));
     let err = svc
-        .set_physical_android_control(None, USB, true, None)
+        .set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap_err();
     assert_eq!(err.code, "permission_denied");
@@ -151,27 +157,45 @@ async fn revoke_drops_every_grant_not_proven_to_be_another_phone() {
 
     // Each transport row needs its own grant: granting USB leaves the Wi-Fi rows read-only.
     let state = svc
-        .set_physical_android_control(None, USB, true, hw("HW-1"))
+        .set_physical_android_control(
+            None,
+            USB,
+            true,
+            hw("HW-1"),
+            svc.android_control_generation(),
+        )
         .await
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(true)));
     assert_eq!(allow_control(&state, MDNS), Some(Some(false)));
     assert_eq!(allow_control(&state, TCP), Some(Some(false)));
-    svc.set_physical_android_control(None, MDNS, true, None)
+    svc.set_physical_android_control(None, MDNS, true, None, svc.android_control_generation())
         .await
         .unwrap();
-    svc.set_physical_android_control(None, TCP, true, hw("HW-1"))
-        .await
-        .unwrap();
-    svc.set_physical_android_control(None, OTHER, true, hw("HW-2"))
-        .await
-        .unwrap();
+    svc.set_physical_android_control(
+        None,
+        TCP,
+        true,
+        hw("HW-1"),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
+    svc.set_physical_android_control(
+        None,
+        OTHER,
+        true,
+        hw("HW-2"),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
     assert!(bridge.revoked.lock().unwrap().is_empty());
 
     // Revoking USB drops its mDNS name, the ip:port transport with the same hardware serial, and
     // tells the engine before returning; the phone proven different keeps its grant.
     let state = svc
-        .set_physical_android_control(None, USB, false, None)
+        .set_physical_android_control(None, USB, false, None, svc.android_control_generation())
         .await
         .unwrap();
     for id in [USB, MDNS, TCP] {
@@ -186,23 +210,29 @@ async fn revoke_drops_every_grant_not_proven_to_be_another_phone() {
 
     // Without a recorded identity nothing proves two grants are different phones: revoking one
     // revokes the other (fail closed), in both directions.
-    svc.set_physical_android_control(None, TCP, true, None)
+    svc.set_physical_android_control(None, TCP, true, None, svc.android_control_generation())
         .await
         .unwrap();
     let state = svc
-        .set_physical_android_control(None, OTHER, false, None)
+        .set_physical_android_control(None, OTHER, false, None, svc.android_control_generation())
         .await
         .unwrap();
     assert_eq!(allow_control(&state, TCP), Some(Some(false)));
     assert_eq!(allow_control(&state, OTHER), Some(Some(false)));
-    svc.set_physical_android_control(None, USB, true, hw("HW-1"))
-        .await
-        .unwrap();
-    svc.set_physical_android_control(None, TCP, true, None)
+    svc.set_physical_android_control(
+        None,
+        USB,
+        true,
+        hw("HW-1"),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
+    svc.set_physical_android_control(None, TCP, true, None, svc.android_control_generation())
         .await
         .unwrap();
     let state = svc
-        .set_physical_android_control(None, TCP, false, None)
+        .set_physical_android_control(None, TCP, false, None, svc.android_control_generation())
         .await
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
@@ -217,15 +247,33 @@ async fn adb_disconnect_revokes_the_transport_and_its_unproven_aliases() {
     enable_device_support(&svc, true).await;
     let bridge = Arc::new(RecordingBridge::default());
     svc.attach_phone_bridge(bridge.clone());
-    svc.set_physical_android_control(None, USB, true, Some("HW-1".into()))
-        .await
-        .unwrap();
-    svc.set_physical_android_control(None, TCP, true, Some("HW-1".into()))
-        .await
-        .unwrap();
-    svc.set_physical_android_control(None, OTHER, true, Some("HW-2".into()))
-        .await
-        .unwrap();
+    svc.set_physical_android_control(
+        None,
+        USB,
+        true,
+        Some("HW-1".into()),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
+    svc.set_physical_android_control(
+        None,
+        TCP,
+        true,
+        Some("HW-1".into()),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
+    svc.set_physical_android_control(
+        None,
+        OTHER,
+        true,
+        Some("HW-2".into()),
+        svc.android_control_generation(),
+    )
+    .await
+    .unwrap();
 
     // Disconnecting the ip:port transport revokes it and the USB transport of the same phone.
     let mut revoked = svc.revoke_physical_android_control(None, TCP).await;
@@ -239,7 +287,7 @@ async fn adb_disconnect_revokes_the_transport_and_its_unproven_aliases() {
     assert!(bridge.revoked.lock().unwrap().iter().any(|id| id == USB));
 
     // A transport already gone from discovery still revokes the grants it cannot prove distinct.
-    svc.set_physical_android_control(None, USB, true, None)
+    svc.set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap();
     assert!(fake.hub().remove_device(TCP));
@@ -256,7 +304,7 @@ async fn emergency_stop_pauses_a_granted_phone_until_the_operator_resumes() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake);
     enable_device_support(&svc, true).await;
-    svc.set_physical_android_control(None, USB, true, None)
+    svc.set_physical_android_control(None, USB, true, None, svc.android_control_generation())
         .await
         .unwrap();
     svc.emergency_stop_physical_sessions().await;
@@ -279,5 +327,39 @@ async fn emergency_stop_pauses_a_granted_phone_until_the_operator_resumes() {
         .unwrap();
     assert_eq!(row.paused, None);
     assert_eq!(row.allow_control, Some(true));
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_grant_prepared_before_a_revoke_is_refused() {
+    let fake = FakeDeviceHost::with_android(vec![phone(USB), phone(TCP)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake);
+    enable_device_support(&svc, true).await;
+    svc.set_physical_android_control(None, USB, true, None, svc.android_control_generation())
+        .await
+        .unwrap();
+    // The Wi-Fi grant reads the generation, then a revoke lands before it is recorded.
+    let stale = svc.android_control_generation();
+    svc.set_physical_android_control(None, USB, false, None, svc.android_control_generation())
+        .await
+        .unwrap();
+    let err = svc
+        .set_physical_android_control(None, TCP, true, None, stale)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "control_changed");
+    let state = svc.state().await;
+    assert_eq!(allow_control(&state, TCP), Some(Some(false)));
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
+    // adb disconnect counts as a revoke too.
+    let stale = svc.android_control_generation();
+    svc.revoke_physical_android_control(None, USB).await;
+    let err = svc
+        .set_physical_android_control(None, TCP, true, None, stale)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "control_changed");
+    assert!(!svc.has_physical_android_control_grants(None));
     svc.shutdown_all().await;
 }
