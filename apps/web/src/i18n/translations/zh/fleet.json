@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "已隐藏",
   "fleet.visibility.hide": "隐藏机器",
   "fleet.visibility.hideHidden": "隐藏已隐藏的机器 ({count})",
+  "fleet.visibility.localKept": "{name} 已对所有机器更改，但本机无法移除自己之前的排除，仍会跳过它；请在此再次恢复",
   "fleet.visibility.localResume": "只有本机恢复向其分配工作：无法连接 {name}，其他机器可能仍会跳过它",
   "fleet.visibility.older": "只有此机器停止向其分配工作：{name} 运行的是旧版 GOAT 2",
   "fleet.visibility.show": "显示机器",

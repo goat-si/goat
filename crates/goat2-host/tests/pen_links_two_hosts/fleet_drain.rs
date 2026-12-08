@@ -530,6 +530,94 @@ async fn a_late_drain_request_never_undoes_a_later_change_on_the_target() {
 }
 
 #[tokio::test]
+async fn a_no_op_change_still_moves_the_fence_so_an_older_reversal_cannot_pass() {
+    let fx = setup_two_hosts().await;
+    bind_remote_drain_registry(&fx);
+    let b = drain_registry_for_host(&fx._remote);
+    let hub_a = Peer {
+        node_id: LOCAL_PEN_NODE.to_owned(),
+        name: "Local Mac".to_owned(),
+    };
+    // B is draining; an uncordon is made against B's fence now, then delayed.
+    ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Drain).await);
+    let read_then = b.fence();
+    // Someone drains B again: nothing changes, but the request is accepted, so the fence moves.
+    let again = ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Drain).await);
+    assert_eq!(again["drainState"], "draining", "{again}");
+    assert_ne!(
+        b.fence(),
+        read_then,
+        "an accepted no-op still advances the fence"
+    );
+    // The delayed uncordon arrives and is refused: B keeps draining.
+    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
+        &fx._remote,
+        &hub_a,
+        goat2_host::mcp::remote_dispatch::PeerRpcRequest::new(
+            "late-uncordon",
+            goat2_host::mcp::remote_dispatch::PeerRpcBody::MachineDrain {
+                action: MachineDrainAction::Uncordon,
+                if_fence: Some(read_then),
+            },
+        ),
+        Some(&fx.remote_access),
+    )
+    .await;
+    assert_eq!(
+        answer.error.as_ref().unwrap().reason,
+        "drain_changed",
+        "{answer:?}"
+    );
+    assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Draining);
+}
+
+/// Fenced changes racing unfenced local ones: the fence check, the change and the fence advance are one step, so
+/// no two fenced changes ever succeed on the same fence.
+#[test]
+fn fenced_changes_racing_local_ones_never_both_pass_on_one_fence() {
+    let registry = Arc::new(goat2_host::control::machine::MachineDrainRegistry::new());
+    let wins = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let registry = registry.clone();
+            let wins = wins.clone();
+            std::thread::spawn(move || {
+                for i in 0..300 {
+                    let action = if (t + i) % 2 == 0 {
+                        MachineDrainAction::Cordon
+                    } else {
+                        MachineDrainAction::Uncordon
+                    };
+                    if t % 4 == 3 {
+                        // A local change on the machine itself (no fence).
+                        registry.apply_action("node-1", action, 0, None).unwrap();
+                        continue;
+                    }
+                    let fence = registry.fence();
+                    if registry
+                        .apply_action("node-1", action, 0, Some(&fence))
+                        .is_ok()
+                    {
+                        wins.lock().unwrap().push(fence);
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let wins = wins.lock().unwrap();
+    let unique: BTreeSet<&String> = wins.iter().collect();
+    assert!(!wins.is_empty());
+    assert_eq!(
+        unique.len(),
+        wins.len(),
+        "two fenced changes passed on one fence"
+    );
+}
+
+#[tokio::test]
 async fn a_full_peer_without_manage_settings_cannot_drain_this_machine() {
     let fx = setup_two_hosts().await;
     bind_remote_drain_registry(&fx);

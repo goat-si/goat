@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "Скрыта",
   "fleet.visibility.hide": "Скрыть машину",
   "fleet.visibility.hideHidden": "Скрыть скрытые ({count})",
+  "fleet.visibility.localKept": "{name} изменена для всех машин, но эта машина не смогла снять своё прежнее исключение и всё ещё пропускает её; возобновите её здесь снова",
   "fleet.visibility.localResume": "Только эта машина снова направляет туда работу: {name} недоступна, другие машины могут по-прежнему её пропускать",
   "fleet.visibility.older": "Только эта машина перестанет назначать туда работу: на {name} установлена старая версия GOAT 2",
   "fleet.visibility.show": "Показать машину",

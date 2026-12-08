@@ -284,5 +284,6 @@ describe("fallbackNoticeOf", () => {
     expect(fallbackNoticeOf({ nodeId: "b", drainState: "cordoned", fleetWide: false, fallbackReason: "remote_outdated" })).toBe("older");
     expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("unreachable");
     expect(fallbackNoticeOf({ nodeId: "b", drainState: "active", fleetWide: false, fallbackReason: "peer_unreachable" })).toBe("local_resume");
+    expect(fallbackNoticeOf({ nodeId: "b", drainState: "draining", fleetWide: true, localExclusionKept: true })).toBe("local_kept");
   });
 });

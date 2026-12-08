@@ -28,6 +28,8 @@ export interface FleetDrainMutationResult {
   readonly scope?: "local" | "fleet" | "outbound_only";
   readonly fleetWide?: boolean;
   readonly fallbackReason?: "remote_outdated" | "peer_unreachable" | "unknown_outcome";
+  /** The machine itself changed, but this machine could not drop its own earlier exclusion of it (#4438). */
+  readonly localExclusionKept?: boolean;
 }
 
 type FetchLike = typeof fetch;
@@ -144,10 +146,11 @@ function extractMutationError(body: unknown, status: number): string {
 }
 
 /** What a per-host notice says after a drain change only this machine applied (#4438). */
-export type FleetFallbackNotice = "older" | "unreachable" | "local_resume";
+export type FleetFallbackNotice = "older" | "unreachable" | "local_resume" | "local_kept";
 
 /** The notice for a drain answer: none when the machine itself changed; a hub-local resume says the rest of the fleet may still skip it. */
 export function fallbackNoticeOf(result: FleetDrainMutationResult): FleetFallbackNotice | undefined {
+  if (result.localExclusionKept === true) return "local_kept";
   if (result.fleetWide !== false) return undefined;
   if (result.drainState === "active") return "local_resume";
   return result.fallbackReason === "remote_outdated" ? "older" : "unreachable";
@@ -193,7 +196,7 @@ export async function mutateFleetDrainState(
       typeof payload.nodeId === "string" && payload.nodeId.trim().length > 0 ? payload.nodeId.trim() : nodeId;
     const scope = payload.scope === "local" || payload.scope === "fleet" || payload.scope === "outbound_only" ? payload.scope : undefined;
     const fallbackReason = payload.fallbackReason === "remote_outdated" || payload.fallbackReason === "peer_unreachable" || payload.fallbackReason === "unknown_outcome" ? payload.fallbackReason : undefined;
-    return { nodeId: resolvedNodeId, drainState, ...(scope !== undefined ? { scope } : {}), ...(typeof payload.fleetWide === "boolean" ? { fleetWide: payload.fleetWide } : {}), ...(fallbackReason !== undefined ? { fallbackReason } : {}) };
+    return { nodeId: resolvedNodeId, drainState, ...(scope !== undefined ? { scope } : {}), ...(typeof payload.fleetWide === "boolean" ? { fleetWide: payload.fleetWide } : {}), ...(fallbackReason !== undefined ? { fallbackReason } : {}), ...(payload.localExclusionKept === true ? { localExclusionKept: true } : {}) };
   }
   return {
     nodeId,

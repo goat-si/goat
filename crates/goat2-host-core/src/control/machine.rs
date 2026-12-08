@@ -36,6 +36,8 @@ pub enum DrainRegistryError {
     Transition(DrainTransitionError),
     StoreCorrupt(String),
     PersistFailed(String),
+    /// A fenced change (#4438) named a fence the registry has moved past: nothing changed.
+    FenceMoved,
 }
 
 impl std::fmt::Display for DrainRegistryError {
@@ -52,6 +54,10 @@ impl std::fmt::Display for DrainRegistryError {
             Self::PersistFailed(reason) => {
                 write!(f, "failed to persist drain state: {reason}")
             }
+            Self::FenceMoved => write!(
+                f,
+                "this machine's drain state changed since the request was made; nothing was changed"
+            ),
         }
     }
 }
@@ -70,8 +76,6 @@ pub struct MachineDrainRegistry {
     /// a later one.
     fence_epoch: String,
     changes: AtomicU64,
-    /// Held while a fenced change checks the fence and applies, so two remote changes never interleave.
-    fenced: Mutex<()>,
 }
 
 impl std::fmt::Debug for MachineDrainRegistry {
@@ -115,7 +119,6 @@ impl MachineDrainRegistry {
             listeners: Mutex::new(BTreeMap::new()),
             fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
             changes: AtomicU64::new(0),
-            fenced: Mutex::new(()),
         }
     }
 
@@ -194,13 +197,18 @@ impl MachineDrainRegistry {
             listeners: Mutex::new(BTreeMap::new()),
             fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
             changes: AtomicU64::new(0),
-            fenced: Mutex::new(()),
         }
     }
 
     /// The current drain fence (#4438): it changes with every drain change on this registry and with every process
     /// start, so a fence read earlier names exactly the state it was read in.
     pub fn fence(&self) -> String {
+        let _map = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        self.fence_locked()
+    }
+
+    /// The fence, read while the caller holds the states lock: every advance happens under it.
+    fn fence_locked(&self) -> String {
         format!(
             "{}.{}",
             self.fence_epoch,
@@ -208,11 +216,37 @@ impl MachineDrainRegistry {
         )
     }
 
-    /// Run `apply` only while the fence still equals `expected` (checked and applied under one lock); None when
-    /// the fence moved on.
-    pub fn with_fence<T>(&self, expected: &str, apply: impl FnOnce() -> T) -> Option<T> {
-        let _held = self.fenced.lock().unwrap_or_else(|p| p.into_inner());
-        (self.fence() == expected).then(apply)
+    /// Apply a requested drain `action` to `node_id` (#4438). With `fence` the action applies only while the
+    /// registry's fence still equals it ([DrainRegistryError::FenceMoved] otherwise); the check, the change, its
+    /// persistence and the fence advance all happen under the one states lock that every other change takes too.
+    /// Every accepted request advances the fence, a no-op included, so an older request can never pass after it.
+    /// `active_runs` is the machine's run count for drain and complete drain. A read changes nothing.
+    pub fn apply_action(
+        &self,
+        node_id: &str,
+        action: MachineDrainAction,
+        active_runs: u32,
+        fence: Option<&str>,
+    ) -> Result<DrainState, DrainRegistryError> {
+        match action {
+            MachineDrainAction::Read => Ok(self.state(node_id)),
+            MachineDrainAction::Cordon => {
+                self.apply_transition(node_id, fence, true, |current| Ok(current.cordon()))
+            }
+            MachineDrainAction::Uncordon => {
+                self.apply_transition(node_id, fence, true, |current| Ok(current.uncordon()))
+            }
+            MachineDrainAction::Drain => self.apply_transition(node_id, fence, true, |current| {
+                Ok(current.begin_drain(active_runs))
+            }),
+            MachineDrainAction::CompleteDrain => {
+                self.apply_transition(node_id, fence, true, |current| {
+                    current
+                        .complete_drain(active_runs)
+                        .map_err(DrainRegistryError::Transition)
+                })
+            }
+        }
     }
 
     /// True if the backing drain-state file failed to read or parse on open (fail-closed mode).
@@ -282,6 +316,8 @@ impl MachineDrainRegistry {
     fn apply_transition(
         &self,
         node_id: &str,
+        fence: Option<&str>,
+        advance_always: bool,
         transition: impl FnOnce(DrainState) -> Result<DrainState, DrainRegistryError>,
     ) -> Result<DrainState, DrainRegistryError> {
         if !validate_device_id(node_id) {
@@ -292,6 +328,9 @@ impl MachineDrainRegistry {
         }
         let (next, changed) = {
             let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
+            if fence.is_some_and(|expected| expected != self.fence_locked()) {
+                return Err(DrainRegistryError::FenceMoved);
+            }
             let prev = map.get(node_id).copied();
             let current = prev.unwrap_or(DrainState::Active);
             let next = transition(current)?;
@@ -310,10 +349,13 @@ impl MachineDrainRegistry {
                     return Err(err);
                 }
             }
+            // Advanced under the states lock, so a fence read or check never falls between the change and it.
+            if changed || advance_always {
+                self.changes.fetch_add(1, Ordering::SeqCst);
+            }
             (next, changed)
         };
         if changed {
-            self.changes.fetch_add(1, Ordering::SeqCst);
             self.notify_listeners();
         }
         Ok(next)
@@ -321,12 +363,12 @@ impl MachineDrainRegistry {
 
     /// Transition `node_id` via [DrainState::cordon].
     pub fn cordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, |current| Ok(current.cordon()))
+        self.apply_transition(node_id, None, true, |current| Ok(current.cordon()))
     }
 
     /// Transition `node_id` via [DrainState::uncordon] back to [DrainState::Active].
     pub fn uncordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, |current| Ok(current.uncordon()))
+        self.apply_transition(node_id, None, true, |current| Ok(current.uncordon()))
     }
 
     /// Begin draining `node_id` given its current `active_runs` count.
@@ -335,7 +377,9 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, |current| Ok(current.begin_drain(active_runs)))
+        self.apply_transition(node_id, None, true, |current| {
+            Ok(current.begin_drain(active_runs))
+        })
     }
 
     /// Advance a `Draining` node to `Drained` if `active_runs == 0`.
@@ -344,7 +388,8 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, |current| {
+        // A background observation, not a request: it advances the fence only when it changes something.
+        self.apply_transition(node_id, None, false, |current| {
             Ok(current.observe_active_runs(active_runs))
         })
     }
@@ -355,7 +400,7 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, |current| {
+        self.apply_transition(node_id, None, true, |current| {
             current
                 .complete_drain(active_runs)
                 .map_err(DrainRegistryError::Transition)
@@ -561,6 +606,12 @@ fn drain_registry_error_to_surface(err: DrainRegistryError) -> SurfaceResult {
             format!("Machine drain state store is corrupt (fail-closed): {reason}"),
             false,
         ),
+        DrainRegistryError::FenceMoved => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "drain_changed",
+            "This machine's drain state changed since the request was made; nothing was changed. Read host.status and try again.",
+            false,
+        ),
         DrainRegistryError::PersistFailed(reason) => SurfaceResult::err(
             ErrorCode::Internal,
             "drain_persist_failed",
@@ -578,38 +629,53 @@ fn drain_scope_label(host: &Host, node_id: &str) -> &'static str {
     }
 }
 
-/// Cordon `node_id` so it refuses new placements while preserving existing runs.
-pub fn cordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
+/// Apply a drain `action` to `node_id` in this host's own registry (scope `local` for this machine,
+/// `outbound_only` for a remote one), optionally only while the registry's fence equals `fence` (#4438).
+/// Drain and complete drain count the machine's active runs; when they are unknown (a remote machine without a
+/// status) drain fails closed to `draining` and complete drain is refused.
+pub fn apply_drain_action(
+    host: &Host,
+    node_id: &str,
+    action: MachineDrainAction,
+    fence: Option<&str>,
+    active_runs_override: Option<u32>,
+) -> SurfaceResult {
+    let counts_runs = matches!(
+        action,
+        MachineDrainAction::Drain | MachineDrainAction::CompleteDrain
+    );
+    let known_active_runs = counts_runs
+        .then(|| active_runs_override.or_else(|| active_runs_for_machine(host, node_id)))
+        .flatten();
     let registry = drain_registry_for_host(host);
-    match registry.cordon(node_id) {
+    match registry.apply_action(node_id, action, known_active_runs.unwrap_or(1), fence) {
         Ok(state) => {
-            mirror_drain_state_to_links(host, node_id, state);
-            SurfaceResult::ok(json!({
+            if action != MachineDrainAction::Read {
+                mirror_drain_state_to_links(host, node_id, state);
+            }
+            let mut out = json!({
                 "nodeId": node_id,
                 "drainState": state.as_str(),
                 "acceptingPlacements": state.is_accepting_placements(),
                 "scope": drain_scope_label(host, node_id),
-            }))
+            });
+            if counts_runs {
+                out["activeRuns"] = json!(known_active_runs);
+            }
+            SurfaceResult::ok(out)
         }
         Err(err) => drain_registry_error_to_surface(err),
     }
 }
 
+/// Cordon `node_id` so it refuses new placements while preserving existing runs.
+pub fn cordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
+    apply_drain_action(host, node_id, MachineDrainAction::Cordon, None, None)
+}
+
 /// Uncordon `node_id` back to [DrainState::Active], resuming placement admission.
 pub fn uncordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
-    let registry = drain_registry_for_host(host);
-    match registry.uncordon(node_id) {
-        Ok(state) => {
-            mirror_drain_state_to_links(host, node_id, state);
-            SurfaceResult::ok(json!({
-                "nodeId": node_id,
-                "drainState": state.as_str(),
-                "acceptingPlacements": state.is_accepting_placements(),
-                "scope": drain_scope_label(host, node_id),
-            }))
-        }
-        Err(err) => drain_registry_error_to_surface(err),
-    }
+    apply_drain_action(host, node_id, MachineDrainAction::Uncordon, None, None)
 }
 
 /// Begin draining `node_id`: enters `Draining` when active runs remain or are unknown, or
@@ -619,23 +685,13 @@ pub fn drain_machine(
     node_id: &str,
     active_runs_override: Option<u32>,
 ) -> SurfaceResult {
-    let registry = drain_registry_for_host(host);
-    let known_active_runs = active_runs_override.or_else(|| active_runs_for_machine(host, node_id));
-    // Fail closed when remote active runs are unknown: keep in Draining rather than Drained.
-    let effective_active_runs = known_active_runs.unwrap_or(1);
-    match registry.begin_drain(node_id, effective_active_runs) {
-        Ok(state) => {
-            mirror_drain_state_to_links(host, node_id, state);
-            SurfaceResult::ok(json!({
-                "nodeId": node_id,
-                "drainState": state.as_str(),
-                "activeRuns": known_active_runs,
-                "acceptingPlacements": state.is_accepting_placements(),
-                "scope": drain_scope_label(host, node_id),
-            }))
-        }
-        Err(err) => drain_registry_error_to_surface(err),
-    }
+    apply_drain_action(
+        host,
+        node_id,
+        MachineDrainAction::Drain,
+        None,
+        active_runs_override,
+    )
 }
 
 /// Explicitly complete draining `node_id`; fails closed unless `Draining` with zero known active runs.
@@ -644,22 +700,13 @@ pub fn complete_drain_machine(
     node_id: &str,
     active_runs_override: Option<u32>,
 ) -> SurfaceResult {
-    let registry = drain_registry_for_host(host);
-    let known_active_runs = active_runs_override.or_else(|| active_runs_for_machine(host, node_id));
-    let effective_active_runs = known_active_runs.unwrap_or(1);
-    match registry.complete_drain(node_id, effective_active_runs) {
-        Ok(state) => {
-            mirror_drain_state_to_links(host, node_id, state);
-            SurfaceResult::ok(json!({
-                "nodeId": node_id,
-                "drainState": state.as_str(),
-                "activeRuns": known_active_runs,
-                "acceptingPlacements": state.is_accepting_placements(),
-                "scope": drain_scope_label(host, node_id),
-            }))
-        }
-        Err(err) => drain_registry_error_to_surface(err),
-    }
+    apply_drain_action(
+        host,
+        node_id,
+        MachineDrainAction::CompleteDrain,
+        None,
+        active_runs_override,
+    )
 }
 
 /// Apply `action` to `node_id` in this host's own drain registry only (scope `local` for this machine,
@@ -669,21 +716,7 @@ pub fn apply_local_drain_action(
     node_id: &str,
     action: MachineDrainAction,
 ) -> SurfaceResult {
-    match action {
-        MachineDrainAction::Read => {
-            let state = drain_registry_for_host(host).state(node_id);
-            SurfaceResult::ok(json!({
-                "nodeId": node_id,
-                "drainState": state.as_str(),
-                "acceptingPlacements": state.is_accepting_placements(),
-                "scope": drain_scope_label(host, node_id),
-            }))
-        }
-        MachineDrainAction::Cordon => cordon_machine(host, node_id),
-        MachineDrainAction::Uncordon => uncordon_machine(host, node_id),
-        MachineDrainAction::Drain => drain_machine(host, node_id, None),
-        MachineDrainAction::CompleteDrain => complete_drain_machine(host, node_id, None),
-    }
+    apply_drain_action(host, node_id, action, None, None)
 }
 
 /// Target side of `PeerRpcBody::MachineDrain` (#4438): another machine of the fleet asked this machine to
@@ -716,16 +749,7 @@ pub(crate) fn apply_peer_drain_action(
                 false,
             );
         };
-        registry
-            .with_fence(expected, || apply_local_drain_action(host, &me.node_id, action))
-            .unwrap_or_else(|| {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "drain_changed",
-                    "This machine's drain state changed since the request was made; nothing was changed. Read host.status and try again.",
-                    false,
-                )
-            })
+        apply_drain_action(host, &me.node_id, action, Some(expected), None)
     };
     if let SurfaceResult::Ok { ref mut value, .. } = res
         && let Some(obj) = value.as_object_mut()

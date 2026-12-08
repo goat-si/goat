@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "Ausgeblendet",
   "fleet.visibility.hide": "Maschine ausblenden",
   "fleet.visibility.hideHidden": "Ausgeblendete verbergen ({count})",
+  "fleet.visibility.localKept": "{name} wurde für alle Rechner geändert, aber dieser Rechner konnte seinen eigenen früheren Ausschluss nicht aufheben und überspringt ihn weiter; hier erneut fortsetzen",
   "fleet.visibility.localResume": "Nur dieser Rechner vergibt wieder Arbeit dorthin: {name} war nicht erreichbar, andere Rechner überspringen ihn eventuell weiter",
   "fleet.visibility.older": "Nur diese Maschine weist dort keine Arbeit mehr zu: {name} verwendet ein älteres GOAT 2",
   "fleet.visibility.show": "Maschine anzeigen",

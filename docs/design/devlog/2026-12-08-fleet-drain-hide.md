@@ -80,6 +80,14 @@ Observed on the working tree over base 3d5b73bc3f (2026-12-08, Linux VM):
   it only while the fence is unchanged (drain_changed otherwise, missing_fence without one); localExclusionKept is
   reported; the web notice for a hub-local resume is its own copy (9 locales). Red first: with the fence check
   disabled, fleet_drain::a_late_drain_request_never_undoes_a_later_change_on_the_target fails; restored, 6 of 6 pass.
+- Terra verification of the round-2 fixes (not a third round) found the fence still incomplete: a no-op change did
+  not move it, and local changes and the fence advance were not under one lock; and the web dropped
+  localExclusionKept. Fixed: MachineDrainRegistry::apply_action checks the fence, applies, persists and advances the
+  fence under the one states lock every change takes; every accepted request advances it (the background run
+  observer only on a change); the web shows a local_kept notice. Tests: fleet_drain::a_no_op_change_still_moves_the_fence_so_an_older_reversal_cannot_pass
+  (red with the no-op advance disabled) and fleet_drain::fenced_changes_racing_local_ones_never_both_pass_on_one_fence
+  (8 threads, no two fenced changes pass on one fence); 8 of 8 fleet_drain tests pass.
+- Windows clippy on DESKTOP-7ITA50E at 7e0dd1770a: cargo clippy --workspace --all-targets --locked -- -D warnings exit 0.
 - Windows clippy on DESKTOP-7ITA50E at a6bf2fc4e4 found clippy::large_enum_variant (MachineDrainAnswer); fixed by
   boxing; Linux cargo clippy --workspace --all-targets --locked -D warnings then passed.
 NOT RUN: GOAT Dev iPhone simulator check for the one-line mobile filter (Linux VM, no simulator).

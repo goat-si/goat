@@ -348,6 +348,7 @@
   "fleet.visibility.hidden": "Hidden",
   "fleet.visibility.hide": "Hide machine",
   "fleet.visibility.hideHidden": "Hide hidden ({count})",
+  "fleet.visibility.localKept": "{name} changed for every machine, but this machine could not drop its own earlier exclusion and still skips it; resume it here again",
   "fleet.visibility.localResume": "Only this machine resumes placing work there: {name} was not reached, so other machines may still skip it",
   "fleet.visibility.older": "Only this machine stops placing work there: {name} runs an older GOAT 2",
   "fleet.visibility.show": "Show machine",
