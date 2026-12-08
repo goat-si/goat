@@ -32,7 +32,6 @@ import { splitEnvironmentSections } from "./environmentSections";
 import { environmentCatalog } from "../../connection/catalog";
 import { useConnectionController } from "./useConnectionController";
 import {
-  CONNECT_HUB_COPY,
   type ConnectHubIntent,
   finishHubPairing,
   resolveConnectHubIntent,
@@ -41,6 +40,7 @@ import {
 import { confirmHubRemoval } from "./confirmHubRemoval";
 import { useStoredHubEnvironment } from "./useStoredHubEnvironment";
 import { useConnectionsReady } from "../../state/workspace";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { PairingDiagnostics } from "./PairingDiagnostics";
 import {
   PairedPenMachinesSection,
@@ -118,7 +118,32 @@ export function ConnectionsNewRouteScreen({
     setOpenedIntent({ routeIdentity, intent: resolvedIntent });
   }
   const intent = routeIntent ?? resolvedIntent;
-  const copy = CONNECT_HUB_COPY[intent];
+  const copy =
+    intent === "hub"
+      ? {
+          title: gt("Pair a machine"),
+          scanHint: gt(
+            "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
+          ),
+        }
+      : intent === "change-hub"
+        ? {
+            title: gt("Change machine"),
+            scanHint: gt(
+              "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code. Your current machine is removed from this phone after the new one connects.",
+            ),
+          }
+        : intent === "add-server"
+          ? {
+              title: gt("Pair another machine"),
+              scanHint: gt(
+                "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
+              ),
+            }
+          : {
+              title: gt("Add route"),
+              scanHint: gt("Scan the code from goat pair or desktop Connections settings"),
+            };
   const replaceEnvironmentId =
     params.replaceEnvironmentId ?? selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
   const replacedHubLabel =
@@ -189,22 +214,28 @@ export function ConnectionsNewRouteScreen({
   const refreshPenMachines = async (options?: { readonly showLoading?: boolean }) => {
     const loadId = ++penMachinesLoadRef.current;
     if (options?.showLoading) setPenMachinesLoading(true);
-    try {
-      const handle = await getMobilePenMachines();
-      const list = await handle.list();
-      if (!mountedRef.current || penMachinesLoadRef.current !== loadId) return;
-      setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
-      setPenMachinesError((prev) => (prev === null ? prev : null));
-    } catch (error) {
-      if (!mountedRef.current || penMachinesLoadRef.current !== loadId) return;
-      setPenMachinesError(
-        error instanceof Error ? error.message : gt("Could not load paired machines."),
-      );
-    } finally {
-      if (mountedRef.current && penMachinesLoadRef.current === loadId) {
-        setPenMachinesLoading((prev) => (prev ? false : prev));
-      }
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const handle = await getMobilePenMachines();
+          const list = await handle.list();
+          if (!mountedRef.current) return;
+          if (penMachinesLoadRef.current !== loadId) return;
+          setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
+          setPenMachinesError((prev) => (prev === null ? prev : null));
+        } catch (error) {
+          if (!mountedRef.current || penMachinesLoadRef.current !== loadId) return;
+          setPenMachinesError(
+            error instanceof Error ? error.message : gt("Could not load paired machines."),
+          );
+        }
+      },
+      () => {
+        if (mountedRef.current && penMachinesLoadRef.current === loadId) {
+          setPenMachinesLoading((prev) => (prev ? false : prev));
+        }
+      },
+    );
   };
 
   useEffect(() => {
@@ -303,16 +334,19 @@ export function ConnectionsNewRouteScreen({
         await refreshPenMachines();
         if (!isCurrent()) return;
 
-        let outcome: "completed" | "pending" | "refused" | undefined;
+        let outcome: "completed" | "pending" | "refused" = "completed";
         try {
-          outcome = await penController.identified();
+          const identified = await penController.identified();
+          if (identified !== undefined) outcome = identified;
         } catch {
           outcome = "pending";
         }
         if (!isCurrent()) return;
-        setPenIdentityState(outcome ?? "completed");
+        setPenIdentityState(outcome);
         await refreshPenMachines();
-      } else if (finalView.tag === "refused" || finalView.tag === "not-paired") {
+      } else if (finalView.tag === "refused") {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      } else if (finalView.tag === "not-paired") {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
     } catch (error) {
@@ -353,21 +387,26 @@ export function ConnectionsNewRouteScreen({
     if (penRetryingIdentity) return;
     setPenRetryingIdentity(true);
     setPenMachinesError(null);
-    try {
-      const handle = await getMobilePenMachines();
-      await handle.recoverMachineIdentities();
-      if (!mountedRef.current) return;
-      await refreshPenMachines();
-    } catch (error) {
-      if (!mountedRef.current) return;
-      setPenMachinesError(
-        error instanceof Error ? error.message : gt("Could not finish machine setup."),
-      );
-    } finally {
-      if (mountedRef.current) {
-        setPenRetryingIdentity(false);
-      }
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const handle = await getMobilePenMachines();
+          await handle.recoverMachineIdentities();
+          if (!mountedRef.current) return;
+          await refreshPenMachines();
+        } catch (error) {
+          if (!mountedRef.current) return;
+          setPenMachinesError(
+            error instanceof Error ? error.message : gt("Could not finish machine setup."),
+          );
+        }
+      },
+      () => {
+        if (mountedRef.current) {
+          setPenRetryingIdentity(false);
+        }
+      },
+    );
   };
 
   const handleHostChange = (value: string) => {
@@ -474,79 +513,95 @@ export function ConnectionsNewRouteScreen({
     setDiagnosis(null);
     setCompletionError(null);
     onChangeConnectionPairingUrl(pairingUrl);
-    try {
-      const result = await (params.preferRoute === true
-        ? onConnectPress(pairingUrl, params.routeFor, true)
-        : onConnectPress(pairingUrl, params.routeFor));
-      if (!isCurrentAttempt()) return;
-      if (AsyncResult.isFailure(result)) {
-        const error = Cause.squash(result.cause);
-        const message =
-          error instanceof Error ? error.message : gt("Failed to pair with the environment.");
-        if (
-          error !== null &&
-          typeof error === "object" &&
-          "reason" in error &&
-          error.reason === "unsupported"
-        ) {
-          Dialog.alert(gt("Client not supported"), message);
-          return;
-        }
-        setPairingConnectionError(message);
-        setDiagnosis(
-          diagnosePairingFailure({
-            host: parsePairingUrl(pairingUrl).host,
-            error,
-            networkStatus,
-          }),
-        );
-        if (manual) setAdvancedExpanded(true);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    const handleConnectFailure = (error: unknown) => {
+      const message =
+        error instanceof Error ? error.message : gt("Failed to pair with the environment.");
+      const isUnsupported =
+        error !== null &&
+        typeof error === "object" &&
+        "reason" in error &&
+        error.reason === "unsupported";
+      if (isUnsupported) {
+        Dialog.alert(gt("Client not supported"), message);
         return;
       }
-      if (!AsyncResult.isSuccess(result)) return;
-      onChangeConnectionPairingUrl("");
-
-      // Persist before removing the old hub so other saved servers cannot become the hub.
-      await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId: result.value });
-      if (!isCurrentAttempt()) return;
-      const completion = await finishHubPairing({
-        pairedEnvironmentId: result.value,
-        intent,
-        replaceEnvironmentId,
-        removeEnvironment: controller.removeEnvironment,
-        confirmRemoval: (id) => confirmHubRemoval(id, replacedHubLabel ?? id),
-        isCurrent: isCurrentAttempt,
-      });
-      if (!isCurrentAttempt()) return;
-      if (completion.removalFailed) {
-        setCompletionError(
-          gt("Connected to the new hub, but couldn't remove {hub}. Remove it from Environments.", {
-            hub: replacedHubLabel ?? "",
-          }),
-        );
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        return;
-      }
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      // Return to whatever opened the sheet. Replacing it with Home would
-      // nest Home inside any sheet still below it.
-      if (!navigation.canGoBack()) {
-        navigation.dispatch(StackActions.replace("Home"));
-      } else {
-        // Added from the Settings list, the new environment shows on Environments.
-        leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
-      }
-    } catch (error) {
-      if (!isCurrentAttempt()) return;
-      setCompletionError(error instanceof Error ? error.message : gt("Couldn't save the new hub."));
+      setPairingConnectionError(message);
+      setDiagnosis(
+        diagnosePairingFailure({
+          host: parsePairingUrl(pairingUrl).host,
+          error,
+          networkStatus,
+        }),
+      );
       if (manual) setAdvancedExpanded(true);
-    } finally {
-      if (isCurrentAttempt()) {
-        submittingRef.current = false;
-        setIsSubmitting(false);
-      }
-    }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    };
+    const handleConnectRemovalFailed = () => {
+      setCompletionError(
+        gt("Connected to the new hub, but couldn't remove {hub}. Remove it from Environments.", {
+          hub: replacedHubLabel ?? "",
+        }),
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    };
+    const confirmOldHubRemoval = (id: EnvironmentId) =>
+      confirmHubRemoval(id, replacedHubLabel ?? id);
+    await runWithFinally(
+      async () => {
+        const connectPromise =
+          params.preferRoute === true
+            ? onConnectPress(pairingUrl, params.routeFor, true)
+            : onConnectPress(pairingUrl, params.routeFor);
+        try {
+          const result = await connectPromise;
+          if (!isCurrentAttempt()) return;
+          if (AsyncResult.isFailure(result)) {
+            handleConnectFailure(Cause.squash(result.cause));
+            return;
+          }
+          if (!AsyncResult.isSuccess(result)) return;
+          onChangeConnectionPairingUrl("");
+
+          // Persist before removing the old hub so other saved servers cannot become the hub.
+          await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId: result.value });
+          if (!isCurrentAttempt()) return;
+          const completion = await finishHubPairing({
+            pairedEnvironmentId: result.value,
+            intent,
+            replaceEnvironmentId,
+            removeEnvironment: controller.removeEnvironment,
+            confirmRemoval: confirmOldHubRemoval,
+            isCurrent: isCurrentAttempt,
+          });
+          if (!isCurrentAttempt()) return;
+          if (completion.removalFailed) {
+            handleConnectRemovalFailed();
+            return;
+          }
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          // Return to whatever opened the sheet. Replacing it with Home would
+          // nest Home inside any sheet still below it.
+          if (!navigation.canGoBack()) {
+            navigation.dispatch(StackActions.replace("Home"));
+          } else {
+            // Added from the Settings list, the new environment shows on Environments.
+            leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
+          }
+        } catch (error) {
+          if (!isCurrentAttempt()) return;
+          setCompletionError(
+            error instanceof Error ? error.message : gt("Couldn't save the new hub."),
+          );
+          if (manual) setAdvancedExpanded(true);
+        }
+      },
+      () => {
+        if (isCurrentAttempt()) {
+          submittingRef.current = false;
+          setIsSubmitting(false);
+        }
+      },
+    );
   };
 
   const handleSubmit = async () => {

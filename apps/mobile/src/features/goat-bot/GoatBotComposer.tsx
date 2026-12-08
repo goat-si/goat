@@ -7,6 +7,7 @@ import { Platform, View } from "react-native";
 import Animated, { FadeOut } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { ComposerEditor, type ComposerEditorHandle } from "../../native/GoatComposerEditor";
@@ -75,6 +76,7 @@ export function GoatBotComposer(props: {
   readonly children?: ReactNode;
 }) {
   const { inputRef, onPasteImages, onChangeText } = props;
+  const gt = useSafeGT();
   const composerPanel = useAppearancePreferences().themeVariables["--color-composer-panel"];
   const foreground = useAppearancePreferences().themeVariables["--color-foreground"];
   const bodyText = useComposerTextRole();
@@ -230,7 +232,7 @@ export function GoatBotComposer(props: {
                 ref={inputRef}
                 multiline
                 value={props.text}
-                placeholder={`Message ${props.title}`}
+                placeholder={gt("Message {title}", { title: props.title })}
                 editable={props.editable}
                 // Dictation locks typing but keeps focus and the keyboard, as in ThreadComposer.
                 readOnly={voice.freezesEditor}

@@ -23,6 +23,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Alert, View } from "react-native";
 import * as Option from "effect/Option";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { AsyncResult } from "effect/reactivity";
 import { AppText as Text } from "../../components/ui/AppText";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -216,41 +217,48 @@ export function CodexHomeRouteStatus({
     setPending(true);
     setError(null);
     setNotice(null);
-    try {
-      if (change)
-        await confirmCodexRouteChange({
-          environmentId,
-          instanceId: provider.instanceId,
-          opened,
-          readLatest: readLatestInstance,
-          change,
-          mutate: async (mutation) => {
-            const result = await mutate(mutation);
-            if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-            if (
-              result._tag === "Success" &&
-              providerReferenceCleared(
-                mutation.input.providerInstanceMutation.instance,
-                result.value.providerInstances[provider.instanceId],
-              )
-            ) {
-              setNotice(
-                `The saved key for ${resolveProviderInstanceDisplayName(provider)} was cleared because its address changed. Re-enter it in Settings on desktop or web.`,
-              );
-            }
-          },
-        });
-      const result = await refresh({
-        environmentId,
-        input: { instanceId: provider.instanceId, fresh: true, refreshModels: true },
-      });
-      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    } catch (failure) {
-      setError(codexRouteErrorMessage(failure));
-    } finally {
-      pendingRef.current = false;
-      setPending(false);
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          if (change)
+            await confirmCodexRouteChange({
+              environmentId,
+              instanceId: provider.instanceId,
+              opened,
+              readLatest: readLatestInstance,
+              change,
+              mutate: async (mutation) => {
+                const result = await mutate(mutation);
+                if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                if (
+                  result._tag === "Success" &&
+                  providerReferenceCleared(
+                    mutation.input.providerInstanceMutation.instance,
+                    result.value.providerInstances[provider.instanceId],
+                  )
+                ) {
+                  setNotice(
+                    `The saved key for ${resolveProviderInstanceDisplayName(provider)} was cleared because its address changed. Re-enter it in Settings on desktop or web.`,
+                  );
+                }
+              },
+            });
+          const result = await refresh({
+            environmentId,
+            input: { instanceId: provider.instanceId, fresh: true, refreshModels: true },
+          });
+          if (result._tag === "Failure") {
+            setError(codexRouteErrorMessage(squashAtomCommandFailure(result)));
+          }
+        } catch (failure) {
+          setError(codexRouteErrorMessage(failure));
+        }
+      },
+      () => {
+        pendingRef.current = false;
+        setPending(false);
+      },
+    );
   }
   const changeRoute = () => {
     const change: CodexRouteChange = usesHome

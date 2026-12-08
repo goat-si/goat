@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   platform: { OS: "ios" as "ios" | "android" },
+  isFocused: true,
   navigation: { navigate: vi.fn() },
   selectTab: vi.fn(),
   openSettings: vi.fn(),
@@ -91,6 +92,7 @@ vi.mock("react-native", () => ({
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => mocks.navigation,
+  useIsFocused: () => mocks.isFocused,
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
@@ -173,6 +175,7 @@ function findButtonByLabelPrefix(host: HTMLElement, prefix: string): HTMLButtonE
 describe("AccountMenuPopover", () => {
   beforeEach(() => {
     mocks.platform.OS = "ios";
+    mocks.isFocused = true;
     mocks.navigation.navigate.mockReset();
     mocks.selectTab.mockReset();
     mocks.openSettings.mockReset();
@@ -372,5 +375,27 @@ describe("AccountMenuPopover", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     unmount();
+  });
+
+  it("hides and closes the modal when the host screen loses navigation focus", () => {
+    const onClose = vi.fn();
+    mocks.isFocused = true;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<AccountMenuPopover open onClose={onClose} />);
+    });
+    expect(host.querySelector('[data-testid="account-menu-modal"]')).not.toBeNull();
+
+    mocks.isFocused = false;
+    act(() => {
+      root.render(<AccountMenuPopover open onClose={onClose} />);
+    });
+    expect(host.querySelector('[data-testid="account-menu-modal"]')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
   });
 });

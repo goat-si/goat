@@ -2,7 +2,16 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Animated, FlatList, Modal, Pressable, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
@@ -93,6 +102,31 @@ function ArrangementRow(props: {
   );
 }
 
+interface DragHandleCallbacks {
+  readonly onStart: () => void;
+  readonly onMove: (translation: number) => void;
+  readonly onEnd: (cancelled: boolean) => void;
+}
+
+function createDragHandleController(initial: DragHandleCallbacks) {
+  let current = initial;
+  const setHandlers = (next: DragHandleCallbacks) => {
+    current = next;
+  };
+  const createGesture = (disabled: boolean) =>
+    // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+    Gesture.Pan()
+      .enabled(!disabled)
+      .minDistance(0)
+      .shouldCancelWhenOutside(false)
+      .runOnJS(true)
+      .onStart(() => current.onStart())
+      .onUpdate((event) => current.onMove(event.translationY))
+      .onEnd((event) => current.onMove(event.translationY))
+      .onFinalize((_, success) => current.onEnd(!success));
+  return { setHandlers, createGesture };
+}
+
 function DragHandle(props: {
   title: string;
   disabled: boolean;
@@ -105,24 +139,15 @@ function DragHandle(props: {
   canMoveUp: boolean;
   canMoveDown: boolean;
 }) {
-  const latest = useRef(props);
-  /* oxlint-disable react/refs -- The pan gesture captures its callbacks once per `disabled` change; they read the latest handlers when native gesture events fire. */
-  latest.current = props;
+  const { onStart, onMove, onEnd } = props;
+  const [controller] = useState(() => createDragHandleController({ onStart, onMove, onEnd }));
+  useLayoutEffect(() => {
+    controller.setHandlers({ onStart, onMove, onEnd });
+  }, [controller, onStart, onMove, onEnd]);
   const gesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(!props.disabled)
-        .minDistance(0)
-        .shouldCancelWhenOutside(false)
-        .runOnJS(true)
-        .onStart(() => latest.current.onStart())
-        .onUpdate((event) => latest.current.onMove(event.translationY))
-        .onEnd((event) => latest.current.onMove(event.translationY))
-        .onFinalize((_, success) => latest.current.onEnd(!success)),
-    [props.disabled, latest],
+    () => controller.createGesture(props.disabled),
+    [controller, props.disabled],
   );
-  /* oxlint-enable react/refs */
   return (
     <GestureDetector gesture={gesture}>
       <View
@@ -292,8 +317,9 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
   const [preview, setPreview] = useState<Drag | null>(null);
   const [translateY] = useState(() => new Animated.Value(0));
   const latest = useRef({ rows, planners, moveThread });
-  // oxlint-disable-next-line react/refs -- The autoscroll rAF loop started at drag start reads the current rows and planners on every frame.
-  latest.current = { rows, planners, moveThread };
+  useLayoutEffect(() => {
+    latest.current = { rows, planners, moveThread };
+  });
 
   function stop() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -350,10 +376,17 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
       } else if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
         destination = candidate;
     }
+    const prevDest = current.destination;
+    const prevTargetId = prevDest?.targetId;
+    const nextTargetId = destination?.targetId;
+    const prevSection = prevDest?.section;
+    const nextSection = destination?.section;
+    const prevPlacement = prevDest?.placement;
+    const nextPlacement = destination?.placement;
     if (
-      current.destination?.targetId !== destination?.targetId ||
-      current.destination?.section !== destination?.section ||
-      current.destination?.placement !== destination?.placement
+      prevTargetId !== nextTargetId ||
+      prevSection !== nextSection ||
+      prevPlacement !== nextPlacement
     ) {
       current.destination = destination;
       setPreview({ ...current });

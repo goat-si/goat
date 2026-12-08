@@ -480,10 +480,8 @@ export function useMobileGoatBotSession(
   // task cards the chat leaves to Home, and Home gets that same answer to list them from.
   const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
   const keptList = useKeptWhileOffline(threads.data, workScope, environment?.connected !== true);
-  const keptWork = useMemo<GoatBotKeptWork | null>(
-    () => (keptList === null ? null : { scope: workScope, list: keptList }),
-    [keptList, workScope],
-  );
+  const keptWork: GoatBotKeptWork | null =
+    keptList === null ? null : { scope: workScope, list: keptList };
   const keptTaskIds = useMemo(
     () =>
       keptList === null
@@ -508,12 +506,7 @@ export function useMobileGoatBotSession(
       : channelEnvironment.ingest.permissionAtom(environmentId),
   );
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
-  // oxlint-disable react/preserve-manual-memoization -- External-store reads are mutable; useSyncExternalStore needs a stable reader.
-  const getSnapshot = useCallback(
-    () => (environmentId === null ? undefined : sessions.get(environmentId)),
-    [environmentId],
-  );
-  // oxlint-enable react/preserve-manual-memoization
+  const getSnapshot = () => (environmentId === null ? undefined : sessions.get(environmentId));
   const session = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const connected = environment?.connected === true;
   const capable = environment?.supportsChannelLedger === true;
@@ -632,6 +625,21 @@ export function useMobileGoatBotSession(
       });
       if (bot) savePreferences({ goatBotRef: bot });
     };
+    const settleFailure = (error: unknown) => {
+      const reason =
+        typeof error === "object" && error !== null && "reason" in error ? error.reason : null;
+      const legacy = reason === "legacy_active";
+      settle(
+        legacy
+          ? { kind: "legacy_active" }
+          : {
+              kind: "failed",
+              ...goatBotEnsureFailure(error),
+            },
+        null,
+        reason === "not_home",
+      );
+    };
     void (async () => {
       try {
         const result = await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
@@ -639,24 +647,16 @@ export function useMobileGoatBotSession(
           input: {},
         });
         if (result._tag === "Failure") {
-          if (isAtomCommandInterrupted(result)) throw new GoatBotUnreachable();
-          throw squashAtomCommandFailure(result);
+          if (isAtomCommandInterrupted(result)) {
+            settleFailure(new GoatBotUnreachable());
+            return;
+          }
+          settleFailure(squashAtomCommandFailure(result));
+          return;
         }
         settle({ kind: "confirmed", bot: result.value }, result.value);
       } catch (error) {
-        const reason =
-          typeof error === "object" && error !== null && "reason" in error ? error.reason : null;
-        const legacy = reason === "legacy_active";
-        settle(
-          legacy
-            ? { kind: "legacy_active" }
-            : {
-                kind: "failed",
-                ...goatBotEnsureFailure(error),
-              },
-          null,
-          reason === "not_home",
-        );
+        settleFailure(error);
       }
     })();
   }, [

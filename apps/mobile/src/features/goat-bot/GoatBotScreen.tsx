@@ -421,8 +421,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const mainName = goatBotName(props.main ?? null);
   const session = useMobileGoatBotSession(props.visible, props.taskId ?? null, member);
   const title = goatBotName(member ?? props.main ?? null);
+  const gt = useSafeGT();
   const editing = useMobileBotEditing(member, mainName);
-  const copy = availabilityCopy(mainName, title);
+  const copy = availabilityCopy(mainName, title, gt);
   const botEmoji = member ? (member.avatar ?? mobileGoatBotMemberPicture(member)) : props.main?.avatar;
   // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
   // messages, Send and picked answers stay in the theme's neutrals in every chat.
@@ -438,7 +439,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const homeSettings = useMobileGoatBotHomeSettings();
   const moveTarget = homeSettings.moveTarget;
   const switchTarget = homeSettings.failoverTarget ?? null;
-  const gt = useSafeGT();
   const selectDetail = useSelectWorkspaceDetail();
   const navigation = useNavigation();
   const selectThread = useCallback(
@@ -1029,6 +1029,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         >
           <LegendList
             renderScrollComponent={NativeScrollView}
+            // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
+            recycleItems={false}
             style={{ flex: 1 }}
             ref={listRef}
             data={unread.items}
