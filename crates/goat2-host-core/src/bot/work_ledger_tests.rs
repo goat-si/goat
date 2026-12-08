@@ -4131,6 +4131,72 @@ async fn a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset() {
     host.shutdown().await;
 }
 
+/// The actor serves a provider wait by republishing the worker's card as `Refreshed` (same
+/// cardSeq): the supervisor sends the bot's changed rows then, not on its next tick.
+#[tokio::test]
+async fn a_refreshed_worker_card_sends_the_changed_rows() {
+    use goat2_contracts::{BotWorkState, ProviderFailureClass};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let mut rx = host.inner.cards_tx.subscribe();
+    let (b, _, card) = worker(&host, "Ship Docs");
+    // As the supervisor test: the worker's newest stored card passes first (bounded wait).
+    let newest = host.store().card(&card.id).unwrap().card_seq;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let update = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("the worker's card is relayed")
+            .expect("cards channel open");
+        if let crate::api::CardUpdate::Changed(c) = update
+            && c.id == card.id
+            && c.card_seq >= newest
+        {
+            break;
+        }
+    }
+    watchdog::start_supervisor(&host);
+    let _ = host
+        .inner
+        .cards_tx
+        .send(crate::api::CardUpdate::Changed(Arc::new(running(&card))));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while work_ledger::with(&host, |l| l.entry_for_thread(&card.id).map(|e| e.state))
+        != Some(WorkState::Running)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a running worker is tracked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    host.runtime_update(&card.id, |rt| {
+        rt.provider_wait = Some(usage_limit_wait(ProviderFailureClass::UsageLimit, None));
+    });
+    let _ = host
+        .inner
+        .cards_tx
+        .send(crate::api::CardUpdate::Refreshed(Arc::new(running(&card))));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let update = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("the bot's rows are sent before the next tick")
+            .expect("cards channel open");
+        if let crate::api::CardUpdate::BotWorkChanged { bot_id, rows } = update
+            && bot_id == b
+            && rows.iter().any(|r| {
+                r.thread_id.as_ref() == Some(&card.id) && r.state == BotWorkState::WaitingReset
+            })
+        {
+            break;
+        }
+    }
+    host.shutdown().await;
+}
+
 /// `bot_work_changed` goes out when a bot's rows change, not on every card of its worker.
 #[tokio::test]
 async fn bot_work_changed_is_sent_only_when_the_rows_change() {

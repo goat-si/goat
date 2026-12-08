@@ -39,11 +39,20 @@ No P0 found.
 Fix row 1 in `crates/goat2-host-core/src/bot/watchdog.rs` (`work_rows`): a running worker with no
 open request or ask whose in-memory `providerWait` is a `usage_limit` retry (or exhausted) is
 `waiting_reset`, since the wait began, with `resumeAt` from the failure's `resetAt` when the provider
-named one. Rows refresh through the existing path: a `providerWait` change republishes the card and
-`watchdog::observe` calls `publish_rows`.
+named one. Live refresh: the actor serves a provider wait by republishing the card as
+`CardUpdate::Refreshed` (core/actor/waits.rs, same cardSeq), which the bot supervisor ignored, so the
+bot supervisor now sends the bot's changed rows on a worker's `Refreshed` card too (before, only the
+30 s tick would have).
 
-Red-First: `bot::work_ledger_tests::a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset`
-failed at the baseline (row `Working`, expected `WaitingReset`), passes with the fix.
+Red-First (observed): `bot::work_ledger_tests::a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset`
+failed at the baseline (row `Working`, expected `WaitingReset`);
+`a_refreshed_worker_card_sends_the_changed_rows` failed without the supervisor's `Refreshed` arm
+(no `bot_work_changed` within 10 s). Both pass with the fix.
+
+Review (gpt-6.1-terra xhigh, round 1): PASS, no P0/P1. P2s: the refresh lag (fixed above); a
+run already marked `no_progress` stays `no_progress` when it enters a usage-limit retry (the stall
+scan does not pause during a provider wait, pre-existing precedence); `resumeAt` is the provider's
+reset time, while the host still gives up on the retry after its budget (core/provider_wait.rs).
 
 Checks (observed, Linux): `cargo fmt --all --check`; `cargo clippy -p goat2-host-core --all-targets
 -- -D warnings`; `cargo test -p goat2-host-core` (1459 passed, 3 ignored); `cargo test -p goat2-host

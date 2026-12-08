@@ -1560,6 +1560,16 @@ pub(crate) fn start_supervisor(host: &Host) {
                         })
                         .await;
                     }
+                    // A worker's in-memory overlay changed (its run's provider wait): the same
+                    // cardSeq, so nothing for the ledger, but its row may change (waiting_reset).
+                    Ok(CardUpdate::Refreshed(card)) => {
+                        blocking(&h, move |h| {
+                            if worker_bot(h, &card).is_some() {
+                                publish_rows(h);
+                            }
+                        })
+                        .await;
+                    }
                     // The broadcast dropped cards, or the store's forwarder lost its place
                     // across a reset: look at every card again.
                     Err(RecvError::Lagged(_)) | Ok(CardUpdate::Reset(_)) => {
