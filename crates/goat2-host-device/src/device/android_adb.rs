@@ -475,6 +475,61 @@ pub async fn emulator_exited(serial: &str) -> bool {
             && !adb_devices_lists_serial(&String::from_utf8_lossy(&out.stdout), serial)
     })
 }
+
+/// How long [`kill_emulator`] waits for adb to stop listing the emulator after `emu kill`.
+const EMU_KILL_EXIT_WAIT: Duration = Duration::from_secs(20);
+const EMU_KILL_EXIT_POLL: Duration = Duration::from_millis(500);
+
+/// Stops a running Android emulator with `adb -s <serial> emu kill` and waits, bounded by
+/// [`EMU_KILL_EXIT_WAIT`], until adb no longer lists it. Only `emulator-<port>` serials are
+/// accepted: a physical Android device is refused before adb runs.
+pub async fn kill_emulator(serial: &str) -> Result<(), DeviceError> {
+    if !is_android_emulator_serial(serial) {
+        return Err(DeviceError::action_unavailable(
+            "shutdown",
+            DevicePlatform::Android,
+            "unsupported",
+        ));
+    }
+    // `emu kill` may exit non-zero once the console closes mid-reply; the exit wait decides.
+    run_adb(&["-s", serial, "emu", "kill"], SHORT)
+        .await
+        .map_err(|message| command_error("shutdown", message))?;
+    if wait_until(EMU_KILL_EXIT_WAIT, EMU_KILL_EXIT_POLL, || {
+        emulator_exited(serial)
+    })
+    .await
+    {
+        Ok(())
+    } else {
+        Err(DeviceError::operation_failed(
+            "shutdown",
+            "timeout",
+            "The Android emulator was still running after adb emu kill.",
+            true,
+        ))
+    }
+}
+
+/// Polls `probe` every `every` until it returns true or `limit` has passed (probing once more at
+/// the deadline). Returns whether the probe succeeded.
+async fn wait_until<F, Fut>(limit: Duration, every: Duration, mut probe: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if probe().await {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        tokio::time::sleep(every.min(deadline - now)).await;
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbForwardEntry {
     pub serial: String,
@@ -612,6 +667,54 @@ pub async fn cleanup_goat_owned_forwards_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn kill_emulator_refuses_physical_serials_before_running_adb() {
+        for serial in [
+            "R5CT12345AB",
+            "192.168.1.20:5555",
+            "emulator-",
+            "emulator-55a4",
+        ] {
+            let err = kill_emulator(serial).await.unwrap_err();
+            assert_eq!(
+                (err.code, err.reason.as_str()),
+                ("device_action_unavailable", "unsupported"),
+                "{serial}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn emulator_exit_wait_polls_until_gone_and_is_bounded() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let exited = wait_until(Duration::from_secs(20), Duration::from_millis(5), || {
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { n >= 3 }
+        })
+        .await;
+        assert!(exited);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        let exited = wait_until(
+            Duration::from_millis(200),
+            Duration::from_millis(50),
+            || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { false }
+            },
+        )
+        .await;
+        assert!(!exited, "an emulator that never exits times out");
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(10), "bounded: {elapsed:?}");
+        // Probes at 0, 50, 100, 150 and once more at the 200 ms deadline.
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) <= 6);
+    }
+
     #[test]
     fn addresses_and_codes() {
         for s in ["host.local:123", "127.0.0.1:1", "[::1]:65535"] {

@@ -19,6 +19,7 @@ import {
   stopDesktopComputerUse,
   stopDeviceTarget,
 } from "./surfaceStopControls.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
@@ -105,8 +106,8 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   );
   if (!own.length && !hasDevice && !canStop) return null;
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
-    {canStop && <button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} title={stopHint} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button>}
-    {(own.length > 0 || hasDevice) && <button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} title={t(pressed ? "previewSessions.hide" : "previewSessions.show")} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button>}
+    {canStop && <HintTooltip label={stopHint} describe><button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button></HintTooltip>}
+    {(own.length > 0 || hasDevice) && <HintTooltip label={t(pressed ? "previewSessions.hide" : "previewSessions.show")}><button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button></HintTooltip>}
   </span>;
 }
 const EMPTY: readonly string[] = [];

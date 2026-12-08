@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useLatestRef } from "../../../../lib/useLatest";
+import { useEffect } from "react";
 import { acquirePowerSaveHold, readGoat2DesktopBridge } from "../../../../desktop/useDesktopBridges.ts";
 import { deviceList, useDeviceState } from "../../state/device.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -10,8 +11,7 @@ export function DeviceSystemCoordinator() {
   const bridge = readGoat2DesktopBridge();
   const { state, loaded } = useDeviceState(bridge ? GOAT2_ENVIRONMENT_ID : null);
   const enabled = loaded && state.hostStatus !== "disabled";
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  const enabledRef = useLatestRef(enabled);
   const hasPhysicalSession = enabled && state.sessions.some((session) =>
     state.hosts.some((host) => host.id === session.hostId && host.kind === "local") &&
     state.devices.some((device) => device.hostId === session.hostId && device.id === session.deviceId && device.physical),

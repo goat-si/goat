@@ -1,5 +1,6 @@
+import { useLatestRef } from "../../lib/useLatest.ts";
 // The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useV1ThreadComposerState } from "@v1/surfaces";
 import type { ThreadCard } from "../../host/wire.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
@@ -34,13 +35,10 @@ export function useMainComposerBridge({ card, sideChatOf, dock, modelPending, sn
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
-  const followUpRef = useRef(followUp);
-  followUpRef.current = followUp;
-  const cardRef = useRef(card);
-  cardRef.current = card;
+  const followUpRef = useLatestRef(followUp);
+  const cardRef = useLatestRef(card);
   // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
-  const typeRef = useRef({ draft, onInput: dock.onInput });
-  typeRef.current = { draft, onInput: dock.onInput };
+  const typeRef = useLatestRef({ draft, onInput: dock.onInput });
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
   const publishes = card === null ? sideChatOf === undefined : !card.sideChatOf && sideChatOf === undefined;
@@ -96,12 +94,12 @@ export function useMainComposerBridge({ card, sideChatOf, dock, modelPending, sn
       return;
     }
     setSendingToMain(true);
-    try {
+    await (async () => {
       if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
         setError(null);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       }
-    } finally { if (mounted.current) setSendingToMain(false); }
+    })().finally(() => { if (mounted.current) setSendingToMain(false); });
   };
   const toMain = sideChatOf ? (
     // An icon button beside send (the side panel's composer is narrow); the name is in its aria-label.

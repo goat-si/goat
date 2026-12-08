@@ -19,6 +19,9 @@ mod native_daemon_tests;
 mod native_input;
 pub mod phone_use;
 pub mod protocol;
+mod screenshot_flight;
+#[cfg(feature = "native-rust-ios")]
+mod service_lease;
 pub mod sidecar;
 pub mod stream_proxy;
 #[cfg(test)]
@@ -89,6 +92,9 @@ use std::{
 };
 use tokio::sync::{Mutex, RwLock, watch};
 
+/// Longest an idle reclaim pass waits for in-flight requests before deferring to the next sweep.
+const RECLAIM_GATE_WAIT: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhysicalIosError {
     NotFound,
@@ -109,9 +115,22 @@ pub enum PhysicalIosError {
     RemoteVpnBlocked,
     SidecarUnavailable(String),
     Timeout,
+    /// The device is busy with another capture or lifecycle step (bounded wait expired).
+    /// Retryable; never a statement about the device's lock state.
+    DeviceBusy,
+    /// The lock state could not be confirmed (no answer, timeout or no lock field), so pixels
+    /// and input are withheld. Retryable; distinct from a real `device_locked` signal.
+    LockStateUnknown,
     UpstreamError(String),
 }
 impl PhysicalIosError {
+    /// Whether retrying the same request shortly can succeed without a person acting.
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout | Self::DeviceBusy | Self::LockStateUnknown
+        )
+    }
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
@@ -132,6 +151,8 @@ impl PhysicalIosError {
             Self::RemoteVpnBlocked => "remote_vpn_blocked",
             Self::SidecarUnavailable(_) => "sidecar_unavailable",
             Self::Timeout => "timeout",
+            Self::DeviceBusy => "device_busy",
+            Self::LockStateUnknown => "lock_state_unknown",
             Self::UpstreamError(_) => "upstream_error",
         }
     }
@@ -145,7 +166,9 @@ impl PhysicalIosError {
                 StatusCode::FORBIDDEN
             }
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            Self::SidecarUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::SidecarUnavailable(_) | Self::DeviceBusy | Self::LockStateUnknown => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::UpstreamError(_) => StatusCode::BAD_GATEWAY,
             _ => StatusCode::CONFLICT,
         }
@@ -174,6 +197,8 @@ impl PhysicalIosError {
             Self::RemoteVpnBlocked => LAN_WIFI_HOST_DIAGNOSTIC,
             Self::SidecarUnavailable(_) => "Device service unavailable",
             Self::Timeout => "Device operation timed out",
+            Self::DeviceBusy => "Device is busy; retry shortly",
+            Self::LockStateUnknown => "Device lock state could not be confirmed; retry shortly",
             Self::UpstreamError(_) => "Device operation failed",
         }
     }
@@ -336,6 +361,7 @@ pub struct PhysicalIosService {
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     screenshot_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+    screenshots: screenshot_flight::ScreenshotFlights,
     idle: IdleReclaimer,
     leases: StdMutex<ControlLockTable>,
     observations: StdMutex<HashMap<String, ObserveResult>>,
@@ -368,6 +394,7 @@ impl PhysicalIosService {
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
             screenshot_locks: StdMutex::new(HashMap::new()),
+            screenshots: screenshot_flight::ScreenshotFlights::default(),
             idle: IdleReclaimer::new(config),
             leases: StdMutex::new(ControlLockTable::default()),
             observations: StdMutex::new(HashMap::new()),
@@ -532,12 +559,22 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
-        let lock = self.screenshot_lock(&id);
-        let _guard = lock.lock().await;
-        self.ensure(&id, false)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
-        self.backend.screenshot_png(&id).await
+        // Concurrent callers share one bounded capture (see `screenshot_flight`); the capture
+        // still excludes an image observe of the same device through its screenshot lock.
+        let png = self
+            .screenshots
+            .run(&id, || async {
+                let lock = self.screenshot_lock(&id);
+                let _guard = lock.lock().await;
+                self.ensure(&id, false)?;
+                self.backend.screenshot_png(&id).await
+            })
+            .await?;
+        // A pause or control change while the shared capture ran withholds its pixels here.
+        self.ensure(&id, false)?;
+        Ok(png)
     }
     pub async fn observe(
         &self,
@@ -754,9 +791,8 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, now);
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
-        self.idle
-            .engage_keep_awake(&id, self.backend.as_ref())
-            .await;
+        // Started in the background: an action never waits on the power-assertion call.
+        self.idle.kick_keep_awake(&id, self.backend.clone());
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         if self.control_epoch(&id) != start_epoch {
             return Err(if self.device_policy(&id).paused {
@@ -1038,7 +1074,15 @@ impl PhysicalIosService {
                     .unwrap_or(Orientation::Portrait);
                 // Always perform a fresh foreground check at TouchBegin (zero stale bypass window),
                 // while TouchMove/TouchEnd/TouchCancel remain strictly O(1) with zero AX/foreground calls.
-                let fg = self.backend.foreground_state(&id).await?;
+                let fg = match self.backend.foreground_state(&id).await {
+                    Ok(fg) => fg,
+                    Err(err) => {
+                        if err == PhysicalIosError::LockStateUnknown {
+                            self.clear_active_live_touches_for_device(&id);
+                        }
+                        return Err(err);
+                    }
+                };
                 self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
                 if self.control_epoch(&id) != start_epoch {
                     return Err(if self.device_policy(&id).paused {
@@ -1438,10 +1482,11 @@ impl PhysicalIosService {
             .await?;
         self.ensure(&id, false)?;
         let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
+        // The control lock is not needed for keep-awake, and holding it across that device call
+        // would stall input and pause for its duration.
+        drop(_guard);
         // A viewed phone stays awake even in read-only mode; released on pause, idle or close.
-        self.idle
-            .engage_keep_awake(&id, self.backend.as_ref())
-            .await;
+        self.idle.engage_keep_awake(&id, self.backend.clone()).await;
         Ok((endpoint, viewer))
     }
     pub async fn open_input_channel(
@@ -1455,9 +1500,7 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, Instant::now());
         let endpoint = self.backend.input_ws_endpoint(&id).await?;
         self.ensure(&id, true)?;
-        self.idle
-            .engage_keep_awake(&id, self.backend.as_ref())
-            .await;
+        self.idle.engage_keep_awake(&id, self.backend.clone()).await;
         Ok(endpoint)
     }
     /// Whether the two-part keep-awake is currently holding for `id` (last sidecar answer).
@@ -1470,45 +1513,71 @@ impl PhysicalIosService {
     }
     /// Idle reclaim that keeps devices with an open thread session (canonical UDIDs in
     /// `protected`) awake and tunneled even with no stream viewer; pause still releases them.
+    ///
+    /// Sleeping a device, closing a tunnel or stopping the sidecar needs the service to itself
+    /// (no request may lose the sidecar mid-flight), so only a pass with such work takes the
+    /// activity gate for writing, and only for a bounded wait: a queued writer holds back every
+    /// new request (screenshots included), and a pass that cannot get the gate runs again on the
+    /// next sweep. Keep-awake revalidation is a device call per viewed phone and runs beside
+    /// requests on the read side.
     pub async fn reclaim_idle_at_protecting(
         &self,
         now: Instant,
         protected: &std::collections::HashSet<String>,
     ) -> IdleStepReport {
-        let _activity = self.activity_gate.write().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return IdleStepReport::default();
-        }
-        let mut report = self
-            .idle
-            .step_at_protecting(self.backend.as_ref(), now, protected)
-            .await;
-        if !report.stopped_sidecar {
-            for id in self.idle.keep_awake_targets(protected) {
-                self.idle
-                    .engage_keep_awake_at(&id, self.backend.as_ref(), now)
-                    .await;
+        let list_idle_due = || {
+            !self.has_device_activity.load(Ordering::Acquire)
+                && self.last_list_activity.lock().unwrap().is_some_and(|last| {
+                    now.saturating_duration_since(last) >= self.list_idle_close_after
+                })
+        };
+        let mut report = IdleStepReport::default();
+        if self.idle.has_reclaim_work(now, protected) || list_idle_due() {
+            let Ok(_activity) =
+                tokio::time::timeout(RECLAIM_GATE_WAIT, self.activity_gate.write()).await
+            else {
+                tracing::debug!("physical iOS idle reclaim deferred: requests in flight");
+                return report;
+            };
+            if self.shutting_down.load(Ordering::Acquire) {
+                return report;
             }
-        }
-        if report.stopped_sidecar {
-            self.has_device_activity.store(false, Ordering::Release);
-            *self.last_list_activity.lock().unwrap() = None;
-        } else if report.slept.is_empty()
-            && report.closed_tunnels.is_empty()
-            && !self.has_device_activity.load(Ordering::Acquire)
-        {
-            let last_list = *self.last_list_activity.lock().unwrap();
-            if last_list.is_some_and(|last| {
-                now.saturating_duration_since(last) >= self.list_idle_close_after
-            }) && self.backend.stop_sidecar().await.is_ok()
+            report = self
+                .idle
+                .step_at_protecting(self.backend.as_ref(), now, protected)
+                .await;
+            if report.stopped_sidecar {
+                self.has_device_activity.store(false, Ordering::Release);
+                *self.last_list_activity.lock().unwrap() = None;
+                return report;
+            }
+            if report.slept.is_empty()
+                && report.closed_tunnels.is_empty()
+                && !self.has_device_activity.load(Ordering::Acquire)
             {
-                report.stopped_sidecar = true;
-                let mut activity = self.last_list_activity.lock().unwrap();
-                if *activity == last_list {
-                    *activity = None;
+                let last_list = *self.last_list_activity.lock().unwrap();
+                if last_list.is_some_and(|last| {
+                    now.saturating_duration_since(last) >= self.list_idle_close_after
+                }) && self.backend.stop_sidecar().await.is_ok()
+                {
+                    report.stopped_sidecar = true;
+                    let mut activity = self.last_list_activity.lock().unwrap();
+                    if *activity == last_list {
+                        *activity = None;
+                    }
+                    return report;
                 }
             }
         }
+        let _activity = self.activity_gate.read().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return report;
+        }
+        futures_util::future::join_all(self.idle.keep_awake_targets(protected).iter().map(|id| {
+            self.idle
+                .engage_keep_awake_at(id, self.backend.clone(), now)
+        }))
+        .await;
         report
     }
     #[cfg(test)]

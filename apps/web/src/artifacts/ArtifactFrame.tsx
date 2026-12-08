@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT Artifacts P1-D: one artifact version in a frame (docs/design/artifacts-p1d.md section 3). The frame loads the
 // host's render route (/api/artifacts/render/{token}/index.html, P1-C): an opaque-origin, network-less document under
 // the Visualize sandbox CSP whose frame-ancestors names this shell's exact origin. BrowserDocumentFrame stays as it is;
@@ -180,10 +181,8 @@ export const HOSTED_DOCUMENT_LOADS = 2;
 
 function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onError: (message: string) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const onLoadedRef = useRef(props.onLoaded);
-  onLoadedRef.current = props.onLoaded;
-  const onErrorRef = useRef(props.onError);
-  onErrorRef.current = props.onError;
+  const onLoadedRef = useLatestRef(props.onLoaded);
+  const onErrorRef = useLatestRef(props.onError);
   const { slot } = props;
   // oxlint-disable-next-line goat/react-effect-budget -- Attaches this iframe's MessageChannel bridge before its document can say hello (layout phase), for the iframe's lifetime.
   useLayoutEffect(() => {
@@ -245,8 +244,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   const [visibleKey, setVisibleKey] = useState<number | null>(null);
   const [error, setError] = useState<{ readonly message: string; readonly offline: boolean } | null>(null);
   const keyRef = useRef(0);
-  const visibleKeyRef = useRef<number | null>(null);
-  visibleKeyRef.current = visibleKey;
+  const visibleKeyRef = useLatestRef(visibleKey);
   const artifactId = artifact.artifactId;
   const machine = artifact.machine;
   const machineKey = machine?.nodeId ?? "";

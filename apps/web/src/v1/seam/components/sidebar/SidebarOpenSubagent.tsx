@@ -12,6 +12,7 @@ import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
 export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
   const client = useClient();
@@ -41,7 +42,7 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
   };
   return <ul role="group" aria-label={t("sidebar.subagent.groupAria")} onPointerDown={e => e.stopPropagation()}><li className="group/delegated-child flex h-7 items-center rounded-md bg-sidebar-row-active pl-6 pr-2 text-xs text-sidebar-foreground hover:bg-sidebar-row-hover">
     <button type="button" aria-current="page" aria-label={`${thread.title}, ${label}`} onClick={() => onOpen(scopeThreadRef(thread.environmentId, thread.id))} onContextMenu={onContextMenu ? (e) => { e.preventDefault(); onContextMenu(scopeThreadRef(thread.environmentId, thread.id), { x: e.clientX, y: e.clientY }); } : undefined} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><BotIcon aria-hidden className="size-3 shrink-0" /><span className="min-w-0 flex-1 truncate">{thread.title}</span><span className="inline-flex shrink-0 items-center gap-1 tabular-nums">{state !== null && state !== "finished" ? <span aria-hidden className="size-1 rounded-full bg-sidebar-muted-foreground" /> : null}{label}</span></button>
-    <span tabIndex={enabled ? undefined : 0} aria-label={enabled ? undefined : t("sidebar.subagent.noActiveRun")} className="ml-1 shrink-0 opacity-0 focus:opacity-100 focus-within:opacity-100 group-hover/delegated-child:opacity-100" title={enabled ? t("sidebar.subagent.stopTask") : t("sidebar.subagent.noActiveRun")}><button type="button" aria-label={t("sidebar.subagent.stopTaskAria", { title: thread.title })} disabled={!enabled || pending} onClick={() => void stop()}><SquareIcon aria-hidden className="size-3" /></button></span>
+    <HintTooltip label={enabled ? t("sidebar.subagent.stopTask") : t("sidebar.subagent.noActiveRun")}><span tabIndex={enabled ? undefined : 0} aria-label={enabled ? undefined : t("sidebar.subagent.noActiveRun")} className="ml-1 shrink-0 opacity-0 focus:opacity-100 focus-within:opacity-100 group-hover/delegated-child:opacity-100"><button type="button" aria-label={t("sidebar.subagent.stopTaskAria", { title: thread.title })} disabled={!enabled || pending} onClick={() => void stop()}><SquareIcon aria-hidden className="size-3" /></button></span></HintTooltip>
     {error && <span role="alert"><HostErrorText message={error} /></span>}
   </li></ul>;
 }

@@ -310,7 +310,7 @@ describe("unified inline search and icon-only New bot header", () => {
 
       const newBotBtn = q(header, "button[data-new-bot-button]")!;
       expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
-      expect(newBotBtn.getAttribute("title")).toBe("New bot");
+      expect(newBotBtn.hasAttribute("title")).toBe(false);
       expect(newBotBtn.textContent).toBe("");
       expect(newBotBtn.querySelector("svg")).not.toBeNull();
       act(() => newBotBtn.click());

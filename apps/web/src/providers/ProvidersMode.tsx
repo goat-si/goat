@@ -21,6 +21,7 @@ import { useWebT } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ProviderOrderList } from "./ProviderOrderList.tsx";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -243,11 +244,13 @@ function ProvidersSidebar({
             person sees on it (WCAG 2.5.3 Label in Name); the icon button keeps a 24px target (2.5.8). */}
         <div style={{ alignItems: "center", display: "flex", gap: 2 }}>
           <span data-providers-check-status="" style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>
-          <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
-            onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
-            style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", height: 24, justifyContent: "center", width: 24 }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </button>
+          <HintTooltip label={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} describe={Boolean(act.error)}>
+            <button type="button" aria-label={tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
+              onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
+              style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", height: 24, justifyContent: "center", width: 24 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+          </HintTooltip>
         </div>
       </div>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>

@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { workspaceAreaProps } from "../../../lib/workspaceFocus";
 import { useWebT } from "../../../../i18n/index";
 // The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
@@ -280,8 +281,7 @@ export function V1ThreadComposer(props: {
   if (!canDropFilesOrFolders && isDragOver) setIsDragOver(false);
   if (!canDropThreadContext && isHtmlThreadDragOver) setIsHtmlThreadDragOver(false);
 
-  const onDropThreadContextRef = useRef(props.onDropThreadContext);
-  onDropThreadContextRef.current = props.onDropThreadContext;
+  const onDropThreadContextRef = useLatestRef(props.onDropThreadContext);
 
   // v1 pointer-based thread context drag-and-drop (SidebarThreadRow + CommandPalette -> V1ThreadComposer).
   useThreadContextDrop(

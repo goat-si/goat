@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "再試行",
   "sidebar.deleted.sectionAria": "最近削除したスレッド",
   "sidebar.deleted.untitled": "無題のスレッド",
-  "sidebar.header.projectsUnavailable": "プロジェクトはまだ利用できません: {reason}",
+  "sidebar.header.projectsUnavailable": "プロジェクトを利用できません: {reason}",
   "sidebar.header.projectsUnavailableAria": "プロジェクトでスレッドを絞り込む（利用不可: {reason}）",
   "sidebar.launch.color.amber": "黄",
   "sidebar.launch.color.blue": "青",

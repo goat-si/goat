@@ -655,7 +655,9 @@ pub async fn shutdown_device(
                     if super::android_adb::emulator_exited(device_id).await {
                         Ok(())
                     } else {
-                        Err(err)
+                        // The hub could not stop it: stop the emulator directly over adb.
+                        tracing::warn!(error = %err, "hub Android shutdown failed; trying adb emu kill");
+                        super::android_adb::kill_emulator(device_id).await
                     }
                 }
                 ok => ok,

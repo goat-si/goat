@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::native_backend::{NativeRustIosBackend, native_unavailable};
 use super::native_backend_map::map_phone_error;
 use super::native_backend_uds::{
-    UDS_CALL_TIMEOUT, combine_lock_state, fingerprint_diff, screen_fingerprint,
+    UDS_CALL_TIMEOUT, combine_lock_state, fingerprint_diff, require_unlocked, screen_fingerprint,
 };
 use super::{PhysicalIosError, ScreenDiff, SidecarWsEndpoint, validate_udid};
 
@@ -30,6 +30,39 @@ fn elements_clear_if_present(detail: &Value, required: bool) -> bool {
         }),
         None => !required,
     }
+}
+
+/// Privacy flags of a capture answer (`layers`: the top level and its `detail`, when present).
+/// The privacy curtain is GOAT's own pause (`control_disabled`); a secure screen or secure
+/// field is the device saying it shows secrets (`device_locked`); a flag no layer clears is not
+/// known (`lock_state_unknown`). Every outcome but `Ok` withholds the pixels.
+fn check_capture_flags(layers: &[&Value], elements_required: bool) -> Result<(), PhysicalIosError> {
+    let raised = |k: &str| {
+        layers
+            .iter()
+            .filter_map(|v| v.get(k))
+            .any(|v| v.as_bool() != Some(false))
+    };
+    let cleared = |k: &str| {
+        layers
+            .iter()
+            .filter_map(|v| v.get(k))
+            .any(|v| v.as_bool() == Some(false))
+    };
+    if raised("privacyCurtainActive") {
+        return Err(PhysicalIosError::ControlDisabled);
+    }
+    let elements_ok = layers
+        .iter()
+        .enumerate()
+        .all(|(i, v)| elements_clear_if_present(v, elements_required && i == 0));
+    if raised("secureScreenDetected") || !elements_ok {
+        return Err(PhysicalIosError::DeviceLocked);
+    }
+    if !(cleared("privacyCurtainActive") && cleared("secureScreenDetected")) {
+        return Err(PhysicalIosError::LockStateUnknown);
+    }
+    Ok(())
 }
 
 impl NativeRustIosBackend {
@@ -212,8 +245,10 @@ impl NativeRustIosBackend {
     }
 
     /// Keep-awake through the daemon without ever minting a control lease on a read-only device.
-    /// Attaches `controlEpoch` only when an unpaused control lease already exists; tolerates
-    /// `method_not_found`/`unimplemented` gracefully for older sidecar releases.
+    /// Attaches `controlEpoch` when an unpaused control lease already exists and otherwise asks
+    /// for `readOnly` keep-awake (the daemon refuses a start with neither as
+    /// `missing_control_epoch`); tolerates `method_not_found`/`unimplemented` gracefully for
+    /// older sidecar releases.
     pub(crate) async fn daemon_keep_awake(
         &self,
         dev_id: &str,
@@ -222,13 +257,20 @@ impl NativeRustIosBackend {
         let params = if !enabled {
             json!({ "deviceId": dev_id, "action": "stop" })
         } else {
-            match self.adapter().lock_state(dev_id).await {
-                Some(lock) if lock.allow_control && !lock.paused => json!({
+            let lock = self.adapter().lock_state(dev_id).await;
+            // The idle sweep revalidates keep-awake regularly, so this read also settles a
+            // service lease whose release retries ran out; keep-awake is not tied to a lease
+            // that is being released.
+            let releasing = lock
+                .as_ref()
+                .is_some_and(|lock| self.reconcile_service_lease(dev_id, lock));
+            match lock {
+                Some(lock) if lock.allow_control && !lock.paused && !releasing => json!({
                     "deviceId": dev_id,
                     "action": "start",
                     "controlEpoch": lock.control_epoch,
                 }),
-                _ => json!({ "deviceId": dev_id, "action": "start" }),
+                _ => json!({ "deviceId": dev_id, "action": "start", "readOnly": true }),
             }
         };
         let Some(v) = self
@@ -249,13 +291,14 @@ impl NativeRustIosBackend {
     /// Screenshot from the daemon: tries the lightweight `screenshot` RPC concurrently with
     /// `lock_state`, falling back to `observe` (`includeImage`/`includeScreenshot`) when the
     /// daemon returns `method_not_found`/`unimplemented`. Always fails closed on privacy curtain,
-    /// lock state, secure screen, or malformed/secure elements.
+    /// lock state, secure screen, or malformed/secure elements; only a real lock signal reads as
+    /// `device_locked` (see [`require_unlocked`] and [`check_capture_flags`]).
     pub(crate) async fn daemon_capture_png(
         &self,
         dev_id: &str,
     ) -> Result<Vec<u8>, PhysicalIosError> {
         if self.adapter().privacy_curtain().is_active(dev_id) {
-            return Err(PhysicalIosError::DeviceLocked);
+            return Err(PhysicalIosError::ControlDisabled);
         }
         let (shot_res, daemon_lock) = tokio::join!(
             self.uds_call_optional(
@@ -269,24 +312,8 @@ impl NativeRustIosBackend {
             let detail = resp.get("detail").filter(|v| v.is_object());
             // Fail closed on any conflict between top-level and `detail` flags: neither layer may
             // assert `true` or a non-boolean value, and at least one must explicitly prove `false`.
-            let flag_unambiguously_false = |k: &str| {
-                let top = resp.get(k);
-                let nested = detail.and_then(|d| d.get(k));
-                let no_conflict =
-                    |v: Option<&Value>| v.is_none_or(|val| val.as_bool() == Some(false));
-                no_conflict(top)
-                    && no_conflict(nested)
-                    && (top.and_then(Value::as_bool) == Some(false)
-                        || nested.and_then(Value::as_bool) == Some(false))
-            };
-            let elements_ok = elements_clear_if_present(&resp, false)
-                && detail.is_none_or(|d| elements_clear_if_present(d, false));
-            if !(flag_unambiguously_false("secureScreenDetected")
-                && flag_unambiguously_false("privacyCurtainActive")
-                && elements_ok)
-            {
-                return Err(PhysicalIosError::DeviceLocked);
-            }
+            let layers: Vec<&Value> = std::iter::once(&resp).chain(detail).collect();
+            check_capture_flags(&layers, false)?;
             let has_lock_banner = |v: &Value| {
                 v.get("banners").is_some_and(|b| match b.as_array() {
                     Some(arr) => arr
@@ -298,17 +325,21 @@ impl NativeRustIosBackend {
             if has_lock_banner(&resp) || detail.is_some_and(has_lock_banner) {
                 return Err(PhysicalIosError::DeviceLocked);
             }
-            let top_has_lock = resp.get("locked").is_some();
-            let nested_has_lock = detail.is_some_and(|d| d.get("locked").is_some());
-            let lock_ok = (top_has_lock || nested_has_lock)
-                && (!top_has_lock
-                    || combine_lock_state(&resp, daemon_lock) == LockStateReport::Unlocked)
-                && detail.is_none_or(|d| {
-                    !nested_has_lock
-                        || combine_lock_state(d, daemon_lock) == LockStateReport::Unlocked
-                });
-            if !lock_ok {
-                return Err(PhysicalIosError::DeviceLocked);
+            // Every layer that reports `locked` must agree with the daemon; a locked anywhere
+            // wins, and an answer with no lock field at all is not known unlocked.
+            let mut states: Vec<LockStateReport> = layers
+                .iter()
+                .filter(|v| v.get("locked").is_some())
+                .map(|v| combine_lock_state(v, daemon_lock))
+                .collect();
+            if states.is_empty() {
+                states.push(combine_lock_state(&Value::Null, daemon_lock));
+            }
+            if let Some(locked) = states.iter().find(|s| **s == LockStateReport::Locked) {
+                require_unlocked(*locked)?;
+            }
+            for state in states {
+                require_unlocked(state)?;
             }
             let b64 = resp
                 .get("pngBase64")
@@ -318,9 +349,7 @@ impl NativeRustIosBackend {
             return decode_png_base64(b64);
         }
 
-        if daemon_lock != LockStateReport::Unlocked {
-            return Err(PhysicalIosError::DeviceLocked);
-        }
+        require_unlocked(daemon_lock)?;
         let receipt = self
             .uds_call(
                 "observe",
@@ -337,16 +366,8 @@ impl NativeRustIosBackend {
         let b64 = detail
             .as_object_mut()
             .and_then(|o| o.remove("screenshotBase64"));
-        let flag_false = |k: &str| detail.get(k).and_then(Value::as_bool) == Some(false);
-        if !(flag_false("secureScreenDetected")
-            && flag_false("privacyCurtainActive")
-            && elements_clear_if_present(&detail, true))
-        {
-            return Err(PhysicalIosError::DeviceLocked);
-        }
-        if combine_lock_state(&detail, daemon_lock) != LockStateReport::Unlocked {
-            return Err(PhysicalIosError::DeviceLocked);
-        }
+        check_capture_flags(&[&detail], true)?;
+        require_unlocked(combine_lock_state(&detail, daemon_lock))?;
         decode_png_base64(b64.as_ref())
     }
 

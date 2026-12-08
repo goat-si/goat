@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 // Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
 // Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
@@ -176,25 +177,25 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   // 1-time opaque-origin shell per density: MUST NEVER change across streaming chunks.
   // Uses `/live-visual-shell.html` over HTTP/custom-scheme so Chromium/Electron gives the sandboxed
   // iframe its own zero-egress CSP instead of inheriting the parent's `script-src 'self'`.
-  const initialThemeRef = useRef(theme);
+  const [initialTheme] = useState(theme);
   const useShellRoute = canLoadLiveVisualShellRoute();
   const shellKey = compact ? "1" : "0";
-  const shellRef = useRef<{ key: string; url: string | null; html: string | null } | null>(null);
-  if (shellRef.current === null || shellRef.current.key !== shellKey) {
-    shellRef.current = useShellRoute
+  const [shell, setShell] = useState<{ key: string; url: string | null; html: string | null } | null>(null);
+  if (shell === null || shell.key !== shellKey) {
+    setShell(useShellRoute
       ? {
           key: shellKey,
-          url: buildLiveVisualShellUrl(initialThemeRef.current, { compact }),
+          url: buildLiveVisualShellUrl(initialTheme, { compact }),
           html: null,
         }
       : {
           key: shellKey,
           url: null,
-          html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
-        };
+          html: buildLiveVisualShellHtml(initialTheme, { compact }),
+        });
   }
-  const shellUrl = shellRef.current.url;
-  const shellHtml = shellRef.current.html;
+  const shellUrl = shell?.url ?? null;
+  const shellHtml = shell?.html ?? null;
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -206,24 +207,21 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const inViewportRef = useRef(true);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
-  latestPropsRef.current = { html: props.html, isFinal: props.isFinal };
+  const latestPropsRef = useLatestRef({ html: props.html, isFinal: props.isFinal });
 
   const lru = getSharedWidgetViewportLru();
   const cachedHeight = lru.getCachedHeight(props.id);
   const [isActive, setIsActive] = useState<boolean>(() => !props.isFinal || lru.isActive(props.id));
   const [ready, setReady] = useState<boolean>(() => cachedHeight !== undefined);
   const [height, setHeight] = useState<number>(() => cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT);
-  const heightRef = useRef(height);
-  heightRef.current = height;
+  const heightRef = useLatestRef(height);
   const [runtimeError, setRuntimeError] = useState<VisualRuntimeError | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const lastIdRef = useRef(props.id);
-  if (lastIdRef.current !== props.id) {
-    lastIdRef.current = props.id;
+  const [lastId, setLastId] = useState(props.id);
+  if (lastId !== props.id) {
+    setLastId(props.id);
     const nextHeight = cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT;
-    heightRef.current = nextHeight;
     setHeight(nextHeight);
     setReady(cachedHeight !== undefined);
     setRuntimeError(null);

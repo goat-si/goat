@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // C5-47 per-thread computer-use approved apps section for the Thread details popover.
 // Lists apps granted Always allow in the current thread via `list_computer_use_apps`
 // and revokes individual grants via `revoke_computer_use_app`, gated strictly on
@@ -120,8 +121,8 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
 
   const mountedRef = useRef(true);
   const sectionRef = useRef<HTMLElement | null>(null);
-  const activeThreadRef = useRef<ThreadId>(threadId);
-  const capabilityRef = useRef<boolean | null>(capability);
+  const activeThreadRef = useLatestRef(threadId);
+  const capabilityRef = useLatestRef(capability);
   const loadSeqRef = useRef(0);
   const inFlightRevokeByThreadRef = useRef(new Set<string>());
   const lastAppsRef = useRef<{ readonly threadId: ThreadId; readonly apps: ReadonlyArray<ComputerUseApp> | null }>({
@@ -133,11 +134,8 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
     at: null,
   });
   const pendingManualRetryRef = useRef(false);
-  const tRef = useRef(t);
+  const tRef = useLatestRef(t);
 
-  activeThreadRef.current = threadId;
-  capabilityRef.current = capability;
-  tRef.current = t;
 
   const canObserve = !!client && typeof client.subscribe === "function" && typeof client.getSnapshot === "function";
   const readGate = useSyncExternalStore(

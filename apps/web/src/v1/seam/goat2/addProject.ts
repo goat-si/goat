@@ -13,7 +13,7 @@ export interface AddProjectDeps {
   readonly openThread: (threadId: string) => void;
   readonly newThreadIn: (project: Project) => void;
   readonly toastError: (title: string, description: string) => void;
-  /** The host's refusal of the projects feed while its projects module is missing; null once projects are served. */
+  /** The host's refusal of the projects feed (its projects store could not open); null while projects are served. */
   readonly projectsUnavailable?: () => string | null;
 }
 
@@ -34,10 +34,10 @@ export function latestOpenThreadOf(cards: Readonly<Record<string, ThreadCard>>, 
 }
 
 export async function addProject(deps: AddProjectDeps): Promise<void> {
-  // The host refuses projects (its projects module is missing): say why before asking for a folder (review P3-3).
+  // The host refuses projects (its projects store could not open): say why before asking for a folder (review P3-3).
   const unavailable = deps.projectsUnavailable?.() ?? null;
   if (unavailable !== null) {
-    deps.toastError("Failed to add project", `Projects are not available yet: ${unavailable}`);
+    deps.toastError("Failed to add project", `Projects are unavailable: ${unavailable}`);
     return;
   }
   if (!deps.pickFolder) {

@@ -10,9 +10,14 @@ import {
   type DecisionListInput,
   type DecisionListResult,
   type OrchestratorMcpFailureCode,
-  type ProviderRequestKind,
 } from "@goat/contracts";
-import { decisionItemCommonFields, sanitizeDecisionOptions, sanitizeUserInputQuestion } from "@goat2/client";
+import {
+  approvalRequestKind,
+  decisionItemCommonFields,
+  sanitizeDecisionOptions,
+  sanitizeUserInputQuestion,
+  trimNonEmpty,
+} from "@goat2/client";
 import type {
   DecisionItem as Goat2DecisionItem,
   InboxUnreadable,
@@ -48,24 +53,7 @@ const FOREIGN_HOST_MESSAGE = "Host is not connected on this GOAT 2 session.";
 
 const wireInboxCache = new WeakMap<Wire, InboxSnapshotCache>();
 
-const trimNonEmpty = (value: unknown): string | undefined => {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-};
 
-const clampApprovalKind = (kind: string): ProviderRequestKind => {
-  switch (kind) {
-    case "command":
-    case "file-read":
-    case "file-change":
-    case "mcp-elicitation":
-    case "permission":
-      return kind;
-    default:
-      return "permission";
-  }
-};
 
 const SIGNIN_DECISION_OPTIONS = [
   { id: "accept", label: "Continue", consequence: "" },
@@ -222,7 +210,7 @@ export function projectGoat2DecisionItem(
     const pendingApproval =
       item.pending?.approval !== undefined
         ? {
-            kind: clampApprovalKind(item.pending.approval.kind),
+            kind: approvalRequestKind(item.pending.approval.kind),
             ...(typeof item.pending.approval.prompt === "string"
               ? { prompt: item.pending.approval.prompt }
               : {}),

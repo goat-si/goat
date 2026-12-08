@@ -28,6 +28,15 @@ import {
   type ReviewDiffPreviewError,
   type ReviewDiffPreviewInput,
 } from "@goat/contracts";
+import {
+  normalizePullRequestCheckStatus,
+  normalizePullRequestChecksState,
+  normalizePullRequestMergeability,
+  normalizePullRequestReviewDecision,
+  normalizePullRequestState,
+  readOnlyPullRequestCapabilities,
+  readOnlyPullRequestViewerPermissions,
+} from "@goat2/client";
 import type {
   DiffList,
   DiffScope,
@@ -83,47 +92,6 @@ function inferProviderKind(host: string): SourceControlProviderKind {
   const lower = host.toLowerCase();
   if (lower.includes("gitlab")) return SourceControlProviderKind.make("gitlab");
   return SourceControlProviderKind.make("github");
-}
-
-function mapPullRequestState(state: string): "open" | "closed" | "merged" {
-  if (state === "closed" || state === "merged") return state;
-  return "open";
-}
-
-function mapMergeability(value: string | undefined): "mergeable" | "conflicting" | "unknown" {
-  if (value === "mergeable" || value === "conflicting") return value;
-  return "unknown";
-}
-
-function mapReviewDecision(
-  value: string | undefined,
-): "approved" | "changes-requested" | "review-required" | undefined {
-  if (value === "approved" || value === "changes-requested" || value === "review-required") {
-    return value;
-  }
-  return undefined;
-}
-
-function mapChecksState(value: string | undefined): "passing" | "failing" | "pending" | undefined {
-  if (value === "passing" || value === "failing" || value === "pending") return value;
-  return undefined;
-}
-
-function mapCheckStatus(
-  value: string,
-): "pending" | "action-required" | "success" | "failure" | "skipped" | "neutral" | "cancelled" {
-  switch (value) {
-    case "pending":
-    case "action-required":
-    case "success":
-    case "failure":
-    case "skipped":
-    case "neutral":
-    case "cancelled":
-      return value;
-    default:
-      return "pending";
-  }
 }
 
 function isNoRepositoryWireError(error: unknown): error is Goat2CommandError {
@@ -222,8 +190,8 @@ function toV1PullRequestSummary(
   summary: Goat2PullRequestSummary,
 ): PullRequestSummary {
   const updatedAt = summary.updatedAt ?? summary.syncedAt;
-  const reviewDecision = mapReviewDecision(summary.reviewDecision);
-  const checksState = mapChecksState(summary.checksState);
+  const reviewDecision = normalizePullRequestReviewDecision(summary.reviewDecision);
+  const checksState = normalizePullRequestChecksState(summary.checksState);
   return Schema.decodeUnknownSync(PullRequestSummary)({
     provider: inferProviderKind(summary.host),
     projectId: ref.projectId,
@@ -231,7 +199,7 @@ function toV1PullRequestSummary(
     number: summary.number,
     title: summary.title,
     url: summary.url,
-    state: mapPullRequestState(summary.state),
+    state: normalizePullRequestState(summary.state),
     isDraft: summary.isDraft,
     headBranch: summary.headBranch,
     baseBranch: summary.baseBranch,
@@ -242,7 +210,7 @@ function toV1PullRequestSummary(
     ...(summary.changedFiles !== undefined ? { changedFiles: summary.changedFiles } : {}),
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(checksState !== undefined ? { checksState } : {}),
-    mergeability: mapMergeability(summary.mergeability),
+    mergeability: normalizePullRequestMergeability(summary.mergeability),
     ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
   });
 }
@@ -257,22 +225,8 @@ function toV1PullRequestDetail(
   const projectTitle = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
   return Schema.decodeUnknownSync(PullRequestDetail)({
     provider: inferProviderKind(summary.host),
-    capabilities: {
-      diff: false,
-      comment: false,
-      actions: [],
-      mergeMethods: [],
-      search: false,
-      review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
-      reviewers: { request: false, listCandidates: false },
-    },
-    viewerPermissions: {
-      actions: [],
-      comment: false,
-      resolve: false,
-      verdicts: [],
-      requestReviewers: false,
-    },
+    capabilities: readOnlyPullRequestCapabilities(),
+    viewerPermissions: readOnlyPullRequestViewerPermissions(),
     projectId: ref.projectId,
     projectTitle,
     workspaceRoot: cwd,
@@ -282,9 +236,9 @@ function toV1PullRequestDetail(
     body: detail.body ?? "",
     url: summary.url,
     author: summary.author ?? null,
-    state: mapPullRequestState(summary.state),
+    state: normalizePullRequestState(summary.state),
     isDraft: summary.isDraft,
-    mergeability: mapMergeability(summary.mergeability),
+    mergeability: normalizePullRequestMergeability(summary.mergeability),
     ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
     additions: summary.additions ?? 0,
     deletions: summary.deletions ?? 0,
@@ -300,7 +254,7 @@ function toV1PullRequestDetail(
     labels: [],
     checks: (detail.checks ?? []).map((check) => ({
       name: check.name,
-      status: mapCheckStatus(check.status),
+      status: normalizePullRequestCheckStatus(check.status),
       description: check.description,
       url: check.url,
       ...(check.required !== undefined ? { required: check.required } : {}),
@@ -983,8 +937,8 @@ function toV1PullRequestListEntry(
 ): PullRequestListEntry {
   const updatedAt = summary.updatedAt ?? summary.syncedAt;
   const projectTitle = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
-  const reviewDecision = mapReviewDecision(summary.reviewDecision);
-  const checksState = mapChecksState(summary.checksState);
+  const reviewDecision = normalizePullRequestReviewDecision(summary.reviewDecision);
+  const checksState = normalizePullRequestChecksState(summary.checksState);
   return {
     provider: inferProviderKind(summary.host),
     host: summary.host,
@@ -997,9 +951,9 @@ function toV1PullRequestListEntry(
     author: toV1PullRequestActor(summary.author),
     headBranch: summary.headBranch,
     baseBranch: summary.baseBranch,
-    state: mapPullRequestState(summary.state),
+    state: normalizePullRequestState(summary.state),
     isDraft: summary.isDraft,
-    mergeability: mapMergeability(summary.mergeability),
+    mergeability: normalizePullRequestMergeability(summary.mergeability),
     ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
     additions: summary.additions ?? 0,
     deletions: summary.deletions ?? 0,

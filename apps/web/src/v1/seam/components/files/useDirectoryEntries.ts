@@ -24,11 +24,11 @@ import {
   stripWorkspaceDirectoryPrefix,
 } from "../../goat2/files/fileReadError.ts";
 import { useEffect, useRef, useState } from "react";
-import { useStableCallback } from "../../../hooks/useStableCallback";
 
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
 import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { useLatestRef, useStableCallback } from "../../../../lib/useLatest.ts";
 import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
@@ -139,6 +139,24 @@ export function useDirectoryEntries(
     }, GIT_STATUS_SETTLE_MS);
   };
 
+  /** Watches the root and the open folders the tree has listed; called after rows draw and listings land. */
+  const syncWatch = () => {
+    syncQueued.current = false;
+    if (!active.current) return;
+    const next = openWatchSet(readExpandedDirectories(`${environmentId}:${cwd}`), (path) => listings.current.has(path));
+    const previous = watched.current;
+    if (next.length === previous.length && next.every((path, index) => path === previous[index])) return;
+    // A folder no longer watched may change unseen: read it again when it next shows.
+    for (const path of previous) if (!next.includes(path)) stale.current.add(path);
+    watched.current = next;
+    watch.current?.update(next);
+  };
+  const scheduleWatchSync = () => {
+    if (syncQueued.current) return;
+    syncQueued.current = true;
+    setTimeout(syncWatch, 0);
+  };
+
   const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
     const requestGeneration = effectGeneration.current;
     loaded.current.add(directoryPath);
@@ -244,30 +262,12 @@ export function useDirectoryEntries(
     if (!refresh) setLoadingDirectories((previous) => new Set(previous).add(directoryPath));
     return startRequest(directoryPath, refresh, silent);
   };
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  // Keep `load` identity stable across renders so callers (such as FileBrowserPanel's
-  // `useEffect(..., [load, selectedPath])`) do not re-trigger ancestor loads in a loop
-  // when a failed directory listing updates pending/loadingDirectories/errors state.
+  // No render-time `ref.current =` here: one made React Compiler skip this hook, so `load` and `entries` took a new
+  // identity every render and FileBrowserPanel's effects (keyed on them) re-ran on every failed listing's state update.
+  const loadRef = useLatestRef(load);
+  // One `load` identity for the hook's lifetime, so callers such as FileBrowserPanel's
+  // `useEffect(..., [load, selectedPath])` do not re-trigger ancestor loads when a listing fails.
   const stableLoad = useStableCallback(load);
-
-  /** Watches the root and the open folders the tree has listed; called after rows draw and listings land. */
-  function syncWatch() {
-    syncQueued.current = false;
-    if (!active.current) return;
-    const next = openWatchSet(readExpandedDirectories(`${environmentId}:${cwd}`), (path) => listings.current.has(path));
-    const previous = watched.current;
-    if (next.length === previous.length && next.every((path, index) => path === previous[index])) return;
-    // A folder no longer watched may change unseen: read it again when it next shows.
-    for (const path of previous) if (!next.includes(path)) stale.current.add(path);
-    watched.current = next;
-    watch.current?.update(next);
-  }
-  function scheduleWatchSync() {
-    if (syncQueued.current) return;
-    syncQueued.current = true;
-    setTimeout(syncWatch, 0);
-  }
 
   const receive = (frame: WorkspaceWatchFrame) => {
     if (!active.current) return;
@@ -287,8 +287,7 @@ export function useDirectoryEntries(
     for (const path of reread) if (requested.current.has(path)) void loadRef.current(path, true, true);
     if (frame.type === "workspace_changed") scheduleGitStatus();
   };
-  const receiveRef = useRef(receive);
-  receiveRef.current = receive;
+  const receiveRef = useLatestRef(receive);
 
   const subscribe = () => {
     watch.current?.close();
@@ -330,8 +329,8 @@ export function useDirectoryEntries(
       if (gitStatusTimer.current !== null) clearTimeout(gitStatusTimer.current);
       gitStatusTimer.current = null;
     };
-    // v1 keys this effect on its request function; the panel remounts for another cwd.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // v1 keys this effect on its request function; the panel remounts for another cwd. The request helpers it calls
+    // read only refs and the inputs listed here.
   }, [client, cwd, threadId, isRemoteThread, listCwd, baseDirectory]);
 
   // A folder read fails at once while the host is unreachable; read it again once the connection is back
@@ -339,7 +338,7 @@ export function useDirectoryEntries(
   useEffect(() => {
     if (connection !== "open") return;
     for (const path of errors.keys()) void loadRef.current(path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- retry failed directory reads only when connection reopens
+    // Keyed on the connection only: failed directory reads are retried when the connection reopens.
   }, [connection]);
 
   const entries: ProjectEntry[] = [];

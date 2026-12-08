@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Floating in-page Find bar mounted inside BrowserSurfaceSlot's overlay layer above the <webview>.
 // Supports forward/backward stepping (Enter / Shift+Enter), localized match count display,
 // automatic re-search when reopened with a retained query, Escape dismissal from any control,
@@ -29,8 +30,7 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
   const t = useWebT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
-  const queryRef = useRef(query);
-  queryRef.current = query;
+  const queryRef = useLatestRef(query);
   const [result, setResult] = useState<DesktopPreviewFindResult | null>(null);
 
   // ratchet-allow react-effect-hooks -- subscribes to find-in-page match updates, restores search highlights when reopened with a retained query, and clears highlights on close/unmount

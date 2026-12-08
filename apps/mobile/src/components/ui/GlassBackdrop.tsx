@@ -2,7 +2,7 @@ import { BlurView } from "expo-blur";
 import { Platform, StyleSheet, View, type ColorValue } from "react-native";
 
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
-import { themeColorWithAlpha } from "../../lib/mobileTheme";
+import { flattenThemeColor } from "../../lib/mobileTheme";
 
 export function GlassBackdrop(props: { readonly fallbackColor?: ColorValue }) {
   const { themeAppearance, themeVariables } = useAppearancePreferences();
@@ -10,7 +10,9 @@ export function GlassBackdrop(props: { readonly fallbackColor?: ColorValue }) {
   const color = props.fallbackColor ?? themeVariables["--color-glass-fallback"];
   const colorStyle = {
     backgroundColor:
-      supportsBlur || typeof color !== "string" ? color : themeColorWithAlpha(color, 1),
+      supportsBlur || typeof color !== "string"
+        ? color
+        : flattenThemeColor(color, themeVariables["--color-screen"]),
   };
 
   return (

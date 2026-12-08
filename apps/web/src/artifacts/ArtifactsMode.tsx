@@ -1,3 +1,4 @@
+import { useStableCallback } from "../lib/useLatest.ts";
 // GOAT Artifacts P1-D: the rail's Artifacts destination (mode "artifacts"). The sidebar lists every artifact by
 // machine (this one, then the other machines the host reaches) and project, newest first, live from the feed. Another
 // machine's artifacts are listed and opened through the connected host (P1-C owner serving), never fetched from
@@ -7,7 +8,7 @@
 // each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
 // list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -113,10 +114,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
 
 /** A function that keeps its identity while always calling the latest one (memoized sections keep their props). */
 function useLatest<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
-  const ref = useRef(fn);
-  ref.current = fn;
-  const stable = useRef((...args: A) => ref.current(...args));
-  return stable.current;
+  return useStableCallback(fn);
 }
 
 export function ArtifactsMode(props: ArtifactsModeProps) {

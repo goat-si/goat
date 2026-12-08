@@ -1,6 +1,7 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Portals SearchStatusFooter into the open lifted CommandPalette dialog frame strictly OUTSIDE role="listbox",
 // and synchronizes aria-setsize="-1" on listbox options while results are capped (Verdicts 95 & 97).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePaletteSearchStatus } from "./paletteSearchStatus.ts";
 import { SearchStatusFooter } from "./SearchStatusFooter.tsx";
@@ -78,8 +79,7 @@ export function PaletteSearchStatusOverlay() {
     !status.allHostsFailed &&
     !status.searchFailed &&
     status.hasMore;
-  const cappedRef = useRef(capped);
-  cappedRef.current = capped;
+  const cappedRef = useLatestRef(capped);
 
   // ratchet-allow react-effect-hooks -- DOM MutationObserver attaches portal host outside role=listbox while palette search is active (stable across pending transitions for Verdict 95)
   useEffect(() => {

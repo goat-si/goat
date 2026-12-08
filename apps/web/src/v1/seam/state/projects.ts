@@ -173,7 +173,7 @@ export const projectEnvironment = {
       }
       const unavailable = machine === null ? port.projectsUnavailable() : null;
       if (unavailable !== null) {
-        return AsyncResult.failure(Cause.fail(new Error(`Projects are not available yet: ${unavailable}`)));
+        return AsyncResult.failure(Cause.fail(new Error(`Projects are unavailable: ${unavailable}`)));
       }
       try {
         const options = target.input.createWorkspaceRootIfMissing ? { createIfMissing: true, title: target.input.title } : undefined;

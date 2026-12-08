@@ -4,6 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon, FileTextIcon, XIcon } from "../../../components/solar";
 import { formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 const PREVIEW_MAX_CHARS = 400;
 
@@ -53,19 +54,20 @@ export function LargePasteStrip(props: {
                 )}
               </button>
               {onExpandInline && !disabled ? (
-                <button
-                  type="button"
-                  data-large-paste-inline={paste.id}
-                  className="shrink-0 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  title={t("composer.expandIntoEditor")}
-                  aria-label={t("composer.expandPaste", { label: label })}
-                  onClick={() => {
-                    if (previewId === paste.id) setPreviewId(null);
-                    onExpandInline(paste.id);
-                  }}
-                >
-                  {t("composer.inline")}
-                </button>
+                <HintTooltip label={t("composer.expandIntoEditor")} describe>
+                  <button
+                    type="button"
+                    data-large-paste-inline={paste.id}
+                    className="shrink-0 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    aria-label={t("composer.expandPaste", { label: label })}
+                    onClick={() => {
+                      if (previewId === paste.id) setPreviewId(null);
+                      onExpandInline(paste.id);
+                    }}
+                  >
+                    {t("composer.inline")}
+                  </button>
+                </HintTooltip>
               ) : null}
               {!disabled ? (
                 <button

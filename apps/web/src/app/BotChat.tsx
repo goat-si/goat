@@ -1,3 +1,4 @@
+import { useStableCallback } from "../lib/useLatest.ts";
 // The bot chat: the bot's session thread timeline, its composer and model picker.
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
@@ -102,7 +103,6 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const client = useClient();
   const providerEntries = useProviderEntries();
   const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !bot.card?.machine);
-  const welcomeBlocked = welcome.kind !== "legacy" && welcome.kind !== "ready";
   const snap = useHostSelector((s) => ({
     outbox: s.outbox,
     cards: s.state.cards,
@@ -163,8 +163,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   );
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: `bot:${bot.botId}` });
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
-  const latestDraftSignature = useRef(draftSignature);
-  latestDraftSignature.current = draftSignature;
+  const latestDraftSignature = useStableCallback(draftSignature);
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
@@ -202,7 +201,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       setError,
       translate: (key) => webTForLocale(key, undefined, locale),
     });
-  }, [bot.card?.machine, bot.threadId, botCursorThreadKey, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
+  }, [bot.card, bot.threadId, botCursorThreadKey, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
@@ -265,16 +264,13 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   });
   const handleStopBackgroundWork = async () => {
     if (!bot.card || stoppingBackgroundWork || running || fenced) return;
+    const parentCard = bot.card;
     setStoppingBackgroundWork(true);
-    try {
-      await stopParentBackgroundWork({
-        parentCard: bot.card,
+    await (async () => stopParentBackgroundWork({
+        parentCard,
         cards: effectiveBotCards,
         run: runCommand as Parameters<typeof stopParentBackgroundWork>[0]["run"],
-      });
-    } finally {
-      setStoppingBackgroundWork(false);
-    }
+      }))().finally(() => setStoppingBackgroundWork(false));
   };
   const [goalControlPending, setGoalControlPending] = useState(false);
   const handleGoalControl = async (
@@ -282,22 +278,22 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     failureMessage: string,
   ) => {
     if (!bot.card || !bot.threadId || goalControlPending) return;
+    const card = bot.card;
+    const threadId = bot.threadId;
     setGoalControlPending(true);
-    try {
+    await (async () => {
       const r = await runCommand({
         type: "goal_control",
-        threadId: bot.threadId,
+        threadId,
         action,
-        ...(bot.card.machine ? { machine: bot.card.machine } : {}),
+        ...(card.machine ? { machine: card.machine } : {}),
       });
       if (!r.ok) {
         setError(r.error?.message || failureMessage);
       } else {
         setError(null);
       }
-    } finally {
-      setGoalControlPending(false);
-    }
+    })().finally(() => setGoalControlPending(false));
   };
   // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
   // (host/steerHandoff.ts).
@@ -308,8 +304,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     caughtUp: view?.caughtUp === true,
   });
   const queued = handoff.queued;
-  const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
-  copyOutboxToComposerRef.current = (rawText: string) => {
+  const copyOutboxToComposer = useStableCallback((rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
     if (editing !== null) {
       setEditing(null);
@@ -319,7 +314,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
     });
-  };
+  });
   const pending = useMemo(
     () =>
       buildPendingTimelineMessages({
@@ -329,11 +324,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         outbox,
         fenced,
         connection: snap.connection,
-        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature.current(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(id); },
-        onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
+        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(id); },
+        onCopyToComposer: (o) => copyOutboxToComposer(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcomeBlocked, welcome.kind, bot.threadId, bot.botId],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcome, latestDraftSignature, copyOutboxToComposer, bot.threadId, bot.botId],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
@@ -481,8 +476,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         <P.SentMessage key={o.clientRequestId} text={label} status={status}
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
-            <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature.current(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
-            <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposerRef.current(o.text)} />
+            <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+            <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposer(o.text)} />
             <TextButton label={webTForLocale("outbox.delete", undefined, locale)} onClick={() => client.discard(o.clientRequestId)} />
           </> : null} />,
       );
@@ -648,9 +643,10 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       : null;
   const handleStopHeldTurn = async (nativeTurnId: string) => {
     if (!bot.card || bot.card.machine || !bot.threadId || stoppingHeldTurn) return;
+    const threadId = bot.threadId;
     setStoppingHeldTurn(true);
-    try {
-      const r = await runCommand({ type: "stop_held_turn", threadId: bot.threadId, nativeTurnId });
+    await (async () => {
+      const r = await runCommand({ type: "stop_held_turn", threadId, nativeTurnId });
       if (!r.ok) {
         setError(r.error?.message || webTForLocale("botChat.stopTurnFailed", undefined, locale));
         return;
@@ -658,9 +654,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       if (r.value?.stopHeldTurnOutcome === "none") {
         setError(webTForLocale("botChat.turnLostThread", undefined, locale));
       }
-    } finally {
-      setStoppingHeldTurn(false);
-    }
+    })().finally(() => setStoppingHeldTurn(false));
   };
   const hostRunStop =
     !fenced &&
@@ -722,7 +716,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
-          <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature.current() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
+          <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
           <ProviderButton onClick={() => setConfirmModel(null)}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</ProviderButton>
         </div> : null}
         {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}

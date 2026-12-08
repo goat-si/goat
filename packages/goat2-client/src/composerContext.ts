@@ -1,0 +1,56 @@
+// Field rules for the composer context records a client sends with a message (`@tab`, `@app`, `@window`,
+// `@thread`; the `ComposerContextRecord` wire contract in @goat2/contracts-rs). Shared by the web composer
+// (apps/web/src/v1/seam/goat2/composer/composerContextRecords.ts) and the phone's send path
+// (packages/v1/client-runtime/src/goat2/commandMethod.ts), so a record the host gets has the same limits from
+// either client.
+
+/** Most context records one message carries. */
+export const MAX_COMPOSER_CONTEXT_RECORDS = 32;
+/** Longest mention id, in UTF-16 code units. */
+export const MAX_CONTEXT_MENTION_ID_CHARS = 128;
+/** Longest display label (title, app or window name), in code points; longer labels are cut. */
+export const MAX_CONTEXT_LABEL_CHARS = 200;
+/** Longest identifying field (ids, urls), in code points; a longer field is refused, never cut. */
+export const MAX_CONTEXT_FIELD_CHARS = 2048;
+/** Characters a mention id may use. */
+export const CONTEXT_MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** Drops C0 controls, DEL and C1 controls. */
+export function stripControlChars(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value[i];
+  }
+  return out;
+}
+
+/** Keeps at most `maxChars` code points, so a surrogate pair is never split. */
+export function truncateCodePoints(value: string, maxChars: number): string {
+  const codePoints = Array.from(value);
+  return codePoints.length <= maxChars ? value : codePoints.slice(0, maxChars).join("");
+}
+
+/**
+ * A display label on one line: line breaks and tabs become spaces, controls go, runs of whitespace collapse, and
+ * the result is cut to `MAX_CONTEXT_LABEL_CHARS` code points. Undefined for a non-string or a blank label.
+ */
+export function sanitizeContextLabel(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = stripControlChars(raw.replace(/[\r\n\t]+/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? truncateCodePoints(cleaned, MAX_CONTEXT_LABEL_CHARS) : undefined;
+}
+
+/**
+ * An identifying field (id, url): controls go and the ends are trimmed. Undefined for a non-string, a blank field or
+ * one longer than `MAX_CONTEXT_FIELD_CHARS` code points (a cut id would name another target).
+ */
+export function sanitizeContextField(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length === 0 || Array.from(cleaned).length > MAX_CONTEXT_FIELD_CHARS) return undefined;
+  return cleaned;
+}

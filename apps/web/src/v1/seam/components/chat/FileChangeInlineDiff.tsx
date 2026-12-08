@@ -30,6 +30,7 @@ import { InlineButton } from "../../../components/ui/button.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip.tsx";
 import { DiffStatLabel } from "../../../components/chat/DiffStatLabel.tsx";
 import { MessageCopyButton } from "../../../components/chat/MessageCopyButton.tsx";
+import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
 const LazyFileDiffCode = lazy(() => import("./FileChangeInlineDiffCode.tsx"));
 
@@ -352,9 +353,11 @@ function PlainUnifiedPatchCard(props: {
       onKeyDown={(event) => event.stopPropagation()}
     >
       <div className="flex min-w-0 items-center gap-2 border-b border-border/60 bg-muted/40 px-2.5 py-1 text-xs">
-        <span className="min-w-0 truncate font-mono text-foreground/80" title={filePath ?? displayPath}>
-          {displayPath}
-        </span>
+        <HintTooltip label={filePath ?? displayPath}>
+          <span className="min-w-0 truncate font-mono text-foreground/80">
+            {displayPath}
+          </span>
+        </HintTooltip>
         <span className="flex-1" />
         <InlineButton onClick={() => onOpenTurnDiff(runId, filePath, sourceItem)}>
           {t("changedFiles.openDiff")}

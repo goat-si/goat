@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // The person's provider order (host setting `providerOrder`, goat-si/goat#4257): Settings > Providers reads and saves it
 // for the machine the settings scope names; the model picker's rail reads this machine's.
 //
@@ -6,7 +7,7 @@
 // (another window or device) wins. A refused save puts the host's order back. Reordering is off while the host's
 // settings are unknown, while this machine is disconnected, and on a host whose settings frame has no `providerOrder`
 // (a build before the setting, which would take the write and drop it).
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
@@ -73,8 +74,7 @@ export function useProviderOrder({ scoped }: { scoped: boolean }): ProviderOrder
     scope !== null &&
     (scope.kind === "loading" || scope.kind === "unavailable" || (scope.kind === "environment" && !scope.isLocal && remote === null));
   const key = blocked ? "" : remote ? `remote:${remote.nodeId}` : "local";
-  const remoteRef = useRef(remote);
-  remoteRef.current = remote;
+  const remoteRef = useLatestRef(remote);
 
   const [state, dispatch] = useReducer(providerOrderReducer, { live: null, pending: null });
   // This machine's link to its host: a local feed keeps its last frame while disconnected, so saving waits for it.

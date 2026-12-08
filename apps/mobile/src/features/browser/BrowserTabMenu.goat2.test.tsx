@@ -38,6 +38,10 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => true,
 }));
 
+// The menu actions are the same on both platforms; these cases read them through the iOS Menu.
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("../../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: () => null }));
+
 vi.mock("../../components/ui/Dialog", () => ({
   alert: mocks.dialogAlert,
 }));

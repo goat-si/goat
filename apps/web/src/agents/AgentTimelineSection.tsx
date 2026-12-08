@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { V1AgentTimeLabel } from '@v1/surfaces'
+import { HintTooltip } from '@v1/hint-tooltip'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar, NeedsYouDot } from './AgentAvatar'
@@ -86,7 +87,7 @@ export function AgentTimelineSection({
           {start !== null && <V1AgentTimeLabel startedAt={start} endedAt={end} live={counts.running > 0} />}
           <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         </button>
-        {counts.running > 0 && (onStopAll || controller) && <button type="button" aria-label={t('agents.stopAll')} title={t('agents.stopAll')} className="rounded-full p-1 hover:bg-muted" disabled={stopping || !entries.some(entry => stopTarget(entry))} onClick={onStopAll ?? (() => void stopAll())}><span aria-hidden="true">■</span></button>}
+        {counts.running > 0 && (onStopAll || controller) && <HintTooltip label={t('agents.stopAll')}><button type="button" aria-label={t('agents.stopAll')} className="rounded-full p-1 hover:bg-muted" disabled={stopping || !entries.some(entry => stopTarget(entry))} onClick={onStopAll ?? (() => void stopAll())}><span aria-hidden="true">■</span></button></HintTooltip>}
         {onViewAll && <button type="button" className="whitespace-nowrap text-foreground hover:underline" onClick={onViewAll}>{t(partial ? 'agents.viewAllLoaded' : 'agents.viewAll', { count: displayedTotal })}</button>}
       </div>
       {currentOutcomes.length > 0 && <p role="status">{currentOutcomes.map(outcome => `${outcome.key}: ${outcome.status}${outcome.message ? `: ${outcome.message}` : ''}`).join(' · ')}</p>}

@@ -71,7 +71,14 @@ export function Chip(props: {
       <View
         className={cn(
           layout,
-          props.selected ? "bg-primary" : small ? "bg-grouped-card" : "bg-subtle",
+          "border",
+          props.selected
+            ? "border-transparent bg-primary"
+            : props.glass
+              ? "border-input-border bg-card"
+              : small
+                ? "border-border bg-grouped-card"
+                : "border-border bg-subtle",
         )}
       >
         {content}

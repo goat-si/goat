@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/McpAppFrame.tsx @916b5cc.
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
@@ -408,7 +409,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     setLoadedKey(instanceKey);
   };
 
-  const bridgeRef = useRef({
+  const bridgeRef = useLatestRef({
     hostClient,
     app,
     threadId: props.threadId,
@@ -424,22 +425,6 @@ export function McpAppFrame(props: McpAppFrameProps) {
     toolCall: resolvedToolCall,
     setFullscreenState,
   });
-  bridgeRef.current = {
-    hostClient,
-    app,
-    threadId: props.threadId,
-    conversationThreadId: props.conversationThreadId,
-    itemId: props.itemId,
-    onSendMessage: props.onSendMessage,
-    awaitingUser: props.awaitingUser === true,
-    resolvedSrc,
-    resolvedHtml,
-    frameKey,
-    instanceKey,
-    fullscreen,
-    toolCall: resolvedToolCall,
-    setFullscreenState,
-  };
 
   const sessionRef = useRef<{
     initialized: boolean;

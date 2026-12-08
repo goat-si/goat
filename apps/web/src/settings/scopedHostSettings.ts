@@ -1,7 +1,8 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // Machine-scoped HostSettings read/write helpers for GOAT 2 settings screens (P1 machine-scoped settings).
 // Handles single-local, single-remote (online/offline/removed), and "All environments" fan-out writes with
 // GOAT 1's partial-failure toast copy (useScopedSettings.ts:147-156 @916b5ccc1b2).
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { HostSettings, MachineRef, ModelSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -274,8 +275,7 @@ export function useScopedHostSettingsFeed(
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
   const [externalMcpInjectionEnabled, setExternalMcpInjectionEnabled] = useState(false);
 
-  const callbacksRef = useRef(options);
-  callbacksRef.current = options;
+  const callbacksRef = useLatestRef(options);
 
   // Target resolution is completely independent of picker UI `visible`.
   const activeScope = scopeCtx?.scope ?? null;
@@ -328,24 +328,16 @@ export function useScopedHostSettingsFeed(
           ? `remote:${remoteMachine.nodeId}:${remoteOnline ? "online" : "offline"}`
           : "local";
 
-  const scopeGenRef = useRef(1);
-  const prevGenTargetRef = useRef<{ client: HostClient | null; scopeKey: string }>({
-    client,
-    scopeKey,
-  });
-  if (
-    prevGenTargetRef.current.client !== client ||
-    prevGenTargetRef.current.scopeKey !== scopeKey
-  ) {
-    scopeGenRef.current += 1;
-    prevGenTargetRef.current = { client, scopeKey };
+  // Keep the generation tied to committed scope changes without reading refs during render.
+  const [generationTarget, setGenerationTarget] = useState(() => ({ client, scopeKey, generation: 1 }));
+  let scopeGeneration = generationTarget.generation;
+  if (generationTarget.client !== client || generationTarget.scopeKey !== scopeKey) {
+    scopeGeneration += 1;
+    setGenerationTarget({ client, scopeKey, generation: scopeGeneration });
   }
-  const scopeGeneration = scopeGenRef.current;
 
-  const remoteMachineRef = useRef<MachineRef | null>(remoteMachine);
-  remoteMachineRef.current = remoteMachine;
-  const scopeCtxRef = useRef<SettingsMachineScopeContextValue | null>(scopeCtx);
-  scopeCtxRef.current = scopeCtx;
+  const remoteMachineRef = useLatestRef(remoteMachine);
+  const scopeCtxRef = useLatestRef(scopeCtx);
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to local or remote HostClient settings feed for the active machine scope
   useEffect(() => {

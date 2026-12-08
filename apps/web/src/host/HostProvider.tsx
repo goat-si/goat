@@ -266,6 +266,30 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
+const subscribeWithoutHost = () => () => {};
+
+/**
+ * useHostSelector for components that also render without a HostProvider (`client` null gives `fallback`). Reading
+ * `client.getSnapshot()` in render instead would let React Compiler keep the first answer for the client's lifetime.
+ */
+export function useOptionalHostSelector<T>(
+  client: HostClient | null,
+  select: (s: HostSnapshot) => T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean = shallowEqual,
+): T {
+  const last = useRef<{ value: T } | null>(null);
+  const read = () => {
+    if (client === null) return fallback;
+    const value = select(client.getSnapshot());
+    const prev = last.current;
+    if (prev && equal(prev.value, value)) return prev.value;
+    last.current = { value };
+    return value;
+  };
+  return useSyncExternalStore(client === null ? subscribeWithoutHost : client.subscribe, read, () => fallback);
+}
+
 /** The same host context with another client for one subtree (a page scoped to another machine), without the
  * mounted host's side effects (wake, visibility, the active client). */
 export function ScopedClientProvider({ client, children }: { readonly client: HostClient; readonly children: ReactNode }) {

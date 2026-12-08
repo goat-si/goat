@@ -254,15 +254,6 @@ impl RemoteDispatchService {
         }
     }
 
-    /// A dispatch kept under a new correlation id (the peer answered with its own).
-    pub(super) fn rename_awaited(&self, from: &str, to: &str) {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = guard.persisted.awaited_results.remove(from) {
-            guard.persisted.awaited_results.insert(to.to_owned(), entry);
-            self.persist_locked(&guard.persisted);
-        }
-    }
-
     /// Whether `thread_id` waits on the result of a launch or dispatch of its own: now (`at:
     /// None`), or at its log position `at`.
     fn awaits_results(&self, host: &Host, thread_id: &ThreadId, at: Option<u64>) -> bool {

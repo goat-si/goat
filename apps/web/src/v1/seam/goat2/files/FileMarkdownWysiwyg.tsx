@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Live WYSIWYG Markdown editor for the Right Panel Files surface powered by @tiptap/react + @tiptap/starter-kit.
 // Default editing experience for writable .md files: edits headings, prose, marks, links, lists, checklists,
 // quotes, and code blocks live while preserving YAML frontmatter, GFM tables, Mermaid diagrams, GitHub Alerts,
@@ -23,7 +24,6 @@ import {
   markdownBodyToWysiwygHtml,
   splitMarkdownFrontmatter,
   wysiwygDocToMarkdown,
-  type MarkdownEnvelope,
   type RawMarkdownBlockKind,
 } from "./markdownWysiwygCodec";
 import {
@@ -124,27 +124,23 @@ export function FileMarkdownWysiwyg({
   const [frontmatterOpen, setFrontmatterOpen] = useState(false);
 
   const envelope = splitMarkdownFrontmatter(contents);
-  const envelopeRef = useRef<MarkdownEnvelope>(envelope);
-  envelopeRef.current = envelope;
+  const envelopeRef = useLatestRef(envelope);
 
   const lastEmittedRef = useRef<string>(contents);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const onSaveNowRef = useRef(onSaveNow);
-  onSaveNowRef.current = onSaveNow;
+  const onChangeRef = useLatestRef(onChange);
+  const onSaveNowRef = useLatestRef(onSaveNow);
   const lastSeparator = Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"));
   const imageBaseDir =
     lastSeparator >= 0
       ? resolvePathLinkTarget(relativePath.slice(0, lastSeparator + 1), cwd)
       : cwd;
-  const rawBlockCtxRef = useRef<RawBlockContext>({
+  const rawBlockCtxRef = useLatestRef<RawBlockContext>({
     cwd,
     imageBaseDir,
     threadRef,
     workspaceMutationId,
     onSwitchToSource,
   });
-  rawBlockCtxRef.current = { cwd, imageBaseDir, threadRef, workspaceMutationId, onSwitchToSource };
 
   const [rawBlockExtension] = useState(() =>
     RawMarkdownBlockExtension.extend({

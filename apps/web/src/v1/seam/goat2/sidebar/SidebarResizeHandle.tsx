@@ -4,6 +4,7 @@
 import { useCallback, type KeyboardEvent } from "react";
 import { useResizeDrag } from "../../../hooks/useResizeDrag.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 const KEYBOARD_STEP_PX = 16;
 
@@ -104,60 +105,61 @@ export function SidebarResizeHandle({
   );
 
   return (
-    <div
-      ref={drag.ref}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={t("sidebar.resize.aria")}
-      aria-valuenow={Math.round(width)}
-      aria-valuemin={Math.round(minWidth)}
-      aria-valuemax={Math.round(maxWidth)}
-      tabIndex={0}
-      data-sidebar-resize-handle=""
-      data-resize-handle="vertical"
-      title={t("sidebar.resize.title")}
-      onPointerEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
-      onPointerLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
-      onMouseEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
-      onMouseLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
-      onFocus={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
-      onBlur={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
-      onPointerDown={drag.onPointerDown}
-      onPointerMove={drag.onPointerMove}
-      onPointerUp={drag.onPointerUp}
-      onPointerCancel={drag.onPointerCancel}
-      onLostPointerCapture={drag.onLostPointerCapture}
-      onDoubleClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onReset();
-      }}
-      onKeyDown={handleKeyDown}
-      style={{
-        bottom: "var(--sidebar-resize-bottom, 14px)",
-        boxSizing: "border-box",
-        cursor: "col-resize",
-        position: "absolute",
-        right: -5,
-        top: "var(--sidebar-resize-top, 14px)",
-        touchAction: "none",
-        width: 10,
-        zIndex: 25,
-      }}
-    >
-      <span
-        aria-hidden="true"
-        data-sidebar-resize-hairline=""
-        data-resize-rail=""
-        style={{
-          bottom: 0,
-          left: 4.25,
-          pointerEvents: "none",
-          position: "absolute",
-          top: 0,
-          width: 1.5,
+    <HintTooltip label={t("sidebar.resize.title")} side="right" describe>
+      <div
+        ref={drag.ref}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("sidebar.resize.aria")}
+        aria-valuenow={Math.round(width)}
+        aria-valuemin={Math.round(minWidth)}
+        aria-valuemax={Math.round(maxWidth)}
+        tabIndex={0}
+        data-sidebar-resize-handle=""
+        data-resize-handle="vertical"
+        onPointerEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+        onPointerLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+        onMouseEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+        onMouseLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+        onFocus={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+        onBlur={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+        onPointerDown={drag.onPointerDown}
+        onPointerMove={drag.onPointerMove}
+        onPointerUp={drag.onPointerUp}
+        onPointerCancel={drag.onPointerCancel}
+        onLostPointerCapture={drag.onLostPointerCapture}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onReset();
         }}
-      />
-    </div>
+        onKeyDown={handleKeyDown}
+        style={{
+          bottom: "var(--sidebar-resize-bottom, 14px)",
+          boxSizing: "border-box",
+          cursor: "col-resize",
+          position: "absolute",
+          right: -5,
+          top: "var(--sidebar-resize-top, 14px)",
+          touchAction: "none",
+          width: 10,
+          zIndex: 25,
+        }}
+      >
+        <span
+          aria-hidden="true"
+          data-sidebar-resize-hairline=""
+          data-resize-rail=""
+          style={{
+            bottom: 0,
+            left: 4.25,
+            pointerEvents: "none",
+            position: "absolute",
+            top: 0,
+            width: 1.5,
+          }}
+        />
+      </div>
+    </HintTooltip>
   );
 }
