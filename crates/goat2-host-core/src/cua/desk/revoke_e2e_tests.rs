@@ -55,6 +55,7 @@ async fn person_runs_and_a_revoke_on_a_real_host() {
             }) {
                 return run;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -240,6 +241,7 @@ async fn c547_commands_and_same_run_revoke_end_to_end() {
             }) {
                 return run;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -248,6 +250,7 @@ async fn c547_commands_and_same_run_revoke_end_to_end() {
     // The desk reads the active run from the host's runtime; wait until the host publishes it.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while host.runtime_of(&t).and_then(|rt| rt.active_run).as_ref() != Some(&run) {
+            // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })

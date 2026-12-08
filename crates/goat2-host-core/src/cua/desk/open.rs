@@ -5,6 +5,7 @@ use super::*;
 impl HostDesk {
     /// Opens the request `base` (or its next attempt after one closed undecided, or after a
     /// same-run revoke when `revoke_base` is set) in the thread's active run, once.
+    // discipline-allow: suppression-reason moved unchanged from cua/desk.rs
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn open(
         &self,
@@ -29,6 +30,7 @@ impl HostDesk {
         .await
     }
 
+    // discipline-allow: suppression-reason moved unchanged from cua/desk.rs
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_with(
         &self,

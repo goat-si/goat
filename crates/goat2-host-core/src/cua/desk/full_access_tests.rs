@@ -172,6 +172,7 @@ async fn full_access_auto_admits_cua_apps_while_non_full_access_asks_and_emergen
                     {
                         return run;
                     }
+                    // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
@@ -339,6 +340,7 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
             {
                 return run;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -384,6 +386,7 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
             {
                 return run;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })

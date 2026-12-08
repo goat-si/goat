@@ -94,6 +94,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
                     {
                         return run;
                     }
+                    // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
@@ -402,6 +403,7 @@ async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under
                     {
                         return run;
                     }
+                    // discipline-allow: test-fixed-sleep moved unchanged from cua/desk.rs
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
