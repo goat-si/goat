@@ -1,9 +1,9 @@
-import { useFocusEffect } from "@react-navigation/native";
 import {
   pullRequestChecksRefreshIntervalMs,
   resolvePullRequestDetailChecks,
 } from "@goat/client-runtime/pull-request-checks";
 import type { PullRequestDetail } from "@goat/contracts";
+import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
@@ -11,8 +11,8 @@ import { usePullRequestConnected } from "./usePullRequestConnected";
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";
 
 /**
- * Re-reads only the checks while an open change request is on screen, so a running CI shows up
- * without paying for a full detail read every poll.
+ * Re-reads only the checks while an open change request is on screen and the app is in the
+ * foreground, so a running CI shows up without paying for a full detail read every poll.
  */
 export function usePullRequestLiveChecks(
   params: PullRequestParams,
@@ -32,11 +32,6 @@ export function usePullRequestLiveChecks(
   const enabled =
     connected && supported && live?.state === "open" && !(checks.isSuccess && checks.data === null);
   const intervalMs = pullRequestChecksRefreshIntervalMs(live?.checks ?? []);
-  const { refresh } = checks;
-  useFocusEffect(() => {
-    if (!enabled) return;
-    const timer = setInterval(refresh, intervalMs);
-    return () => clearInterval(timer);
-  });
+  useFocusedForegroundInterval(checks.refresh, intervalMs, enabled);
   return live;
 }

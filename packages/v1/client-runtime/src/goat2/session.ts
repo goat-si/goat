@@ -72,6 +72,7 @@ import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } 
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2LiveViewMethods } from "./liveViewMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
+import { registerGoat2McpAppMethods } from "./mcpAppMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
@@ -563,8 +564,54 @@ function toV1CuaHostStatus(permissions: ComputerUsePermissions | undefined): Cua
     running: ready,
     ...(reason !== undefined && !ready ? { failure: reason } : {}),
     ...(display !== undefined ? { display } : {}),
+    readiness: toV1CuaReadiness(permissions, ready, reason),
     tools: !enabled ? "off" : ready ? "available" : "unavailable",
   });
+}
+
+function toV1CuaGrant(grant: ComputerUsePermissions["accessibility"], ready: boolean) {
+  if (grant === "granted") return "granted" as const;
+  if (grant === "missing") return "denied" as const;
+  // The host reports unknown for a grant the platform does not have. A ready answer means the
+  // driver found nothing missing, so that grant gates nothing; otherwise it stays unchecked.
+  return ready ? ("granted" as const) : ("unknown" as const);
+}
+
+/**
+ * The v1 readiness steps from the host's permissions answer. A ready answer proves every step.
+ * Any other answer proves only the grants it names: the helper, capture, tree and input stay
+ * unconfirmed, which setup shows as checked once the helper is confirmed, never as ready or
+ * unsupported.
+ */
+function toV1CuaReadiness(
+  permissions: ComputerUsePermissions,
+  ready: boolean,
+  reason: string | undefined,
+): NonNullable<CuaHostStatus["readiness"]> {
+  const grants = {
+    accessibility: toV1CuaGrant(permissions.accessibility, ready),
+    screenCapture: toV1CuaGrant(permissions.screenRecording, ready),
+  };
+  if (ready) {
+    return {
+      grants,
+      helper: "authenticated",
+      capture: "ready",
+      tree: "ready",
+      input: "background",
+      blockers: [],
+      reasons: [],
+    };
+  }
+  return {
+    grants,
+    helper: "unauthenticated",
+    capture: "unavailable",
+    tree: "unavailable",
+    input: "unavailable",
+    blockers: [],
+    reasons: reason !== undefined ? [reason] : [],
+  };
 }
 
 function checkGoat2ComputerUse(wire: Wire): Effect.Effect<CuaHostStatus, unknown> {
@@ -773,6 +820,7 @@ export const goat2Methods: Record<
   registerGoat2BotChannelMethods(),
   registerGoat2BotModelPolicyMethods(),
   registerGoat2MediaMethods(),
+  registerGoat2McpAppMethods(),
   registerGoat2MemoryMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -8,20 +9,33 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 type AtomListener = (result: AsyncResult.AsyncResult<unknown, unknown>) => void;
+type CommandSpec = {
+  readonly label: string;
+  readonly execute: (input: Record<string, never>) => Effect.Effect<unknown, unknown, unknown>;
+};
+
+const reactiveAtom = () => ({ id: ++mocks.atomCounter });
 
 const mocks = vi.hoisted(() => ({
   listeners: new Map<unknown, Set<AtomListener>>(),
   values: new Map<unknown, AsyncResult.AsyncResult<unknown, unknown>>(),
   atomsByEnv: new Map<string, { readonly id: number }>(),
   atomCounter: 0,
+  runtime: {} as { atom?: (() => { readonly id: number }) | undefined },
+  commandSpecs: new Map<string, unknown>(),
+  readCaps: undefined as unknown as (request: {
+    readonly environmentId: unknown;
+    readonly input: Record<string, never>;
+  }) => Promise<AsyncResult.AsyncResult<unknown, unknown>>,
   reset() {
     this.listeners.clear();
     this.values.clear();
     this.atomsByEnv.clear();
     this.atomCounter = 0;
+    this.readCaps = async () => AsyncResult.success([]);
   },
   emit(atom: unknown, value: AsyncResult.AsyncResult<unknown, unknown>) {
     this.values.set(atom, value);
@@ -32,18 +46,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@goat/client-runtime/state/runtime", () => ({
-  createEnvironmentCommand: (_runtime: unknown, spec: { readonly label: string }) => ({
-    label: spec.label,
-  }),
+  createEnvironmentCommand: (_runtime: unknown, spec: { readonly label: string }) => {
+    mocks.commandSpecs.set(spec.label, spec);
+    return { label: spec.label };
+  },
 }));
 
 vi.mock("../connection/runtime", () => ({
-  connectionAtomRuntime: {
-    atom: () => {
-      const atom = { id: ++mocks.atomCounter };
-      return atom;
-    },
-  },
+  connectionAtomRuntime: mocks.runtime,
 }));
 
 vi.mock("./atom-registry", () => ({
@@ -64,12 +74,13 @@ vi.mock("./atom-registry", () => ({
 }));
 
 vi.mock("./use-atom-command", () => ({
-  useAtomCommand: () => vi.fn(async () => AsyncResult.success([])),
+  useAtomCommand: () => mocks.readCaps,
 }));
 
 import {
   createGoat2PhoneCapabilitiesStream,
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
   hasGoat2PhoneCapability,
   useGoat2PhoneCapabilities,
@@ -81,6 +92,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 describe("useGoat2PhoneCapabilities reactive reconnect refresh (P3-18)", () => {
   beforeEach(() => {
     mocks.reset();
+    mocks.runtime.atom = reactiveAtom;
   });
 
   it("refreshes advertised live-view capabilities reactively across disconnect and reconnect", () => {
@@ -230,3 +242,83 @@ describe("useGoat2PhoneCapabilities reactive reconnect refresh (P3-18)", () => {
     ]);
   });
 });
+
+type SessionRef = SubscriptionRef.SubscriptionRef<Option.Option<{ readonly client: unknown }>>;
+
+const readCommandSpec = () => mocks.commandSpecs.get("read phone capabilities") as CommandSpec;
+
+/** Runs the real read command against a supervisor whose session the test controls. */
+const readThroughCommand = (sessionRef: SessionRef) => async () => {
+  const value = await Effect.runPromise(
+    readCommandSpec()
+      .execute({})
+      .pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, {
+          session: sessionRef,
+        } as never),
+      ) as Effect.Effect<unknown>,
+  );
+  return AsyncResult.success(value);
+};
+
+const connectedClient = (capabilities: ReadonlyArray<string>) => ({
+  client: { "goat2.phoneCapabilities": () => Effect.succeed(capabilities) },
+});
+
+describe("useGoat2PhoneCapabilities before the session exists (non-reactive read)", () => {
+  beforeEach(() => {
+    mocks.reset();
+    mocks.runtime.atom = undefined;
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reports a missing session distinctly from a host with no capabilities", async () => {
+    const sessionRef = Effect.runSync(
+      SubscriptionRef.make<Option.Option<{ readonly client: unknown }>>(Option.none()),
+    );
+    const read = readThroughCommand(sessionRef);
+    const before = await read();
+    expect(AsyncResult.isSuccess(before) ? before.value : "failed").toBeNull();
+    Effect.runSync(SubscriptionRef.set(sessionRef, Option.some(connectedClient([]))));
+    const after = await read();
+    expect(AsyncResult.isSuccess(after) ? after.value : "failed").toEqual([]);
+  });
+
+  it("stays unloaded until the session connects, then loads computer_use_stop", async () => {
+    const sessionRef = Effect.runSync(
+      SubscriptionRef.make<Option.Option<{ readonly client: unknown }>>(Option.none()),
+    );
+    mocks.readCaps = readThroughCommand(sessionRef);
+    const observed: { value: Goat2PhoneCapabilitiesState | null } = { value: null };
+    function Probe() {
+      observed.value = useGoat2PhoneCapabilities(EnvironmentId.make("env-fallback"), true);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => {
+      root.render(<Probe />);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(observed.value).toEqual({ loaded: false, capabilities: [] });
+
+    Effect.runSync(
+      SubscriptionRef.set(sessionRef, Option.some(connectedClient(["computer_use_stop"]))),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(observed.value?.loaded).toBe(true);
+    expect(
+      hasGoat2PhoneCapability(observed.value!.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP),
+    ).toBe(true);
+
+    act(() => root.unmount());
+  });
+});
+
