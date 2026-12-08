@@ -420,6 +420,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<HostSample>(&cfg)?;
         export::<FleetMachineWork>(&cfg)?;
         export::<FleetAgentWork>(&cfg)?;
+        export::<ThreadCounters>(&cfg)?;
         export::<FleetMachine>(&cfg)?;
         export::<FleetSnapshot>(&cfg)?;
         export::<FleetRelayUsage>(&cfg)?;

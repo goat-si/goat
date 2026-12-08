@@ -22,6 +22,7 @@ fn sample_machine_summary(node_id: &str, name: &str, running: u32) -> FleetMachi
         cached: None,
         last_seen_at: Some("2026-12-01T12:00:00Z".into()),
         version: Some("0.9.0".into()),
+        counters: None,
     }
 }
 
@@ -113,6 +114,7 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
         cached: None,
         last_seen_at: None,
         version: None,
+        counters: None,
     };
     let min_val = serde_json::to_value(&minimal).unwrap();
     assert!(validator.is_valid(&min_val));
@@ -242,4 +244,54 @@ fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
     });
     assert!(serde_json::from_value::<HostFrame>(bad_delta.clone()).is_err());
     assert!(!validator.is_valid(&bad_delta));
+}
+
+
+/// P1: authoritative thread counters ride on FleetMachineWork and FleetMachineSummary as one optional object
+/// (absent from older hosts, never null), with a JSON-safe counterSeq.
+#[test]
+fn thread_counters_are_optional_absent_only_and_json_safe() {
+    use goat2_contracts::{Epoch, FleetMachineWork, ThreadCounters};
+    let counters = ThreadCounters {
+        store_epoch: Epoch::new("store-epoch-1"),
+        counter_seq: 42,
+        running: 1,
+        attention: 1,
+        completed: 5,
+        completed_unread: 2,
+        failed: 1,
+        total: 9,
+    };
+    let mut summary = sample_machine_summary("mac-1", "MacBook", 1);
+    summary.counters = Some(counters.clone());
+    let value = serde_json::to_value(&summary).unwrap();
+    assert_eq!(
+        value["counters"],
+        json!({"storeEpoch":"store-epoch-1","counterSeq":42,"running":1,"attention":1,"completed":5,
+               "completedUnread":2,"failed":1,"total":9})
+    );
+    let validator =
+        jsonschema::validator_for(&codegen::schema_value::<FleetMachineSummary>()).unwrap();
+    assert!(validator.is_valid(&value));
+    assert_eq!(
+        serde_json::from_value::<FleetMachineSummary>(value.clone()).unwrap(),
+        summary
+    );
+    let mut null = value.clone();
+    null["counters"] = Value::Null;
+    assert!(serde_json::from_value::<FleetMachineSummary>(null.clone()).is_err());
+    assert!(!validator.is_valid(&null));
+    let mut unsafe_seq = value;
+    unsafe_seq["counters"]["counterSeq"] = json!(limits::MAX_SAFE_WIRE_INTEGER + 1);
+    assert!(serde_json::from_value::<FleetMachineSummary>(unsafe_seq.clone()).is_err());
+    assert!(!validator.is_valid(&unsafe_seq));
+
+    let old = json!({"running":1,"attention":0,"agents":[]});
+    assert_eq!(
+        serde_json::from_value::<FleetMachineWork>(old).unwrap().counters,
+        None,
+        "a host before P1 sends no counters"
+    );
+    let work = json!({"running":1,"attention":0,"agents":[],"counters":null});
+    assert!(serde_json::from_value::<FleetMachineWork>(work).is_err());
 }

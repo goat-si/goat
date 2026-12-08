@@ -4377,6 +4377,28 @@ export const fleet_machine_work__canonical = {
   "running": 2
 } satisfies FleetMachineWork;
 
+export const fleet_machine_work__with_counters = {
+  "agents": [
+    {
+      "attention": 1,
+      "instanceId": "codex",
+      "running": 1
+    }
+  ],
+  "attention": 1,
+  "counters": {
+    "attention": 1,
+    "completed": 5,
+    "completedUnread": 2,
+    "counterSeq": 42,
+    "failed": 1,
+    "running": 1,
+    "storeEpoch": "store-epoch-1",
+    "total": 9
+  },
+  "running": 1
+} satisfies FleetMachineWork;
+
 export const fleet_relay_usage__example = {
   "bytesToday": 5000000001,
   "capBytes": 30000000000,

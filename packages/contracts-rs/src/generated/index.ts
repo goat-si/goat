@@ -1031,6 +1031,7 @@ export type * from "./ThreadCapabilities.ts";
 export type * from "./ThreadCard.ts";
 export type * from "./ThreadCardPullRequest.ts";
 export type * from "./ThreadChanged.ts";
+export type * from "./ThreadCounters.ts";
 export type * from "./ThreadCreated.ts";
 export type * from "./ThreadCursor.ts";
 export type * from "./ThreadDeleteReceipt.ts";

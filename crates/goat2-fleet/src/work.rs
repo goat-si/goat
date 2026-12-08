@@ -3,10 +3,19 @@
 //! time, so the fleet feed never walks every thread (PRD perf.md #14). Each thread counts once and attention wins over
 //! running (v1 fleetThreadStates, packages/client-runtime/src/state/fleet.ts:116 @916b5ccc1b2); attention is the inbox
 //! rule (openAsks + openResends > 0), running a live run.
+//!
+//! P1 (3-plane fleet sync, owner 2026-12-08): the same pass keeps the authoritative [ThreadCounters] (completed,
+//! completed unread, failed, total), so a UI reads counts from the host and never counts the cards it holds. Every
+//! transition is one step of a monotonic `counterSeq` within the store's epoch: a thread that stops running and
+//! finishes moves `{running: -1, completed: +1}` in one step. [WorkCounter::reset] rebuilds from the store's cards
+//! and moves the seq only when the counts differ (drift repaired, never a spurious step).
 
 use std::collections::{BTreeMap, HashMap};
 
-use goat2_contracts::{FleetAgentWork, FleetMachineWork, ThreadCard, ThreadStatus};
+use goat2_contracts::{
+    Epoch, FleetAgentWork, FleetMachineWork, LatestRunOutcome, ThreadCard, ThreadCounters,
+    ThreadStatus,
+};
 
 /// Most agent rows sent (lane C's bound).
 pub const MAX_AGENTS: usize = 32;
@@ -33,6 +42,40 @@ pub fn thread_work(card: &ThreadCard) -> Option<ThreadWork> {
     })
 }
 
+/// Which counters one thread is in (P1). `work` is its running/attention share ([thread_work]); the finished
+/// buckets follow [ThreadCounters]' rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadTally {
+    pub work: Option<ThreadWork>,
+    pub completed: bool,
+    pub completed_unread: bool,
+    pub failed: bool,
+}
+
+/// A card's tally: completed when it neither runs nor needs the person, is not live (queued, running or waiting on
+/// the person, unless fenced: a fenced thread counts as stopped), is not archived, and its last run finished (an
+/// outcome, or status failed). Unread and failed are subsets of completed.
+pub fn thread_tally(card: &ThreadCard) -> ThreadTally {
+    let work = thread_work(card);
+    let live = card.fenced.is_none()
+        && matches!(
+            card.status,
+            ThreadStatus::Running | ThreadStatus::Queued | ThreadStatus::NeedsYou
+        );
+    let status_failed = card.status == ThreadStatus::Failed;
+    let completed = work.is_none()
+        && !live
+        && card.archived_at.is_none()
+        && (card.latest_run_outcome.is_some() || status_failed);
+    ThreadTally {
+        work,
+        completed,
+        completed_unread: completed && card.unread,
+        failed: completed
+            && (status_failed || card.latest_run_outcome == Some(LatestRunOutcome::Failed)),
+    }
+}
+
 /// Lane C's instance id rule (ASCII alphanumeric first, then alphanumeric, `.`, `_`, `-`, at most 256): a row
 /// with any other id would make the whole frame unserializable, so it is left out of the agent rows (it still
 /// counts in the totals).
@@ -45,56 +88,89 @@ fn valid_instance_id(id: &str) -> bool {
             .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-')))
 }
 
-/// The counters, keyed by thread, with each card's `cardSeq` so an older update never overwrites a newer one.
+/// The counters, keyed by thread, with each card's `cardSeq` so an older update never overwrites a newer one. Only
+/// this host's own cards count: a relayed card (`machine` set) is ignored.
 #[derive(Debug, Default)]
 pub struct WorkCounter {
-    threads: HashMap<String, (u64, Option<ThreadWork>)>,
+    threads: HashMap<String, (u64, ThreadTally)>,
     /// (running, attention) per provider instance.
     agents: BTreeMap<String, (u32, u32)>,
     running: u32,
     attention: u32,
+    completed: u32,
+    completed_unread: u32,
+    failed: u32,
+    /// The store's card index epoch; counters are sent only once it is known.
+    store_epoch: Option<Epoch>,
+    /// One step per transition, never back (rebuilds included).
+    counter_seq: u64,
+}
+
+fn bump(v: &mut u32, sign: i64) {
+    *v = (i64::from(*v) + sign).clamp(0, i64::from(u32::MAX)) as u32;
 }
 
 impl WorkCounter {
-    fn add(&mut self, work: &ThreadWork, sign: i64) {
+    /// Counters for a store whose card index epoch is `store_epoch`.
+    pub fn with_store_epoch(store_epoch: Epoch) -> Self {
+        WorkCounter {
+            store_epoch: Some(store_epoch),
+            ..WorkCounter::default()
+        }
+    }
+
+    fn add_work(&mut self, work: &ThreadWork, sign: i64) {
         let entry = self.agents.entry(work.instance_id.clone()).or_default();
         let (total, slot) = if work.attention {
             (&mut self.attention, &mut entry.1)
         } else {
             (&mut self.running, &mut entry.0)
         };
-        let bump = |v: &mut u32| *v = (i64::from(*v) + sign).clamp(0, i64::from(u32::MAX)) as u32;
-        bump(total);
-        bump(slot);
+        bump(total, sign);
+        bump(slot, sign);
         if *entry == (0, 0) {
             self.agents.remove(&work.instance_id);
         }
     }
 
-    /// A card changed. Returns whether the counters changed (the feed wakes only then).
+    fn add(&mut self, tally: &ThreadTally, sign: i64) {
+        if let Some(work) = &tally.work {
+            self.add_work(work, sign);
+        }
+        if tally.completed {
+            bump(&mut self.completed, sign);
+        }
+        if tally.completed_unread {
+            bump(&mut self.completed_unread, sign);
+        }
+        if tally.failed {
+            bump(&mut self.failed, sign);
+        }
+    }
+
+    /// A card changed. Returns whether the counters changed (the feed wakes only then); every change is one step
+    /// of `counterSeq`, whatever moved together in it.
     pub fn update(&mut self, card: &ThreadCard) -> bool {
+        if card.machine.is_some() {
+            return false;
+        }
         let id = card.id.as_str();
-        let next = thread_work(card);
+        let next = thread_tally(card);
         match self.threads.get(id) {
             Some((seq, _)) if *seq > card.card_seq => return false,
             Some((_, current)) if *current == next => {
                 self.threads.insert(id.to_owned(), (card.card_seq, next));
                 return false;
             }
-            // A new thread that neither runs nor needs the person changes no count.
-            None if next.is_none() => {
-                self.threads.insert(id.to_owned(), (card.card_seq, None));
-                return false;
-            }
             _ => {}
         }
-        if let Some((_, Some(before))) = self.threads.get(id).cloned() {
+        // a new thread changes `total` at least
+        if let Some((_, before)) = self.threads.get(id).cloned() {
             self.add(&before, -1);
         }
-        if let Some(work) = &next {
-            self.add(work, 1);
-        }
+        self.add(&next, 1);
         self.threads.insert(id.to_owned(), (card.card_seq, next));
+        self.counter_seq += 1;
         true
     }
 
@@ -104,27 +180,72 @@ impl WorkCounter {
             Some((seq, _)) if *seq > card_seq => false,
             Some(_) => {
                 let (_, before) = self.threads.remove(thread_id).expect("present");
-                match before {
-                    Some(work) => {
-                        self.add(&work, -1);
-                        true
-                    }
-                    None => false,
-                }
+                self.add(&before, -1);
+                self.counter_seq += 1;
+                true
             }
             None => false,
         }
     }
 
-    /// Start over from these cards (startup, or after the card feed lagged).
-    pub fn reset<'a>(&mut self, cards: impl IntoIterator<Item = &'a ThreadCard>) {
-        *self = WorkCounter::default();
+    /// Start over from these cards (startup, after the card feed lagged or reset, and the periodic reconcile),
+    /// keeping the store epoch. Returns whether any count differs from before; only then does `counterSeq` take
+    /// one step, so a rebuild that finds no drift sends nothing.
+    pub fn reset<'a>(&mut self, cards: impl IntoIterator<Item = &'a ThreadCard>) -> bool {
+        let before = (self.work_counts(), self.agents.clone());
+        let seq = self.counter_seq;
+        let store_epoch = self.store_epoch.take();
+        *self = WorkCounter {
+            store_epoch,
+            ..WorkCounter::default()
+        };
         for card in cards {
             self.update(card);
         }
+        let changed = (self.work_counts(), self.agents.clone()) != before;
+        self.counter_seq = seq + u64::from(changed);
+        changed
     }
 
-    /// The counters as lane C's FleetMachineWork: agents by running descending, then instance id; at most 32.
+    /// Adopt the store's card index epoch (it changes when the store opens again). A new epoch is a change.
+    pub fn set_store_epoch(&mut self, epoch: Epoch) -> bool {
+        if self.store_epoch.as_ref() == Some(&epoch) {
+            return false;
+        }
+        self.store_epoch = Some(epoch);
+        self.counter_seq += 1;
+        true
+    }
+
+    /// (running, attention, completed, completed unread, failed, total).
+    fn work_counts(&self) -> (u32, u32, u32, u32, u32, u32) {
+        (
+            self.running,
+            self.attention,
+            self.completed,
+            self.completed_unread,
+            self.failed,
+            u32::try_from(self.threads.len()).unwrap_or(u32::MAX),
+        )
+    }
+
+    /// The authoritative counters, once the store epoch is known.
+    pub fn counters(&self) -> Option<ThreadCounters> {
+        let (running, attention, completed, completed_unread, failed, total) = self.work_counts();
+        Some(ThreadCounters {
+            store_epoch: self.store_epoch.clone()?,
+            counter_seq: self.counter_seq,
+            running,
+            attention,
+            completed,
+            completed_unread,
+            failed,
+            total,
+        })
+    }
+
+    /// The counters as lane C's FleetMachineWork: agents by running descending, then instance id; at most 32; with
+    /// [ThreadCounters] once the store epoch is known.
     pub fn work(&self) -> FleetMachineWork {
         let mut agents: Vec<FleetAgentWork> = self
             .agents
@@ -143,6 +264,7 @@ impl WorkCounter {
             running: self.running,
             attention: self.attention,
             agents,
+            counters: self.counters(),
         }
     }
 }
@@ -184,10 +306,8 @@ mod tests {
         assert!(c.update(&card("a", 1, "running", 0, None, "codex")));
         assert!(c.update(&card("b", 1, "running", 1, None, "codex")));
         assert!(c.update(&card("c", 1, "idle", 0, Some(1), "claude")));
-        assert!(
-            !c.update(&card("d", 1, "idle", 0, None, "codex")),
-            "idle without asks adds nothing"
-        );
+        // idle without asks adds nothing to running or attention (it still counts in P1's total)
+        c.update(&card("d", 1, "idle", 0, None, "codex"));
         let w = c.work();
         assert_eq!((w.running, w.attention), (1, 2));
         let rows: Vec<_> = w
@@ -265,5 +385,118 @@ mod tests {
         assert_eq!(w.agents.len(), MAX_AGENTS);
         assert_eq!(w.agents[0].instance_id.as_str(), "inst00");
         assert!(serde_json::to_string(&w).is_ok());
+    }
+
+    fn finished(id: &str, seq: u64, outcome: &str, unread: bool) -> ThreadCard {
+        let mut c = card(id, seq, "idle", 0, None, "codex");
+        c.latest_run_outcome = Some(serde_json::from_value(serde_json::json!(outcome)).unwrap());
+        c.unread = unread;
+        c
+    }
+
+    fn counts(c: &WorkCounter) -> (u64, [u32; 6]) {
+        let t = c.counters().expect("store epoch known");
+        (
+            t.counter_seq,
+            [
+                t.running,
+                t.attention,
+                t.completed,
+                t.completed_unread,
+                t.failed,
+                t.total,
+            ],
+        )
+    }
+
+    /// P1: running -> completed moves {running: -1, completed: +1} in ONE counterSeq step; reading it moves only the
+    /// unread count; a failed run is completed and failed; removal drops the total.
+    #[test]
+    fn a_finished_run_moves_running_to_completed_in_one_step() {
+        let mut c = WorkCounter::with_store_epoch(Epoch::new("e1"));
+        assert_eq!(counts(&c), (0, [0, 0, 0, 0, 0, 0]));
+        assert!(c.update(&card("a", 1, "running", 0, None, "codex")));
+        assert_eq!(counts(&c), (1, [1, 0, 0, 0, 0, 1]));
+        assert!(c.update(&finished("a", 2, "completed", true)));
+        assert_eq!(counts(&c), (2, [0, 0, 1, 1, 0, 1]), "one step");
+        // mark_read republishes the same cardSeq with unread false
+        assert!(c.update(&finished("a", 2, "completed", false)));
+        assert_eq!(counts(&c), (3, [0, 0, 1, 0, 0, 1]));
+        assert!(
+            !c.update(&finished("a", 3, "completed", false)),
+            "no change, no step"
+        );
+        assert_eq!(counts(&c).0, 3);
+        assert!(c.update(&finished("b", 1, "failed", true)));
+        assert_eq!(counts(&c), (4, [0, 0, 2, 1, 1, 2]));
+        // an older card never wins
+        assert!(!c.update(&card("b", 0, "running", 0, None, "codex")));
+        assert!(c.remove("b", 2));
+        assert_eq!(counts(&c), (5, [0, 0, 1, 0, 0, 1]));
+        assert_eq!(c.work().counters, c.counters());
+    }
+
+    #[test]
+    fn live_archived_never_run_and_relayed_cards_are_not_completed() {
+        let mut c = WorkCounter::with_store_epoch(Epoch::new("e1"));
+        // a new thread that never ran counts in total only
+        c.update(&card("new", 1, "idle", 0, None, "codex"));
+        // asks win over a finished outcome: attention, not completed
+        let mut asking = finished("ask", 1, "completed", true);
+        asking.open_asks = 1;
+        c.update(&asking);
+        let mut queued = finished("queued", 1, "completed", false);
+        queued.status = ThreadStatus::Queued;
+        c.update(&queued);
+        let mut archived = finished("archived", 1, "failed", true);
+        archived.archived_at = Some("2026-12-01T00:00:00Z".into());
+        c.update(&archived);
+        // status failed without an outcome is a failed completion
+        c.update(&card("broke", 1, "failed", 0, None, "codex"));
+        let mut relayed = finished("remote", 1, "completed", true);
+        relayed.machine =
+            Some(serde_json::from_value(serde_json::json!({"nodeId":"m","name":"m"})).unwrap());
+        assert!(
+            !c.update(&relayed),
+            "a relayed card is never this host's thread"
+        );
+        assert_eq!(counts(&c).1, [0, 1, 1, 0, 1, 5]);
+        // a fenced running card counts as stopped: completed when its last run finished
+        let mut fenced = finished("fenced", 1, "interrupted", false);
+        fenced.status = ThreadStatus::Running;
+        fenced.fenced = Some(goat2_contracts::ThreadFence {
+            at: goat2_contracts::IsoDateTime("2026-11-30T00:00:00.000Z".into()),
+            reason: goat2_contracts::FenceReason::LogWriteFailed,
+        });
+        c.update(&fenced);
+        assert_eq!(counts(&c).1, [0, 1, 2, 0, 1, 6]);
+    }
+
+    /// Rebuild repairs drift with one step and sends nothing when there is none; the seq never goes back.
+    #[test]
+    fn reset_steps_only_on_drift_and_counters_wait_for_the_store_epoch() {
+        let mut none = WorkCounter::default();
+        none.update(&finished("a", 1, "completed", false));
+        assert_eq!(
+            none.counters(),
+            None,
+            "no epoch yet: no counters on the wire"
+        );
+        assert!(none.set_store_epoch(Epoch::new("e1")));
+        assert!(!none.set_store_epoch(Epoch::new("e1")));
+
+        let mut c = WorkCounter::with_store_epoch(Epoch::new("e1"));
+        let cards = [
+            finished("a", 1, "completed", true),
+            card("b", 1, "running", 0, None, "codex"),
+        ];
+        assert!(c.reset(cards.iter()));
+        assert_eq!(counts(&c), (1, [1, 0, 1, 1, 0, 2]));
+        assert!(!c.reset(cards.iter()), "the same cards: no drift");
+        assert_eq!(counts(&c).0, 1);
+        // a missed removal is repaired by the rebuild in one step
+        assert!(c.reset(cards[..1].iter()));
+        assert_eq!(counts(&c), (2, [0, 0, 1, 1, 0, 1]));
+        assert_eq!(c.counters().unwrap().store_epoch, Epoch::new("e1"));
     }
 }
