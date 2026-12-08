@@ -220,6 +220,10 @@ pub struct HostOptions {
     /// loop; Some(service) runs it on a production host, `service` = it runs as the background
     /// service and may replace its own server ([production::apply_production_options]).
     pub auto_update_service: Option<bool>,
+    /// Whether this host is owned by the desktop app (`HostOwner::App`) or runs as a headless
+    /// background service (`HostOwner::Service`). Controls whether the fleet updater probes an
+    /// on-disk desktop `.app` bundle for the local machine row.
+    pub host_owner: crate::config::HostOwner,
     /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
     /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
     pub dev_data_dir: Option<PathBuf>,
@@ -411,6 +415,8 @@ impl HostOptions {
             browser_helper: None,
             memory_auto_download: false,
             auto_update_service: None,
+            // The serving binary sets the real owner from its parsed config (server.rs).
+            host_owner: crate::config::HostOwner::App,
             dev_data_dir: None,
             stop_unresponsive_after: Duration::from_secs(10),
             before_start_dispatch_hook: None,

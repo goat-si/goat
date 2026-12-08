@@ -164,15 +164,28 @@ pub(super) fn child_server_hub_block_reason(
     let mut sorted_hubs: Vec<&String> = hub_hosts.iter().collect();
     sorted_hubs.sort();
     for hub_host in sorted_hubs {
-        let hub_entries: Vec<&FleetServerUpdateEntry> = app_and_servers
+        let all_hub_entries: Vec<&FleetServerUpdateEntry> = app_and_servers
             .iter()
             .filter(|s| &s.host == hub_host)
             .collect();
-        if hub_entries.is_empty() {
+        if all_hub_entries.is_empty() {
             return Some(format!(
                 "Hub `{hub_host}` server status is unavailable; update Hub to {child_target} first"
             ));
         }
+        // Pen protocol compatibility is governed by the running HostServer (`goat2-host`).
+        // Fall back to DesktopApp entries only when no HostServer row exists for the Hub, so a
+        // stale unopened .app bundle never blocks Child server updates while HostServer is current.
+        let host_servers: Vec<&FleetServerUpdateEntry> = all_hub_entries
+            .iter()
+            .copied()
+            .filter(|s| s.kind == FleetServerKind::HostServer)
+            .collect();
+        let hub_entries = if host_servers.is_empty() {
+            all_hub_entries
+        } else {
+            host_servers
+        };
         for hub_entry in hub_entries {
             let effective_ver = updated_hub_versions
                 .get(&hub_entry.id)

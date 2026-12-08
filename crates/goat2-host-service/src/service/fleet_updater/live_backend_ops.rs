@@ -54,31 +54,20 @@ impl FleetBackend for LiveFleetBackend {
             let platform = current_platform_string();
             let mut snapshots = Vec::new();
 
-            // Report this host's GOAT 2 desktop app if it is installed or declared via env.
-            let desktop_version = std::env::var("GOAT_DESKTOP_APP_VERSION")
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty());
-            let installed_app = match &self.desktop_app_path {
-                Some(app) if tokio::fs::try_exists(app).await.unwrap_or(false) => Some(app),
-                _ => None,
-            };
-            let desktop_version = match (desktop_version, installed_app) {
-                (None, Some(app)) => tokio::fs::read_to_string(app.join("Contents/Info.plist"))
-                    .await
-                    .ok()
-                    .and_then(|p| goat2_fleet::desktop_app::plist_short_version(&p)),
-                (v, _) => v,
-            };
-            if desktop_version.is_some() || installed_app.is_some() {
-                snapshots.push(ServerProbeSnapshot {
-                    kind: FleetServerKind::DesktopApp,
-                    platform: platform.clone(),
-                    current_version: desktop_version,
-                    available_version: None,
-                    selectable: false,
-                    reason: Some("managed by desktop app updater".to_string()),
-                });
+            // Report this host's GOAT 2 desktop app only when an app actively owns this host
+            // (`HostOwner::App` with an installed bundle, or `GOAT_DESKTOP_APP_VERSION` injected).
+            // A headless `service` host must not emit a ghost DesktopApp row just because an
+            // unopened `.app` bundle sits in `/Applications/`.
+            let env_desktop_version = std::env::var("GOAT_DESKTOP_APP_VERSION").ok();
+            if let Some(desktop_snap) = resolve_local_desktop_snapshot(
+                self.host_owner,
+                self.desktop_app_path.as_deref(),
+                env_desktop_version,
+                &platform,
+            )
+            .await
+            {
+                snapshots.push(desktop_snap);
             }
 
             let available_version = self.fetch_latest_server_version().await;
@@ -676,6 +665,48 @@ impl FleetBackend for LiveFleetBackend {
             let _ = done.send(end);
         });
         Ok(result)
+    }
+}
+
+/// Resolves the local `DesktopApp` probe snapshot when this host is app-owned (`HostOwner::App`)
+/// with an installed bundle on disk, or when `GOAT_DESKTOP_APP_VERSION` is explicitly injected.
+/// Headless `HostOwner::Service` hosts ignore `desktop_app_path` so an unopened `.app` bundle on
+/// disk never emits a ghost DesktopApp row.
+pub(super) async fn resolve_local_desktop_snapshot(
+    host_owner: crate::config::HostOwner,
+    desktop_app_path: Option<&std::path::Path>,
+    env_desktop_version: Option<String>,
+    platform: &str,
+) -> Option<ServerProbeSnapshot> {
+    let env_version = env_desktop_version
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let installed_app = if host_owner == crate::config::HostOwner::App {
+        match desktop_app_path {
+            Some(app) if tokio::fs::try_exists(app).await.unwrap_or(false) => Some(app),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let desktop_version = match (env_version, installed_app) {
+        (None, Some(app)) => tokio::fs::read_to_string(app.join("Contents/Info.plist"))
+            .await
+            .ok()
+            .and_then(|p| goat2_fleet::desktop_app::plist_short_version(&p)),
+        (v, _) => v,
+    };
+    if desktop_version.is_some() || installed_app.is_some() {
+        Some(ServerProbeSnapshot {
+            kind: FleetServerKind::DesktopApp,
+            platform: platform.to_owned(),
+            current_version: desktop_version,
+            available_version: None,
+            selectable: false,
+            reason: Some("managed by desktop app updater".to_string()),
+        })
+    } else {
+        None
     }
 }
 

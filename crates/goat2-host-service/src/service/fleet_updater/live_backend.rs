@@ -24,6 +24,7 @@ impl LiveFleetBackend {
             agy_manifest_base_url: DEFAULT_AGY_MANIFEST_BASE_URL.to_string(),
             remote_peers,
             ssh_config_path,
+            host_owner: crate::config::HostOwner::App,
             desktop_app_path: None,
             data_dir: None,
             runtime_home: None,
@@ -45,6 +46,14 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_ssh_config_path(mut self, path: Option<PathBuf>) -> Self {
         self.ssh_config_path = path;
+        self
+    }
+
+    /// Sets whether this host is owned by the desktop app or runs as a headless service.
+    /// Headless `HostOwner::Service` hosts do not probe `desktop_app_path` on disk.
+    #[must_use]
+    pub fn with_host_owner(mut self, owner: crate::config::HostOwner) -> Self {
+        self.host_owner = owner;
         self
     }
 

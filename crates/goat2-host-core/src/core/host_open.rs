@@ -372,7 +372,8 @@ impl Host {
             release_base_url,
             fleet_peers,
         )
-        .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
+        .with_host_owner(opts.host_owner)
+        .with_desktop_app_path(desktop_app_path_for_owner(opts.host_owner, &opts.data_dir));
         let fleet_backend = fleet_backend.with_data_dir(Some(opts.data_dir.clone()));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
             Arc::new(fleet_backend),
@@ -723,5 +724,38 @@ impl Host {
             #[cfg(test)]
             adoption_done.notify_one();
         });
+    }
+}
+
+/// Returns the desktop `.app` bundle path only when the host is app-owned (`HostOwner::App`).
+/// Headless `HostOwner::Service` hosts must not probe an unopened `.app` bundle on disk.
+pub(crate) fn desktop_app_path_for_owner(
+    owner: crate::config::HostOwner,
+    data_dir: &std::path::Path,
+) -> Option<PathBuf> {
+    (owner == crate::config::HostOwner::App)
+        .then(|| goat2_fleet::desktop_app::installed_path(data_dir))
+        .flatten()
+}
+
+#[cfg(test)]
+mod desktop_app_owner_tests {
+    use super::desktop_app_path_for_owner;
+    use crate::config::HostOwner;
+    use std::path::Path;
+
+    #[test]
+    fn desktop_app_path_for_owner_is_none_for_service_and_present_for_app() {
+        let data_dir = Path::new("/Users/example/.goat2");
+        assert_eq!(
+            desktop_app_path_for_owner(HostOwner::Service, data_dir),
+            None,
+            "headless service host must never probe an on-disk .app bundle"
+        );
+        assert_eq!(
+            desktop_app_path_for_owner(HostOwner::App, data_dir),
+            goat2_fleet::desktop_app::installed_path(data_dir),
+            "app-owned host retains channel desktop app path"
+        );
     }
 }

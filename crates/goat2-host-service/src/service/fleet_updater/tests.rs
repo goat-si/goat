@@ -1709,16 +1709,40 @@ async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_
         "child server must not run while Hub is behind"
     );
 
-    // 2. Hub (a desktop machine updated over SSH) + Child selected in reversed order: Hub executes FIRST, then
-    // Child.
+    // 2. Local Hub is already on .6; remote peers (even one with a stale DesktopApp + OpenCodex
+    //    Home) are NOT server Hubs and all update cleanly in the same pass.
     let ordered_behaviors = vec![
         MockTargetBehavior {
-            target: mk_target("hub-1", "goat2-pen-hub-1", "hub", false, &[]),
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform: "darwin-arm64".into(),
+                current_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+                available_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+                selectable: false,
+                reason: Some("up_to_date".into()),
+            }]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target(
+                "mac-studio",
+                "goat2-pen-mac-studio",
+                "mac-studio",
+                false,
+                &[],
+            ),
             servers: Ok(vec![
                 ServerProbeSnapshot {
                     selectable: false,
                     reason: Some("managed by desktop app updater".into()),
-                    ..mk_server(FleetServerKind::DesktopApp, "1.0.0", "1.0.0")
+                    ..mk_server(
+                        FleetServerKind::DesktopApp,
+                        "0.1.0-nightly.20261205.1",
+                        "0.1.0-nightly.20261205.1",
+                    )
                 },
                 mk_server(
                     FleetServerKind::HostServer,
@@ -1726,7 +1750,11 @@ async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_
                     "goat2-v0.1.0-nightly.20261205.6",
                 ),
             ]),
-            runtimes: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.1.0",
+                "0.2.0",
+            )]),
             probe_delay: None,
             hang_probe: false,
         },
@@ -1745,14 +1773,26 @@ async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_
     let ordered_backend = Arc::new(MockFleetBackend::new(ordered_behaviors));
     let ordered_updater = FleetUpdater::new(Arc::clone(&ordered_backend) as Arc<dyn FleetBackend>);
     let ordered_res = ordered_updater
-        .apply(vec!["cc-01:server".into(), "hub-1:server".into()], vec![])
+        .apply(
+            vec!["cc-01:server".into(), "mac-studio:server".into()],
+            vec![],
+        )
         .await;
-    assert_eq!(ordered_res.succeeded, 2);
-    let events = ordered_backend.trace();
+    assert_eq!(
+        (
+            ordered_res.succeeded,
+            ordered_res.failed,
+            ordered_res.skipped
+        ),
+        (2, 0, 0),
+        "{ordered_res:?}"
+    );
+    let mut events = ordered_backend.trace();
+    events.sort();
     assert_eq!(
         events,
-        vec!["server:hub-1:server", "server:cc-01:server"],
-        "Hub must apply strictly before Child even when reversed"
+        vec!["server:cc-01:server", "server:mac-studio:server"],
+        "both remote servers must update when local Hub is current"
     );
 
     // 2b. This machine as the Hub: its new server is only staged until it restarts after the apply, so the Child
@@ -2063,4 +2103,316 @@ async fn no_update_starts_while_this_machine_restarts_onto_its_new_server() {
     // Nothing staged: starting the restart is a no-op that claims nothing.
     assert_eq!(backend.start_staged_server_update().await, Ok(()));
     assert!(!crate::service::auto_update::server_updater_running());
+}
+
+#[tokio::test]
+async fn child_server_hub_block_reason_gates_on_host_server_not_stale_desktop_app() {
+    // 1. Direct check: Hub HostServer is current (.3) while an unopened DesktopApp on disk is stale
+    //    (20261205.6). Child server (.2 -> .3) must NOT be blocked by the stale DesktopApp.
+    let hub_hosts: HashSet<String> = ["local".to_owned()].into_iter().collect();
+    let app_and_servers = vec![
+        FleetServerUpdateEntry {
+            id: "local:desktop".into(),
+            host: "local".into(),
+            machine_label: "mbp-hub".into(),
+            platform: "darwin-arm64".into(),
+            is_local: true,
+            kind: FleetServerKind::DesktopApp,
+            current_version: Some("0.1.0-nightly.20261205.6".into()),
+            available_version: None,
+            update_available: false,
+            selectable: false,
+            reason: Some("managed by desktop app updater".into()),
+        },
+        FleetServerUpdateEntry {
+            id: "local:server".into(),
+            host: "local".into(),
+            machine_label: "mbp-hub".into(),
+            platform: "darwin-arm64".into(),
+            is_local: true,
+            kind: FleetServerKind::HostServer,
+            current_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
+            available_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
+            update_available: false,
+            selectable: false,
+            reason: Some("up_to_date".into()),
+        },
+    ];
+    let child_entry = FleetServerUpdateEntry {
+        id: "cc-01:server".into(),
+        host: "goat2-pen-cc-01".into(),
+        machine_label: "cc-01".into(),
+        platform: "linux-x64".into(),
+        is_local: false,
+        kind: FleetServerKind::HostServer,
+        current_version: Some("goat2-v0.1.0-nightly.20261208.2".into()),
+        available_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
+        update_available: true,
+        selectable: true,
+        reason: None,
+    };
+    let updated_hub_versions = HashMap::new();
+    let reason = child_server_hub_block_reason(
+        &child_entry,
+        &hub_hosts,
+        None,
+        &app_and_servers,
+        &updated_hub_versions,
+    );
+    assert_eq!(
+        reason, None,
+        "stale DesktopApp on Hub must not block Child when Hub HostServer is current"
+    );
+
+    // 2. Fallback: when Hub has ONLY a stale DesktopApp row and NO HostServer row, fail closed.
+    let desktop_only = vec![app_and_servers[0].clone()];
+    let fallback_reason = child_server_hub_block_reason(
+        &child_entry,
+        &hub_hosts,
+        None,
+        &desktop_only,
+        &updated_hub_versions,
+    );
+    assert!(
+        fallback_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("Hub `local` (desktop)")),
+        "DesktopApp-only Hub must still fail closed when behind: {fallback_reason:?}"
+    );
+
+    // 3. End-to-end apply with stale local DesktopApp + current local HostServer updates Child.
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![
+                ServerProbeSnapshot {
+                    kind: FleetServerKind::DesktopApp,
+                    platform: "darwin-arm64".into(),
+                    current_version: Some("0.1.0-nightly.20261205.6".into()),
+                    available_version: None,
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".into()),
+                },
+                ServerProbeSnapshot {
+                    kind: FleetServerKind::HostServer,
+                    platform: "darwin-arm64".into(),
+                    current_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
+                    available_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
+                    selectable: false,
+                    reason: Some("up_to_date".into()),
+                },
+            ]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261208.2",
+                "goat2-v0.1.0-nightly.20261208.3",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let res = updater.apply(vec!["cc-01:server".into()], vec![]).await;
+    assert_eq!(
+        (res.succeeded, res.failed, res.skipped),
+        (1, 0, 0),
+        "{res:?}"
+    );
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(backend.trace(), vec!["server:cc-01:server"]);
+}
+
+#[tokio::test]
+async fn remote_opencodex_home_and_desktop_app_cannot_bypass_outdated_local_hub() {
+    // Local Hub is still on .2 while mac-studio (remote OpenCodex Home + DesktopApp) and cc-01
+    // offer .2 -> .3. Neither remote server may bypass the outdated local Hub.
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261208.2",
+                "goat2-v0.1.0-nightly.20261208.3",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target(
+                "mac-studio",
+                "goat2-pen-mac-studio",
+                "mac-studio",
+                false,
+                &[],
+            ),
+            servers: Ok(vec![
+                ServerProbeSnapshot {
+                    kind: FleetServerKind::DesktopApp,
+                    platform: "darwin-arm64".into(),
+                    current_version: Some("0.1.0-nightly.20261205.6".into()),
+                    available_version: None,
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".into()),
+                },
+                mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261208.2",
+                    "goat2-v0.1.0-nightly.20261208.3",
+                ),
+            ]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.1.0",
+                "0.2.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261208.2",
+                "goat2-v0.1.0-nightly.20261208.3",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let res = updater
+        .apply(
+            vec!["mac-studio:server".into(), "cc-01:server".into()],
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        (res.succeeded, res.failed, res.skipped),
+        (0, 0, 2),
+        "outdated local Hub must block mac-studio and cc-01: {res:?}"
+    );
+    assert!(
+        backend.trace().is_empty(),
+        "no remote server may run while local Hub is behind: {:?}",
+        backend.trace()
+    );
+}
+
+#[tokio::test]
+async fn service_owner_does_not_emit_ghost_desktop_app_row_from_disk_bundle() {
+    use crate::config::HostOwner;
+
+    let apps = tempfile::tempdir().expect("tempdir");
+    let app = apps.path().join("GOAT 2 (Nightly).app");
+    std::fs::create_dir_all(app.join("Contents")).expect("bundle");
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        "<dict><key>CFBundleShortVersionString</key><string>0.1.0-nightly.20261205.6</string></dict>",
+    )
+    .expect("plist");
+
+    // 1. Direct helper: headless `service` owner ignores the on-disk `.app` bundle.
+    assert_eq!(
+        live_backend_ops::resolve_local_desktop_snapshot(
+            HostOwner::Service,
+            Some(&app),
+            None,
+            "darwin-arm64",
+        )
+        .await,
+        None,
+        "headless service host must not emit a ghost DesktopApp row from disk"
+    );
+
+    // 2. App-owned host still reports the installed `.app` bundle and its Info.plist version.
+    let app_snap = live_backend_ops::resolve_local_desktop_snapshot(
+        HostOwner::App,
+        Some(&app),
+        None,
+        "darwin-arm64",
+    )
+    .await
+    .expect("app-owned host reports installed DesktopApp");
+    assert_eq!(app_snap.kind, FleetServerKind::DesktopApp);
+    assert_eq!(
+        app_snap.current_version.as_deref(),
+        Some("0.1.0-nightly.20261205.6")
+    );
+    assert!(!app_snap.selectable);
+
+    // 3. Explicitly injected `GOAT_DESKTOP_APP_VERSION` still reports DesktopApp.
+    let env_snap = live_backend_ops::resolve_local_desktop_snapshot(
+        HostOwner::Service,
+        Some(&app),
+        Some("0.1.0-nightly.20261208.3".into()),
+        "darwin-arm64",
+    )
+    .await
+    .expect("explicit GOAT_DESKTOP_APP_VERSION reports DesktopApp");
+    assert_eq!(
+        env_snap.current_version.as_deref(),
+        Some("0.1.0-nightly.20261208.3")
+    );
+
+    // 4. End-to-end LiveFleetBackend::probe_server on local target: Service emits only HostServer,
+    //    App emits DesktopApp + HostServer.
+    let local_target = mk_target("local", "local", "mac-studio", true, &["local"]);
+    let service_backend = LiveFleetBackend::new(
+        "mac-studio",
+        "0.1.0-nightly.20261208.3",
+        None,
+        Arc::new(Vec::new),
+    )
+    .with_ssh_config_path(None)
+    .with_host_owner(HostOwner::Service)
+    .with_desktop_app_path(Some(app.clone()));
+    let service_snaps = service_backend
+        .probe_server(&local_target)
+        .await
+        .expect("service probe_server");
+    assert!(
+        service_snaps
+            .iter()
+            .all(|s| s.kind != FleetServerKind::DesktopApp),
+        "headless service LiveFleetBackend must not emit DesktopApp when GOAT_DESKTOP_APP_VERSION is unset: {service_snaps:?}"
+    );
+    assert!(
+        service_snaps
+            .iter()
+            .any(|s| s.kind == FleetServerKind::HostServer),
+        "service LiveFleetBackend still emits HostServer: {service_snaps:?}"
+    );
+
+    let app_backend = LiveFleetBackend::new(
+        "mbp-hub",
+        "0.1.0-nightly.20261208.3",
+        None,
+        Arc::new(Vec::new),
+    )
+    .with_ssh_config_path(None)
+    .with_host_owner(HostOwner::App)
+    .with_desktop_app_path(Some(app));
+    let app_snaps = app_backend
+        .probe_server(&local_target)
+        .await
+        .expect("app probe_server");
+    let desktop = app_snaps
+        .iter()
+        .find(|s| s.kind == FleetServerKind::DesktopApp)
+        .expect("app-owned LiveFleetBackend emits DesktopApp");
+    assert_eq!(
+        desktop.current_version.as_deref(),
+        Some("0.1.0-nightly.20261205.6")
+    );
 }

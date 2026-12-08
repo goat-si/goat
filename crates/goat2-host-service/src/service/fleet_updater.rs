@@ -1051,43 +1051,17 @@ impl FleetUpdater {
             }
         }
 
-        // 1. Apply selected servers with strict Hub/Home-before-Children ordering.
-        // Identify Hub host(s): OpenCodex Home, any host running a DesktopApp, or (when neither
-        // is declared and both local + remote servers exist) the local host.
-        let mut hub_hosts: HashSet<String> = snapshot
+        // 1. Apply selected servers with strict Hub-before-Children ordering.
+        // Only the local host (`is_local`) is the GOAT server Hub for this fleet apply.
+        // Remote peers are never server Hubs just because they run OpenCodex Home (ordered
+        // independently in step 3/4) or report a DesktopApp row.
+        let hub_hosts: HashSet<String> = snapshot
             .check_result
-            .runtimes
+            .app_and_servers
             .iter()
-            .filter(|r| {
-                r.kind == FleetRuntimeKind::Opencodex
-                    && r.open_codex_role == Some(OpenCodexRole::Home)
-            })
-            .map(|r| r.host.clone())
+            .filter(|s| s.is_local)
+            .map(|s| s.host.clone())
             .collect();
-        for srv in &snapshot.check_result.app_and_servers {
-            if srv.kind == FleetServerKind::DesktopApp {
-                hub_hosts.insert(srv.host.clone());
-            }
-        }
-        if hub_hosts.is_empty() {
-            let has_local = snapshot
-                .check_result
-                .app_and_servers
-                .iter()
-                .any(|s| s.is_local);
-            let has_remote = snapshot
-                .check_result
-                .app_and_servers
-                .iter()
-                .any(|s| !s.is_local);
-            if has_local && has_remote {
-                for srv in &snapshot.check_result.app_and_servers {
-                    if srv.is_local {
-                        hub_hosts.insert(srv.host.clone());
-                    }
-                }
-            }
-        }
 
         let mut hub_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         let mut child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
@@ -1898,6 +1872,9 @@ pub struct LiveFleetBackend {
     agy_manifest_base_url: String,
     remote_peers: RemotePeersFn,
     ssh_config_path: Option<PathBuf>,
+    /// Whether this host is owned by the desktop app (`HostOwner::App`) or runs as a headless
+    /// background service (`HostOwner::Service`). Only app-owned hosts probe `desktop_app_path`.
+    host_owner: crate::config::HostOwner,
     /// This host's GOAT 2 desktop app bundle, reported as the local desktop row when installed.
     desktop_app_path: Option<PathBuf>,
     /// This host's data dir, holding the runtime-locations record its serving host writes.
