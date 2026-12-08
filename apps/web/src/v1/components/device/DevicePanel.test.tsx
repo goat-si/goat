@@ -42,7 +42,53 @@ function pausedAndroid(): DeviceServiceState {
   return { ...value, sessions: [], devices: [{ hostId, id: DeviceId.make("R5CT1234"), platform: "android", name: "Pixel 9", version: "15", booted: true, physical: true, transport: "usb", paused: true } as DeviceServiceState["devices"][number]] };
 }
 const resumeButton = (container: HTMLElement) => [...container.querySelectorAll("button")].find((item) => item.textContent === "Resume");
+function physicalAndroid(allowControl: boolean | undefined): DeviceServiceState {
+  const value = state("android");
+  return { ...value, sessions: [], devices: [{ hostId, id: DeviceId.make("R5CT1234"), platform: "android", name: "Pixel 9", version: "15", booted: true, physical: true, transport: "usb", paused: false, ...(allowControl === undefined ? {} : { allowControl }) } as DeviceServiceState["devices"][number]] };
+}
+const buttonNamed = (container: HTMLElement, label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label);
+const controlModeRequests = (requests: Array<{ url: string; init: RequestInit | undefined }>) => requests.filter((request) => request.url.endsWith("/api/device/android/control-mode"));
 describe("DevicePanel auth and discovery", () => {
+  it.each([
+    [false, "Control: Off", true],
+    [true, "Control: On", false],
+  ] as const)("toggles control on a physical Android phone (allowControl %s)", async (allowControl, label, next) => {
+    const { container, root, requests } = await mount(physicalAndroid(allowControl), "Pixel 9", (url) => (url.endsWith("/api/device/android/control-mode") ? Response.json({ ok: true, serial: "R5CT1234", allowControl: next }) : undefined));
+    await act(async () => { buttonNamed(container, label)!.click(); });
+    await vi.waitFor(() => expect(controlModeRequests(requests)).toHaveLength(1));
+    const sent = controlModeRequests(requests)[0]!;
+    expect(sent.init?.method).toBe("POST");
+    expect(JSON.parse(String(sent.init?.body))).toEqual({ serial: "R5CT1234", allowControl: next, hostId: "local" });
+    expect((sent.init?.headers as Record<string, string>).Authorization).toBe("Bearer test-token");
+    expect(requests.filter((request) => request.url.includes("physical-ios"))).toEqual([]);
+    await act(async () => root.unmount());
+  });
+  it.each([
+    ["the host answers ok:false", () => Response.json({ ok: false, message: "Phone is not ready" })],
+    ["the request fails", () => Response.json({ ok: false, code: "invalid_input", message: "Phone is not ready" }, { status: 400 })],
+  ])("shows why changing Android control failed when %s", async (_name, failure) => {
+    const { container, root } = await mount(physicalAndroid(false), "Pixel 9", (url) => (url.endsWith("/api/device/android/control-mode") ? failure() : undefined));
+    await act(async () => { buttonNamed(container, "Control: Off")!.click(); });
+    await vi.waitFor(() => expect(container.textContent).toContain("Phone is not ready"));
+    await act(async () => root.unmount());
+  });
+  it("offers no control toggle for a physical Android phone whose host does not report control", async () => {
+    const { container, root } = await mount(physicalAndroid(undefined), "Pixel 9");
+    expect(buttonNamed(container, "Control: Off")).toBeUndefined();
+    expect(buttonNamed(container, "Control: On")).toBeUndefined();
+    await act(async () => root.unmount());
+  });
+  it("keeps the physical iOS control toggle on the iOS control route", async () => {
+    const value = state();
+    const ios = { ...value, devices: [{ ...value.devices[0]!, waitAuth: undefined, allowControl: false, paused: false } as DeviceServiceState["devices"][number]] };
+    const { container, root, requests } = await mount(ios, "Test phone");
+    await act(async () => { buttonNamed(container, "Control: Off")!.click(); });
+    await vi.waitFor(() => expect(requests.some((request) => request.url.endsWith("/api/device/physical-ios/test-device/control-mode"))).toBe(true));
+    const sent = requests.find((request) => request.url.endsWith("/api/device/physical-ios/test-device/control-mode"))!;
+    expect(JSON.parse(String(sent.init?.body))).toEqual({ allowControl: true });
+    expect(controlModeRequests(requests)).toEqual([]);
+    await act(async () => root.unmount());
+  });
   it("resumes a paused Android phone from the device list", async () => {
     const { container, root, requests } = await mount(pausedAndroid(), "Pixel 9");
     expect(container.textContent).toContain("Paused");

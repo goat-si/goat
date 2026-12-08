@@ -150,6 +150,12 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             let _ = engine.resume_all().await;
         }
     }
+
+    async fn revoke_device_control(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.revoke_device_control(device_id).await;
+        }
+    }
 }
 
 #[derive(Default)]

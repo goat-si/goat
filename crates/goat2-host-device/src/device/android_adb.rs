@@ -295,6 +295,14 @@ async fn props(serial: &str) -> HashMap<String, String> {
         _ => HashMap::new(),
     }
 }
+/// adb's hardware serial (`ro.serialno`) for a connected transport, shared by its USB and Wi-Fi
+/// serials; `None` when adb cannot read it.
+pub async fn hardware_serial(serial: &str) -> Option<String> {
+    props(serial)
+        .await
+        .remove("ro.serialno")
+        .filter(|s| !s.trim().is_empty())
+}
 async fn avd_name(serial: &str) -> Option<String> {
     if !valid_serial(serial) {
         return None;

@@ -195,6 +195,22 @@ impl FakeHubState {
             .clone()
     }
 
+    /// Unplugs `id` from the fake hub's list (a phone that left adb); returns whether it was listed.
+    pub fn remove_device(&self, id: &str) -> bool {
+        let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        let before = devices.len();
+        devices.retain(|d| d.id != id);
+        devices.len() != before
+    }
+
+    /// Plugs `device` into the fake hub's list (a phone that joined adb).
+    pub fn add_device(&self, device: FakeHubDevice) {
+        self.devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(device);
+    }
+
     /// MJPEG responses the hub is still writing (a proxied stream that was cut drops to zero).
     pub fn active_streams(&self) -> usize {
         self.active_streams.load(Ordering::SeqCst)

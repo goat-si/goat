@@ -58,6 +58,7 @@ pub(super) fn proxy_state(
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
         adb_rate_limiter: Default::default(),
+        android_identity: Default::default(),
     }
 }
 
@@ -246,6 +247,7 @@ async fn control_plane_auth_cors_and_sse_events() {
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
         adb_rate_limiter: Default::default(),
+        android_identity: Default::default(),
     };
     let (addr, server) = spawn_router(router_with_state(state)).await;
     let client = reqwest::Client::new();

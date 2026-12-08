@@ -17,6 +17,7 @@
   "deviceUi.defaultSize": "기본",
   "deviceUi.detach": "매직 키보드 분리",
   "deviceUi.deviceSettings": "디바이스 설정",
+  "deviceUi.disableControl": "제어 허용 해제",
   "deviceUi.disconnect": "연결 해제",
   "deviceUi.discovery": "일부 기기를 찾지 못했습니다.",
   "deviceUi.enableControl": "제어 허용",
