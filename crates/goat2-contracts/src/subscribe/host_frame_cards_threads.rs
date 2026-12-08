@@ -1,0 +1,661 @@
+//! `HostFrame` variants, part 2 of 3: projects, providers, inbox, attention, settings, card/thread streams,
+//! mesh/phone hello, browser tab owners, agent cursor, streaming items/text and pages.
+//! Each part appends its variants and passes them on; the last part calls `host_frame_enum!` in `subscribe.rs`.
+
+macro_rules! host_frame_cards_threads {
+    ($($variants:tt)*) => {
+        host_frame_vcs_runtime! {
+            $($variants)*
+            /// Whole list of live projects in the host's stored order; no host field.
+            Projects {
+                sub_id: String,
+                projects: Vec<crate::Project>,
+            },
+            Providers {
+                sub_id: String,
+                /// Present when this feed serves another Pen-linked machine; absent for the local host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                providers: Vec<ServerProviderEntry>,
+                /// True when this host can move a started thread to another provider instance (G16,
+                /// `provider.switched`). A UI offers the switch only when this is true AND both
+                /// instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
+                /// alone. Present only as `true`; absent on hosts before E2's handoff delivery (H2).
+                #[serde(
+                    default,
+                    skip_serializing_if = "crate::serde_util::is_false",
+                    deserialize_with = "crate::serde_util::true_when_present"
+                )]
+                #[ts(type = "true", optional)]
+                #[schemars(schema_with = "crate::serde_util::true_schema")]
+                provider_handoff: bool,
+            },
+            /// Every open inbox item (answer for `subscribe_inbox`). Without `part` the frame is the whole
+            /// list, as before. With `part` (C5-20; sent only to a subscription that set `acceptParts`)
+            /// the list is split over several frames: the host sends one snapshot's parts back to back,
+            /// all with the same `snapshotId`, `index` 0, 1, 2, ... and `last: true` on the final one.
+            /// Back to back means no other `inbox` frame of that subscription comes between them (frames
+            /// of other subscriptions, cards or threads, may), and a host never abandons a snapshot
+            /// partway: it finishes it, then sends the next. Each part's `items` serialize to at most
+            /// [crate::limits::INBOX_PART_MAX_BYTES] bytes of JSON, with one exception: the host never cuts
+            /// an item, and an item whose JSON alone is larger travels alone in its own part (the only
+            /// kind of part over the bound; an item's context is bounded, but its title, options and
+            /// questions are not). A part is empty only when the whole list is. The client collects the
+            /// parts of one `snapshotId` and replaces its whole list only when the `last` part arrives;
+            /// until then it keeps showing the previous list. Anything else on that subscription before
+            /// the `last` part (another `snapshotId`, an `inbox` frame without `part`, an `index` that
+            /// is not the next one, or a first part with `index` above 0) is a host error. An unfinished
+            /// snapshot belongs to its subscription: the client drops it on such an error, on
+            /// `unsubscribe`, on an `error` frame for that `subId` and when the connection drops. After a
+            /// host error it unsubscribes and subscribes again; subscribing again always uses a new `subId`
+            /// (a host writes no frame of a subscription once it is unsubscribed or replaced; a client still
+            /// ignores any frame under the old `subId`, which an older host may send, C5-33). A host that
+            /// cannot send a part (for example its send queue for that subscription
+            /// is full) ends the subscription with an `error` frame for that `subId`; it never skips a part.
+            /// A host may send a list that fits in one frame (its own outgoing message limit) whole or as
+            /// one part (`index` 0, `last: true`), and never sends a truncated list.
+            Inbox {
+                sub_id: String,
+                items: Vec<crate::decision::DecisionItem>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "InboxPart")]
+                part: Option<InboxPart>,
+                /// Threads whose items this list leaves out because they could not be read (C5-31). Carried
+                /// by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
+                /// snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
+                /// is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
+                /// The client shows that `total` threads couldn't be read. goat2-host fills it from goat2
+                /// ca59cd03b0 on (lane E), so absence means every thread was read; an older host never sends
+                /// it and may leave out a damaged thread silently. Absent-only; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "InboxUnreadable")]
+                unreadable: Option<InboxUnreadable>,
+            },
+            /// New bot attention events in `sequence` order (answer for `subscribe_attention`). With
+            /// `gap` (C5-22, lane E): no event numbered `gap.from` to `gap.to` (inclusive) will arrive.
+            /// At least one event in it was lost before this subscription got it (pruned from the recent
+            /// window, or dropped), and the range may include numbers that never had an event. `events`
+            /// may be empty or hold events after `gap.to`. The client reloads its attention view, or
+            /// treats the range as read; it never waits for it.
+            Attention {
+                sub_id: String,
+                events: Vec<crate::attention::ChannelAttentionEvent>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "AttentionGap")]
+                gap: Option<AttentionGap>,
+            },
+            /// The current host settings (answer for `subscribe_settings`).
+            Settings {
+                sub_id: String,
+                /// Present when this feed serves another Pen-linked machine; absent for the local host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                settings: crate::settings::HostSettings,
+                /// True when the host injects external MCP servers and `agentToolListing` into engine
+                /// sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                external_mcp_injection_enabled: Option<bool>,
+            },
+            /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
+            /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the
+            /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
+            /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
+            /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
+            /// machine's entry cannot be served (another generation, ahead, or older than the host keeps), when a
+            /// subscription that sent a cursor has no entry for that machine (for example it resubscribed before that
+            /// machine's replay ended: it then gets this reset, then all of that machine's current cards), or when the
+            /// machine left the mesh. A client
+            /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
+            /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
+            /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
+            /// first, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).
+            /// Per machine, no card from before the reset comes after it. A machine that left the mesh gets one such
+            /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
+            /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
+            /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
+            ///
+            /// Every machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's
+            /// fresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that
+            /// left, without an entry for it). So a client drops that machine's cards at the reset, as above, treats
+            /// the machine as replaying, and ends the replay at the next `cards_caught_up`: the cards it got in
+            /// between are that machine's current cards.
+            CardsReset {
+                sub_id: String,
+                reason: ResetReason,
+                epoch: Epoch,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// A changed (or, after a reset, current) card. `card.cardSeq` is the new cursor for this host's cards; for a
+            /// card with `machine` set it is the host's seq in that machine's projection and never moves the local
+            /// cursor (R-D).
+            CardChanged {
+                sub_id: String,
+                card: Box<ThreadCard>,
+            },
+            /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
+            /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned
+            /// coalescing on (`set_push`).
+            CardsChanged {
+                sub_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                cards: Vec<ThreadCard>,
+            },
+            /// How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent
+            /// after the launcher's own card for every launcher with folded threads (again after each answer
+            /// for the client's cursor), then whenever the summary changes; `summary` absent when none is
+            /// folded under it any more.
+            LaunchFold {
+                sub_id: String,
+                launcher: crate::CardKey,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                summary: Option<crate::LaunchFoldSummary>,
+            },
+            /// A deleted thread.
+            CardRemoved {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                /// As `CardChanged`: with `machine` set, the host's seq in that machine's projection (R-D).
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                card_seq: u64,
+            },
+            /// The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the
+            /// client keeps the latest one it got. Later frames on the same subscription follow every live
+            /// machine-scoped `cards_reset` (a reset on resume comes before the first one; see there) and may also
+            /// come when a slow machine catches up: each carries the whole
+            /// cursor and is never behind an earlier one on that subscription,
+            /// meaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch
+            /// (a machine-scoped reset in between starts that machine over). The host batches them (never one per
+            /// card). For a cursorless subscription with `includeRemote`, the first one comes only after the local
+            /// store and every reachable machine have sent their cards (an unreachable machine counts as caught up with
+            /// what the host holds for it, or nothing).
+            CardsCaughtUp {
+                sub_id: String,
+                cursor: CardCursor,
+                /// Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
+                /// projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "remote_list::deserialize",
+                    serialize_with = "remote_list::serialize"
+                )]
+                #[ts(optional, as = "Option<Vec<RemoteCardsTruncated>>")]
+                #[schemars(length(max = 256), extend("uniqueItems" = true))]
+                remotes_truncated: Vec<RemoteCardsTruncated>,
+                /// `true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's
+                /// previous `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it
+                /// holds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),
+                /// where every flush of held cards ends with one `cards_caught_up`; never on the first one of a
+                /// subscription, nor on the first one after a machine left it, after any `cards_reset` (this
+                /// host's or a machine's) or after an answer for the client's cursor (those carry the whole
+                /// cursor). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                delta: bool,
+            },
+            /// The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router
+            /// (path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;
+            /// a UI client that ever sees one ignores it. `hello` is the sender's protocol range and capabilities: a
+            /// receiver whose range does not overlap refuses the link (logged), never attaches it partly; capabilities are
+            /// an open set (an unknown flag is kept and ignored, a missing flag means not supported). `machine` is the
+            /// sender's own MachineRef (its R-E device id; `name` is display only, nothing is keyed on it). The receiving
+            /// host checks it and never takes it on trust: the stream is Pen-proved to the node it dialed, and a device id
+            /// stays bound to the first node it arrived through (the host's disk-only binding table; trust on first use): a device id
+            /// another node holds, a device id other than the one this node presented before, or a device id that already
+            /// has a live link (the newer link is refused, both node ids logged) refuses the link, and the fleet shows a
+            /// fleet alert of kind identity. A second mesh_hello, or any frame before it, closes the link; the receiver
+            /// waits at most [crate::limits::MESH_HELLO_WAIT_SECS] for it. Unknown fields inside are ignored (mesh record,
+            /// R-C3). Every identity refusal is logged with both Pen node ids; cards attach only after the check passes,
+            /// under the bound device id. The identity alert names the refused Pen node with a fixed name, never the
+            /// hello's machine or name (a refused hello's name is never shown). HostFrame is internally tagged, so a frame
+            /// type this build does not know fails to decode: the peer client decodes each peer frame as a JSON value first
+            /// and skips an unknown type (logged once per type), so the next additive peer frame does not break an older
+            /// host (a catch-all variant is a lane C follow-up).
+            MeshHello {
+                hello: crate::MeshHello,
+                machine: crate::MachineRef,
+            },
+            /// The first frame of every PHONE stream (R-D slice 4; M-A, M-B): sent exactly once by the phone router (GET /ws over
+            /// the Pen 2 service stream goat2, dialled by a phone this machine lists) before any other frame. Never sent on the
+            /// UI socket or a peer stream; a UI client that ever sees one ignores it. `hello` is the host's range of the phone
+            /// wire (protocolVersion / minProtocolVersion, from 1) and its capabilities (an open set: an unknown flag is
+            /// ignored, a missing one means not supported); a phone whose range does not overlap closes and asks for an update.
+            /// `environmentId` and `label` are this machine's device id and name, the same values as the pairing answer's
+            /// (one host function makes both): the phone compares environmentId with the one it saved when it paired and
+            /// closes on a mismatch, and a phone whose pairing answer was lost (its stream ended after the person accepted)
+            /// learns them here on its first connection as a listed client. `phoneId` is the phone's own listed id (the
+            /// pairing answer's deviceId). A second phone_hello, or any frame before it, is a protocol error: the phone closes
+            /// and dials again. Unknown fields are ignored on read (phone and host version apart).
+            PhoneHello {
+                hello: crate::MeshHello,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                push: Option<PhonePushTarget>,
+                #[serde(
+                    deserialize_with = "crate::machine::read_id",
+                    serialize_with = "crate::machine::write_id"
+                )]
+                #[schemars(
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                )]
+                environment_id: String,
+                #[serde(
+                    deserialize_with = "crate::machine::read_text",
+                    serialize_with = "crate::machine::write_text"
+                )]
+                #[schemars(
+                    length(min = 1, max = 256),
+                    regex(
+                        pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+                    )
+                )]
+                label: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_phone_id",
+                    serialize_with = "crate::phone::write_phone_id"
+                )]
+                #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+                phone_id: String,
+                /// Pairing trust level assigned by this host. Absent on older hosts (absent-only).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::phone::read_opt_trust_level",
+                    serialize_with = "crate::phone::write_opt_trust_level"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PhoneTrustLevel")]
+                trust_level: Option<crate::PhoneTrustLevel>,
+                /// Host-authoritative GOAT 1 scopes granted to this paired device session.
+                /// Absent on older hosts (client falls back to legacy scopes); an explicit empty list
+                /// grants zero scopes (fail-closed).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::phone::read_opt_scopes",
+                    serialize_with = "crate::phone::write_opt_scopes"
+                )]
+                #[ts(optional)]
+                #[schemars(schema_with = "crate::phone::scopes_schema")]
+                scopes: Option<Vec<String>>,
+            },
+            /// Drop everything held for this thread; replay from the latest checkpoint follows.
+            ThreadReset {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                reason: ResetReason,
+                epoch: Epoch,
+            },
+            /// One finished log line.
+            ThreadEvent {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                line: Box<LogLine>,
+            },
+            /// A batch of finished log lines sent during replay when the subscriber set `acceptBatches: true`.
+            ThreadEventBatch {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                lines: Vec<LogLine>,
+            },
+            /// Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).
+            ThreadUsage {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                usage: crate::ThreadTokenUsageSnapshot,
+                updated_at: String,
+            },
+            /// Replay done; live events follow.
+            ThreadCaughtUp {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                cursor: ThreadCursor,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "InheritedHistory")]
+                inherited_history: Option<InheritedHistory>,
+                /// Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
+                /// a resumed and a fresh subscription see the same list for the same cursor); live updates
+                /// use the existing item and run frames.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    with = "crate::log::native_agent_fields::list"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::NativeAgentSummary>>")]
+                #[schemars(with = "Vec<crate::NativeAgentSummary>", length(max = 256))]
+                native_agents: Vec<crate::NativeAgentSummary>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "crate::log::native_agent_fields::is_zero"
+                )]
+                #[ts(optional, as = "Option<u32>")]
+                native_agents_truncated: u32,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::log::native_agent_fields::seq_opt"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64")]
+                native_agents_from: Option<u64>,
+                /// Which rule chose where this host's fresh replay starts. A client keeping a thread's
+                /// lines across restarts stores the value with them and, when a later `thread_caught_up`
+                /// for a subscription it resumed from a cursor carries another value, drops those lines
+                /// and subscribes again without a cursor: lines kept under an older rule may miss what
+                /// the current one sends (G28: 1 = a fresh replay opens with the latest turns, not only
+                /// the last run-end checkpoint). Absent = 0, the rule before this field. Absent-only.
+                #[serde(
+                    default,
+                    skip_serializing_if = "crate::log::native_agent_fields::is_zero"
+                )]
+                #[ts(optional, as = "Option<u32>")]
+                replay_rule: u32,
+                /// Thread card as of `cursor`, sent when a compact fresh replay truncated before the
+                /// newest checkpoint or `thread.created` line so the client keeps full thread metadata
+                /// without scanning older history. Absent-only.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::ThreadCard")]
+                card: Option<Box<crate::ThreadCard>>,
+                /// Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated
+                /// before a checkpoint or `thread.created`, carrying active run state and open requests
+                /// opened before the compact tail window. Absent-only.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::Fold")]
+                fold: Option<Box<crate::Fold>>,
+            },
+            /// Live desktop tab ownership, never logged.
+            BrowserTabOwner {
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                tab_id: String,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(type = "number")]
+                #[schemars(with = "u64")]
+                generation: u64,
+                owner: BrowserTabOwner,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(type = "number")]
+                #[schemars(with = "u64")]
+                sequence: u64,
+                /// Redacted navigation metadata, present only for an agent-owned tab.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "present_owner_metadata"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                #[schemars(length(max = 4096))]
+                title: Option<String>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "present_owner_metadata"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                #[schemars(length(max = 4096))]
+                url: Option<String>,
+                /// True on a closing transition; the tab is absent from later replays.
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+                #[ts(as = "Option<bool>", optional)]
+                closed: bool,
+            },
+            /// Marks the end of the complete owner replay for this subscription.
+            BrowserTabOwnersCaughtUp {
+                sub_id: String,
+                thread_id: ThreadId,
+                /// Identifies this host's owner sequence lifetime; missing on older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                owner_epoch: Option<String>,
+            },
+            /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
+            /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
+            /// `subscribe_thread`; after `thread_caught_up` the host sends each live target's current
+            /// snapshot so reconnects redraw, without a new subscription command. The host coalesces
+            /// each target to at most one frame per animation tick (about 30/s). When a run or target
+            /// ends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.
+            /// Surfaces own ordering by identity generation and sequence.
+            AgentCursor {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                snapshot: crate::AgentCursorSnapshot,
+            },
+            /// A tool item that started and is still running (v1 turn item with status `running`), so its
+            /// row can show live output (`text_append` with `streamKind` `command_output`). Not stored.
+            /// Contract for the forwarding host (not sent yet; P3-R builds the forwarding, owner decision):
+            /// send it when a tool item starts, resend it for every still-running item on subscribe and
+            /// resync, like streaming text; `item.completed` with the same item id supersedes it (the UI
+            /// drops the live item).
+            ItemStarted {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                item: crate::TurnItem,
+            },
+            /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
+            /// code units (JavaScript `string.length`) into the item's whole stream; one append never
+            /// splits a UTF-16 surrogate pair.
+            ///
+            /// `replace: true` (absent otherwise, never `false` or null): drop your copy of this item and
+            /// keep `text` as the stream from `offset` on; the units before `offset` were dropped by the
+            /// host. The host sends one on subscribe and on a resync (the first append for each streaming
+            /// item, after a reconnect or a resumed overflow too), for a `resync_item`, and when a
+            /// subscriber fell too far behind on a `command_output` item. Only `command_output` streams
+            /// get a non-zero `offset` on a replace append (the host keeps their last
+            /// [crate::limits::COMMAND_OUTPUT_TAIL_UTF16] units; offset > 0 means earlier output is not
+            /// shown); every other kind replays from 0. The tail size, the live-command count and the
+            /// far-behind threshold are host limits in limits.rs, not wire rules.
+            ///
+            /// An ordinary append continues the stream: at `offset` == your base + length append it, below
+            /// that skip the units you already hold, above it resync (`resync_item`).
+            ///
+            /// Versions: a client that ignores `replace` reads a replace append with offset > 0 as a gap,
+            /// resyncs, gets the same replace back and loops. So a host sends a replace with offset > 0
+            /// only to a client that understands it: the UI built with that host, or a mesh peer that
+            /// announced support (MeshHello capability). For any other client it re-bases that item: it
+            /// sends the kept tail at offset 0 and subtracts the dropped prefix from that item's later
+            /// offsets, so an older client sees the tail as the whole stream and never resyncs in a loop.
+            TextAppend {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                item_id: ItemId,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                offset: u64,
+                /// Omitted for assistant_text, which is the default.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                stream_kind: Option<ContentStreamKind>,
+                text: String,
+                /// See above: present only as `true`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "crate::serde_util::is_false",
+                    deserialize_with = "crate::serde_util::true_when_present"
+                )]
+                #[ts(type = "true", optional)]
+                #[schemars(schema_with = "crate::serde_util::true_schema")]
+                replace: bool,
+            },
+            /// Answer to [ClientFrame::ReadPage], oldest line first.
+            Page {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                req_id: String,
+                thread_id: ThreadId,
+                lines: Vec<LogLine>,
+                has_more: bool,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "InheritedHistory")]
+                inherited_history: Option<InheritedHistory>,
+            },
+        }
+    };
+}

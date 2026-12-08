@@ -1,0 +1,632 @@
+//! `HostFrame` variants, part 1 of 3: project clones, storage cleanup, artifacts, fleet, memory status, usage, host status and phones.
+//! Each part appends its variants and passes them on; the last part calls `host_frame_enum!` in `subscribe.rs`.
+
+macro_rules! host_frame_status {
+    ($($variants:tt)*) => {
+        host_frame_cards_threads! {
+            $($variants)*
+            ProjectClones {
+                sub_id: String,
+                clones: Vec<crate::ProjectCloneSnapshot>,
+            },
+            /// Latest cleanup report; omitted when no report has been made.
+            #[serde(deserialize_with = "closed_storage_cleanup_report")]
+            #[schemars(extend("additionalProperties" = false))]
+            StorageCleanupReport {
+                sub_id: String,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::storage_cleanup::StorageCleanupReport")]
+                report: Option<crate::storage_cleanup::StorageCleanupReport>,
+            },
+            /// The latest cleanup run on this host and its progress (lane WC), on the storage cleanup
+            /// subscription: after the report frame on subscribe once a run started, then on every change
+            /// (at most about twice a second while it runs). Older clients drop the unknown frame type.
+            #[serde(deserialize_with = "closed_storage_cleanup_run")]
+            #[schemars(extend("additionalProperties" = false))]
+            StorageCleanupRun {
+                sub_id: String,
+                run: crate::storage_cleanup::StorageCleanupRun,
+            },
+            /// A durable artifact changed (GOAT Artifacts P1-B), on a `subscribe_artifacts` subscription
+            /// only: its record after a create, update or promote, or as it was when it was deleted
+            /// (`deleted`). Metadata only, never artifact text. Sent only to a client that subscribed, so
+            /// an older client never meets this frame type.
+            #[serde(deserialize_with = "closed_artifact_updated")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactUpdated {
+                sub_id: String,
+                artifact: crate::ArtifactRecord,
+                /// True when the artifact was deleted. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                deleted: bool,
+            },
+            /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
+            Fleet {
+                sub_id: String,
+                snapshot: crate::FleetSnapshot,
+            },
+            /// Initial compact fleet summary snapshot (`subscribe_fleet_summary`); never stored.
+            FleetSummary {
+                sub_id: String,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                machines: Vec<crate::FleetMachineSummary>,
+                alert_count: u32,
+            },
+            /// Incremental delta for a compact fleet summary subscription; never stored.
+            FleetDelta {
+                sub_id: String,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::FleetMachineSummary>>")]
+                updated: Vec<crate::FleetMachineSummary>,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<String>>")]
+                removed: Vec<String>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32")]
+                alert_count: Option<u32>,
+            },
+            /// Every machine's provider limits for `subscribe_fleet_usage`, sent once on subscribe (lane
+            /// goat2_p6_fleet_usage); never stored. Machines sorted by node id.
+            FleetUsage {
+                sub_id: String,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                machines: Vec<crate::FleetMachineUsage>,
+            },
+            /// The machines whose limits changed since the last `fleet_usage` / `fleet_usage_delta` of this
+            /// subscription (`updated`, each whole) and the node ids that no longer have readings
+            /// (`removed`); never stored. `seq` goes up by one per frame.
+            FleetUsageDelta {
+                sub_id: String,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::FleetMachineUsage>>")]
+                updated: Vec<crate::FleetMachineUsage>,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<String>>")]
+                removed: Vec<String>,
+            },
+            /// Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.
+            MemoryStatus {
+                sub_id: String,
+                status: crate::MemoryStatusSnapshot,
+            },
+            /// Multi-window usage ledger snapshot, sent on `subscribe_usage` and on change.
+            Usage {
+                sub_id: String,
+                snapshot: Box<crate::UsageLedgerSnapshot>,
+            },
+            /// Whole, live, non-persisted host status snapshot.
+            HostStatus {
+                sub_id: String,
+                /// True when the selected source-control text generator is ready.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                git_text_generation: bool,
+                pressure: crate::HostPressure,
+                disk: crate::HostDiskPressure,
+                admission: crate::HostAdmission,
+                /// Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;
+                /// absent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or
+                /// Full Disk Access to grant).
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::HostFolderNotResponding>>")]
+                #[schemars(length(max = 32))]
+                folders_not_responding: Vec<crate::HostFolderNotResponding>,
+                /// Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PhoneCapacity")]
+                phones: Option<crate::PhoneCapacity>,
+                /// This host accepts thread and machine scope on workspace file frames.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                workspace_files_thread_scope: bool,
+                /// This host routes remote-thread Files, terminal and Git/Version Control frames to the
+                /// thread's owning machine over authenticated peer links.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_panels: bool,
+                /// This host forwards `mark_read` naming another machine to that machine (a host before this
+                /// field ignores `machine` and would mark a same-id local thread). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_mark_read: bool,
+                /// This host forwards the thread commands that name another machine (change_thread, queue edits,
+                /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
+                /// to that machine. A host before this field ignores `machine` on the open frames and would act
+                /// on a same-id local thread, so clients send `machine` only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_thread_commands: bool,
+                /// This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+                /// fallbacks, `send_input.modelOverride`, structured model refusals and
+                /// `run.accepted.actualExecution`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_model_policy: bool,
+                /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
+                /// machine (a host before this field refuses the `machine` field). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_delete_archive: bool,
+                /// This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
+                /// `fork_thread` with `machine` to the machine that owns the thread, which creates the side
+                /// chat or fork there. A host before this field refuses both. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_side_chat_fork: bool,
+                /// This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
+                /// that machine (a host before this field refuses the `machine` field). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_more_thread_commands: bool,
+                /// This host forwards workspace status, restore, change and handoff to the thread's machine.
+                /// Omitted when false; older hosts refuse the machine field.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_thread_workspace: bool,
+                /// This host forwards thread-targeted worktree removal to its owning machine.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_remove_worktree: bool,
+                /// This host forwards `approve_worktree_script` naming another machine to that machine
+                /// (`ui_thread_control.worktree_scripts/1`), which approves the shown setup script or Git
+                /// hook for an owner-trusted peer. Omitted when false; older hosts refuse the machine field.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_worktree_scripts: bool,
+                /// This host accepts `background` on `run_storage_cleanup` and
+                /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
+                /// Omitted when false; older hosts refuse the field.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                storage_cleanup_background: bool,
+                /// This host forwards merge back and memory receipt requests to the thread owner.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_merge_and_receipts: bool,
+                /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
+                /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
+                /// which before they ask. Absent from a host before this field (it soft-deletes by default).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                soft_delete_receipts: Option<bool>,
+                /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
+                /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
+                /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+                /// false (older hosts drop unknown `machine` fields and would apply writes locally).
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_settings: bool,
+                /// This host also routes machine-targeted `provider_install_start`,
+                /// `provider_install_cancel` and `provider_auth_logout` to the named Pen peer. Clients send
+                /// those frames with `machine` only when this is true: an older host drops the unknown
+                /// `machine` and would install or sign out on itself. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_provider_setup: bool,
+                /// This host runs a machine-targeted sign-in or ACP registry step (`provider_auth_start`,
+                /// `provider_auth_respond`, `provider_auth_cancel`, `accept_acp_registry_url_auth`,
+                /// `search_acp_registry`, `prepare_acp_registry_agent` with `machine`) on the named Pen peer,
+                /// which runs it with its own CLI and credential store. Clients send `machine` on those
+                /// frames only when this is true. Omitted when false (older hosts drop unknown `machine`
+                /// fields and would run them locally).
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_provider_flows: bool,
+                /// This host also routes machine-targeted `subscribe_storage_cleanup` and
+                /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
+                /// Clients send those frames with `machine` only when this is true: an older host drops
+                /// the unknown `machine` and would clean itself. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_storage: bool,
+                /// This host also routes machine-targeted Source Control frames (`forge_providers` without
+                /// `threadId` or `cwd`, `forge_github_app`) to the named Pen peer (Settings > Source Control for
+                /// another machine: its git and forge CLIs and its GitHub App sign-in). Clients send
+                /// `machine` on them only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_source_control: bool,
+                /// This host also routes machine-targeted `computer_use_permissions` to the named Pen peer
+                /// (Settings > Computer use for another machine: its permissions, helper and readiness).
+                /// Clients send `machine` on it only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_computer_use: bool,
+                /// This host also routes `device_settings` with `machine` to the named Pen peer (Settings >
+                /// Devices for another machine). Clients send it only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_devices: bool,
+                /// This host also routes the memory frames (`subscribe_memory` and the memory commands) with
+                /// `machine` to the named Pen peer (Settings > Memory for another machine: its files, history,
+                /// search, dreams and maintenance). Clients send `machine` on them only when this is true.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_memory: bool,
+                /// This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,
+                /// `restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer
+                /// (Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_bots: bool,
+                /// This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with
+                /// `machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).
+                /// Clients send `machine` only when this is true.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_secrets: bool,
+                /// This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's
+                /// Remote MCP Connect for another machine). Clients send it only when this is true.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_fleet_routing: bool,
+                /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
+                /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
+                /// the named Pen peer. Clients send those frames with `machine` only
+                /// when this is true: an older host drops the unknown `machine` and would act on itself.
+                /// Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_skills_mcp: bool,
+                /// This host adds and changes MCP servers on another Pen-linked machine:
+                /// `upsert_mcp_server` with `machine` (command, arguments, URL and secret values) goes to
+                /// the named peer, which stores it; replies and feeds show secrets only as set or not set.
+                /// Clients send `machine` on it only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_mcp_edit: bool,
+                /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
+                /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
+                /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                keybindings: bool,
+                /// This host accepts `measure_storage`. Omitted on older hosts.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                storage_measure: bool,
+                /// This host sends a person's answer to a secret request of a thread on another machine
+                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+                /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+                /// when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_secret_answers: bool,
+                /// This host takes a typed answer to a durable decision: `resolve_request` with outcome
+                /// `answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`
+                /// with `text`. Clients offer the answer box on a decision only when this is true (a host
+                /// before it refuses that outcome). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                decision_free_text: bool,
+                /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
+                /// `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                push: bool,
+                /// This host serves images, files and pages of a thread on another machine
+                /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+                /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
+                /// when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_assets: bool,
+                /// This host reads the skills of a thread on another machine from that machine
+                /// (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+                /// Clients send `machine` on it only when this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_skills: bool,
+                /// This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in
+                /// `vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                checkpoint_revert_markers: bool,
+                /// This host relays the live preview frames of a thread on another machine
+                /// (`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when
+                /// this is true. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_preview: bool,
+                /// This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's
+                /// provider limits, with account keys on them. Clients show the fleet view only then.
+                /// Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                fleet_usage: bool,
+                /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
+                /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
+                /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
+                /// false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                keep_awake_while_agents_work: bool,
+                /// This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],
+                /// GOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.
+                /// Omitted when false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifacts: bool,
+                /// Whether artifact commands can be forwarded to another machine.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_artifacts: bool,
+                /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
+                /// switch, as a host before this field sends; the UI shows the switch only when present.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                lan_connections: Option<crate::LanConnectionsStatus>,
+                /// True when this host runs the real computer-use engine.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                computer_use_apps: bool,
+                /// True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                desktop_apps: bool,
+                /// True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
+                /// computer-use driver can report its grants, macOS first). The UI shows Settings >
+                /// Permissions' live grants only then. Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                computer_use_permissions: bool,
+                /// True when this host implements the permission guide relay. Absent when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                computer_use_permission_guide: bool,
+                /// True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on
+                /// and relay protocol 2). The desktop attaches only when this is true. Omitted when false,
+                /// as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                screen_relay: bool,
+                /// The relay accepts redacted browser-owner metadata on tab events.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                screen_relay_owner_metadata: bool,
+                /// True while a desktop adapter is attached to this host's screen relay, so screen cells
+                /// can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
+                /// it only when both hold, and a client ignores it without `screenRelay`. Omitted when
+                /// false (no desktop attached, or the relay off), as a host before this field sends; tab
+                /// calls then answer browser_unavailable with a next step.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                screen_relay_ready: bool,
+                /// True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md
+                /// split-feature switch). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                forge: bool,
+                /// True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,
+                /// `subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).
+                /// Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                vcs_live_status: bool,
+                /// True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,
+                /// `subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                thread_pr_tracking: bool,
+                /// This host supports fast-forward Git pulls.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                git_pull: bool,
+                /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
+                /// `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                secrets: bool,
+                /// True when this host serves the `slack_channel` command (Slack settings and the Socket
+                /// Mode bridge). Omitted when false; Settings > Channels then says Slack is unavailable.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                slack_channel: bool,
+                /// True when this host resolves remote `@thread` composer context records
+                /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
+                /// false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_thread_context: bool,
+                /// True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet
+                /// for 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`
+                /// is answered. The Stop/Wait line shows only then. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_stall_alerts: bool,
+                /// True when run-fenced Stop on a watchdog notice is available.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_stall_stop: bool,
+                /// True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
+                /// (`list_bot_work`, `bot_work_changed`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_work_ledger: bool,
+                /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+                /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                ssh_connect: bool,
+                /// This host supports listing and resolving bot proposals.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_proposals: bool,
+                /// True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                tailnet_peers: bool,
+                /// True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10
+                /// code join). Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                code_join: bool,
+                /// Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
+                /// expire first; at most 4. Omitted when none.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::code_join::code_joins"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::CodeJoinRequest>>")]
+                #[schemars(length(max = 4))]
+                code_joins: Vec<crate::CodeJoinRequest>,
+                /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+                /// work when they narrow). The bot Tools editor shows only then: an older host drops the
+                /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+                /// `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_tools: bool,
+                /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
+                /// Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                machine_identity: bool,
+                /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
+                /// importable state. Absent on Dev hosts or when no Dev data dir exists.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::DevImportStatus")]
+                dev_import: Option<crate::DevImportStatus>,
+                /// PR wire commands served by this host; omitted when forge is disabled.
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<String>>")]
+                pull_request_methods: Vec<String>,
+                /// Route health of this host's provider instances: whether each reaches the model endpoint it routes
+                /// through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+                /// nothing to say, which is also what a host before this field sends.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::host_status::provider_routes",
+                    serialize_with = "crate::host_status::serialize_provider_routes"
+                )]
+                #[ts(as = "Option<Vec<crate::ProviderRouteHealth>>", optional)]
+                #[schemars(length(min = 1, max = 64))]
+                provider_routes: Vec<crate::ProviderRouteHealth>,
+            },
+            /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
+            /// Local UI socket only. Closed: an unknown member is refused.
+            #[serde(deserialize_with = "closed_phones")]
+            #[schemars(extend("additionalProperties" = false))]
+            Phones {
+                sub_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_phones",
+                    serialize_with = "crate::phone::write_phones"
+                )]
+                #[schemars(length(max = 8), extend("uniqueItems" = true))]
+                phones: Vec<crate::PhoneRow>,
+            },
+            /// A phone that scanned this machine's QR waits for the person (R-D): show `code` and ask them to compare it
+            /// with the phone, then answer_phone_pairing. `name` and `platform` are what the phone sent (display only).
+            /// `inviteId` names the QR it used, so a stale QR can be dropped. Ended by phone_pairing_ended. Local UI only.
+            /// Closed: an unknown member is refused.
+            #[serde(deserialize_with = "closed_phone_pairing")]
+            #[schemars(extend("additionalProperties" = false))]
+            PhonePairing {
+                sub_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_phone_id",
+                    serialize_with = "crate::phone::write_phone_id"
+                )]
+                #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+                pairing_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_invite_id",
+                    serialize_with = "crate::phone::write_invite_id"
+                )]
+                #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+                invite_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_code",
+                    serialize_with = "crate::phone::write_code"
+                )]
+                #[schemars(regex(pattern = r"^[0-9]{6}$"))]
+                code: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_name",
+                    serialize_with = "crate::phone::write_name"
+                )]
+                #[schemars(
+                    length(min = 1, max = 64),
+                    regex(
+                        pattern = r"^[^\u0000-\u001f\u007f-\u009f\u2028\u2029\s](?:[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*[^\u0000-\u001f\u007f-\u009f\u2028\u2029\s])?$"
+                    )
+                )]
+                name: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_platform",
+                    serialize_with = "crate::phone::write_platform"
+                )]
+                #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9._-]{0,31}$"))]
+                platform: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_time",
+                    serialize_with = "crate::phone::write_time"
+                )]
+                #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+                expires_at: String,
+            },
+            /// A pairing ended, however it ended (R-D): accepted or declined (here or in another window), expired, or full
+            /// (accepting would list a ninth phone). The pairing dialog closes on it. Local UI only. Closed: an unknown member
+            /// is refused.
+            #[serde(deserialize_with = "closed_phone_pairing_ended")]
+            #[schemars(extend("additionalProperties" = false))]
+            PhonePairingEnded {
+                sub_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_phone_id",
+                    serialize_with = "crate::phone::write_phone_id"
+                )]
+                #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+                pairing_id: String,
+                outcome: crate::PhonePairingOutcome,
+            },
+        }
+    };
+}
