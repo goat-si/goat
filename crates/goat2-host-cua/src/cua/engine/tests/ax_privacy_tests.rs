@@ -265,6 +265,43 @@ async fn ax_page_read_after_a_refused_private_read_returns_nothing() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn ax_pages_of_an_earlier_read_are_gone_after_a_refusal_before_the_driver() {
+    let rig = ax_privacy_rig("Doc", "Doc", AX_PAGED_ROWS, false).await;
+    let whole = ax_tree_read(&rig, json!({})).await.expect("admitted whole read");
+    assert!(ax_reply_has_rows(&whole), "tree: {}", ax_head(&whole.value));
+    rig.engine
+        .secure_input_override
+        .store(true, std::sync::atomic::Ordering::Release);
+    let reads = ax_tree_reads_sent(&rig.log);
+    let result = ax_tree_read(&rig, json!({})).await;
+    assert_ax_refused_without_tree(result, "secure_input_active", "secure input on");
+    assert_eq!(ax_tree_reads_sent(&rig.log), reads, "refused before the driver");
+    rig.engine
+        .secure_input_override
+        .store(false, std::sync::atomic::Ordering::Release);
+
+    // Secure input is off again: the pages of the read from before the refusal are not served.
+    let page = ax_tree_read(&rig, json!({"after": 0})).await;
+    let err = match page {
+        Ok(reply) => panic!(
+            "pages kept across a privacy refusal must not be served, got {}",
+            ax_head(&reply.value)
+        ),
+        Err(err) => err,
+    };
+    assert_eq!(err.effect(), Effect::NotSent);
+    let shown = format!("{err:?}");
+    for leaked in ["Save", "Inbox", "AXButton", "tok-save"] {
+        assert!(!shown.contains(leaked), "page refusal leaked {leaked}: {shown}");
+    }
+
+    // A fresh read of the window still works.
+    let fresh = ax_tree_read(&rig, json!({})).await.expect("a fresh read");
+    assert!(ax_reply_has_rows(&fresh), "tree: {}", ax_head(&fresh.value));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn ax_read_is_refused_while_secure_input_is_active() {
     let rig = ax_privacy_rig("Doc", "Doc", 2, false).await;
     rig.engine
