@@ -189,7 +189,7 @@ async fn pause_does_not_wait_for_keep_awake_and_a_late_start_is_undone() {
     let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
     service.screenshot_png(UDID).await.unwrap();
     let (entered, gate) = gate_keep_awake(&backend);
-    let engage = service.idle.engage_keep_awake(UDID, backend.as_ref());
+    let engage = service.idle.engage_keep_awake(UDID, backend.clone());
     let probe = async {
         tokio::time::timeout(BOUND, entered.notified())
             .await
@@ -215,6 +215,57 @@ async fn pause_does_not_wait_for_keep_awake_and_a_late_start_is_undone() {
     );
 }
 
+/// Red before: a caller dropped while its keep-awake start was talking to the device left the
+/// start marked in flight forever, so every later start returned at once without asking the
+/// device, and a pause that landed meanwhile never undid the start. Now the start runs to its
+/// end on its own: the flag clears and the late start is released again.
+#[tokio::test]
+async fn a_cancelled_keep_awake_start_clears_its_flight_and_is_undone() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    service.screenshot_png(UDID).await.unwrap();
+    let (entered, gate) = gate_keep_awake(&backend);
+    {
+        let engage = service.idle.engage_keep_awake(UDID, backend.clone());
+        tokio::select! {
+            _ = engage => panic!("a gated start cannot answer"),
+            _ = tokio::time::timeout(BOUND, entered.notified()) => {}
+        }
+    }
+    service.pause(UDID).await.unwrap();
+    gate.add_permits(8);
+    let undone = async {
+        loop {
+            let calls = keep_awake_calls(&backend);
+            if calls.contains(&(UDID.to_owned(), true))
+                && calls.last() == Some(&(UDID.to_owned(), false))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(BOUND, undone)
+        .await
+        .unwrap_or_else(|_| panic!("late start undone: {:?}", keep_awake_calls(&backend)));
+
+    service.resume(UDID).await.unwrap();
+    service.screenshot_png(UDID).await.unwrap();
+    let restarted = async {
+        while !service.idle.engage_keep_awake(UDID, backend.clone()).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(BOUND, restarted)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "a new start reaches the device: {:?}",
+                keep_awake_calls(&backend)
+            )
+        });
+}
+
 /// Red before: a keep-awake start that never answered held the idle operation mutex forever.
 /// Now it is bounded, backs off, and the next sleep still releases it.
 #[tokio::test]
@@ -225,7 +276,7 @@ async fn keep_awake_start_is_bounded_and_backs_off() {
     let (entered, _gate) = gate_keep_awake(&backend);
     let engaged = tokio::time::timeout(
         Duration::from_secs(15),
-        service.idle.engage_keep_awake(UDID, backend.as_ref()),
+        service.idle.engage_keep_awake(UDID, backend.clone()),
     )
     .await
     .expect("a keep-awake start that never answers is bounded");
@@ -235,7 +286,7 @@ async fn keep_awake_start_is_bounded_and_backs_off() {
         .expect("the start was attempted");
     let again = tokio::time::timeout(
         Duration::from_millis(500),
-        service.idle.engage_keep_awake(UDID, backend.as_ref()),
+        service.idle.engage_keep_awake(UDID, backend.clone()),
     )
     .await
     .expect("backed off: no new start");

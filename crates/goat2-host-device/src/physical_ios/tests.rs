@@ -3064,14 +3064,14 @@ async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
     assert!(
         service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0)
+            .engage_keep_awake_at(UDID, backend.clone(), t0)
             .await
     );
     let calls = keep_awake_calls(&backend).len();
     assert!(
         service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(5))
+            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(5))
             .await
     );
     assert_eq!(
@@ -3083,7 +3083,7 @@ async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
     assert!(
         !service
             .idle
-            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(16))
+            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(16))
             .await
     );
     assert_eq!(keep_awake_calls(&backend).len(), calls + 1);

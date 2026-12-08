@@ -167,8 +167,14 @@ impl IdleReclaimer {
     /// Start the two-part keep-awake for an active, unpaused device. Holds no lock across the
     /// device call: one start per device is in flight at a time (others return the last known
     /// state at once), the call is bounded, and a start overtaken by a sleep, pause or shutdown
-    /// is released again, so the release always wins.
-    pub async fn engage_keep_awake(&self, udid: &str, backend: &dyn PhysicalIosBackend) -> bool {
+    /// is released again, so the release always wins. The device call runs in its own task, so
+    /// a caller that stops waiting leaves neither the start marked in flight nor a late start
+    /// unreleased.
+    pub async fn engage_keep_awake(
+        &self,
+        udid: &str,
+        backend: Arc<dyn PhysicalIosBackend>,
+    ) -> bool {
         self.engage_keep_awake_at(udid, backend, Instant::now())
             .await
     }
@@ -178,19 +184,31 @@ impl IdleReclaimer {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let devices = self.devices.clone();
-        let udid = udid.to_owned();
-        handle.spawn(async move {
-            engage_keep_awake(&devices, &udid, backend.as_ref(), Instant::now()).await;
-        });
+        let now = Instant::now();
+        let Ok(epoch) = begin_keep_awake(&self.devices, udid, now) else {
+            return;
+        };
+        handle.spawn(finish_keep_awake(
+            self.devices.clone(),
+            udid.to_owned(),
+            backend,
+            now,
+            epoch,
+        ));
     }
     pub async fn engage_keep_awake_at(
         &self,
         udid: &str,
-        backend: &dyn PhysicalIosBackend,
+        backend: Arc<dyn PhysicalIosBackend>,
         now: Instant,
     ) -> bool {
-        engage_keep_awake(&self.devices, udid, backend, now).await
+        let epoch = match begin_keep_awake(&self.devices, udid, now) {
+            Ok(epoch) => epoch,
+            Err(answer) => return answer,
+        };
+        let start = finish_keep_awake(self.devices.clone(), udid.to_owned(), backend, now, epoch);
+        // A panicked start already cleared its flight (see [`KeepAwakeFlight`]).
+        tokio::spawn(start).await.unwrap_or(false)
     }
     /// Devices whose keep-awake should be holding right now: active, unpaused, and viewed or
     /// held by an open session. The reclaim pass re-checks these so an idle open viewer also
@@ -441,37 +459,75 @@ impl IdleReclaimer {
         report
     }
 }
-/// See [`IdleReclaimer::engage_keep_awake`]. Free of `&IdleReclaimer` so a background start
-/// ([`IdleReclaimer::kick_keep_awake`]) can own what it needs.
-async fn engage_keep_awake(
-    devices: &Devices,
-    udid: &str,
-    backend: &dyn PhysicalIosBackend,
+/// Marks a keep-awake start in flight for `udid` and returns the release epoch it starts
+/// under, or `Err(answer)` when no start is needed or allowed now (`answer` is the known
+/// state).
+fn begin_keep_awake(devices: &Devices, udid: &str, now: Instant) -> Result<u64, bool> {
+    let mut all = devices.lock().unwrap();
+    let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
+    if d.paused || d.state != DeviceIdleState::ActiveStreaming {
+        return Err(false);
+    }
+    if d.keep_awake_active
+        && d.keep_awake_confirmed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < KEEP_AWAKE_REVALIDATE_AFTER)
+    {
+        return Err(true);
+    }
+    if d.keep_awake_in_flight {
+        return Err(d.keep_awake_active);
+    }
+    if d.keep_awake_retry_after.is_some_and(|at| now < at) {
+        return Err(false);
+    }
+    // Stays set until a release: a start whose answer is lost may still have taken effect.
+    d.keep_awake_requested = true;
+    d.keep_awake_in_flight = true;
+    Ok(d.keep_awake_epoch)
+}
+
+/// One keep-awake start that [`begin_keep_awake`] marked in flight. Landing it clears the mark
+/// under the caller's lock; dropping it unlanded (a panic, a runtime going away) clears it too
+/// and leaves the start counted as requested, so the next sleep or pause releases it.
+struct KeepAwakeFlight {
+    devices: Devices,
+    udid: String,
+    landed: bool,
+}
+impl KeepAwakeFlight {
+    fn land(&mut self, d: &mut Device) {
+        d.keep_awake_in_flight = false;
+        self.landed = true;
+    }
+}
+impl Drop for KeepAwakeFlight {
+    fn drop(&mut self) {
+        if self.landed {
+            return;
+        }
+        let mut all = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(d) = all.get_mut(&self.udid) {
+            d.keep_awake_in_flight = false;
+            d.keep_awake_requested = true;
+        }
+    }
+}
+
+/// The device side of a start [`begin_keep_awake`] marked in flight at release `epoch`. Owns
+/// everything it needs so it runs to its end in its own task, whoever stops waiting for it.
+async fn finish_keep_awake(
+    devices: Devices,
+    udid: String,
+    backend: Arc<dyn PhysicalIosBackend>,
     now: Instant,
+    epoch: u64,
 ) -> bool {
-    let epoch = {
-        let mut all = devices.lock().unwrap();
-        let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
-        if d.paused || d.state != DeviceIdleState::ActiveStreaming {
-            return false;
-        }
-        if d.keep_awake_active
-            && d.keep_awake_confirmed_at
-                .is_some_and(|at| now.saturating_duration_since(at) < KEEP_AWAKE_REVALIDATE_AFTER)
-        {
-            return true;
-        }
-        if d.keep_awake_in_flight {
-            return d.keep_awake_active;
-        }
-        if d.keep_awake_retry_after.is_some_and(|at| now < at) {
-            return false;
-        }
-        // Stays set until a release: a start whose answer is lost may still have taken effect.
-        d.keep_awake_requested = true;
-        d.keep_awake_in_flight = true;
-        d.keep_awake_epoch
+    let mut flight = KeepAwakeFlight {
+        devices: devices.clone(),
+        udid: udid.clone(),
+        landed: false,
     };
+    let udid = udid.as_str();
     let result = tokio::time::timeout(KEEP_AWAKE_CALL_TIMEOUT, backend.set_keep_awake(udid, true))
         .await
         .unwrap_or(Err(PhysicalIosError::Timeout));
@@ -486,7 +542,7 @@ async fn engage_keep_awake(
             && !d.paused
             && d.state == DeviceIdleState::ActiveStreaming
         {
-            d.keep_awake_in_flight = false;
+            flight.land(d);
             d.keep_awake_active = active;
             d.keep_awake_confirmed_at = active.then_some(now);
             d.keep_awake_retry_after = (!active).then(|| now + KEEP_AWAKE_RETRY_BACKOFF);
@@ -511,7 +567,7 @@ async fn engage_keep_awake(
             }
         };
     if let Some(d) = devices.lock().unwrap().get_mut(udid) {
-        d.keep_awake_in_flight = false;
+        flight.land(d);
         // Not known released: the next sleep or pause releases it again.
         d.keep_awake_requested |= !released;
     }

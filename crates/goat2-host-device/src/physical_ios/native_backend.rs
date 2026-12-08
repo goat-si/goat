@@ -29,7 +29,7 @@ use super::native_backend_map::{
 };
 use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
-use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput, release_service_lease};
+use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput};
 use super::{
     DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
     PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
@@ -374,11 +374,27 @@ impl NativeRustIosBackend {
             .grant_control(&dev_id, SERVICE_OWNER)
             .await
             .map_err(map_phone_error)?;
+        // A revocation that landed meanwhile: the new lease is released in the background.
         if !input.record_grant(service_epoch, lease.control_epoch) {
-            release_service_lease(&self.adapter, &dev_id, lease.control_epoch).await;
             return Err(PhysicalIosError::DevicePaused);
         }
         Ok((dev_id, lease.control_epoch, input))
+    }
+
+    /// A control status read for `dev_id`: settles a service lease still owed a release (see
+    /// [`service_lease::reconcile`]). `true` when `lock` reports a lease being released.
+    pub(super) fn reconcile_service_lease(
+        &self,
+        dev_id: &str,
+        lock: &goat2_phone::ControlLockState,
+    ) -> bool {
+        service_lease::reconcile(&self.adapter, &self.fences, dev_id, lock)
+    }
+
+    /// Service lease tasks still running (idle waits and release retries).
+    #[cfg(test)]
+    pub(super) fn service_lease_tasks(&self) -> usize {
+        Arc::strong_count(&self.fences) - 1
     }
 
     /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
@@ -902,6 +918,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
 
     fn seal_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        service_lease::close(&self.fences);
         if !matches!(&self.link, Some(DaemonLink::Supervised(d)) if d.is_shared()) {
             self.adapter.privacy_curtain().set_global_curtain(true);
         }

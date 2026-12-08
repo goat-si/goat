@@ -257,8 +257,15 @@ impl NativeRustIosBackend {
         let params = if !enabled {
             json!({ "deviceId": dev_id, "action": "stop" })
         } else {
-            match self.adapter().lock_state(dev_id).await {
-                Some(lock) if lock.allow_control && !lock.paused => json!({
+            let lock = self.adapter().lock_state(dev_id).await;
+            // The idle sweep revalidates keep-awake regularly, so this read also settles a
+            // service lease whose release retries ran out; keep-awake is not tied to a lease
+            // that is being released.
+            let releasing = lock
+                .as_ref()
+                .is_some_and(|lock| self.reconcile_service_lease(dev_id, lock));
+            match lock {
+                Some(lock) if lock.allow_control && !lock.paused && !releasing => json!({
                     "deviceId": dev_id,
                     "action": "start",
                     "controlEpoch": lock.control_epoch,

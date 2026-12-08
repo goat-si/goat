@@ -10,12 +10,18 @@
 //! daemon refuses it when anyone else holds the device by then. A release right after every
 //! event would also free the device, but the daemon detaches virtual HID on each release, which
 //! a typing person would pay on every key.
+//!
+//! The lease stays recorded as owed until the daemon answers for it (released, or gone or moved
+//! on). A release the daemon did not answer is retried after each of [`RELEASE_RETRY_DELAYS`];
+//! after the last one the next control status read reconciles it ([`reconcile`]). Revocation
+//! (pause, control-mode off) drops the owed lease and shutdown ([`close`]) ends every retry.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use goat2_phone::{ControlLockDenied, Goat2PhoneAdapter};
+use goat2_phone::{ControlLockDenied, ControlLockState, Goat2PhoneAdapter};
+use tokio::sync::watch;
 
 use super::PhysicalLiveTouchEvent;
 
@@ -23,12 +29,41 @@ use super::PhysicalLiveTouchEvent;
 pub(super) const SERVICE_OWNER: &str = "physical-ios-service";
 /// Quiet time after the person's last finished input before the service lease is released.
 pub(super) const SERVICE_LEASE_IDLE: Duration = Duration::from_secs(2);
-/// A contact with no event for this long counts as lifted, so a lost touch end cannot keep the
-/// lease forever.
+/// A finger with no event for this long counts as lifted, so a lost touch end cannot keep the
+/// lease forever. An input still in flight is never stale: it keeps its lease however long it
+/// runs.
 const STALE_CONTACT: Duration = Duration::from_secs(10);
+/// Waits before retrying a release the daemon did not answer (one try, then one per delay).
+pub(super) const RELEASE_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 
-/// Fences and service lease bookkeeping per daemon device id.
-pub(super) type Fences = Arc<StdMutex<HashMap<String, EpochFence>>>;
+/// Service lease bookkeeping for every daemon device id, shared by the backend and the release
+/// tasks it starts.
+pub(super) type Fences = Arc<LeaseBook>;
+
+pub(super) struct LeaseBook {
+    devices: StdMutex<HashMap<String, EpochFence>>,
+    /// Set once on shutdown: release tasks stop and no new one starts.
+    closed: watch::Sender<bool>,
+}
+
+impl Default for LeaseBook {
+    fn default() -> Self {
+        Self {
+            devices: StdMutex::default(),
+            closed: watch::Sender::new(false),
+        }
+    }
+}
+
+impl LeaseBook {
+    fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+}
 
 /// Per-device fencing and lease bookkeeping for the service's own control lease.
 #[derive(Debug, Clone, Default)]
@@ -42,16 +77,23 @@ pub(super) struct EpochFence {
     in_flight: usize,
     last_input: Option<Instant>,
     contacts: HashSet<u8>,
+    /// Adapter epoch of a lease the service handed back whose release the daemon has not
+    /// answered yet.
+    owed_release: Option<u64>,
+    /// A task is releasing `owed_release` (at most one per device).
+    releasing: bool,
 }
 
 /// What a pending idle release does when its delay elapses.
 #[derive(Debug, PartialEq, Eq)]
 enum IdleRelease {
-    /// A newer input finished, or the lease is gone: nothing to do.
+    /// A newer input finished, the lease is gone, or a running release task takes it over:
+    /// nothing to do.
     Superseded,
     /// Input in flight or a finger down: check again later.
     Wait,
-    /// Release the daemon lease at this epoch (the cache is already cleared).
+    /// The lease at this epoch is now owed a release and this task releases it (the cache is
+    /// already cleared).
     Release(u64),
 }
 
@@ -70,20 +112,73 @@ impl EpochFence {
         if self.ticket != ticket || self.granted_service_epoch.is_none() {
             return IdleRelease::Superseded;
         }
+        if self.in_flight > 0 {
+            return IdleRelease::Wait;
+        }
         let recent = self
             .last_input
             .is_some_and(|at| now.saturating_duration_since(at) < STALE_CONTACT);
-        if recent && (self.in_flight > 0 || !self.contacts.is_empty()) {
+        if recent && !self.contacts.is_empty() {
             return IdleRelease::Wait;
         }
         self.contacts.clear();
         self.granted_service_epoch = None;
-        IdleRelease::Release(self.adapter_epoch)
+        let epoch = self.adapter_epoch;
+        if self.owe(epoch) {
+            IdleRelease::Release(epoch)
+        } else {
+            IdleRelease::Superseded
+        }
+    }
+
+    /// Records the lease at `epoch` as owed a release. `true` when no release task runs for
+    /// this device yet and the caller must run one.
+    fn owe(&mut self, epoch: u64) -> bool {
+        self.owed_release = Some(epoch);
+        !std::mem::replace(&mut self.releasing, true)
+    }
+
+    /// The lease the release task should release next, or `None` (and the task ends) when
+    /// nothing is owed any more or the service is shutting down.
+    fn next_release(&mut self, closed: bool) -> Option<u64> {
+        let next = self.owed_release.filter(|_| !closed);
+        if next.is_none() {
+            self.releasing = false;
+        }
+        next
+    }
+
+    /// The daemon answered for the lease at `epoch`.
+    fn release_settled(&mut self, epoch: u64) {
+        if self.owed_release == Some(epoch) {
+            self.owed_release = None;
+        }
+    }
+
+    /// Compares an owed lease with the daemon's control status. A lease the daemon no longer
+    /// reports as the service's at that epoch is not the service's to release and is dropped
+    /// (`None`); for one it still reports, `Some(start)` tells whether the caller must start
+    /// the release task.
+    fn reconcile(&mut self, lock: &ControlLockState, closed: bool) -> Option<bool> {
+        let epoch = self.owed_release?;
+        let still_ours = lock.allow_control
+            && !lock.paused
+            && lock.owner.as_deref() == Some(SERVICE_OWNER)
+            && lock.control_epoch == epoch;
+        if !still_ours {
+            self.owed_release = None;
+            return None;
+        }
+        if self.releasing || closed {
+            return Some(false);
+        }
+        self.releasing = true;
+        Some(true)
     }
 }
 
 fn with_fence<R>(fences: &Fences, dev_id: &str, f: impl FnOnce(&mut EpochFence) -> R) -> R {
-    let mut map = fences.lock().unwrap_or_else(|p| p.into_inner());
+    let mut map = fences.devices.lock().unwrap_or_else(|p| p.into_inner());
     f(map.entry(dev_id.to_owned()).or_default())
 }
 
@@ -92,12 +187,41 @@ pub(super) fn clear_contacts(fences: &Fences, dev_id: &str) {
     with_fence(fences, dev_id, |f| f.contacts.clear());
 }
 
-/// Records a revocation at service `epoch`: the cached lease is no longer trusted.
+/// Records a revocation at service `epoch`: the cached lease is no longer trusted, and the
+/// revocation itself drops any lease still owed a release, so its retries stop.
 pub(super) fn revoke(fences: &Fences, dev_id: &str, epoch: u64) {
     with_fence(fences, dev_id, |f| {
         f.revoked_service_epoch = f.revoked_service_epoch.max(epoch);
         f.granted_service_epoch = None;
+        f.owed_release = None;
     });
+}
+
+/// Shutdown: every release task stops at its next step and none starts any more.
+pub(super) fn close(fences: &Fences) {
+    fences.closed.send_replace(true);
+}
+
+/// A control status read for `dev_id` (`lock`, from the daemon): releases a lease whose
+/// retries ran out if the daemon still reports it as the service's, or forgets it when the
+/// daemon reports another owner, another epoch or no lease. `true` when the lease `lock`
+/// reports is one the service is releasing, so nothing new may be tied to its epoch.
+pub(super) fn reconcile(
+    adapter: &Arc<Goat2PhoneAdapter>,
+    fences: &Fences,
+    dev_id: &str,
+    lock: &ControlLockState,
+) -> bool {
+    let closed = fences.is_closed();
+    match with_fence(fences, dev_id, |f| f.reconcile(lock, closed)) {
+        None => false,
+        Some(start) => {
+            if start {
+                spawn_release(adapter.clone(), fences.clone(), dev_id.to_owned());
+            }
+            true
+        }
+    }
 }
 
 /// One person input on one device, from the moment its device is known until it is dropped
@@ -123,17 +247,33 @@ impl ServiceInput {
         with_fence(&self.fences, &self.dev_id, |f| f.clone())
     }
 
-    /// Records the lease the service was just granted. `false` when a revocation newer than
-    /// `service_epoch` landed meanwhile; the caller then releases that lease.
+    /// Records the lease the service was just granted; the grant moved the daemon lease on, so
+    /// an older lease still owed a release is gone. `false` when a revocation newer than
+    /// `service_epoch` landed meanwhile: the new lease is then owed a release, which runs in
+    /// the background with the usual retries.
     pub(super) fn record_grant(&self, service_epoch: u64, lease_epoch: u64) -> bool {
-        with_fence(&self.fences, &self.dev_id, |f| {
+        let start_release = with_fence(&self.fences, &self.dev_id, |f| {
             if service_epoch < f.revoked_service_epoch {
-                return false;
+                return Some(f.owe(lease_epoch));
             }
             f.granted_service_epoch = Some(service_epoch);
             f.adapter_epoch = lease_epoch;
-            true
-        })
+            f.owed_release = None;
+            None
+        });
+        match start_release {
+            None => true,
+            Some(start) => {
+                if start {
+                    spawn_release(
+                        self.adapter.clone(),
+                        self.fences.clone(),
+                        self.dev_id.clone(),
+                    );
+                }
+                false
+            }
+        }
     }
 
     /// Before a live touch is sent: a begin counts as a finger down (also if it is cancelled).
@@ -182,8 +322,8 @@ impl Drop for ServiceInput {
                 match with_fence(&fences, &dev_id, |f| f.idle_release(ticket, Instant::now())) {
                     IdleRelease::Superseded => return,
                     IdleRelease::Wait => {}
-                    IdleRelease::Release(epoch) => {
-                        release_service_lease(&adapter, &dev_id, epoch).await;
+                    IdleRelease::Release(_) => {
+                        release_owed(&adapter, &fences, &dev_id).await;
                         return;
                     }
                 }
@@ -192,9 +332,55 @@ impl Drop for ServiceInput {
     }
 }
 
-/// Releases the service's lease at `epoch` only if the daemon still has it there. A lease that
-/// moved on (another owner, a newer epoch, pause) is not the service's to release.
-pub(super) async fn release_service_lease(adapter: &Goat2PhoneAdapter, dev_id: &str, epoch: u64) {
+/// Starts the release task for `dev_id`; the caller has marked it as releasing.
+fn spawn_release(adapter: Arc<Goat2PhoneAdapter>, fences: Fences, dev_id: String) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(async move { release_owed(&adapter, &fences, &dev_id).await });
+        }
+        // No runtime (teardown): leave the lease owed, nothing can release it now.
+        Err(_) => with_fence(&fences, &dev_id, |f| f.releasing = false),
+    }
+}
+
+/// Releases whatever lease `dev_id` owes until the daemon answers for it, nothing is owed any
+/// more (a revocation or a newer grant), the retries run out or the service shuts down. The only
+/// release task of its device while it runs.
+async fn release_owed(adapter: &Goat2PhoneAdapter, fences: &Fences, dev_id: &str) {
+    let mut closed = fences.closed.subscribe();
+    let mut delays = RELEASE_RETRY_DELAYS.iter();
+    loop {
+        let shutting_down = fences.is_closed();
+        let Some(epoch) = with_fence(fences, dev_id, |f| f.next_release(shutting_down)) else {
+            return;
+        };
+        if release_once(adapter, dev_id, epoch).await {
+            with_fence(fences, dev_id, |f| f.release_settled(epoch));
+            continue;
+        }
+        let Some(delay) = delays.next() else {
+            with_fence(fences, dev_id, |f| f.releasing = false);
+            tracing::warn!(
+                "physical iOS service lease release unconfirmed after retries; the next control \
+                 status read retries it"
+            );
+            return;
+        };
+        tokio::select! {
+            () = tokio::time::sleep(*delay) => {}
+            _ = closed.wait_for(|closed| *closed) => {
+                with_fence(fences, dev_id, |f| f.releasing = false);
+                return;
+            }
+        }
+    }
+}
+
+/// One release of the service's lease at `epoch`, which the daemon refuses unless it still has
+/// that lease there. `true` once the daemon answered for the lease: released, or already moved
+/// on (another owner, a newer epoch, pause, device gone), which is not the service's to release.
+/// `false` when the outcome is unknown and the release is worth retrying.
+async fn release_once(adapter: &Goat2PhoneAdapter, dev_id: &str, epoch: u64) -> bool {
     match adapter
         .release_control(dev_id, Some(SERVICE_OWNER), Some(epoch))
         .await
@@ -206,13 +392,13 @@ pub(super) async fn release_service_lease(adapter: &Goat2PhoneAdapter, dev_id: &
             | ControlLockDenied::AlreadyHeld { .. }
             | ControlLockDenied::Paused { .. }
             | ControlLockDenied::DeviceNotFound { .. },
-        ) => {}
+        ) => true,
         Err(err) => {
-            // The lease may still stand; the person's next input re-grants and releases it.
             tracing::warn!(
                 code = err.error_code(),
                 "physical iOS service lease release failed"
             );
+            false
         }
     }
 }
@@ -269,5 +455,122 @@ mod tests {
             ..EpochFence::default()
         };
         assert_eq!(f.finish_input(Instant::now()), None);
+    }
+
+    /// Red before: the stale-contact timeout also overrode an input still in flight, so a
+    /// long-running input (a slow gesture or app launch) lost its lease mid-execution.
+    #[test]
+    fn a_long_input_in_flight_keeps_the_lease_past_the_stale_contact_timeout() {
+        let now = Instant::now();
+        let mut f = granted();
+        f.in_flight = 2;
+        let ticket = f.finish_input(now).unwrap();
+        assert_eq!(
+            f.idle_release(ticket, now + STALE_CONTACT * 3),
+            IdleRelease::Wait,
+            "an input in flight is never stale"
+        );
+        assert_eq!(f.granted_service_epoch, Some(1));
+        // A finger silent that long still counts as lifted once nothing is in flight.
+        f.contacts.insert(0);
+        let last = f.finish_input(now).unwrap();
+        assert_eq!(
+            f.idle_release(last, now + STALE_CONTACT),
+            IdleRelease::Release(7)
+        );
+    }
+
+    fn status(owner: Option<&str>, epoch: u64) -> ControlLockState {
+        ControlLockState {
+            device_id: "dev".into(),
+            allow_control: owner.is_some(),
+            paused: false,
+            owner: owner.map(str::to_owned),
+            control_epoch: epoch,
+            expires_at_ms: None,
+        }
+    }
+
+    /// The handed-back lease stays owed until the daemon answers for it, one release task runs
+    /// per device, and a status read only releases a lease the daemon still reports as the
+    /// service's at that epoch.
+    #[test]
+    fn an_owed_release_is_kept_until_settled_and_reconciled_only_while_still_ours() {
+        let now = Instant::now();
+        let mut f = granted();
+        f.in_flight = 1;
+        let ticket = f.finish_input(now).unwrap();
+        assert_eq!(f.idle_release(ticket, now), IdleRelease::Release(7));
+        assert_eq!((f.owed_release, f.releasing), (Some(7), true));
+        assert_eq!(f.next_release(false), Some(7));
+        // A status read while the task runs starts no second one.
+        assert_eq!(
+            f.reconcile(&status(Some(SERVICE_OWNER), 7), false),
+            Some(false)
+        );
+        // The retries ran out: the next read starts one, once.
+        f.releasing = false;
+        assert_eq!(
+            f.reconcile(&status(Some(SERVICE_OWNER), 7), true),
+            Some(false)
+        );
+        assert_eq!(
+            f.reconcile(&status(Some(SERVICE_OWNER), 7), false),
+            Some(true)
+        );
+        assert_eq!(
+            f.reconcile(&status(Some(SERVICE_OWNER), 7), false),
+            Some(false)
+        );
+        f.release_settled(7);
+        assert_eq!(f.next_release(false), None);
+        assert!(!f.releasing);
+
+        // Another owner, another epoch, no lease or pause: the owed lease is forgotten.
+        let mut paused = status(Some(SERVICE_OWNER), 7);
+        paused.paused = true;
+        for lock in [
+            status(Some("screen-cell:thread-1"), 7),
+            status(Some(SERVICE_OWNER), 8),
+            status(None, 7),
+            paused,
+        ] {
+            f.owed_release = Some(7);
+            assert_eq!(f.reconcile(&lock, false), None, "{lock:?}");
+            assert_eq!(f.owed_release, None, "{lock:?}");
+            assert!(!f.releasing);
+        }
+
+        // Shutdown ends the task.
+        f.owed_release = Some(7);
+        f.releasing = true;
+        assert_eq!(f.next_release(true), None);
+        assert!(!f.releasing);
+    }
+
+    #[test]
+    fn a_revocation_or_a_newer_grant_drops_the_owed_release() {
+        let fences = Fences::default();
+        with_fence(&fences, "dev", |f| {
+            f.owed_release = Some(7);
+        });
+        revoke(&fences, "dev", 1);
+        assert_eq!(with_fence(&fences, "dev", |f| f.owed_release), None);
+        with_fence(&fences, "dev", |f| {
+            f.owed_release = Some(7);
+            f.revoked_service_epoch = 0;
+        });
+        let input = ServiceInput {
+            adapter: Arc::new(Goat2PhoneAdapter::new(
+                goat2_phone::Goat2PhoneConfig::default(),
+            )),
+            fences: fences.clone(),
+            dev_id: "dev".into(),
+        };
+        assert!(input.record_grant(1, 9));
+        let fence = input.fence();
+        assert_eq!(fence.owed_release, None);
+        assert_eq!(fence.granted_service_epoch, Some(1));
+        drop(input);
     }
 }

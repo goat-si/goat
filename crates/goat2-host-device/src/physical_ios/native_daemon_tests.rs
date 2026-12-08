@@ -86,6 +86,9 @@ struct FakeState {
     hold_resume: std::sync::atomic::AtomicBool,
     release_begin: tokio::sync::Notify,
     release_resume: tokio::sync::Notify,
+    /// The next this many `control release` requests are dropped unanswered (a transport
+    /// failure; the lease stays).
+    fail_releases: AtomicUsize,
 }
 
 struct FakeDaemon {
@@ -126,6 +129,7 @@ impl FakeDaemon {
             hold_resume: std::sync::atomic::AtomicBool::new(false),
             release_begin: tokio::sync::Notify::new(),
             release_resume: tokio::sync::Notify::new(),
+            fail_releases: AtomicUsize::new(0),
         });
         let uds_calls = Arc::new(StdMutex::new(Vec::new()));
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -144,6 +148,17 @@ impl FakeDaemon {
                         let method = req["method"].as_str().unwrap_or("").to_owned();
                         let params = req["params"].clone();
                         calls.lock().unwrap().push((method.clone(), params.clone()));
+                        if method == "control"
+                            && params["action"] == "release"
+                            && state
+                                .fail_releases
+                                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                                    n.checked_sub(1)
+                                })
+                                .is_ok()
+                        {
+                            return;
+                        }
                         let resp = match handle_uds(&state, &method, &params).await {
                             Ok(result) => json!({"id": req["id"], "ok": true, "result": result}),
                             Err((code, message)) => json!({
@@ -2608,6 +2623,140 @@ async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
     assert_ne!(last_input_epoch(), other.control_epoch);
     assert_eq!(last_input_epoch(), fake.state.epoch.load(Ordering::SeqCst));
 }
+
+fn service_releases(fake: &FakeDaemon) -> Vec<Value> {
+    fake.calls("control")
+        .into_iter()
+        .filter(|p| p["action"] == "release" && p["owner"] == "physical-ios-service")
+        .collect()
+}
+
+async fn tap_once(backend: &NativeRustIosBackend) {
+    backend
+        .send_input(
+            NATIVE_UDID,
+            PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
+            0,
+            Orientation::Portrait,
+        )
+        .await
+        .unwrap();
+}
+
+/// Red before: the idle release dropped the cached lease and then only logged a failed release
+/// RPC, so one transient transport failure left the daemon's non-expiring service lease in place
+/// and every agent `claim` was refused until the person's next input. Now the release is retried
+/// (owner and epoch checked each time) until the daemon confirms it.
+#[tokio::test]
+async fn a_failed_service_lease_release_is_retried_until_the_daemon_confirms_it() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    fake.state.fail_releases.store(2, Ordering::SeqCst);
+    tap_once(&backend).await;
+    let service_epoch = fake.state.epoch.load(Ordering::SeqCst);
+    assert!(
+        within(Duration::from_secs(12), || lease_owner(&fake).is_none()).await,
+        "the lease is released once the transport recovers: {:?}",
+        service_releases(&fake)
+    );
+    let releases = service_releases(&fake);
+    assert_eq!(releases.len(), 3, "two dropped, the third confirmed");
+    assert!(
+        releases.iter().all(|r| r["controlEpoch"] == service_epoch),
+        "{releases:?}"
+    );
+    backend
+        .adapter()
+        .claim_control(NATIVE_UDID, AGENT_OWNER)
+        .await
+        .expect("agent claim after a release that first failed");
+    assert!(
+        within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await,
+        "the release task ended"
+    );
+}
+
+/// Red before: nothing reconciled a release that kept failing. Now, after the bounded retries
+/// run out, the next control status read (keep-awake revalidation on the idle sweep) releases a
+/// lease the daemon still reports as the service's at that epoch.
+#[tokio::test]
+async fn a_service_lease_whose_retries_ran_out_is_released_on_the_next_status_read() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    fake.state.fail_releases.store(usize::MAX, Ordering::SeqCst);
+    tap_once(&backend).await;
+    let service_epoch = fake.state.epoch.load(Ordering::SeqCst);
+    assert!(
+        within(Duration::from_secs(12), || service_releases(&fake).len()
+            >= 4)
+        .await,
+        "the release is retried: {:?}",
+        service_releases(&fake)
+    );
+    // Retries are bounded: no attempt after the last one, and the lease still stands.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(service_releases(&fake).len(), 4);
+    assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
+
+    fake.state.fail_releases.store(0, Ordering::SeqCst);
+    assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    assert_eq!(
+        fake.calls("keep_awake").last().unwrap()["readOnly"],
+        true,
+        "keep-awake is not tied to a lease being released"
+    );
+    assert!(
+        within(Duration::from_secs(5), || lease_owner(&fake).is_none()).await,
+        "the status read reconciles the standing lease"
+    );
+    let releases = service_releases(&fake);
+    assert_eq!(releases.len(), 5);
+    assert_eq!(releases[4]["controlEpoch"], service_epoch);
+    assert!(within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await);
+    // Settled: later status reads release nothing more.
+    assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(service_releases(&fake).len(), 5);
+}
+
+/// Retries never outlive a pause (revocation) or shutdown, and never release a lease the
+/// service no longer owns.
+#[tokio::test]
+async fn service_lease_release_retries_stop_on_revoke_and_shutdown() {
+    for shutdown in [false, true] {
+        let fake = FakeDaemon::start().await;
+        let backend = fake.backend();
+        fake.state.fail_releases.store(usize::MAX, Ordering::SeqCst);
+        tap_once(&backend).await;
+        assert!(
+            within(Duration::from_secs(6), || !service_releases(&fake)
+                .is_empty())
+            .await,
+            "first release attempted"
+        );
+        if shutdown {
+            backend.seal_shutdown();
+        } else {
+            backend.revoke_control(NATIVE_UDID, 1).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let attempts = service_releases(&fake).len();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(
+            service_releases(&fake).len(),
+            attempts,
+            "no retry after {}",
+            if shutdown { "shutdown" } else { "revoke" }
+        );
+        assert!(
+            within(BOUND_TASKS, || backend.service_lease_tasks() == 0).await,
+            "no release task left running"
+        );
+    }
+}
+
+/// Bound for a finished release task to drop its handle on the lease book.
+const BOUND_TASKS: Duration = Duration::from_secs(3);
 
 /// Red before: with no control lease the backend sent `keep_awake {action:start}` with neither
 /// `controlEpoch` nor `readOnly`, which the alpha.7 daemon refuses (`missing_control_epoch`),

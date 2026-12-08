@@ -1486,9 +1486,7 @@ impl PhysicalIosService {
         // would stall input and pause for its duration.
         drop(_guard);
         // A viewed phone stays awake even in read-only mode; released on pause, idle or close.
-        self.idle
-            .engage_keep_awake(&id, self.backend.as_ref())
-            .await;
+        self.idle.engage_keep_awake(&id, self.backend.clone()).await;
         Ok((endpoint, viewer))
     }
     pub async fn open_input_channel(
@@ -1502,9 +1500,7 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, Instant::now());
         let endpoint = self.backend.input_ws_endpoint(&id).await?;
         self.ensure(&id, true)?;
-        self.idle
-            .engage_keep_awake(&id, self.backend.as_ref())
-            .await;
+        self.idle.engage_keep_awake(&id, self.backend.clone()).await;
         Ok(endpoint)
     }
     /// Whether the two-part keep-awake is currently holding for `id` (last sidecar answer).
@@ -1579,7 +1575,7 @@ impl PhysicalIosService {
         }
         futures_util::future::join_all(self.idle.keep_awake_targets(protected).iter().map(|id| {
             self.idle
-                .engage_keep_awake_at(id, self.backend.as_ref(), now)
+                .engage_keep_awake_at(id, self.backend.clone(), now)
         }))
         .await;
         report
