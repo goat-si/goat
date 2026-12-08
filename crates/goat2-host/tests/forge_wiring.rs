@@ -212,11 +212,15 @@ impl ForgeBackend for MockForgeBackend {
 
 #[tokio::test]
 async fn pr_checkout_is_idempotent_and_confines_cwd() {
-    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pr_host_methods/checkout_host");
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+    let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods");
+    std::fs::create_dir_all(&scratch).unwrap();
+    // Other lanes run this suite concurrently, so never reuse their checkout directory.
+    let checkout_dir = tempfile::Builder::new()
+        .prefix("checkout-host-")
+        .tempdir_in(scratch)
+        .unwrap();
+    let root = checkout_dir.path();
     let bare = root.join("origin.git");
     let work = root.join("work");
     let data = root.join("data");
