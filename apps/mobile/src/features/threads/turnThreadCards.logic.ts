@@ -111,6 +111,34 @@ export function knownMachinesOf(
       };
 }
 
+const sameKnownMachines = (a: KnownMachines, b: KnownMachines): boolean =>
+  a.localNodeId === b.localNodeId &&
+  a.machines.length === b.machines.length &&
+  a.machines.every((machine, i) => machine.nodeId === b.machines[i]?.nodeId && machine.name === b.machines[i]?.name);
+
+/**
+ * knownMachinesOf that keeps returning the same object while the environment's machine ids and names stay the same. The
+ * fleet publishes new snapshot objects on every frame it keeps (counter, busy and online changes too); a card only
+ * reads ids and names, so useSyncExternalStore over this selector skips those frames instead of re-rendering every
+ * mounted turn card.
+ */
+export function createKnownMachinesSelector(): (
+  snapshots: ReadonlyArray<MobileFleetSnapshot>,
+  environmentId: string,
+) => KnownMachines {
+  let lastSnapshots: ReadonlyArray<MobileFleetSnapshot> | null = null;
+  let lastEnvironmentId: string | null = null;
+  let last: KnownMachines = NO_MACHINES;
+  return (snapshots, environmentId) => {
+    if (snapshots === lastSnapshots && environmentId === lastEnvironmentId) return last;
+    const next = knownMachinesOf(snapshots, environmentId);
+    if (environmentId !== lastEnvironmentId || !sameKnownMachines(last, next)) last = next;
+    lastSnapshots = snapshots;
+    lastEnvironmentId = environmentId;
+    return last;
+  };
+}
+
 /** Which shell a turn's card reads: a thread of the environment, or one it relays from another machine. */
 export interface MobileTurnThreadLookup {
   /** The thread id the environment's shells hold it under (a relayed one is machine-scoped). */
