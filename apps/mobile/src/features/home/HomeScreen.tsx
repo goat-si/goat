@@ -827,20 +827,22 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // WorkspaceConnectionTitle in the home/tab header owns the single sync and connection status
   // indicator, matching GOAT 1 mobile (v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785).
+  const threadFilters = workspace ? (
+    <ThreadListFilters
+      gutter={primaryColumn ? 8 : 0}
+      environments={props.environments}
+      projects={projectOptions}
+      selectedEnvironmentId={props.selectedEnvironmentId}
+      selectedProjectKey={props.selectedProjectKey}
+      onEnvironmentChange={props.onEnvironmentChange}
+      onProjectChange={props.onProjectChange}
+    />
+  ) : null;
+
   const v2ListHeader = (
     <>
       {listHeader}
-      {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={primaryColumn ? 8 : 0}
-          environments={props.environments}
-          projects={projectOptions}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-        />
-      ) : null}
+      {threadFilters}
       {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
       {botsFold}
     </>
@@ -891,6 +893,8 @@ export function HomeScreen(props: HomeScreenProps) {
           className="flex-1 overflow-hidden rounded-t-[28px] bg-screen px-4"
           style={{ paddingBottom: insets.bottom }}
         >
+          {listHeader}
+          {threadFilters}
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
           {botsFold}
           <View className="flex-1 items-center justify-center">{v2ListEmpty}</View>

@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const themeVariables = require("../generated-uniwind-default-theme-variables.json");
 const {
   AndroidConfig,
   withAndroidColors,
@@ -11,6 +12,7 @@ const {
 const POPUP_BACKGROUND_DRAWABLE = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
   <solid android:color="@color/popup_menu_background" />
+  <stroke android:width="1dp" android:color="@color/popup_menu_border" />
   <corners android:radius="12dp" />
 </shape>
 `;
@@ -53,9 +55,18 @@ const SUBMENU_ARROW_DRAWABLE = `<?xml version="1.0" encoding="utf-8"?>
 </vector>
 `;
 
+const colorsFor = (appearance) => {
+  const variables = themeVariables[appearance];
+  return {
+    background: variables["--color-card"],
+    border: variables["--color-border"],
+    itemText: variables["--color-foreground"],
+  };
+};
+
 const COLORS = {
-  light: { background: "#F7F7F7", itemText: "#262626" },
-  night: { background: "#161616", itemText: "#F5F5F5" },
+  light: colorsFor("light"),
+  night: colorsFor("dark"),
 };
 
 function assignStyleItem(style, name, value) {
@@ -77,6 +88,8 @@ function withPopupMenuStyles(config) {
     if (appTheme) {
       assignStyleItem(appTheme, "popupMenuStyle", "@style/AppPopupMenu");
       assignStyleItem(appTheme, "android:popupMenuStyle", "@style/AppPopupMenu");
+      // Framework android.widget.PopupMenu (used by @react-native-menu/menu) reads the android:
+      // prefixed text appearance attributes, while AppCompat PopupMenu reads the unprefixed ones.
       assignStyleItem(
         appTheme,
         "textAppearanceLargePopupMenu",
@@ -84,13 +97,28 @@ function withPopupMenuStyles(config) {
       );
       assignStyleItem(
         appTheme,
+        "android:textAppearanceLargePopupMenu",
+        "@style/AppPopupMenu.TextAppearance",
+      );
+      assignStyleItem(
+        appTheme,
         "textAppearanceSmallPopupMenu",
+        "@style/AppPopupMenu.TextAppearance",
+      );
+      assignStyleItem(
+        appTheme,
+        "android:textAppearanceSmallPopupMenu",
         "@style/AppPopupMenu.TextAppearance",
       );
       // Submenu headers read a separate text appearance.
       assignStyleItem(
         appTheme,
         "textAppearancePopupMenuHeader",
+        "@style/AppPopupMenu.HeaderTextAppearance",
+      );
+      assignStyleItem(
+        appTheme,
+        "android:textAppearancePopupMenuHeader",
         "@style/AppPopupMenu.HeaderTextAppearance",
       );
       assignStyleItem(appTheme, "android:listMenuViewStyle", "@style/AppPopupMenuListMenuView");
@@ -174,6 +202,10 @@ function withPopupMenuColors(config) {
       value: COLORS.light.background,
     });
     config.modResults = AndroidConfig.Colors.assignColorValue(config.modResults, {
+      name: "popup_menu_border",
+      value: COLORS.light.border,
+    });
+    config.modResults = AndroidConfig.Colors.assignColorValue(config.modResults, {
       name: "popup_menu_item_text",
       value: COLORS.light.itemText,
     });
@@ -183,6 +215,10 @@ function withPopupMenuColors(config) {
     config.modResults = AndroidConfig.Colors.assignColorValue(config.modResults, {
       name: "popup_menu_background",
       value: COLORS.night.background,
+    });
+    config.modResults = AndroidConfig.Colors.assignColorValue(config.modResults, {
+      name: "popup_menu_border",
+      value: COLORS.night.border,
     });
     config.modResults = AndroidConfig.Colors.assignColorValue(config.modResults, {
       name: "popup_menu_item_text",

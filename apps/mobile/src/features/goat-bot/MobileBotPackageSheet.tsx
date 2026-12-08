@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 import { shareGeneratedAttachment } from "../../lib/attachmentDownload";
+import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
 export function MobileBotPackageSheet({
   bot,
@@ -38,8 +39,9 @@ export function MobileBotPackageSheet({
   };
 
   return (
-    <Modal presentationStyle="pageSheet" onRequestClose={close}>
-      <View className="flex-1 gap-3 bg-screen px-5 pb-5 pt-12">
+    <Modal visible presentationStyle="pageSheet" onRequestClose={close}>
+      <MobileSheetSafeArea>
+        <View className="flex-1 gap-3 bg-screen px-5 pb-5 pt-6">
         <Text accessibilityRole="header" className="font-goat-semibold text-xl text-foreground">
           Share {bot.name}
         </Text>
@@ -97,7 +99,8 @@ export function MobileBotPackageSheet({
             </Pressable>
           )}
         </View>
-      </View>
+        </View>
+      </MobileSheetSafeArea>
     </Modal>
   );
 }

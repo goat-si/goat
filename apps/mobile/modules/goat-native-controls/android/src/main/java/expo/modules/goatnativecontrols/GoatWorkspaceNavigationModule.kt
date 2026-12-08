@@ -383,9 +383,13 @@ class GoatWorkspaceNavigationView(
     }
     if (badgeCount > 0) {
       val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
+      val badgeContainer = if (dark) BADGE_DARK_CONTAINER else BADGE_LIGHT_CONTAINER
+      val badgeContent = if (dark) BADGE_DARK_CONTENT else BADGE_LIGHT_CONTENT
       BadgedBox(
         badge = {
           Badge(
+            containerColor = badgeContainer,
+            contentColor = badgeContent,
             modifier = Modifier.semantics {
               contentDescription = "$badgeCount pending"
             },
@@ -468,6 +472,11 @@ class GoatWorkspaceNavigationView(
     val RAIL_SHADOW = 6.dp
     val RAIL_EXPANDED_SHAPE = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     const val DISABLED_ALPHA = 0.4f
+    // Matches GOAT 2 Needs-you/Unread accent tokens (#0169CC light / #3B9EFF dark).
+    val BADGE_LIGHT_CONTAINER = Color(0xFF0169CC)
+    val BADGE_LIGHT_CONTENT = Color(0xFFFFFFFF)
+    val BADGE_DARK_CONTAINER = Color(0xFF3B9EFF)
+    val BADGE_DARK_CONTENT = Color(0xFF020203)
 
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.

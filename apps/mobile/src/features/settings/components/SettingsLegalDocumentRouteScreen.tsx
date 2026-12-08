@@ -1,10 +1,13 @@
 import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
+import { AppBar } from "../../../components/ui/AppBar";
 import { SheetCloseButton } from "../../../components/ui/SheetHeader";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 
+import { useSafeGT } from "../../../i18n/safeGT";
 import { Button } from "../../../components/ui/Button";
 import { IconButton } from "../../../components/ui/IconButton";
 import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicator";
@@ -54,26 +57,48 @@ export function SettingsLegalDocumentRouteScreen({
   documentName,
   documentUrl,
 }: SettingsLegalDocumentRouteScreenProps) {
+  const gt = useSafeGT();
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const [reloadKey, setReloadKey] = useState(0);
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [externalUrl, setExternalUrl] = useState(documentUrl);
-  const headerOptions = (
-    <NativeStackScreenOptions
-      options={{
-        headerRight: externalHeaderButton(externalUrl),
-      }}
-      optionsVersion={externalUrl}
-    />
-  );
-
+  const safeExternalUrl = isLegalDocumentUrl(externalUrl) ? externalUrl : LEGAL_URL;
   const openExternalUrl = (url: string) => {
     void tryOpenExternalUrl(url);
   };
+  const headerOptions =
+    Platform.OS === "android" ? (
+      <AppBar
+        title={documentName}
+        sidebar={false}
+        onBack={() => navigation.goBack()}
+        actions={[
+          {
+            accessibilityLabel: gt("Open legal documents in external browser"),
+            icon: "safari",
+            onPress: () => openExternalUrl(safeExternalUrl),
+          },
+        ]}
+      />
+    ) : (
+      <NativeStackScreenOptions
+        options={{
+          headerRight: externalHeaderButton(externalUrl),
+        }}
+        optionsVersion={externalUrl}
+      />
+    );
+
   if (loadError) {
     return (
-      <View className="flex-1 items-center justify-center gap-4 bg-sheet px-8">
+      <View
+        className="flex-1 bg-sheet"
+        style={Platform.OS === "android" ? { paddingBottom: insets.bottom } : undefined}
+      >
         {headerOptions}
+        <View className="flex-1 items-center justify-center gap-4 px-8">
         <SymbolView
           name="exclamationmark.triangle"
           size={32}
@@ -109,12 +134,16 @@ export function SettingsLegalDocumentRouteScreen({
             </Text>
           </Pressable>
         </View>
+        </View>
       </View>
     );
   }
 
   return (
-    <View className="relative flex-1 bg-sheet">
+    <View
+      className="relative flex-1 bg-sheet"
+      style={Platform.OS === "android" ? { paddingBottom: insets.bottom } : undefined}
+    >
       {headerOptions}
       {loadProgress > 0 && loadProgress < 1 ? <LoadingStrip progress={loadProgress} /> : null}
       <WebView

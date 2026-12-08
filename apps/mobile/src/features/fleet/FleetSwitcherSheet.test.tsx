@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const modalPropsSpy = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
+  platform: "ios" as "ios" | "android",
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
@@ -32,7 +33,16 @@ vi.mock("../../components/ui/Chip", () => ({
 }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return modalPropsSpy.platform;
+    },
+  },
+  KeyboardAvoidingView: (props: { children?: ReactNode; behavior?: string }) => (
+    <div data-testid="keyboard-avoiding-view" data-behavior={props.behavior}>
+      {props.children}
+    </div>
+  ),
   Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
     if (props.visible) {
       modalPropsSpy.latest = props;
@@ -40,8 +50,10 @@ vi.mock("react-native", () => ({
     }
     return null;
   },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
@@ -49,6 +61,7 @@ vi.mock("react-native", () => ({
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
@@ -56,6 +69,7 @@ vi.mock("react-native", () => ({
     <button
       type="button"
       data-testid={props.testID}
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
@@ -420,5 +434,52 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     expect(onPairMachine).toHaveBeenCalledOnce();
 
     act(() => root.unmount());
+  });
+
+  it("renders edge-to-edge translucent modal with backdrop dismiss and keyboard avoidance on Android", () => {
+    modalPropsSpy.platform = "android";
+    const onClose = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <FleetSwitcherSheet
+            open
+            machines={makeThirtyMachines()}
+            selectedEnvironmentId={null}
+            pinnedIds={[]}
+            recentIds={[]}
+            allowAllOption
+            onClose={onClose}
+            onSelectMachine={vi.fn()}
+            onPairMachine={vi.fn()}
+          />,
+        );
+      });
+
+      expect(modalPropsSpy.latest?.transparent).toBe(true);
+      expect(modalPropsSpy.latest?.navigationBarTranslucent).toBe(true);
+      expect(host.querySelector('[data-testid="keyboard-avoiding-view"]')).not.toBeNull();
+
+      const backdrop = host.querySelector(
+        '[data-testid="fleet-switcher-backdrop"]',
+      ) as HTMLButtonElement | null;
+      const sheet = host.querySelector('[data-testid="fleet-switcher-sheet"]') as HTMLDivElement | null;
+      expect(backdrop).not.toBeNull();
+      expect(backdrop?.className).toContain("absolute");
+      expect(backdrop?.className).toContain("inset-0");
+      expect(backdrop?.className).not.toContain("flex-1");
+      expect(sheet?.className).toContain("h-[88%]");
+      expect(sheet?.className).toContain("max-h-[88%]");
+      expect(sheet?.className).not.toContain("flex-1");
+      act(() => {
+        backdrop?.click();
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      modalPropsSpy.platform = "ios";
+      act(() => root.unmount());
+    }
   });
 });

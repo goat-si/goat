@@ -1,10 +1,12 @@
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
+import type { MenuAction } from "@react-native-menu/menu";
 import { resolveEnvironmentMachineKind } from "@goat/contracts";
-import { Platform, View } from "react-native";
+import { Platform } from "react-native";
 
-import { Menu } from "../../../components/ui/Menu";
-import { SymbolView } from "../../../components/ui/AppSymbol";
+import { AndroidAnchoredMenu } from "../../../components/ui/AndroidAnchoredMenu";
+import { AndroidHeaderIconButton } from "../../../components/ui/AndroidScreenHeader";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { withNativeGlassHeaderItem } from "../../layout/native-glass-header-items";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
@@ -117,8 +119,10 @@ export function SettingsEnvironmentFilterHeader(props: {
 }
 
 export function AndroidSettingsEnvironmentFilter() {
+  const gt = useSafeGT();
   const {
     availableTargets,
+    selectedTargets,
     selectedIds,
     selectAll,
     toggleEnvironment,
@@ -130,22 +134,28 @@ export function AndroidSettingsEnvironmentFilter() {
     selectedIds === null && selectedProjectKey === null
       ? "line.3.horizontal.decrease"
       : "line.3.horizontal.decrease.circle.fill";
-
-  return (
-    <Menu
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel="Filter settings environments and projects"
-      title="Settings scope"
-      actions={[
+  const selectedProjectLabel =
+    selectableProjectGroups.find((group) => group.key === selectedProjectKey)?.label ??
+    (selectedProjectKey === null ? gt("All projects") : gt("Unavailable project"));
+  const environmentSummary =
+    selectedIds === null
+      ? gt("All environments")
+      : selectedTargets.length === 1
+        ? gt("1 environment")
+        : gt("{count} environments", { count: selectedTargets.length });
+  const actions: MenuAction[] = [
+    {
+      id: "environments",
+      title: environmentSummary,
+      subactions: [
         {
           id: "all",
-          title: "All connected environments",
+          title: gt("All connected environments"),
           state: selectedIds === null ? ("on" as const) : ("off" as const),
         },
         ...availableTargets.map((entry) => ({
           id: `environment:${entry.environmentId}`,
-          title: `Environment · ${entry.label}`,
+          title: entry.label,
           image: ENVIRONMENT_MACHINE_SYMBOLS[resolveEnvironmentMachineKind(entry.serverConfig)],
           subtitle: entry.displayUrl ?? undefined,
           state:
@@ -153,17 +163,30 @@ export function AndroidSettingsEnvironmentFilter() {
               ? ("on" as const)
               : ("off" as const),
         })),
+      ],
+    },
+    {
+      id: "projects",
+      title: selectedProjectLabel,
+      subactions: [
         {
           id: "project:all",
-          title: "All projects",
+          title: gt("All projects"),
           state: selectedProjectKey === null ? ("on" as const) : ("off" as const),
         },
         ...selectableProjectGroups.map((group) => ({
           id: `project:${group.key}`,
-          title: `Project · ${projectMenuLabel(group)}`,
+          title: projectMenuLabel(group),
           state: selectedProjectKey === group.key ? ("on" as const) : ("off" as const),
         })),
-      ]}
+      ],
+    },
+  ];
+
+  return (
+    <AndroidAnchoredMenu
+      title={gt("Settings scope")}
+      actions={actions}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "all") selectAll();
         else if (nativeEvent.event === "project:all") selectProject(null);
@@ -180,11 +203,16 @@ export function AndroidSettingsEnvironmentFilter() {
         }
       }}
     >
-      {/* The menu anchor is the button and carries the label; this only draws the icon. */}
-      <View className="size-[44px] items-center justify-center rounded-full">
-        <SymbolView name={filterIcon} size={22} tintColorClassName="accent-icon" />
-      </View>
-    </Menu>
+      {/* The header icon button is a Compose button whose node a menu anchor cannot hide, so it
+          is the one accessible control and opens the menu itself. */}
+      {(open) => (
+        <AndroidHeaderIconButton
+          accessibilityLabel={gt("Filter settings environments and projects")}
+          icon={filterIcon}
+          onPress={open}
+        />
+      )}
+    </AndroidAnchoredMenu>
   );
 }
 

@@ -545,7 +545,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private fun drawSelectionHandles(canvas: Canvas) {
     if (!selectionActive || !selectionEndpointsValid) return
     val radius = handleRadius()
-    handlePaint.color = HANDLE_COLOR
+    handlePaint.color = frame?.cursorColor ?: HANDLE_COLOR
     val stemWidth = max(radius / 4f, 2f)
 
     fun drawHandle(cx: Float, row: Int) {
