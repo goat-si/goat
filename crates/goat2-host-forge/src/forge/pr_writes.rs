@@ -211,6 +211,57 @@ impl ForgeService {
         }
         Ok(result)
     }
+
+    /// `quota.spend` under the admitted credential (RL-C1), fenced like a PR write so the
+    /// helper only ever sees the snapshot that is current, and refused if the answer echoes it.
+    pub(super) async fn dispatch_quota_spend(
+        &self,
+        snapshot: &CredentialSnapshot,
+    ) -> Result<Value, ForgeError> {
+        let Backend::Scoped(backend) = &self.backend else {
+            return Err(ForgeError::Unavailable);
+        };
+        let identity = snapshot.value().map(|value| {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            let identity = snapshot.identity().clone();
+            let entry = state
+                .admitted_values
+                .entry(identity.clone())
+                .or_insert_with(|| AdmittedValue {
+                    value: value.clone(),
+                    waiters: 0,
+                });
+            entry.waiters += 1;
+            identity
+        });
+        let _credential_guard = WriteCredentialGuard {
+            state: self.state.clone(),
+            identity,
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: self.state.clone(),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let future = snapshot
+            .if_current(&self.state, || {
+                backend.dispatch_quota_spend(snapshot.identity(), snapshot.value(), fence)
+            })
+            .map_err(map_credential_error)?
+            .map_err(map_backend_error)?;
+        let result = future.await.map_err(map_backend_error)?;
+        if self
+            .state
+            .lock()
+            .expect("forge state poisoned")
+            .admitted_values
+            .values()
+            .any(|entry| contains_secret(&result, entry.value.expose()))
+        {
+            return Err(ForgeError::Transport);
+        }
+        Ok(result)
+    }
 }
 
 fn contains_secret(value: &Value, secret: &str) -> bool {

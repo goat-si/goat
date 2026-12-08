@@ -52,6 +52,7 @@ mod generation;
 mod process;
 mod receive;
 mod scoped;
+mod spend;
 mod wire;
 
 pub use self::backend::GitLabCliCredentialSource;
@@ -59,6 +60,7 @@ pub use self::backend::GitLabCliCredentialSource;
 use self::process::initialize_generation;
 #[cfg(all(unix, test))]
 use self::process::{child_exited_unreaped, lower_helper_priority, signal_then_reap};
+pub use self::spend::{SpendOperation, SpendReport, SpendRoute, SpendWindow, parse_spend};
 #[cfg(unix)]
 use self::wire::errno_location;
 use self::{
@@ -492,3 +494,5 @@ mod tests;
 
 #[cfg(test)]
 mod credential_writer_tests;
+#[cfg(test)]
+mod spend_wire_tests;

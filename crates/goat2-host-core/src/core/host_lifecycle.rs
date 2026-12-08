@@ -92,6 +92,7 @@ impl Host {
         pr_sync::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
+        self.spawn_forge_spend_log_loop();
         self.spawn_folder_status_watch();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {

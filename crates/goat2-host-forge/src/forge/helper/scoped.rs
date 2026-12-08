@@ -6,6 +6,58 @@ impl ScopedForgeBackend for HelperBackend {
     fn quota_report(&self) -> Vec<QuotaReport> {
         HelperBackend::quota_report(self)
     }
+    fn dispatch_quota_spend(
+        &self,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        // Counts live in the running helper only: a stopped one has none, so never start it, and
+        // the request belongs to the generation checked here (see the send below).
+        if identity.provider() != "github" || identity.is_gitlab_cli() {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        let checked = self
+            .inner
+            .ready_generation()
+            .ok_or(ForgeError::Unavailable)?;
+        let mut credential = json!({"provider": identity.provider(), "origin": identity.origin(), "account": identity.account(), "sourceFingerprint": identity.source_fingerprint()});
+        credential["value"] = json!(value.ok_or(ForgeError::Unavailable)?.expose());
+        if let Some((id, generation)) = identity.configured() {
+            if generation > MAX_ID {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["credentialId"] = json!(id.as_str());
+            credential["generation"] = json!(generation);
+        }
+        let id = next_id()?;
+        let frame = PreparedFrame {
+            id,
+            bytes: encode(id, "quota.spend", json!({"credential": credential}))?,
+            fence: Some(fence),
+            identity: Some(identity.clone()),
+        };
+        let inner = self.inner.clone();
+        let deadline = tokio::time::Instant::now() + inner.config.timeout;
+        Ok(async move {
+            let result = tokio::time::timeout_at(deadline, async {
+                // A helper that stopped or was replaced since the check has other counts (or
+                // none): say unavailable rather than ask, or start, another one.
+                if !inner
+                    .ready_generation()
+                    .is_some_and(|current| Arc::ptr_eq(&current, &checked))
+                {
+                    return Err(ForgeError::Unavailable);
+                }
+                let frame = inner.restore_frame(&checked, frame)?;
+                checked.call_prepared(frame, false, deadline).await
+            })
+            .await
+            .unwrap_or(Err(ForgeError::Timeout));
+            result.map_err(|error| Box::new(error) as ForgeBackendError)
+        }
+        .boxed())
+    }
     fn dispatch_pr_read(
         &self,
         request: &PullRequestRef,

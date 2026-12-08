@@ -108,7 +108,18 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `repository.parent` | `{cwd, host, repository, credential?, pauses?}` | `{repository, parent: string | null}`; the GitHub parent of the requested fork; null means a confirmed non-fork, while incomplete evidence fails the read |
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
+| `quota.spend` | `{credential, pauses?}` | `{windows: [{startMs, operations: [{operation, calls, graphqlCalls, graphqlPoints, estimatedCalls, estimatedPoints, restCalls, notModified, refused, held, unanswered, routes: [{route, calls, notModified}]}]}]}`; the admitted credential's GitHub spend in the previous and current clock hour (docs/design/forge-api-spend.md) |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+`quota.spend` (RL-C1) answers what the helper counted for the admitted GitHub credential: per
+operation label (at most 64 per hour, then `other`), GraphQL points from GitHub's own
+`rateLimit.cost` (the helper adds `goatRateLimit:rateLimit{cost}` to each query it sends and strips
+it from the answer), GraphQL requests without a cost counted as one-point estimates, REST calls per
+route template (`GET /repos/{owner}/{repo}/pulls/{n}`, at most 16 per operation, then `other`)
+with 304 revalidations counted apart, rate-limit refusals, requests held by the helper's own pause,
+and requests that got no answer. Labels and templates carry no ids, paths, query strings or secrets.
+The counts live only in the running helper. A helper older than this method answers it
+`bad_request`; the host then shows spend as unavailable. Replies to every other method are unchanged.
 
 `approve-deployment` and `reject-deployment` actions require the viewed `headSha`, a positive
 `runId`, 1–30 unique positive `environmentIds`, and an optional `message` of at most 1024 UTF-16

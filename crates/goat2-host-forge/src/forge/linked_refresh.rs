@@ -71,6 +71,8 @@ pub struct ForgeQuotaEntry {
     /// (mechanism, until in ms since the epoch): `primary-quota-reserve` or `rate-limit-backoff`.
     pub pauses: Vec<(&'static str, u64)>,
     pub refusals: Vec<Refusal>,
+    /// GitHub only, and only from [ForgeHost::forge_quota_with_spend]: what the helper counted.
+    pub spend: Option<super::ForgeSpend>,
 }
 
 impl ForgeHost {
@@ -192,21 +194,26 @@ impl ForgeHost {
         service
             .quota_report()
             .into_iter()
-            .map(|report: QuotaReport| ForgeQuotaEntry {
-                provider: report.identity.provider().to_owned(),
-                origin: report.identity.origin().to_owned(),
-                account: report.identity.account().map(str::to_owned),
-                source: self.credential_source_kind(&report.identity),
-                buckets: report
-                    .quota
-                    .as_ref()
-                    .map(|quota| quota.buckets.clone())
-                    .unwrap_or_default(),
-                observed_at_ms: report.quota.as_ref().map(|quota| quota.observed_at_ms),
-                pauses: report.pauses,
-                refusals: report.refusals,
-            })
+            .map(|report| self.quota_entry(report))
             .collect()
+    }
+
+    pub(super) fn quota_entry(&self, report: QuotaReport) -> ForgeQuotaEntry {
+        ForgeQuotaEntry {
+            provider: report.identity.provider().to_owned(),
+            origin: report.identity.origin().to_owned(),
+            account: report.identity.account().map(str::to_owned),
+            source: self.credential_source_kind(&report.identity),
+            buckets: report
+                .quota
+                .as_ref()
+                .map(|quota| quota.buckets.clone())
+                .unwrap_or_default(),
+            observed_at_ms: report.quota.as_ref().map(|quota| quota.observed_at_ms),
+            pauses: report.pauses,
+            refusals: report.refusals,
+            spend: None,
+        }
     }
 
     fn credential_source_kind(&self, identity: &CredentialIdentity) -> &'static str {

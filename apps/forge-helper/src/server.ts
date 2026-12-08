@@ -7,7 +7,7 @@ import {
   type CredentialSnapshot, type PullRequestKey,
   type QuotaReport,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseRefusalReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest, parseRepositoryParentRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parseCredential, parsePauses, parseQuotaReport, parseRefusalReport, parseSpendReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest, parseRepositoryParentRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
@@ -557,6 +557,24 @@ export function createServer(options: ServerOptions) {
           if (containsCredential(result, context.credential) || !Array.isArray(result) || !result.every(isProviderStatus)) {
             throw new ForgeError("transport");
           }
+          return result;
+        });
+      }
+      case "quota.spend": {
+        // The admitted credential's own spend; an older helper answers this method bad_request.
+        // The host adds the stored pauses to a credential's first request in a helper generation.
+        if (driver === undefined || !isObject(params) || !hasOnlyKeys(params, ["credential", "pauses"]) || !Object.hasOwn(params, "credential")) throw new ForgeError("bad_request");
+        const credential = parseCredential(params.credential);
+        hold(credential);
+        const spendDriver = driver;
+        const run = () => {
+          const operation = spendDriver.spendReport?.(credential, signal);
+          if (operation === undefined) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (Object.hasOwn(params, "pauses") ? restore(params, credential, signal).then(run) : Promise.resolve().then(run)).then((value) => {
+          const result = parseSpendReport(structuredClone(value));
+          if (containsCredential(result, credential)) throw new ForgeError("transport");
           return result;
         });
       }

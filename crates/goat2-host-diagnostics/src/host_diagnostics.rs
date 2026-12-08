@@ -162,6 +162,64 @@ pub struct ForgeQuotaDiagnostics {
     pub pauses: Vec<ForgeQuotaPause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusals: Vec<ForgeQuotaRefusal>,
+    /// GitHub only: what the forge helper counted this credential spending (RL-C1). Absent for
+    /// other forges; `status: "unavailable"` when the helper is stopped or too old to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<ForgeSpendDiagnostics>,
+}
+
+/// One credential's GitHub spend in the previous and the current clock hour (oldest first).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSpendDiagnostics {
+    /// `available` or `unavailable`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ForgeSpendWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSpendWindow {
+    pub start: String,
+    pub end: String,
+    /// GraphQL points GitHub named (`rateLimit.cost`).
+    pub graphql_points: u64,
+    /// GraphQL requests without a named cost, one point each (an estimate).
+    pub estimated_points: u64,
+    /// REST requests that spent the REST bucket; 304 revalidations are free.
+    pub rest_calls: u64,
+    pub not_modified: u64,
+    pub refused: u64,
+    pub held: u64,
+    /// Highest spenders first.
+    pub operations: Vec<ForgeSpendOperation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSpendOperation {
+    pub operation: String,
+    pub calls: u64,
+    pub graphql_calls: u64,
+    pub graphql_points: u64,
+    pub estimated_calls: u64,
+    pub estimated_points: u64,
+    pub rest_calls: u64,
+    pub not_modified: u64,
+    pub refused: u64,
+    pub held: u64,
+    pub unanswered: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<ForgeSpendRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSpendRoute {
+    pub route: String,
+    pub calls: u64,
+    pub not_modified: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

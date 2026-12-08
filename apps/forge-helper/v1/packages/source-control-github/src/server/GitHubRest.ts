@@ -142,6 +142,7 @@ export const make = Effect.gen(function* () {
         resource: /\/search\/code(?:\/|$)/u.test(new URL(input.request.url).pathname) ? "code_search" : /\/search\//u.test(new URL(input.request.url).pathname) ? "search" : "core",
         allowReserve: input.allowReserve,
         timeout: input.timeout,
+        route: GitHubRequestPolicy.restRouteTemplate(input.request.method, new URL(input.request.url).pathname),
       },
       (headers) =>
         Effect.gen(function* () {

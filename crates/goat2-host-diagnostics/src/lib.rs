@@ -22,7 +22,8 @@ mod tests;
 
 pub use host_diagnostics::{
     AgentMemoryLimitReport, DataDirVolumeProblem, ForgeQuotaBucket, ForgeQuotaDiagnostics,
-    ForgeQuotaPause, ForgeQuotaRefusal, HostDiagnostics, HostDiagnosticsOptions,
+    ForgeQuotaPause, ForgeQuotaRefusal, ForgeSpendDiagnostics, ForgeSpendOperation,
+    ForgeSpendRoute, ForgeSpendWindow, HostDiagnostics, HostDiagnosticsOptions,
     HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
 };
 pub use host_log::{

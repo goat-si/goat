@@ -70,6 +70,9 @@ mod linked_refresh;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 pub use linked_refresh::{ForgeQuotaEntry, LinkedRefresh};
+#[path = "spend_host.rs"]
+mod spend_host;
+pub use spend_host::ForgeSpend;
 #[path = "publish_fence.rs"]
 mod publish_fence;
 

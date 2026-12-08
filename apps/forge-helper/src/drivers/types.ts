@@ -42,6 +42,7 @@ export interface ProviderAdapter {
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
   refusalReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<import("../protocol.ts").RefusalReport>>;
   quotaReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<import("../protocol.ts").QuotaReport>>;
+  spendReport?(credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../protocol.ts").SpendReport>;
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
   getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
