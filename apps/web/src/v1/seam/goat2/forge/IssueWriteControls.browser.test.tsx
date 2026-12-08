@@ -62,6 +62,22 @@ it("edits an issue and sends only changed metadata", async () => {
   expect(execute.mock.calls.find(([, input]) => input.kind === "update")?.[1]).toEqual({ kind: "update", title: "New", body: "Details", labels: ["bug", "docs"] });
 });
 
+it("allows a title edit when optional candidate loading fails", async () => {
+  const execute = vi.fn(async (_target: IssueTarget, input: IssueInput): Promise<IssueResult> => {
+    if (input.kind === "capabilities") return { kind: "capabilities", accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: true, metadata: true };
+    if (input.kind === "candidates") throw new Error("offline");
+    return { kind: "applied" };
+  });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<V1Boundary><IssuePreviewActions target={{ cwd: "/repo", host: "github.com", repository: "acme/web", number: 7 }} state="open" issue={{ title: "Old", body: "Details", labels: ["bug"], assignees: [] }} execute={execute} onChanged={() => {}} /></V1Boundary>);
+  await page.getByRole("button", { name: "Edit issue" }).click();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not load issue permissions or options.");
+  await page.getByRole("textbox", { name: "Issue title" }).fill("New");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => execute.mock.calls.some(([, input]) => input.kind === "update")).toBe(true);
+  expect(execute.mock.calls.find(([, input]) => input.kind === "update")?.[1]).toEqual({ kind: "update", title: "New", body: "Details" });
+});
+
 it("confirms a close with its reason and sends one comment", async () => {
   const execute = vi.fn(async (_target: IssueTarget, input: IssueInput): Promise<IssueResult> => input.kind === "capabilities" ? { kind: "capabilities", accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: true, metadata: true } : { kind: "applied" });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);

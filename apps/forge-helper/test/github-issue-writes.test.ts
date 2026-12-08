@@ -99,3 +99,8 @@ test("does not claim an edit or metadata was applied when GitHub returns differe
     assert.equal(writes, 1);
   }
 });
+
+test("accepts GitHub's null body when an issue description is cleared", async () => {
+  const rest = (request: { method?: string }) => Effect.succeed(response(request.method === "GET" ? { number: 12 } : { number: 12, body: null }));
+  assert.deepEqual(await Effect.runPromise(writeGitHubIssue(rest, context, { kind: "update", number: 12, body: "" }, permission)), {});
+});

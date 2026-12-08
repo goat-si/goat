@@ -77,7 +77,7 @@ export function writeGitHubIssue(rest: RestCall, context: Context, input: IssueW
       return {};
     }
     if (!id(value.number) || (input.kind !== "create" && value.number !== input.number)) return yield* Effect.fail(new Error("issue write outcome unknown"));
-    if (input.kind === "update" && ((input.title !== undefined && value.title !== input.title) || (input.body !== undefined && value.body !== input.body))) return yield* Effect.fail(new Error("issue write outcome unknown"));
+    if (input.kind === "update" && ((input.title !== undefined && value.title !== input.title) || (input.body !== undefined && value.body !== input.body && !(input.body === "" && value.body === null)))) return yield* Effect.fail(new Error("issue write outcome unknown"));
     if ((input.kind === "create" || input.kind === "update") && (!sameNames(input.labels, value.labels, "name") || !sameNames(input.assignees, value.assignees, "login"))) return yield* Effect.fail(new Error("issue write outcome unknown"));
     if (input.kind === "state" && (value.state !== input.state || (input.stateReason !== undefined && value.state_reason !== input.stateReason))) return yield* Effect.fail(new Error("issue write outcome unknown"));
     if (input.kind === "create") {
