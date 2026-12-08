@@ -501,6 +501,7 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
     }
     let result = a.host.command(options("peer-b")).await.expect("options");
     let actual = result.machine_new_thread_options.expect("options value");
+    assert_eq!(serde_json::to_value(&actual).unwrap()["prTemplates"], true);
     assert_eq!(
         actual.projects,
         b.host.watch_projects().unwrap().borrow().clone()

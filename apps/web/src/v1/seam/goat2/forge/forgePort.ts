@@ -16,6 +16,7 @@ import { webT } from "../../../../i18n/index";
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
+import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
   GitActionProgressEvent,
@@ -145,6 +146,8 @@ export interface ForgePort extends PrActionsPort {
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
   supportsPrBaseSelection?(): boolean;
+  supportsPrTemplates?(): boolean;
+  getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string }): Promise<ReadonlyArray<PrTemplateChoice>>;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -573,6 +576,16 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsGitPull: () => gitPullSupported,
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
+    supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
+    async getPrTemplates(input) {
+      if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_create_pr_templates"))) throw unavailableError();
+      const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "" };
+      const result = await client.gitStatus(request);
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.templatesUnavailable"));
+      const status = result.value?.gitStatus;
+      if (!status?.prTemplates) throw new Error(webT("forge.templatesUnavailable"));
+      return status.prTemplates.map(([path, body]) => ({ path, body }));
+    },
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

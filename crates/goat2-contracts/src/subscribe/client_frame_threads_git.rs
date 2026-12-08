@@ -551,6 +551,11 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 refresh_upstream: Option<bool>,
+                /// Request PR templates from this base branch; an empty string selects the default base.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String", length(max = 256))]
+                pr_templates_base: Option<String>,
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",
@@ -631,6 +636,15 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "String", length(min = 1, max = 256))]
                 pr_base_branch: Option<String>,
+                /// Committed GitHub template path selected from the PR base tree.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 4096),
+                    regex(pattern = r"^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00]+(?:/[^/\\:\x00]+)*$")
+                )]
+                pr_template_path: Option<String>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 #[schemars(with = "bool")]
