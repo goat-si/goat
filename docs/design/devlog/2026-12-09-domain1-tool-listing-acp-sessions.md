@@ -97,6 +97,16 @@ A `ClientFrame` command and the Settings UI for listing ACP sessions (see Decisi
   GOAT 1 reads the setting per `tools/list` and sends `list_changed`. GOAT 1 also lists outside
   clients the full set unless they ask for core and names the listing in `_meta`; GOAT 2 keeps
   outside clients and Remote MCP on core. Both are parity gaps left for a later slice.
+- C-gate round 1 (same reviewer): FAIL with one P1, taken: each new store restarted its token
+  counter, so a reset store or another instance could hand out the same token string and serve
+  another instance's pages. Tokens now carry a random per-store id
+  (`goat-sessions-<store>-<n>`); the host-engines test lists B's own page before presenting A's
+  token, and lists again after A's settings change before presenting the old one. With the store id
+  removed (mutation, reverted) that test FAILED. P2s taken: tokens a store let go (expired or
+  evicted, last 256) answer `ContinuationExpired` instead of reaching the agent; the repeated
+  cursor error no longer prints the agent's cursor. P2 not taken: the fake-child deadline rule
+  covers tests that bound a fake child with the deadline under test; these tests never exercise the
+  25 s production bound, they only run under it.
 
 ## Verification Proofs
 
