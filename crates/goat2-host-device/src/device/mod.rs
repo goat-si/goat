@@ -28,6 +28,7 @@ mod proxy_tests;
 #[cfg(test)]
 mod seam_tests;
 mod serve_emu_idle;
+mod settings_remote;
 #[cfg(test)]
 mod test_exec;
 #[cfg(any(test, feature = "test-support"))]

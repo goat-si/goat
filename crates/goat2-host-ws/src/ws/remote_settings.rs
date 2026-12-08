@@ -210,6 +210,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ComputerUsePermissions { .. }
             | ClientFrame::ListComputerUseApps { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
+            | ClientFrame::DeviceSettings { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -412,6 +413,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ComputerUsePermissions { req_id, .. }
                 | ClientFrame::ListComputerUseApps { req_id, .. }
                 | ClientFrame::RevokeComputerUseApp { req_id, .. }
+                | ClientFrame::DeviceSettings { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

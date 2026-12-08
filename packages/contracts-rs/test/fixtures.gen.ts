@@ -1111,6 +1111,20 @@ export const client_frame__desktop_screen_attach_capabilities = {
   "version": 2
 } satisfies ClientFrame;
 
+export const client_frame__device_settings = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "dev-b"
+  },
+  "reqId": "r",
+  "request": {
+    "blockSensitiveApps": true,
+    "kind": "configure"
+  },
+  "type": "device_settings"
+} satisfies ClientFrame;
+
 export const client_frame__dismiss_dev_import_offer = {
   "clientRequestId": "example",
   "reqId": "example",

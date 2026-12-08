@@ -114,6 +114,7 @@ export type HostCapabilityField =
   | "remoteMcpEdit"
   | "remoteSourceControl"
   | "remoteComputerUse"
+  | "remoteDevices"
   | "botModelPolicy"
   | "botTools"
   | "botWorkLedger"
@@ -146,6 +147,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteMcpEdit: null,
   remoteSourceControl: null,
   remoteComputerUse: null,
+  remoteDevices: null,
   botModelPolicy: null,
   botTools: null,
   botWorkLedger: null,
@@ -267,6 +269,8 @@ export class HostCapabilityFeed {
       remoteSourceControl: value === null ? (errored ? false : null) : value.remoteSourceControl === true,
       // Settings > Computer use for another machine (its permissions and its threads' allowed apps).
       remoteComputerUse: value === null ? (errored ? false : null) : value.remoteComputerUse === true,
+      // Settings > Devices for another machine (its device service).
+      remoteDevices: value === null ? (errored ? false : null) : value.remoteDevices === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

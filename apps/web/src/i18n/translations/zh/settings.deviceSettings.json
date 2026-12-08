@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "就绪",
   "settings.deviceSettings.refresh": "刷新",
   "settings.deviceSettings.remoteNotice": "{machine} 上的设备支持需在那台设备的 GOAT 中设置，暂时无法从这里更改。",
+  "settings.deviceSettings.remoteOn": "{machine} 上的设备设置，在那里读取和更改。连接设备和更新工具需要在 {machine} 本机上进行。",
   "settings.deviceSettings.revoke": "撤销",
   "settings.deviceSettings.saveFailed": "未能保存设备设置：{error}",
   "settings.deviceSettings.scanningPhysical": "正在检查已连接的实体设备…",

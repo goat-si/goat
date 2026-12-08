@@ -34,6 +34,7 @@ pub(crate) use goat2_host_ports::core::commands::require_local_thread_for_comman
 mod computer_use;
 mod create;
 mod dedupe;
+mod device_settings;
 mod execute_0_1;
 mod execute_10_16;
 mod execute_11_13;
@@ -1600,6 +1601,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CancelPhoneInvite { .. }
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
+        | Command::DeviceSettings { .. }
         | Command::ListDesktopApps { .. }
         | Command::RevokeComputerUseApp { .. }
         | Command::StopComputerUse { .. }

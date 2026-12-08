@@ -2459,6 +2459,9 @@
           "$ref": "#/$defs/DevImportReport",
           "description": "Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only."
         },
+        "deviceSettings": {
+          "description": "`device_settings`: the device service's JSON for that step."
+        },
         "directoryBrowse": {
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
@@ -28165,6 +28168,10 @@
         },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteDevices": {
+          "description": "This host also routes `device_settings` with `machine` to the named Pen peer (Settings >\nDevices for another machine). Clients send it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteMarkRead": {

@@ -20,6 +20,7 @@ import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
+import type { DeviceSettingsRequest } from "./DeviceSettingsRequest.ts";
 import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
@@ -918,7 +919,7 @@ machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientReques
 /**
  * Machine that owns the thread; omitted for this host.
  */
-machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "device_settings", reqId: string, clientRequestId: string, request: DeviceSettingsRequest, machine?: MachineRef, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
 /**
  * Settings > Computer use for another Pen-linked machine.
  */

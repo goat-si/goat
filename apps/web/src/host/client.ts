@@ -594,6 +594,8 @@ export class HostClient {
   /** host_status.remoteComputerUse: this host reads another machine's computer-use permissions and its threads'
    * always-allowed apps (computer_use_permissions, list_computer_use_apps, revoke_computer_use_app with machine). */
   private remoteComputerUse = false;
+  /** host_status.remoteDevices: this host runs Settings > Devices on another machine (device_settings with machine). */
+  private remoteDevices = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -807,6 +809,7 @@ export class HostClient {
       this.remoteMcpEdit = event === "status" && typed?.remoteMcpEdit === true;
       this.remoteSourceControl = event === "status" && typed?.remoteSourceControl === true;
       this.remoteComputerUse = event === "status" && typed?.remoteComputerUse === true;
+      this.remoteDevices = event === "status" && typed?.remoteDevices === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2210,6 +2213,10 @@ export class HostClient {
     ) {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteComputerUse ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (body.type === "device_settings") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteDevices ? remoteSettingsOutdatedError(target) : null;
     }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&

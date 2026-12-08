@@ -37,6 +37,12 @@ import { formatEnvironmentQueryError } from "../../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import type { MachineRef } from "@goat2/contracts-rs";
+import type { DeviceServiceState as RemoteDeviceState } from "@goat/contracts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import type { HostClient } from "../../../../host/client.ts";
+import { useHostCapability } from "../../../../host/hostCapabilityHook.ts";
+import { EMPTY_DEVICE_STATE, parsePhysicalIosList } from "../../state/device";
 import { FallbackToastProviders } from "../V1AppRootOverlay";
 
 type Props = import("react").ComponentProps<typeof Api.DeviceSettingsScreen>;
@@ -131,10 +137,12 @@ export function DeviceSettingsScreen(props: Props) {
         <SettingsPageContainer className="[html:lang(ko)_&]:break-keep">
           {props.target.kind === "local" ? (
             <>
-              <DeviceSettingsControls projectTitles={props.projectTitles} />
+              <LocalDeviceSettingsControls projectTitles={props.projectTitles} />
               {props.afterDevicesSlot}
             </>
-          ) : props.target.kind === "loading" ? null : (
+          ) : props.target.kind === "loading" ? null : props.target.kind === "remote" && props.target.machine ? (
+            <RemoteOrNotice machine={props.target.machine} label={props.target.label} projectTitles={props.projectTitles} />
+          ) : (
             <SettingsSection id="devices" title={t("settings.deviceSettings.sectionTitle")}>
               <p role="status" data-device-settings-remote="" className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
                 {props.target.kind === "remote"
@@ -149,15 +157,144 @@ export function DeviceSettingsScreen(props: Props) {
   );
 }
 
-function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Props["projectTitles"] }) {
-  const t = useWebT();
+type SourceResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+
+/** Where Settings > Devices reads and changes a machine's device setup: this machine's device API, or another
+ * machine's device service over Pen 2 (device_settings). */
+interface DeviceSettingsSource {
+  /** Another machine: connecting a device and tool updates need that machine itself. */
+  readonly remote: boolean;
+  readonly canConfigure: boolean;
+  readonly state: DeviceServiceState;
+  readonly loaded: boolean;
+  readonly loadError: string | null;
+  readonly configure: (input: DeviceConfigureRequest) => Promise<SourceResult<unknown>>;
+  readonly list: () => Promise<SourceResult<unknown>>;
+  readonly physicalList: () => Promise<SourceResult<readonly PhysicalIosDeviceInfo[]>>;
+  readonly physicalControlMode: (input: { udid: string; allowControl: boolean }) => Promise<SourceResult<unknown>>;
+}
+
+function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles: Props["projectTitles"] }) {
   const environmentId = GOAT2_ENVIRONMENT_ID;
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const { state, loaded, error: loadError } = useDeviceState(environmentId);
+  const { state, loaded, error } = useDeviceState(environmentId);
   const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const physicalList = useAtomCommand(deviceEnvironment.physicalList, { reportFailure: false });
   const physicalControlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
+  type Exit<T> = { readonly _tag: "Success"; readonly value: T } | { readonly _tag: "Failure"; readonly cause: unknown };
+  const wrap = <T,>(result: Exit<T>): SourceResult<T> =>
+    result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatEnvironmentQueryError(result.cause as never) };
+  const source: DeviceSettingsSource = {
+    remote: false,
+    canConfigure,
+    state,
+    loaded,
+    loadError: error,
+    configure: async (input) => wrap(await configure({ environmentId, input }) as Exit<unknown>),
+    list: async () => wrap(await list({ environmentId, input: {} }) as Exit<unknown>),
+    physicalList: async () => wrap(await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>),
+    physicalControlMode: async (input) => wrap(await physicalControlMode({ environmentId, input }) as Exit<unknown>),
+  };
+  return <DeviceSettingsControls projectTitles={projectTitles} source={source} />;
+}
+
+/** How often another machine's device state is read again while the page is open (it has no event stream here). */
+const REMOTE_DEVICE_POLL_MS = 5000;
+
+function RemoteOrNotice({ machine, label, projectTitles }: { readonly machine: MachineRef; readonly label: string; readonly projectTitles: Props["projectTitles"] }) {
+  const t = useWebT();
+  const client = useOptionalHostClient();
+  const remoteDevices = useHostCapability(client, "remoteDevices") === true;
+  if (!client || !remoteDevices) {
+    return (
+      <SettingsSection id="devices" title={t("settings.deviceSettings.sectionTitle")}>
+        <p role="status" data-device-settings-remote="" className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
+          {t("settings.deviceSettings.remoteNotice", { machine: label })}
+        </p>
+      </SettingsSection>
+    );
+  }
+  return <RemoteDeviceSettingsControls key={machine.nodeId} client={client} machine={machine} label={label} projectTitles={projectTitles} />;
+}
+
+function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }: { readonly client: HostClient; readonly machine: MachineRef; readonly label: string; readonly projectTitles: Props["projectTitles"] }) {
+  const t = useWebT();
+  const [state, setState] = useState<DeviceServiceState>(EMPTY_DEVICE_STATE);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const send = async (request: Record<string, unknown>): Promise<SourceResult<unknown>> => {
+    const result = await client.command({ type: "device_settings", request, machine } as never);
+    if (!result.ok) return { ok: false, error: result.error?.message ?? t("settings.deviceSettings.attention") };
+    return { ok: true, value: (result.value as { deviceSettings?: unknown } | undefined)?.deviceSettings };
+  };
+  const takeState = (value: unknown) => {
+    if (mountedRef.current && value && typeof value === "object" && "devices" in value) {
+      setState(value as RemoteDeviceState as DeviceServiceState);
+      setLoaded(true);
+      setLoadError(null);
+    }
+  };
+  const readState = async () => {
+    const result = await send({ kind: "state" });
+    if (!mountedRef.current) return;
+    if (result.ok) takeState(result.value);
+    else setLoadError(result.error);
+  };
+  // oxlint-disable-next-line goat/react-effect-budget -- read another machine's device state on mount and every few seconds (no event stream crosses Pen 2)
+  useEffect(() => {
+    mountedRef.current = true;
+    void readState();
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void readState();
+    }, REMOTE_DEVICE_POLL_MS);
+    return () => {
+      mountedRef.current = false;
+      clearInterval(timer);
+    };
+  }, [client, machine.nodeId]);
+  const source: DeviceSettingsSource = {
+    remote: true,
+    canConfigure: true,
+    state,
+    loaded,
+    loadError,
+    configure: async (input) => {
+      const result = await send({ kind: "configure", ...input });
+      if (result.ok) takeState(result.value);
+      return result;
+    },
+    list: async () => {
+      const result = await send({ kind: "list" });
+      if (result.ok) takeState(result.value);
+      return result;
+    },
+    physicalList: async () => {
+      const result = await send({ kind: "physicalIosList" });
+      if (!result.ok) return result;
+      try {
+        return { ok: true, value: parsePhysicalIosList(result.value) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    physicalControlMode: async (input) => send({ kind: "physicalIosControlMode", udid: input.udid, allowControl: input.allowControl }),
+  };
+  return (
+    <>
+      <p data-device-settings-remote-note="" className="px-1 text-xs text-muted-foreground">
+        {t("settings.deviceSettings.remoteOn", { machine: label })}
+      </p>
+      <DeviceSettingsControls projectTitles={projectTitles} source={source} />
+    </>
+  );
+}
+
+function DeviceSettingsControls({ projectTitles, source }: { readonly projectTitles: Props["projectTitles"]; readonly source: DeviceSettingsSource }) {
+  const t = useWebT();
+  const environmentId = GOAT2_ENVIRONMENT_ID;
+  const { canConfigure, state, loaded, loadError } = source;
   const [controlPending, setControlPending] = useState<string | null>(null);
   const [modal, setModal] = useState<{ open: boolean; tab: "apple" | "android"; seq: number; deviceId?: string }>({
     open: false,
@@ -180,9 +317,9 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
   const refreshPhysical = async () => {
     const seq = ++physicalReqRef.current;
     setPhysicalLoadState((prev) => (prev === "ready" ? prev : "loading"));
-    const result = await physicalList({ environmentId, input: {} });
+    const result = await source.physicalList();
     if (physicalReqRef.current !== seq) return;
-    if (result._tag === "Success") {
+    if (result.ok) {
       setPhysicalIos(result.value);
       setPhysicalLoadState("ready");
     } else {
@@ -200,9 +337,9 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     }
     const seq = ++physicalReqRef.current;
     setPhysicalLoadState("loading");
-    void physicalList({ environmentId, input: {} }).then((result) => {
+    void source.physicalList().then((result) => {
       if (physicalReqRef.current !== seq) return;
-      if (result._tag === "Success") {
+      if (result.ok) {
         setPhysicalIos(result.value);
         setPhysicalLoadState("ready");
       } else {
@@ -230,15 +367,15 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     setControlPending(device.id);
     setSaveError(null);
     try {
-      const result = await physicalControlMode({ environmentId, input: { udid: device.id, allowControl: !device.allowControl } });
-      if (result._tag === "Failure") setSaveError(formatEnvironmentQueryError(result.cause));
+      const result = await source.physicalControlMode({ udid: device.id, allowControl: !device.allowControl });
+      if (!result.ok) setSaveError(result.error);
       else await refreshPhysical();
     } finally { setControlPending(null); }
   };
 
   const refreshAll = () => {
     setPending("check");
-    const tasks: Array<Promise<unknown>> = [list({ environmentId, input: {} })];
+    const tasks: Array<Promise<unknown>> = [source.list()];
     if (canDiscoverPhysical) tasks.push(refreshPhysical());
     void Promise.allSettled(tasks).finally(() => setPending(null));
   };
@@ -247,9 +384,9 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     if (!canConfigure) return;
     setPending(kind);
     setSaveError(null);
-    const result = await configure({ environmentId, input });
+    const result = await source.configure(input);
     setPending(null);
-    if (result._tag === "Failure") setSaveError(formatEnvironmentQueryError(result.cause));
+    if (!result.ok) setSaveError(result.error);
   };
 
   const physicalDevices = enabled ? collectPhysicalDevices(state, physicalIos) : [];
@@ -317,7 +454,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
         status={<div className="space-y-1">{badge(status, enabled && state.hostStatus === "ready", !!loadError || state.hostStatus === "failed")}{loadError && <p role="alert" className="text-destructive"><HostErrorText message={loadError} /></p>}{failedDetail && <p role="alert" className="text-destructive">{failedDetail}</p>}</div>}
         control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled} disabled={!canConfigure || !loaded || busy || pending !== null} aria-label={t("settings.deviceSettings.supportTitle")} onCheckedChange={(checked) => void update("hub", checked ? { enableDeviceSupport: true, onboardingCompleted: true } : { enableDeviceSupport: false, enableAgentDeviceAccess: false })} />} />
       {enabled && <SettingsRow id="device-platform-support" title={t("settings.deviceSettings.platformTitle")} status={<div className="space-y-2">{platformRow(t("settings.deviceSettings.iosSimulators"), platformSetupStatus(state, "ios").ready, iosCount)}{platformRow(t("settings.deviceSettings.androidDevices"), platformSetupStatus(state, "android").ready, androidCount)}<div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.physicalApple")}</span>{badge(physicalCount ? t("settings.deviceSettings.connected", { count: physicalCount }) : physicalLoadState === "ready" && state.hostStatus === "ready" ? t("settings.deviceSettings.physicalReady") : t("settings.deviceSettings.notDetected"), physicalLoadState === "ready" && state.hostStatus === "ready", physicalLoadState === "error")}</div></div>}
-        control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={refreshAll}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={!canConfigure || !enabled || busy || pending !== null} onClick={() => openModal("apple")}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
+        control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={refreshAll}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={source.remote || !canConfigure || !enabled || busy || pending !== null} onClick={() => openModal("apple")}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
       {enabled && (
         <div data-physical-devices-list="" className="border-t border-border/60">
           {physicalDevices.length > 0 ? (
@@ -370,7 +507,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={!canConfigure || busy || pending !== null}
+                        disabled={source.remote || !canConfigure || busy || pending !== null}
                         onClick={() => openModal(modalTab, device.id)}
                       >
                         {actionLabel}
@@ -412,7 +549,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
       <SettingsRow title={t("settings.deviceSettings.autoReclaim")} description={t("settings.deviceSettings.autoReclaimNote")} status={badge(t("settings.deviceSettings.ready"), true)} />
       {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : <div id="device-project-overrides" tabIndex={-1} className="sr-only" />}
     </SettingsSection>
-    <SettingsSection hideTitle title={t("settings.deviceSettings.diagnosticsTitle")}><Collapsible defaultOpen={false}><CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left"><span><span className="block text-sm font-medium">{t("settings.deviceSettings.diagnosticsTitle")}</span><span className="text-xs text-muted-foreground">{t("settings.deviceSettings.diagnosticsSummary")}</span></span><ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" /></CollapsibleTrigger><CollapsiblePanel className="space-y-3 px-4 pb-4 text-xs"><h3 className="font-medium">{t("settings.deviceSettings.toolVersions")}</h3>{state.hosts.map((host) => <pre key={host.id} className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{host.label}: {JSON.stringify(host.tools ?? {}, null, 2)}</code></pre>)}<h3 className="font-medium">{t("settings.deviceSettings.hostDiagnostics")}</h3>{Object.keys(state.hostStatuses).length === 0 && <p>{t("settings.deviceSettings.noDiagnostics")}</p>}<DeviceHostDiagnostics hosts={state.hosts} hostStatuses={state.hostStatuses} /><DeviceHostUpdates state={state} environmentId={environmentId} /><h3 className="font-medium">{t("settings.deviceSettings.errors")}</h3><pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{JSON.stringify(state.hostStatuses, null, 2)}</code></pre></CollapsiblePanel></Collapsible></SettingsSection>
-    <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} {...(modal.deviceId !== undefined ? { initialDeviceId: modal.deviceId } : {})} />
+    <SettingsSection hideTitle title={t("settings.deviceSettings.diagnosticsTitle")}><Collapsible defaultOpen={false}><CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left"><span><span className="block text-sm font-medium">{t("settings.deviceSettings.diagnosticsTitle")}</span><span className="text-xs text-muted-foreground">{t("settings.deviceSettings.diagnosticsSummary")}</span></span><ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" /></CollapsibleTrigger><CollapsiblePanel className="space-y-3 px-4 pb-4 text-xs"><h3 className="font-medium">{t("settings.deviceSettings.toolVersions")}</h3>{state.hosts.map((host) => <pre key={host.id} className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{host.label}: {JSON.stringify(host.tools ?? {}, null, 2)}</code></pre>)}<h3 className="font-medium">{t("settings.deviceSettings.hostDiagnostics")}</h3>{Object.keys(state.hostStatuses).length === 0 && <p>{t("settings.deviceSettings.noDiagnostics")}</p>}<DeviceHostDiagnostics hosts={state.hosts} hostStatuses={state.hostStatuses} />{source.remote ? null : <DeviceHostUpdates state={state} environmentId={environmentId} />}<h3 className="font-medium">{t("settings.deviceSettings.errors")}</h3><pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{JSON.stringify(state.hostStatuses, null, 2)}</code></pre></CollapsiblePanel></Collapsible></SettingsSection>
+    {source.remote ? null : <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} {...(modal.deviceId !== undefined ? { initialDeviceId: modal.deviceId } : {})} />}
   </>;
 }

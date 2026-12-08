@@ -1,0 +1,7 @@
+{
+  "type": "device_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": { "kind": "configure", "blockSensitiveApps": true },
+  "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+}

@@ -164,6 +164,10 @@ pub const MESH_CAP_UI_REMOTE_SOURCE_CONTROL: &str = "ui_remote_settings.source_c
 /// computer-use permissions, helper and readiness (`computer_use_permissions` in
 /// `PeerRpcBody::UiSettings`, `ManageSettings`). A host sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_COMPUTER_USE: &str = "ui_remote_settings.computer_use/1";
+/// Peer serves Settings > Devices for a person on another machine: one step of its own device
+/// service (`device_settings` in `PeerRpcBody::UiSettings`, `ManageSettings`, and thread-control trust
+/// for setup changes). A host sends it only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_DEVICES: &str = "ui_remote_settings.devices/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -277,6 +281,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_STORAGE,
     MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
     MESH_CAP_UI_REMOTE_COMPUTER_USE,
+    MESH_CAP_UI_REMOTE_DEVICES,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_ATTACHMENTS,

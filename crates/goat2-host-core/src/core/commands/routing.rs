@@ -373,6 +373,9 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
             | Command::NativeAppIconUrl { .. }
             | Command::GetThreadWorkspaceStatus { .. }
     ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
+        // Settings > Devices reads rerun on a repeat; its setup changes are keyed writes (a late
+        // repeat replays the first answer and never undoes a later change).
+        || matches!(frame, Command::DeviceSettings { request, .. } if !request.changes_setup())
 }
 
 #[inline(never)]
@@ -506,6 +509,14 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
             delete_receipts: Some(Box::new(
                 receipts.into_iter().map(|r| r.to_wire()).collect(),
             )),
+            ..CommandValue::default()
+        });
+    }
+    if let Command::DeviceSettings { request, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let value = super::device_settings::run(host, request).await?;
+        return Ok(CommandValue {
+            device_settings: Some(Box::new(value)),
             ..CommandValue::default()
         });
     }

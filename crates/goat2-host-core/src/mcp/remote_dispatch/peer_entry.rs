@@ -54,7 +54,7 @@ pub(super) async fn handle_peer_rpc_ui_settings(
             req_id,
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "Peer is not permitted to manage this machine's threads",
+            "Peer is not permitted to manage this machine's threads or what its agents control",
             false,
         );
     }

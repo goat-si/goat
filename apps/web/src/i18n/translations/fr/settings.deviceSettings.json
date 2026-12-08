@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Prêt",
   "settings.deviceSettings.refresh": "Actualiser",
   "settings.deviceSettings.remoteNotice": "La prise en charge des appareils sur {machine} se règle dans GOAT sur cette machine. Il n’est pas encore possible de la modifier d’ici.",
+  "settings.deviceSettings.remoteOn": "Configuration des appareils sur {machine}, lue et modifiée là-bas. Connecter un appareil et mettre à jour les outils se fait sur {machine} lui-même.",
   "settings.deviceSettings.revoke": "Révoquer",
   "settings.deviceSettings.saveFailed": "Les paramètres des appareils n’ont pas été enregistrés : {error}",
   "settings.deviceSettings.scanningPhysical": "Recherche des appareils physiques connectés…",

@@ -463,6 +463,29 @@ macro_rules! client_frame_thread_lifecycle {
                 )]
                 device_id: String,
             },
+            /// Settings > Devices on another Pen-linked machine (only sent when
+            /// `host_status.remoteDevices`): one step of that machine's device service, the same as its local
+            /// `/api/device/*` route of that name. Answer: `command_result` with `deviceSettings` (that route's JSON). Reads
+            /// run again on a repeat; setup changes are keyed writes. Closed; never echoes input.
+            #[serde(deserialize_with = "closed_device_settings")]
+            #[schemars(extend("additionalProperties" = false))]
+            DeviceSettings {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                request: crate::DeviceSettingsRequest,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Read this host's computer-use permissions for Settings > Permissions (C5-38; P3-U serves
             /// it, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`
             /// (passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the

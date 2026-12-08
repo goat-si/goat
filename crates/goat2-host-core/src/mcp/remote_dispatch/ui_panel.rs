@@ -283,6 +283,8 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::ProviderSetup
     } else if goat2_host_peer::remote_settings::is_source_control_frame(&frame) {
         RemoteMachineSurface::SourceControl
+    } else if goat2_host_peer::remote_settings::is_devices_frame(&frame) {
+        RemoteMachineSurface::Devices
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
@@ -527,6 +529,8 @@ pub(super) enum RemoteMachineSurface {
     SourceControl,
     /// Settings > Computer use (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE]).
     ComputerUse,
+    /// Settings > Devices (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES]).
+    Devices,
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
@@ -544,6 +548,9 @@ impl RemoteMachineSurface {
             }
             Self::SourceControl => format!(
                 "{label} runs an older GOAT 2; update it to check its git tools or sign in to GitHub there from this machine"
+            ),
+            Self::Devices => format!(
+                "{label} runs an older GOAT 2; update it to set up its devices from this machine"
             ),
             Self::ComputerUse => format!(
                 "{label} runs an older GOAT 2; update it to see its computer use permissions from this machine"
@@ -571,6 +578,9 @@ impl RemoteMachineSurface {
             }
             Self::ComputerUse => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_computer_use
+            }
+            Self::Devices => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_devices
             }
             Self::McpEdit => {
                 client.supports_ui_remote_settings

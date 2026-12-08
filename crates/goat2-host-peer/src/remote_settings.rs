@@ -41,6 +41,8 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // And a thread's always-allowed apps there (list, revoke): thread control on the target.
     "list_computer_use_apps",
     "revoke_computer_use_app",
+    // Settings > Devices on the target (MESH_CAP_UI_REMOTE_DEVICES): one step of its device service.
+    "device_settings",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -126,7 +128,8 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ForgeGithubApp { machine, .. }
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
-        | ClientFrame::RevokeComputerUseApp { machine, .. } => machine.as_ref(),
+        | ClientFrame::RevokeComputerUseApp { machine, .. }
+        | ClientFrame::DeviceSettings { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -163,7 +166,8 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ForgeGithubApp { machine, .. }
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
-        | ClientFrame::RevokeComputerUseApp { machine, .. } => {
+        | ClientFrame::RevokeComputerUseApp { machine, .. }
+        | ClientFrame::DeviceSettings { machine, .. } => {
             *machine = None;
             true
         }
@@ -242,13 +246,21 @@ pub fn is_computer_use_frame(frame: &ClientFrame) -> bool {
     )
 }
 
-/// True for the Settings > Computer use frames that act on one of the target's threads (its
-/// always-allowed apps): the target asks the same trust as starting a thread there.
+/// True for the Settings > Devices frame that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_DEVICES] accepts (older peers decode the allowlist closed).
+pub fn is_devices_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::DeviceSettings { .. })
+}
+
+/// True for the frames that act on one of the target's threads (a thread's always-allowed apps)
+/// or change what agents may control there (device support, agent device access, a physical
+/// device's control): the target asks the same trust as starting a thread there.
 pub fn needs_thread_control(frame: &ClientFrame) -> bool {
-    matches!(
-        frame,
-        ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. }
-    )
+    match frame {
+        ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
+        ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
+        _ => false,
+    }
 }
 
 /// True for settings or provider frames that mutate persisted state on the owning host
@@ -269,6 +281,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
+    ) || matches!(
+        frame,
+        ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
     ) || matches!(
         frame,
         ClientFrame::ForgeGithubApp { action, .. }
