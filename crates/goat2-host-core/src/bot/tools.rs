@@ -127,12 +127,10 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
             continue;
         }
         let reason = Some(reason.clone());
-        let cancelled = crate::core::commands::ask(host, &card.id, |tx| Msg::CancelTask {
-            reason,
-            stopped_by: Some(StoppedBy::ToolsChanged),
-            reply: tx,
-        })
-        .await;
+        // Never queued behind a start in flight (Host::cancel_task).
+        let cancelled = host
+            .cancel_task(&card.id, reason, Some(StoppedBy::ToolsChanged))
+            .await;
         match cancelled {
             Ok(outcome) if outcome.cancelled => stopped.push(card.id.clone()),
             Ok(_) => {}

@@ -267,12 +267,11 @@ pub(super) async fn handle_remote_cancel(
         Ok(c) => c,
         Err(e) => return *e,
     };
-    let outcome = match ask(host, &card.id, |tx| Msg::CancelTask {
-        reason: reason.clone(),
-        stopped_by: stopped_by.clone(),
-        reply: tx,
-    })
-    .await
+    // Never queued behind a start in flight (`begin_run` awaiting the engine): that start is
+    // cancelled out of band and the actor's part follows unawaited (Host::cancel_task).
+    let outcome = match host
+        .cancel_task(&card.id, reason.clone(), stopped_by.clone())
+        .await
     {
         Ok(outcome) => outcome,
         Err(r) => {
@@ -280,16 +279,15 @@ pub(super) async fn handle_remote_cancel(
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
     };
+    let capability_reason = || {
+        reason
+            .clone()
+            .unwrap_or_else(|| "Stopped: bot capabilities changed".into())
+    };
     if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged)
-        && let Err(r) = ask(host, &card.id, |tx| {
-            Msg::StopForCapabilityChange(
-                reason
-                    .clone()
-                    .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
-                tx,
-            )
-        })
-        .await
+        && let Err(r) = host
+            .stop_for_capability_change(&card.id, capability_reason())
+            .await
     {
         let e = crate::api::command_error(r.code, r.message);
         return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
@@ -298,22 +296,13 @@ pub(super) async fn handle_remote_cancel(
     // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
     let descendants = descendants_here(host, &card.id);
     for child in &descendants {
-        let _ = ask(host, child, |tx| Msg::CancelTask {
-            reason: reason.clone(),
-            stopped_by: stopped_by.clone(),
-            reply: tx,
-        })
-        .await;
+        let _ = host
+            .cancel_task(child, reason.clone(), stopped_by.clone())
+            .await;
         if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged)
-            && let Err(r) = ask(host, child, |tx| {
-                Msg::StopForCapabilityChange(
-                    reason
-                        .clone()
-                        .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
-                    tx,
-                )
-            })
-            .await
+            && let Err(r) = host
+                .stop_for_capability_change(child, capability_reason())
+                .await
         {
             let e = crate::api::command_error(r.code, r.message);
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);

@@ -207,6 +207,30 @@ impl Host {
         .await
     }
 
+    /// `Msg::StopForCapabilityChange` with the same guard as [Host::cancel_task]: a start in
+    /// flight inside `begin_run` is cancelled at once (its run records the capability change and
+    /// `reason`) and the stop follows unawaited, ending the run and the session once `begin_run`
+    /// is done. Otherwise the actor answers as before.
+    pub(crate) async fn stop_for_capability_change(
+        &self,
+        id: &ThreadId,
+        reason: String,
+    ) -> Result<(), actor::Refusal> {
+        let cause = StartStopCause::Cancel {
+            reason: Some(reason.clone()),
+            stopped_by: Some(goat2_contracts::StoppedBy::CapabilitiesChanged),
+        };
+        if self.stop_pending_start_for(id, cause).await.is_some() {
+            let (reply, _unawaited) = oneshot::channel();
+            let _ = self.send(id, Msg::StopForCapabilityChange(reason, reply));
+            return Ok(());
+        }
+        commands::ask(self, id, |reply| {
+            Msg::StopForCapabilityChange(reason, reply)
+        })
+        .await
+    }
+
     async fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
         let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
         self.runtime_update(id, |rt| {
