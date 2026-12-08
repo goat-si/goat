@@ -392,6 +392,12 @@ export class FakeHost implements Transport {
     this.appearance = next;
   }
 
+  /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
+  pushAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+    this.emit({ type: "appearance_updated", appearance: next });
+  }
+
   setAppearanceSyncSupported(supported: boolean): void {
     this.appearanceSyncSupported = supported;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -1638,37 +1644,39 @@ export class FakeHost implements Transport {
       this.emit({ type: "command_result", reqId: rawFrame["reqId"] as string, ok: true, value: { ...this.clientSettings } as unknown as CommandValue });
       return;
     }
-    if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
+    if (frame.type === "read_appearance") {
       this.emit({
         type: "command_result",
-        reqId: rawFrame["reqId"],
+        reqId: frame.reqId,
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
       });
       return;
     }
-    if (rawFrame["type"] === "update_appearance" && typeof rawFrame["reqId"] === "string") {
+    if (frame.type === "update_appearance") {
       const next: ClientAppearanceSettings = { ...this.appearance };
-      if (typeof rawFrame["themeMode"] === "string") {
-        next.themeMode = rawFrame["themeMode"];
+      if (typeof frame.themeMode === "string") {
+        next.themeMode = frame.themeMode;
       }
-      if ("themeId" in rawFrame) {
-        if (typeof rawFrame["themeId"] === "string" && rawFrame["themeId"].trim().length > 0) {
-          next.themeId = rawFrame["themeId"].trim();
+      if ("themeId" in frame) {
+        if (typeof frame.themeId === "string" && frame.themeId.trim().length > 0) {
+          next.themeId = frame.themeId.trim();
         } else {
           delete next.themeId;
         }
       }
-      if (Array.isArray(rawFrame["customThemes"])) {
-        next.customThemes = rawFrame["customThemes"] as EnvironmentThemeRecord[];
+      if (Array.isArray(frame.customThemes)) {
+        next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
       }
       this.appearance = next;
       this.emit({
         type: "command_result",
-        reqId: rawFrame["reqId"],
+        reqId: frame.reqId,
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
       });
+      // Like the real host: every window, the sender included, gets the stored value.
+      this.emit({ type: "appearance_updated", appearance: next });
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
@@ -1921,7 +1929,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" } | ArtifactCommandFrame>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" | "read_appearance" | "update_appearance" } | ArtifactCommandFrame>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     const demo = this.world.forgePullRequests;
     const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean; milestone?: number | null } };

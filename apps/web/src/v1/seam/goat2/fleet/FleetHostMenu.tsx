@@ -24,7 +24,8 @@ interface MenuCoords {
   readonly bottom?: number | undefined;
 }
 
-const ESTIMATED_MENU_HEIGHT = 156;
+// Tallest menu: cordon, drain and finish drain with "unavailable" captions, a separator and Settings.
+const ESTIMATED_MENU_HEIGHT = 188;
 const VIEWPORT_MARGIN = 8;
 
 function computeMenuCoords(trigger: HTMLButtonElement | null): MenuCoords {
@@ -56,12 +57,14 @@ export interface FleetHostMenuProps {
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   /** Wired when the host supports drain; undefined renders the action honestly disabled. */
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
+  /** Finishes a draining machine; shown only while draining, undefined renders it honestly disabled. */
+  readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
 }
 
 export function FleetHostMenu(props: FleetHostMenuProps) {
   const webT = useWebT();
-  const { machineId, machineLabel, controlMode, onToggleCordon, onToggleDrain, onOpenSettings } = props;
+  const { machineId, machineLabel, controlMode, onToggleCordon, onToggleDrain, onFinishDrain, onOpenSettings } = props;
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<MenuCoords>({ top: 48, right: 16 });
   const rootRef = useRef<HTMLDivElement>(null);
@@ -147,6 +150,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
 
   const canCordon = onToggleCordon !== undefined;
   const canDrain = onToggleDrain !== undefined;
+  const canFinishDrain = onFinishDrain !== undefined;
   const isCordoned = controlMode === "cordoned";
   const isDraining = controlMode === "draining";
   const isDrained = controlMode === "drained";
@@ -248,6 +252,33 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
         <span>{drainLabel}</span>
         {!canDrain ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.controls.hostCommandUnavailable")}</span> : null}
       </button>
+
+      {isDraining ? (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!canFinishDrain}
+          aria-disabled={!canFinishDrain || undefined}
+          data-fleet-action="finish-drain"
+          className={
+            canFinishDrain
+              ? "hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:bg-[var(--goat2-surface-muted,#F3F3F3)]"
+              : undefined
+          }
+          style={itemStyle(canFinishDrain)}
+          onClick={() => {
+            if (!onFinishDrain) return;
+            onFinishDrain(machineId);
+            setOpen(false);
+            triggerRef.current?.focus();
+          }}
+        >
+          <span>{webT("fleet.controls.finishDrain")}</span>
+          {!canFinishDrain ? (
+            <span style={textStyle(11, 14, FAINT)}>{webT("fleet.controls.hostCommandUnavailable")}</span>
+          ) : null}
+        </button>
+      ) : null}
 
       {onOpenSettings ? (
         <>

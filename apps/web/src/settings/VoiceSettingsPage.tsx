@@ -1,8 +1,15 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import {
+  isVoiceInputLanguage,
+  readVoicePreferences,
+  useVoicePreferences,
+  writeVoicePreferences,
+  type VoicePreferences,
+} from "../voice/voicePreferences.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import {
   CARD_STYLE,
@@ -19,14 +26,8 @@ import {
 } from "./projects/styles.tsx";
 
 export { SETTINGS_VOICE_PATH };
-
-export type VoiceInputLanguage = "auto" | "en" | "ko" | "ja" | "zh";
-
-export interface VoicePreferences {
-  readonly language: VoiceInputLanguage;
-  readonly pushToTalkEnabled: boolean;
-  readonly transcribeAfterStop: boolean;
-}
+export { readVoicePreferences, writeVoicePreferences };
+export type { VoiceInputLanguage, VoicePreferences } from "../voice/voicePreferences.ts";
 
 export interface InstalledSpeechModelInfo {
   readonly filename: string;
@@ -59,53 +60,6 @@ export type SpeechStatusStoreState =
   | { readonly phase: "offline" }
   | { readonly phase: "loaded"; readonly status: SpeechCapabilityStatusPayload }
   | { readonly phase: "error"; readonly message: string; readonly previous: SpeechCapabilityStatusPayload | null };
-
-const VOICE_PREFS_STORAGE_KEY = "goat2:voice-preferences:v1";
-
-const DEFAULT_VOICE_PREFERENCES: VoicePreferences = {
-  language: "auto",
-  pushToTalkEnabled: false,
-  transcribeAfterStop: true,
-};
-
-function isVoiceInputLanguage(value: unknown): value is VoiceInputLanguage {
-  return value === "auto" || value === "en" || value === "ko" || value === "ja" || value === "zh";
-}
-
-export function readVoicePreferences(): VoicePreferences {
-  if (typeof window === "undefined") return DEFAULT_VOICE_PREFERENCES;
-  try {
-    const raw = window.localStorage.getItem(VOICE_PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_VOICE_PREFERENCES;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return DEFAULT_VOICE_PREFERENCES;
-    }
-    const record = parsed as Record<string, unknown>;
-    return {
-      language: isVoiceInputLanguage(record["language"]) ? record["language"] : "auto",
-      pushToTalkEnabled:
-        typeof record["pushToTalkEnabled"] === "boolean"
-          ? record["pushToTalkEnabled"]
-          : DEFAULT_VOICE_PREFERENCES.pushToTalkEnabled,
-      transcribeAfterStop:
-        typeof record["transcribeAfterStop"] === "boolean"
-          ? record["transcribeAfterStop"]
-          : DEFAULT_VOICE_PREFERENCES.transcribeAfterStop,
-    };
-  } catch {
-    return DEFAULT_VOICE_PREFERENCES;
-  }
-}
-
-export function writeVoicePreferences(prefs: VoicePreferences): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(VOICE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-}
 
 function resolveHostToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -310,14 +264,11 @@ export function VoiceSettingsMain() {
   const webT = useWebT();
   const locale = useWebLocale();
   const statusState = useSpeechStatus();
-  const [prefs, setPrefs] = useState<VoicePreferences>(() => readVoicePreferences());
+  // Shared with the composer's voice control; a change in another tab shows up here too.
+  const prefs = useVoicePreferences();
 
   const updatePrefs = (patch: Partial<VoicePreferences>) => {
-    setPrefs((current) => {
-      const next: VoicePreferences = { ...current, ...patch };
-      writeVoicePreferences(next);
-      return next;
-    });
+    writeVoicePreferences({ ...readVoicePreferences(), ...patch });
   };
 
   const payload =

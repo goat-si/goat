@@ -1747,6 +1747,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::KeybindingsGet { .. }
         | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
+        | Command::ReadAppearance { .. }
+        | Command::UpdateAppearance { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
@@ -2386,6 +2388,26 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         Some(self.inner.appearance.watch_client())
+    }
+
+    fn update_appearance(
+        &self,
+        patch: goat2_contracts::ClientAppearancePatch,
+    ) -> Result<goat2_contracts::ClientAppearanceSettings, Box<crate::api::CommandError>> {
+        use crate::appearance::AppearanceUpdateError;
+        self.inner
+            .appearance
+            .update_person_appearance(patch)
+            .map_err(|error| match error {
+                AppearanceUpdateError::Invalid(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::InvalidParams,
+                    why,
+                )),
+                AppearanceUpdateError::NotSaved(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    why,
+                )),
+            })
     }
 
     fn watch_computer_use_state(

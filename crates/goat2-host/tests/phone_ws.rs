@@ -632,6 +632,40 @@ async fn phone_storage_capability_is_hidden_and_command_denied() {
     h.host.shutdown().await;
 }
 
+/// Settings > Appearance belongs to the desktop windows of this machine: a phone neither sees
+/// appearanceSync nor reads or changes the appearance settings.
+#[tokio::test]
+async fn phone_appearance_frames_are_local_ui_only() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_host_status","subId":"appearance"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_ne!(status["appearanceSync"], true, "{status}");
+    for (req, frame) in [
+        (
+            "read",
+            json!({"type":"read_appearance","reqId":"read","clientRequestId":"read"}),
+        ),
+        (
+            "update",
+            json!({"type":"update_appearance","reqId":"update","clientRequestId":"update","themeMode":"dark"}),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let (denied, _) = until(&mut ws, |f| f["reqId"] == req).await;
+        assert_eq!(denied["type"], "error", "{denied}");
+        assert_eq!(denied["code"], "not_authorized", "{denied}");
+    }
+    assert!(!h.data_dir.join("settings").join("client.json").exists());
+    h.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn denied_local_only_frames_return_not_authorized_without_executing() {
     let h = setup_harness().await;

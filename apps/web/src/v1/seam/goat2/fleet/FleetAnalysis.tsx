@@ -121,6 +121,7 @@ export interface FleetAnalysisProps {
   readonly statusNoticeIsError?: boolean | undefined;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
+  readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
@@ -671,6 +672,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                         controlMode={controlMode}
                         onToggleCordon={cordonHandler}
                         onToggleDrain={drainHandler}
+                        onFinishDrain={props.onFinishDrain}
                         onOpenSettings={props.onOpenSettings}
                       />
                     </div>
