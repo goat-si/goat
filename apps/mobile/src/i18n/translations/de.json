@@ -2517,5 +2517,9 @@
   "e87216b5e036793c": "Design {theme}",
   "50b6f1a9a74ed187": "Erscheinungsbild {mode}",
   "9dc52895a2561e0a": "Farbschema",
-  "d7bccc302862b538": "Designs"
+  "d7bccc302862b538": "Designs",
+  "5af45aa8d6764ae9": "letzter Stand gerade eben",
+  "17e06e7e918d80b9": "letzter Stand vor {count} Min.",
+  "8e56b5ab2be513ad": "letzter Stand vor {count} Std.",
+  "308ba8369bf20722": "letzter Stand vor {count} T."
 }

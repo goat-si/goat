@@ -2517,5 +2517,9 @@
   "e87216b5e036793c": "{theme} theme",
   "50b6f1a9a74ed187": "{mode} appearance",
   "9dc52895a2561e0a": "Color scheme",
-  "d7bccc302862b538": "Themes"
+  "d7bccc302862b538": "Themes",
+  "5af45aa8d6764ae9": "last state just now",
+  "17e06e7e918d80b9": "last state {count} min ago",
+  "8e56b5ab2be513ad": "last state {count} h ago",
+  "308ba8369bf20722": "last state {count} d ago"
 }

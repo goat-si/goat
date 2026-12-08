@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { SafeGTContext, type SafeGTFn } from "../../../i18n/safeGT";
 import ko from "../../../i18n/translations/ko.json";
+import { localizedOfflineSnapshotAgeLabel } from "../../connection/useOfflineSnapshotAge";
 import { localizedFleetConnectionLabel } from "./fleetLocalization";
 
 const mockState = vi.hoisted(() => ({
@@ -69,6 +70,9 @@ vi.mock("../../../state/fleet", () => ({
 }));
 vi.mock("../../../state/presentation", () => ({
   environmentPresentations: { presentationsAtom: "presentationsAtom" },
+}));
+vi.mock("../../../state/shell", () => ({
+  environmentShell: { offlineSnapshotAge: () => null },
 }));
 vi.mock("../../layout/adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ startNewTask: vi.fn() }),
@@ -279,6 +283,20 @@ describe("UsageFleetSection disconnected parity (P0)", () => {
         koGT,
       ),
     ).toBe("Linux 서버 · Studio 경유");
+
+    const now = Date.parse("2026-12-08T10:00:00.000Z");
+    expect(localizedOfflineSnapshotAgeLabel("2026-12-08T09:59:45.000Z", now, koGT)).toBe(
+      "마지막 상태: 방금 전",
+    );
+    expect(localizedOfflineSnapshotAgeLabel("2026-12-08T09:55:00.000Z", now, koGT)).toBe(
+      "마지막 상태: 5분 전",
+    );
+    expect(localizedOfflineSnapshotAgeLabel("2026-12-08T07:00:00.000Z", now, koGT)).toBe(
+      "마지막 상태: 3시간 전",
+    );
+    expect(localizedOfflineSnapshotAgeLabel("2026-12-05T10:00:00.000Z", now, koGT)).toBe(
+      "마지막 상태: 3일 전",
+    );
 
     await act(async () => root.unmount());
   });

@@ -6,18 +6,28 @@ export type SafeGTFn = (
   options?: Readonly<Record<string, unknown>>,
 ) => string;
 
+const EN_PLURAL_RULES = new Intl.PluralRules("en");
+
+function isIcuSyntaxChar(ch: string): boolean {
+  return ch === "{" || ch === "}" || ch === "#";
+}
+
 function findMatchingBrace(source: string, openIndex: number): number {
   let depth = 0;
   for (let index = openIndex; index < source.length; index += 1) {
-    const ch = source[index];
+    const ch = source.charAt(index);
     if (ch === "'") {
-      if (source[index + 1] === "'") {
+      const next = source.charAt(index + 1);
+      if (next === "'") {
         index += 1;
         continue;
       }
-      const closeQuote = source.indexOf("'", index + 1);
-      if (closeQuote === -1) break;
-      index = closeQuote;
+      if (isIcuSyntaxChar(next)) {
+        const closeQuote = source.indexOf("'", index + 1);
+        if (closeQuote === -1) break;
+        index = closeQuote;
+        continue;
+      }
       continue;
     }
     if (ch === "{") depth += 1;
@@ -54,18 +64,23 @@ function replaceIcuPound(template: string, countText: string): string {
   for (let index = 0; index < template.length; index += 1) {
     const ch = template.charAt(index);
     if (ch === "'") {
-      if (template.charAt(index + 1) === "'") {
+      const next = template.charAt(index + 1);
+      if (next === "'") {
         out += "''";
         index += 1;
         continue;
       }
-      const closeQuote = template.indexOf("'", index + 1);
-      if (closeQuote === -1) {
-        out += template.slice(index);
-        break;
+      if (isIcuSyntaxChar(next)) {
+        const closeQuote = template.indexOf("'", index + 1);
+        if (closeQuote === -1) {
+          out += template.slice(index);
+          break;
+        }
+        out += template.slice(index, closeQuote + 1);
+        index = closeQuote;
+        continue;
       }
-      out += template.slice(index, closeQuote + 1);
-      index = closeQuote;
+      out += ch;
       continue;
     }
     if (ch === "{") depth += 1;
@@ -79,6 +94,17 @@ function replaceIcuPound(template: string, countText: string): string {
   return out;
 }
 
+function parsePluralCount(rawValue: unknown): number | null {
+  if (typeof rawValue === "number") {
+    return Number.isFinite(rawValue) ? rawValue : null;
+  }
+  if (typeof rawValue === "string" && rawValue.trim() !== "") {
+    const numeric = Number(rawValue);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  return null;
+}
+
 export function fallbackTranslate(
   source: string,
   options?: Readonly<Record<string, unknown>>,
@@ -89,13 +115,13 @@ export function fallbackTranslate(
   while (index < source.length) {
     const ch = source.charAt(index);
     if (ch === "'") {
-      if (source.charAt(index + 1) === "'") {
+      const next = source.charAt(index + 1);
+      if (next === "'") {
         out += "'";
         index += 2;
         continue;
       }
-      const next = source.charAt(index + 1);
-      if (next === "{" || next === "}" || next === "#") {
+      if (isIcuSyntaxChar(next)) {
         const closeQuote = source.indexOf("'", index + 1);
         if (closeQuote !== -1) {
           out += source.slice(index + 1, closeQuote);
@@ -128,14 +154,12 @@ export function fallbackTranslate(
     }
     const pluralMatch = /^([a-zA-Z0-9_]+)\s*,\s*plural\s*,([\s\S]+)$/.exec(inner);
     if (pluralMatch?.[1] !== undefined && pluralMatch[2] !== undefined) {
-      const rawValue = options[pluralMatch[1]];
-      const numeric = typeof rawValue === "number" ? rawValue : Number(rawValue);
-      if (rawValue !== undefined && rawValue !== null && Number.isFinite(numeric)) {
+      const numeric = parsePluralCount(options[pluralMatch[1]]);
+      if (numeric !== null) {
         const branches = parsePluralBranches(pluralMatch[2]);
+        const category = EN_PLURAL_RULES.select(numeric);
         const branch =
-          branches.get(`=${numeric}`) ??
-          (numeric === 1 ? branches.get("one") : undefined) ??
-          branches.get("other");
+          branches.get(`=${numeric}`) ?? branches.get(category) ?? branches.get("other");
         if (branch !== undefined) {
           out += fallbackTranslate(replaceIcuPound(branch, String(numeric)), options);
           index = closeIndex + 1;

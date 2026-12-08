@@ -42,6 +42,15 @@ describe("fallbackTranslate", () => {
     expect(fallbackTranslate(template, { count: 1, host: "mac" })).toBe("1 file on mac");
     expect(fallbackTranslate(template, { count: 3, host: "mac" })).toBe("3 files on mac");
   });
+
+  it("handles contractions inside plural branches, negative -1, and ignores empty strings", () => {
+    const contraction = "{count, plural, one {It's # file} other {They're # files}}";
+    expect(fallbackTranslate(contraction, { count: 1 })).toBe("It's 1 file");
+    expect(fallbackTranslate(contraction, { count: 2 })).toBe("They're 2 files");
+    expect(fallbackTranslate(contraction, { count: -1 })).toBe("It's -1 file");
+    expect(fallbackTranslate(contraction, { count: "" })).toBe(contraction);
+    expect(fallbackTranslate(contraction, { count: "   " })).toBe(contraction);
+  });
 });
 
 describe("ICU plural catalog formatting across locales", () => {
