@@ -17,6 +17,8 @@ import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { pullRequestKey, summaryToRef } from "./forgePrIdentity.ts";
 export { pullRequestKey, summaryToRef } from "./forgePrIdentity.ts";
+import { resolveThreadPullRequests } from "./forgePrSelection.ts";
+export { resolveThreadCurrentBranch, resolveThreadPullRequests } from "./forgePrSelection.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
@@ -42,7 +44,6 @@ import type {
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
-import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 import {
   clearCachedLiveGitStatus,
@@ -205,57 +206,6 @@ export interface ForgePort extends PrActionsPort {
     onError?: (error: Error) => void,
   ): () => void;
   listProviders?(cwd?: string, scope?: WorkspaceFileScope): Promise<ReadonlyArray<ForgeProviderStatus>>;
-}
-
-/** Reads the current branch recorded on a thread's workspace card, if available. */
-export function resolveThreadCurrentBranch(
-  client: HostClient | null,
-  threadId: string | null | undefined,
-): string | null {
-  if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
-  const branch = findThreadCard(client.getSnapshot().state.cards, threadId)?.workspace?.branch;
-  return typeof branch === "string" && branch.trim().length > 0 ? branch.trim() : null;
-}
-
-/**
- * Merges `status.pullRequests` and `status.pullRequest` (deduplicated by `pullRequestKey`),
- * placing the PR matching `currentBranch` first when present, otherwise keeping `status.pullRequest` first.
- */
-export function resolveThreadPullRequests(
-  status: ThreadPullRequestStatus,
-  currentBranch?: string | null,
-): PullRequestSummary[] {
-  const ordered: PullRequestSummary[] = [];
-  const seen = new Set<string>();
-  const append = (summary: PullRequestSummary | null | undefined) => {
-    if (!summary) return;
-    const key = pullRequestKey(summaryToRef(summary));
-    if (seen.has(key)) return;
-    seen.add(key);
-    ordered.push(summary);
-  };
-
-  if (status.pullRequest) {
-    append(status.pullRequest);
-  }
-  if (status.pullRequests) {
-    for (const summary of status.pullRequests) {
-      append(summary);
-    }
-  }
-
-  const trimmedBranch = currentBranch?.trim() ?? "";
-  if (trimmedBranch.length > 0 && ordered.length > 1) {
-    const branchIndex = ordered.findIndex((pr) => pr.headBranch === trimmedBranch);
-    if (branchIndex > 0) {
-      const matched = ordered[branchIndex];
-      if (matched) {
-        ordered.splice(branchIndex, 1);
-        ordered.unshift(matched);
-      }
-    }
-  }
-  return ordered;
 }
 
 function mergeSummaryIntoThreadStatus(

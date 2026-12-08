@@ -109,3 +109,5 @@ The first combined ratchet found `forgePort.ts` and its test just over 1,000 lin
 PR identity functions and the existing test harness were moved into small modules; the 57
 fake-host/port unit tests and 18 combined picker browser tests passed again. Ratchets are
 being rerun.
+Thread branch and PR ordering helpers were also moved into a small selection module so the
+stacked fork-create changes remain below the file-size ratchet; their existing tests are rerunning.
