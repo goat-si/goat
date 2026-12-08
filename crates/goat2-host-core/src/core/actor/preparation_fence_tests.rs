@@ -170,8 +170,8 @@ async fn cancelled_attempt_cannot_overwrite_retry() {
             let registered = actor
                 .host
                 .inner
-                .preparations
-                .lock()
+                .forge
+                .lock_preparations()
                 .unwrap()
                 .contains_key(&actor.id);
             done_tx
@@ -252,8 +252,8 @@ async fn stage_preparing(host: &Host, actor: &mpsc::UnboundedSender<Msg>, dir: &
             actor
                 .host
                 .inner
-                .workspace_strategies
-                .lock()
+                .forge
+                .lock_workspace_strategies()
                 .unwrap()
                 .insert(actor.id.clone(), strategy);
             actor
@@ -313,8 +313,8 @@ async fn a_panicking_preparation_settles_failed_with_retry() {
             let registered = actor
                 .host
                 .inner
-                .preparations
-                .lock()
+                .forge
+                .lock_preparations()
                 .unwrap()
                 .contains_key(&actor.id);
             done_tx.send((actor.preparing, registered)).unwrap();

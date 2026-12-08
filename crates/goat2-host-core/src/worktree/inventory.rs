@@ -800,7 +800,8 @@ pub async fn cleanup_preview(
 pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, InventoryError> {
     let projects = host
         .inner
-        .projects
+        .forge
+        .projects()
         .as_ref()
         .map_err(|e| InventoryError::Unavailable(e.clone()))?;
     let default_dir = host.inner.opts.data_dir.join("worktrees");
@@ -928,7 +929,7 @@ pub async fn host_list_worktrees(
         } else {
             HashMap::new()
         };
-    let projects: Vec<(PathBuf, goat2_contracts::ProjectId)> = match &host.inner.projects {
+    let projects: Vec<(PathBuf, goat2_contracts::ProjectId)> = match host.inner.forge.projects() {
         Ok(projects) => projects
             .list(false)
             .into_iter()
@@ -1041,7 +1042,8 @@ pub async fn host_list_worktrees(
     let mut snapshots = Vec::new();
     let ledger = host
         .inner
-        .worktree_snapshots
+        .forge
+        .worktree_snapshots()
         .rows()
         .map_err(InventoryError::Unavailable)?;
     for row in ledger.iter().rev() {

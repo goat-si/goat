@@ -90,7 +90,11 @@ impl Progress {
         }
         s.dirty = false;
         s.last = Some(std::time::Instant::now());
-        self.host.inner.storage_cleanup.publish_run(s.run.clone());
+        self.host
+            .inner
+            .forge
+            .storage_cleanup()
+            .publish_run(s.run.clone());
     }
 
     fn update(&self, change: impl FnOnce(&mut StorageCleanupRun)) {
@@ -1144,7 +1148,13 @@ pub async fn respond_and_publish(
     response: CleanupPreviewResponse,
     background: bool,
 ) -> Result<CommandAnswer, String> {
-    let latest = || host.inner.storage_cleanup.latest().map(|r| (*r).clone());
+    let latest = || {
+        host.inner
+            .forge
+            .storage_cleanup()
+            .latest()
+            .map(|r| (*r).clone())
+    };
     if !host
         .inner
         .settings
@@ -1156,8 +1166,8 @@ pub async fn respond_and_publish(
     }
     let confirm = matches!(response, CleanupPreviewResponse::Confirm);
     let data_dir = host.inner.opts.data_dir.clone();
-    let lock = host.inner.storage_cleanup.preview_lock();
-    let generation = host.inner.storage_cleanup.preview_generation();
+    let lock = host.inner.forge.storage_cleanup().preview_lock();
+    let generation = host.inner.forge.storage_cleanup().preview_generation();
     let (answer, generation) = tokio::task::spawn_blocking(move || {
         respond(&data_dir, &lock, &generation, &preview_id, &response)
     })
@@ -1208,7 +1218,13 @@ pub async fn run_command(
     host: &crate::core::Host,
     background: bool,
 ) -> Result<CommandAnswer, String> {
-    let latest = || host.inner.storage_cleanup.latest().map(|r| (*r).clone());
+    let latest = || {
+        host.inner
+            .forge
+            .storage_cleanup()
+            .latest()
+            .map(|r| (*r).clone())
+    };
     let Some((run, done)) = accept(host, StorageCleanupTrigger::Manual, WhenActive::Join(None))
     else {
         return Ok((latest(), None));
@@ -1224,7 +1240,8 @@ pub async fn run_command(
 fn finished_run(host: &crate::core::Host, run: &StorageCleanupRun) -> Option<StorageCleanupRun> {
     Some(
         host.inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .latest_run()
             .filter(|r| r.run_id == run.run_id)
             .map(|r| (*r).clone())
@@ -1309,7 +1326,7 @@ fn entry_priority(entry: &StorageCleanupReportEntry) -> u8 {
 pub(crate) fn start_schedule(host: &crate::core::Host) {
     let weak: Weak<crate::core::Inner> = Arc::downgrade(&host.inner);
     let every = host.inner.opts.storage_cleanup_sweep;
-    let wake = host.inner.storage_cleanup.wake();
+    let wake = host.inner.forge.storage_cleanup().wake();
     let task = tokio::spawn(async move {
         let mut tick = every.map(|d| {
             let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + d, d);
@@ -1371,20 +1388,25 @@ pub(crate) fn accept(
 )> {
     let started = now_ms();
     let mut first = None;
-    let begun = host.inner.storage_cleanup.begin(when_active, |id, number| {
-        let run = first_run(id, number, trigger.clone(), started);
-        first = Some(run.clone());
-        run
-    });
+    let begun = host
+        .inner
+        .forge
+        .storage_cleanup()
+        .begin(when_active, |id, number| {
+            let run = first_run(id, number, trigger.clone(), started);
+            first = Some(run.clone());
+            run
+        });
     match begun {
         Begin::Skipped => None,
         Begin::Joined { id, number, done } => {
             let run = host
                 .inner
-                .storage_cleanup
+                .forge
+                .storage_cleanup()
                 .latest_run()
                 .filter(|r| r.run_id.0 == id)
-                .or_else(|| host.inner.storage_cleanup.ended_run(&id))
+                .or_else(|| host.inner.forge.storage_cleanup().ended_run(&id))
                 .map(|r| (*r).clone())
                 .unwrap_or_else(|| first_run(&id, number, trigger, started));
             Some((run, done))
@@ -1457,9 +1479,13 @@ impl Drop for FlightGuard {
             return;
         }
         let progress = self.progress.clone();
-        self.host.inner.storage_cleanup.abandon(&self.id, |s| {
-            s.publish_run(progress.finished(None, Some(STOPPED)))
-        });
+        self.host
+            .inner
+            .forge
+            .storage_cleanup()
+            .abandon(&self.id, |s| {
+                s.publish_run(progress.finished(None, Some(STOPPED)))
+            });
     }
 }
 
@@ -1516,29 +1542,30 @@ async fn drive(
                 Some(e)
             }
         };
-        let next = host
-            .inner
-            .storage_cleanup
-            .next_pass_or_finish(&id, generation, |storage| {
-                let report = merged.as_ref().map(|m| m.report(started, &id));
-                if let Some(report) = &report {
-                    storage.publish(report.clone());
-                }
-                let end = progress.finished(report.as_ref(), failed.as_deref());
-                #[cfg(test)]
-                FINISHED
-                    .lock()
-                    .unwrap()
-                    .entry(host.inner.opts.data_dir.clone())
-                    .or_default()
-                    .push(end.clone());
-                storage.publish_run(end);
-                outcome = Some(match (failed.clone(), report) {
-                    (Some(e), _) => Err(e),
-                    (None, Some(report)) => Ok(Arc::new(report)),
-                    (None, None) => Err(STOPPED.into()),
+        let next =
+            host.inner
+                .forge
+                .storage_cleanup()
+                .next_pass_or_finish(&id, generation, |storage| {
+                    let report = merged.as_ref().map(|m| m.report(started, &id));
+                    if let Some(report) = &report {
+                        storage.publish(report.clone());
+                    }
+                    let end = progress.finished(report.as_ref(), failed.as_deref());
+                    #[cfg(test)]
+                    FINISHED
+                        .lock()
+                        .unwrap()
+                        .entry(host.inner.opts.data_dir.clone())
+                        .or_default()
+                        .push(end.clone());
+                    storage.publish_run(end);
+                    outcome = Some(match (failed.clone(), report) {
+                        (Some(e), _) => Err(e),
+                        (None, Some(report)) => Ok(Arc::new(report)),
+                        (None, None) => Err(STOPPED.into()),
+                    });
                 });
-            });
         match next {
             Some(follow_up) => {
                 if follow_up.manual {
@@ -1623,7 +1650,8 @@ async fn run_pass(
 ) -> (Result<Pass, String>, u64) {
     let generation_now = || {
         host.inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .preview_generation()
             .load(Ordering::SeqCst)
     };
@@ -1646,7 +1674,7 @@ async fn run_pass_inner(
     progress: &Progress,
     generation: &mut u64,
 ) -> Result<Pass, String> {
-    let lock = host.inner.storage_cleanup.run_lock();
+    let lock = host.inner.forge.storage_cleanup().run_lock();
     let _run = lock.lock().await;
     let started = now_ms();
     let settings = host.inner.settings.get();
@@ -1656,7 +1684,8 @@ async fn run_pass_inner(
     let git = Git::default();
     if let Some(days) = settings.storage_cleanup.worktree_snapshot_days {
         host.inner
-            .worktree_snapshots
+            .forge
+            .worktree_snapshots()
             .expire(&git, started, days)
             .await;
     }
@@ -1679,8 +1708,8 @@ async fn run_pass_inner(
         let gating = preview_setting && !planned.is_empty();
         let dir = data_dir.clone();
         let p = planned.clone();
-        let lock = host.inner.storage_cleanup.preview_lock();
-        let counter = host.inner.storage_cleanup.preview_generation();
+        let lock = host.inner.forge.storage_cleanup().preview_lock();
+        let counter = host.inner.forge.storage_cleanup().preview_generation();
         let (gated, seen) = tokio::task::spawn_blocking(move || {
             let _preview = lock
                 .lock()
@@ -1779,7 +1808,7 @@ async fn run_pass_inner(
             };
             let outcome = remove(
                 &git,
-                &host.inner.worktree_snapshots,
+                host.inner.forge.worktree_snapshots(),
                 &input,
                 None,
                 async || {

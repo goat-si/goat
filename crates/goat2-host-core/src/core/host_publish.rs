@@ -397,29 +397,33 @@ impl Host {
             bool,
         ) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        let _watch_guard = self.inner.pr_watch_lock.lock().await;
+        let _watch_guard = self.inner.forge.lock_pr_watch().await;
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
         let _publication = self.inner.secrets.approval_values().publication();
-        let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
-            let watches = self
-                .inner
-                .pr_watch_cache
-                .lock()
-                .expect("pr watch cache")
-                .get(id)
-                .cloned()
-                .unwrap_or_default();
-            let has_active_watch = !watches.is_empty();
-            let prs = project_card_pull_requests(linked, &watches, None);
-            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
-                let mut events = build(card, &prs, has_active_watch);
-                crate::secrets::redact_tool_outputs(&mut events);
-                self.redact_approval_events(&mut events);
-                events
-            };
-            self.inner.store.append_decided(id, &mut safe_build)
-        })?;
+        let appended = self
+            .inner
+            .forge
+            .host()
+            .with_linked_thread_prs(id, |linked| {
+                let watches = self
+                    .inner
+                    .forge
+                    .lock_pr_watch_cache()
+                    .expect("pr watch cache")
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                let has_active_watch = !watches.is_empty();
+                let prs = project_card_pull_requests(linked, &watches, None);
+                let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                    let mut events = build(card, &prs, has_active_watch);
+                    crate::secrets::redact_tool_outputs(&mut events);
+                    self.redact_approval_events(&mut events);
+                    events
+                };
+                self.inner.store.append_decided(id, &mut safe_build)
+            })?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
         }

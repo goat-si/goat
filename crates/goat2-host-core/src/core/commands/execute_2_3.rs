@@ -242,7 +242,13 @@ pub(super) async fn execute_2(
 
             if !restore_files {
                 if is_undo {
-                    if !host.inner.checkpoints.has_undo(&thread_id, &cwd).await {
+                    if !host
+                        .inner
+                        .forge
+                        .checkpoints()
+                        .has_undo(&thread_id, &cwd)
+                        .await
+                    {
                         return Err(Refused::passing(
                             Reason::NotAvailable,
                             "No revert undo snapshot is available for this thread.",
@@ -252,7 +258,8 @@ pub(super) async fn execute_2(
                     && target_turn > 0
                     && !host
                         .inner
-                        .checkpoints
+                        .forge
+                        .checkpoints()
                         .has_checkpoint(&thread_id, &cwd, target_turn)
                         .await
                 {
@@ -288,12 +295,14 @@ pub(super) async fn execute_2(
                 .unwrap_or(&cwd);
             let restored = if is_undo {
                 host.inner
-                    .checkpoints
+                    .forge
+                    .checkpoints()
                     .undo_restore_checked(&thread_id, &cwd, expected_dir, check_idle)
                     .await
             } else {
                 host.inner
-                    .checkpoints
+                    .forge
+                    .checkpoints()
                     .restore_checkpoint_checked(
                         &thread_id,
                         &cwd,

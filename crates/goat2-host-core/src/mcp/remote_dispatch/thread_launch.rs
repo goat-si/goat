@@ -363,7 +363,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     let mut cwd = args.cwd.clone();
     if let Some(pid) = &project_id
-        && let Ok(projects) = &host.inner.projects
+        && let Ok(projects) = host.inner.forge.projects()
     {
         match projects.get(pid, false) {
             Some(p) => {

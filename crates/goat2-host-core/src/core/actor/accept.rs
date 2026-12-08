@@ -172,8 +172,8 @@ impl Actor {
             let guard = self
                 .host
                 .inner
-                .pr_watch_lock
-                .try_lock()
+                .forge
+                .try_lock_pr_watch()
                 .map_err(|_| Refusal::new(Reason::NotAvailable, crate::core::pr_watch::BUSY))?;
             if !crate::core::pr_watch::pending_wake(
                 &self.host,

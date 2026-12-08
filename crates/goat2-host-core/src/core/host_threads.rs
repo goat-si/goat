@@ -366,8 +366,8 @@ impl Host {
             .expect("publish order")
             .remove(id);
         self.revoke_tokens(id);
-        self.inner.project_scripts.forget_thread(id);
-        self.inner.forge.forget_thread_prs(id);
+        self.inner.forge.project_scripts().forget_thread(id);
+        self.inner.forge.host().forget_thread_prs(id);
         self.notify_secret_request(id);
     }
 
@@ -378,7 +378,8 @@ impl Host {
         run_id: &RunId,
     ) -> crate::projects::ObservedCheckState {
         self.inner
-            .project_scripts
+            .forge
+            .project_scripts()
             .read_observed_check_state(thread_id, run_id)
     }
 

@@ -500,7 +500,7 @@ async fn sweep_auto_pull_and_project_id_helper_work_through_host() {
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    let projects = host.inner.projects.as_ref().unwrap();
+    let projects = host.inner.forge.projects().as_ref().unwrap();
     projects.create(create("p-sweep", &clone)).unwrap();
     projects
         .update(ProjectPatch {
@@ -587,7 +587,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         "dev-server"
     );
 
-    let projects = host.inner.projects.as_ref().unwrap();
+    let projects = host.inner.forge.projects().as_ref().unwrap();
     let mut create_input = create("p-stop", &repo_dir);
     create_input.scripts = Some(scripts);
     projects.create(create_input).unwrap();
@@ -660,9 +660,10 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
     let ready_keep = tmp.path().join("keep.ready");
     let stop_handle = host
         .inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .spawn_tracked_script(
-            host.inner.project_scripts.script_epochs(&t1),
+            host.inner.forge.project_scripts().script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "dev-server",
@@ -675,9 +676,10 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .unwrap();
     let keep_handle = host
         .inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .spawn_tracked_script(
-            host.inner.project_scripts.script_epochs(&t1),
+            host.inner.forge.project_scripts().script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "keep-alive",
@@ -740,16 +742,26 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
     // Cleanly terminate and reap keep_handle before finishing test.
     assert!(keep_handle.stop_and_reap().await);
     assert!(keep_handle.is_reaped());
-    assert_eq!(host.inner.project_scripts.reap_finished_scripts(), 1);
-    assert!(host.inner.project_scripts.running_scripts().is_empty());
+    assert_eq!(
+        host.inner.forge.project_scripts().reap_finished_scripts(),
+        1
+    );
+    assert!(
+        host.inner
+            .forge
+            .project_scripts()
+            .running_scripts()
+            .is_empty()
+    );
 
     // An already-exited tracked script is reaped and NOT signaled (no PID-reuse kill!).
     let exited_ready = tmp.path().join("exited.ready");
     let exited_handle = host
         .inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .spawn_tracked_script(
-            host.inner.project_scripts.script_epochs(&t2),
+            host.inner.forge.project_scripts().script_epochs(&t2),
             t2.clone(),
             wt_dir.display().to_string(),
             "short-lived",
@@ -769,7 +781,8 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
 
     let signaled = host
         .inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .stop_scripts_on_settle(
             &t2,
             &wt_dir.display().to_string(),
@@ -781,7 +794,13 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         "already-exited tracked child must be reaped without sending any signal"
     );
     assert!(exited_handle.is_reaped());
-    assert!(host.inner.project_scripts.running_scripts().is_empty());
+    assert!(
+        host.inner
+            .forge
+            .project_scripts()
+            .running_scripts()
+            .is_empty()
+    );
 
     host.shutdown().await;
 }
@@ -860,7 +879,7 @@ async fn auto_pull_wired_into_host_startup_and_project_update() {
     )
     .unwrap();
 
-    let projects = host.inner.projects.as_ref().unwrap();
+    let projects = host.inner.forge.projects().as_ref().unwrap();
     projects
         .create(create("p-auto-startup", &startup_repo))
         .unwrap();
@@ -963,7 +982,8 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
     let mut create_input = create("p-run-script", &repo_dir);
     create_input.scripts = Some(vec![dev_script]);
     host.inner
-        .projects
+        .forge
+        .projects()
         .as_ref()
         .unwrap()
         .create(create_input)
@@ -1034,8 +1054,11 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
         "GOAT_SCRATCH must be injected into tracked project script env"
     );
     assert!(Path::new(&captured_scratch).is_dir());
-    assert_eq!(host.inner.project_scripts.running_scripts().len(), 1);
-    assert!(host.inner.project_scripts.running_scripts()[0].stop_on_settle);
+    assert_eq!(
+        host.inner.forge.project_scripts().running_scripts().len(),
+        1
+    );
+    assert!(host.inner.forge.project_scripts().running_scripts()[0].stop_on_settle);
 
     // Settling the thread through Host::organize terminates and reaps the tracked script.
     host.organize(
@@ -1050,7 +1073,14 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
 
     let stop_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < stop_deadline {
-        if handle.is_reaped() && host.inner.project_scripts.running_scripts().is_empty() {
+        if handle.is_reaped()
+            && host
+                .inner
+                .forge
+                .project_scripts()
+                .running_scripts()
+                .is_empty()
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1059,7 +1089,13 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
         handle.is_reaped(),
         "production-spawned stop_on_settle script must be terminated and reaped on settle"
     );
-    assert!(host.inner.project_scripts.running_scripts().is_empty());
+    assert!(
+        host.inner
+            .forge
+            .project_scripts()
+            .running_scripts()
+            .is_empty()
+    );
 
     host.shutdown().await;
 }
@@ -1136,9 +1172,10 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
     let hold = crate::worktree::lease::try_share(&wt_dir).unwrap();
     let handle = host
         .inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .spawn_tracked_script(
-            host.inner.project_scripts.script_epochs(&tid),
+            host.inner.forge.project_scripts().script_epochs(&tid),
             tid.clone(),
             wt_dir.display().to_string(),
             "dev-server",
@@ -1231,7 +1268,7 @@ async fn host_fills_repository_identity_from_the_configured_remote_without_crede
         crate::stall::StallRecorder::open(&data).unwrap(),
     )
     .unwrap();
-    let projects = host.inner.projects.as_ref().unwrap().clone();
+    let projects = host.inner.forge.projects().as_ref().unwrap().clone();
     for (id, root) in [
         ("p-github", &github),
         ("p-gitlab", &gitlab),

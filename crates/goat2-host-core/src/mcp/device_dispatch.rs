@@ -33,7 +33,7 @@ pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> Option<Str
         return None;
     }
     let project_id = card.project_id.as_ref()?;
-    let projects = host.inner.projects.as_ref().ok()?;
+    let projects = host.inner.forge.projects().as_ref().ok()?;
     projects.get(project_id, false)?;
     Some(project_id.as_str().to_owned())
 }

@@ -561,7 +561,7 @@ impl McpHost for Host {
                 "host is not supported",
             );
         }
-        let projects = match &self.inner.projects {
+        let projects = match self.inner.forge.projects() {
             Ok(projects) => projects,
             Err(reason) => {
                 return err(

@@ -459,7 +459,8 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
 
     let wt_run = RunId::new("run-wt-1");
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .before_run_with(
             &t_wt,
             &wt_cwd,
@@ -468,11 +469,15 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
         )
         .await;
     std::fs::write(worktree.join("a.txt"), "wt-v1\n").unwrap();
-    host.inner.checkpoints.after_run(&t_wt, &wt_cwd, &wt_run);
+    host.inner
+        .forge
+        .checkpoints()
+        .after_run(&t_wt, &wt_cwd, &wt_run);
     for _ in 0..200 {
         if host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&t_wt, &wt_cwd, 1)
             .await
         {
@@ -483,14 +488,16 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
     }
     assert!(
         host.inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&t_wt, &wt_cwd, 1)
             .await
     );
 
     let main_run = RunId::new("run-main-1");
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .before_run_with(
             &t_main,
             &main_cwd,
@@ -500,12 +507,14 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
         .await;
     std::fs::write(repo.join("a.txt"), "main-v1\n").unwrap();
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .after_run(&t_main, &main_cwd, &main_run);
     for _ in 0..200 {
         if host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&t_main, &main_cwd, 1)
             .await
         {
@@ -516,7 +525,8 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
     }
     assert!(
         host.inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&t_main, &main_cwd, 1)
             .await
     );
@@ -825,7 +835,7 @@ async fn removed_worktree_refuses_revert_file_write_terminal_child_launch_and_wo
     //    and never leaks main-checkout sentinel files.
     let diff = crate::checkpoint::serve_diff(
         host.store().as_ref(),
-        &host.inner.checkpoints,
+        host.inner.forge.checkpoints(),
         &tid,
         &goat2_contracts::DiffScope::Uncommitted,
         None,
@@ -932,7 +942,8 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
     // Capture turn 0 (v0) and turn 1 (v1), then dirty workspace to v2.
     let r1 = RunId::new("run-ckpt-1");
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .before_run_with(
             &t1,
             &repo.to_string_lossy(),
@@ -942,12 +953,14 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
         .await;
     std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .after_run(&t1, &repo.to_string_lossy(), &r1);
     for _ in 0..100 {
         if host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&t1, &repo.to_string_lossy(), 1)
             .await
         {
@@ -960,9 +973,10 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
 
     // Shorten baseline budget to 50 ms so any budgeted lock wait would time out rapidly.
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .set_baseline_budget_for_test(Duration::from_millis(50));
-    let (entered_rx, release_tx) = host.inner.checkpoints.arm_restore_pause();
+    let (entered_rx, release_tx) = host.inner.forge.checkpoints().arm_restore_pause();
     let (_, card_updates) = store.subscribe_cards(None);
 
     // Start revert_checkpoint on t1 and pause it mid-restore after RestoringGuard is active.
@@ -1045,7 +1059,8 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
     for _ in 0..100 {
         if !host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_undo(&t1, &repo.to_string_lossy())
             .await
         {
@@ -1057,7 +1072,8 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
     assert!(
         !host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_undo(&t1, &repo.to_string_lossy())
             .await,
         "undo ref must be deleted unconditionally when t1's new turn starts"

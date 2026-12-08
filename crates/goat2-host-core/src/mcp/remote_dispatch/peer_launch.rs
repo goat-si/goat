@@ -406,7 +406,7 @@ pub(crate) fn place_project(
     explicit: Option<ProjectId>,
     cwd: Option<&str>,
 ) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
-    let Ok(projects) = &host.inner.projects else {
+    let Ok(projects) = host.inner.forge.projects() else {
         return Ok(explicit);
     };
     let refusal = |m| {
@@ -485,7 +485,7 @@ pub(super) async fn execute_remote_launch(
     }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
-        && let Ok(projects) = &host.inner.projects
+        && let Ok(projects) = host.inner.forge.projects()
     {
         match projects.get(pid, false) {
             Some(p) => {

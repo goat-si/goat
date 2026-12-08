@@ -565,7 +565,7 @@ async fn host_remove_worktree_with_path_inner(
         let selected_target = target.clone();
         match remove(
             &git,
-            &host.inner.worktree_snapshots,
+            host.inner.forge.worktree_snapshots(),
             &input,
             None,
             async move || {

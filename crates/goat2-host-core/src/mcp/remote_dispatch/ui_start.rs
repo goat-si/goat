@@ -439,7 +439,8 @@ pub(super) fn resolve_outside_client_model_selection(
     if let Some(sel) = project_id
         .and_then(|pid| {
             host.inner
-                .projects
+                .forge
+                .projects()
                 .as_ref()
                 .ok()
                 .and_then(|projects| projects.get(pid, false))

@@ -16,7 +16,7 @@ impl Host {
                 "host is not supported",
             );
         }
-        let projects = match &self.inner.projects {
+        let projects = match self.inner.forge.projects() {
             Ok(projects) => projects.list(false),
             Err(reason) => {
                 return err(
@@ -85,7 +85,7 @@ impl Host {
         if let Err(error) = authorize_project_creator(caller) {
             return (*error).into();
         }
-        let projects = match &self.inner.projects {
+        let projects = match self.inner.forge.projects() {
             Ok(projects) => projects.clone(),
             Err(reason) => {
                 return err(
@@ -168,7 +168,7 @@ impl Host {
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }
-        let projects = match &self.inner.projects {
+        let projects = match self.inner.forge.projects() {
             Ok(projects) => projects.clone(),
             Err(reason) => {
                 return err(

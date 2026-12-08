@@ -1811,7 +1811,11 @@ impl Host {
                 .purge_fenced_thread(id.as_str())
         };
         if seq.is_some() || result.is_ok() {
-            self.inner.project_scripts.stop_all_for_thread(id).await;
+            self.inner
+                .forge
+                .project_scripts()
+                .stop_all_for_thread(id)
+                .await;
             self.forget_thread(id);
             // Deleted for good: its artifacts stay, detached from it.
             self.detach_gone_artifact_threads_async().await;
@@ -1837,7 +1841,7 @@ impl Host {
                 && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
                     .is_some_and(|r| r.worktree_on_delete)
             {
-                self.inner.storage_cleanup.request_sweep();
+                self.inner.forge.storage_cleanup().request_sweep();
             }
         }
         if let Err(error) = cleanup {
@@ -2102,7 +2106,11 @@ impl Host {
                 }
             })
             .await;
-            self.inner.project_scripts.stop_all_for_thread(id).await;
+            self.inner
+                .forge
+                .project_scripts()
+                .stop_all_for_thread(id)
+                .await;
             self.forget_thread(id);
             let terminals = self.inner.files.terminals().clone();
             let thread_id = id.clone();
@@ -2126,7 +2134,7 @@ impl Host {
                 && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
                     .is_some_and(|r| r.worktree_on_delete)
             {
-                self.inner.storage_cleanup.request_sweep();
+                self.inner.forge.storage_cleanup().request_sweep();
             }
         }
         if let Err(error) = cleanup {

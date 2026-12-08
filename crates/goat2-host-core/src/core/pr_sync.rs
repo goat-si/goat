@@ -132,7 +132,11 @@ pub(crate) async fn sync_thread_now(
     refresh: bool,
 ) -> Result<bool, String> {
     if refresh && let Some(card) = host.inner.store.card(thread_id) {
-        let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+        let mut policy = host
+            .inner
+            .forge
+            .lock_pr_sync_policy()
+            .expect("PR sync policy");
         if let Some(key) = discovery_key(&card) {
             policy.no_pr.reset(&key);
         }
@@ -408,8 +412,8 @@ async fn periodic_plan(
     let keys: Vec<_> = probes.iter().map(|(key, _)| key.clone()).collect();
     let chosen: HashSet<_> = host
         .inner
-        .pr_sync_policy
-        .lock()
+        .forge
+        .lock_pr_sync_policy()
         .expect("PR sync policy")
         .probes
         .select(&keys)
@@ -423,7 +427,11 @@ async fn periodic_plan(
     .buffer_unordered(SYNC_CONCURRENCY)
     .collect()
     .await;
-    let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+    let mut policy = host
+        .inner
+        .forge
+        .lock_pr_sync_policy()
+        .expect("PR sync policy");
     for (key, cwd, revision) in revisions {
         if policy.no_pr.observe_revision(&key, revision) {
             host.forge().invalidate_discovery_cache_silent(&cwd, None);
@@ -568,8 +576,8 @@ async fn run_batch(
             Err(err) => {
                 tracing::debug!(thread = %tid, error = %err, "headless PR sync failed");
                 host.inner
-                    .pr_sync_policy
-                    .lock()
+                    .forge
+                    .lock_pr_sync_policy()
                     .expect("PR sync policy")
                     .fingerprints
                     .reset(&tid);
@@ -648,7 +656,7 @@ async fn run_loop(weak: Weak<Inner>) {
                     let canonical = std::fs::canonicalize(&cwd).unwrap_or(cwd);
                     let mut targets = Vec::new();
                     {
-                        let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+                        let mut policy = host.inner.forge.lock_pr_sync_policy().expect("PR sync policy");
                         for card in host.inner.store.cards() {
                             if !is_periodic_card(&card) { continue; }
                             let Some(candidate) = crate::worktree::wiring::thread_cwd_candidate(&card) else { continue };
@@ -698,7 +706,7 @@ async fn run_loop(weak: Weak<Inner>) {
                         {
                             let host = Host { inner };
                             if let Some(key) = discovery_key(&card) {
-                                let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+                                let mut policy = host.inner.forge.lock_pr_sync_policy().expect("PR sync policy");
                                 policy.no_pr.reset(&key);
                                 policy.fingerprints.reset(&card.id);
                             }

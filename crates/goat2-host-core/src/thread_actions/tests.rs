@@ -2463,8 +2463,8 @@ mod promote_and_delete_receipt_tests {
             ),
         );
         host.inner
-            .pr_watch_cache
-            .lock()
+            .forge
+            .lock_pr_watch_cache()
             .expect("pr watch cache")
             .insert(
                 tid.clone(),
@@ -2485,8 +2485,8 @@ mod promote_and_delete_receipt_tests {
 
         // Clearing the watch unblocks merge settlement.
         host.inner
-            .pr_watch_cache
-            .lock()
+            .forge
+            .lock_pr_watch_cache()
             .expect("pr watch cache")
             .remove(&tid);
         assert_eq!(super::super::timers::sweep(&host, None).await, 1);
@@ -2519,7 +2519,7 @@ mod promote_and_delete_receipt_tests {
         );
 
         // Hold pr_watch_lock as watch registration does while committing a new watch.
-        let watch_guard = host.inner.pr_watch_lock.lock().await;
+        let watch_guard = host.inner.forge.lock_pr_watch().await;
         let sweep_host = host.clone();
         let mut sweep_task =
             tokio::spawn(async move { super::super::timers::sweep(&sweep_host, None).await });
@@ -2536,8 +2536,8 @@ mod promote_and_delete_receipt_tests {
 
         // Simulate watch registration completing while holding pr_watch_lock.
         host.inner
-            .pr_watch_cache
-            .lock()
+            .forge
+            .lock_pr_watch_cache()
             .expect("pr watch cache")
             .insert(
                 tid.clone(),

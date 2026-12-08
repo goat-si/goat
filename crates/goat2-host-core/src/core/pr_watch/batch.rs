@@ -62,8 +62,8 @@ impl<'a> Flushing<'a> {
     fn claim(host: &'a Host, thread: &ThreadId) -> Option<Self> {
         let mut flushing = host
             .inner
-            .pr_watch_flushing
-            .lock()
+            .forge
+            .lock_pr_watch_flushing()
             .unwrap_or_else(|p| p.into_inner());
         match flushing.get_mut(thread) {
             Some(again) => {
@@ -87,8 +87,8 @@ impl<'a> Flushing<'a> {
         let mut flushing = self
             .host
             .inner
-            .pr_watch_flushing
-            .lock()
+            .forge
+            .lock_pr_watch_flushing()
             .unwrap_or_else(|p| p.into_inner());
         if let Some(again) = flushing.get_mut(&self.thread)
             && std::mem::take(again)
@@ -106,8 +106,8 @@ impl Drop for Flushing<'_> {
         if !self.released {
             self.host
                 .inner
-                .pr_watch_flushing
-                .lock()
+                .forge
+                .lock_pr_watch_flushing()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&self.thread);
         }
@@ -258,7 +258,7 @@ pub(super) async fn flush(host: &Host, thread: &ThreadId) -> Result<(), String> 
 /// Sends the waiting updates as one input, or with `split` the oldest alone under its own id.
 async fn flush_once(host: &Host, thread: &ThreadId, split: bool) -> Result<Sent, String> {
     let (id, text) = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
         if !watches
             .iter()
@@ -319,7 +319,7 @@ async fn flush_once(host: &Host, thread: &ThreadId, split: bool) -> Result<Sent,
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         sent = deliver(host, thread, &id, text.clone()).await;
     }
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
     let (changed, ended) = match &sent {
         Ok(()) => record(&mut watches, thread, |p| {

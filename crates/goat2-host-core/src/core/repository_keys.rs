@@ -191,7 +191,7 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
         // Subscribe before reading the store: no card falls between the two.
         let rx = inner.cards_tx.subscribe();
         let cards = inner.store.cards();
-        let pending = take_due(&inner.repository_keys, &cards);
+        let pending = take_due(inner.forge.repository_keys(), &cards);
         (rx, pending)
     };
     loop {
@@ -212,7 +212,7 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
             let Some(strong) = inner.upgrade() else {
                 return;
             };
-            let keys = &strong.repository_keys;
+            let keys = strong.forge.repository_keys();
             let (key, checkout, ttl) = match read {
                 Ok((key, checkout)) => {
                     let ttl = if key.is_some() {
@@ -241,10 +241,10 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
                 return;
             };
             pending = match msg {
-                Ok(CardUpdate::Changed(card)) => take_due(&strong.repository_keys, [&*card]),
+                Ok(CardUpdate::Changed(card)) => take_due(strong.forge.repository_keys(), [&*card]),
                 Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
                     let cards = strong.store.cards();
-                    take_due(&strong.repository_keys, &cards)
+                    take_due(strong.forge.repository_keys(), &cards)
                 }
                 Ok(_) => Vec::new(),
                 Err(broadcast::error::RecvError::Closed) => return,

@@ -31,7 +31,7 @@ impl Host {
                 own.push(project.clone());
             }
         }
-        let roots: Vec<PathBuf> = match &self.inner.projects {
+        let roots: Vec<PathBuf> = match self.inner.forge.projects() {
             Ok(projects) => own
                 .iter()
                 .filter_map(|id| projects.get(id, false))
@@ -115,7 +115,7 @@ impl Host {
             )
             .await;
             let root = if let Some(project) = project {
-                let projects = self.inner.projects.as_ref().map_err(|_| {
+                let projects = self.inner.forge.projects().as_ref().map_err(|_| {
                     Box::new(err(
                         ErrorCode::Unavailable,
                         "projects_unavailable",
@@ -176,7 +176,7 @@ impl Host {
                     "a thread may only access its own project",
                 )));
             }
-            let projects = self.inner.projects.as_ref().map_err(|_| {
+            let projects = self.inner.forge.projects().as_ref().map_err(|_| {
                 Box::new(err(
                     ErrorCode::Unavailable,
                     "projects_unavailable",

@@ -93,7 +93,7 @@ async fn apply(
                     PullRequestState::Merged | PullRequestState::Closed
                 );
                 let updated = {
-                    let _watch_guard = host.inner.pr_watch_lock.lock().await;
+                    let _watch_guard = host.inner.forge.lock_pr_watch().await;
                     host.forge()
                         .update_linked_pr_summary(thread, fetch_cwd, summary)
                 };

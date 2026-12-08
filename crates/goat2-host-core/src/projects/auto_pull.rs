@@ -324,7 +324,7 @@ pub async fn run_auto_pull_for_project_id(
     project_id: &ProjectId,
 ) -> Option<AutoPullOutcome> {
     let project = {
-        let Ok(projects) = &host.inner.projects else {
+        let Ok(projects) = host.inner.forge.projects() else {
             return None;
         };
         projects.get(project_id, true)?
@@ -335,7 +335,7 @@ pub async fn run_auto_pull_for_project_id(
 /// Sweeps every live project registered on `host` and runs `auto_pull` for enabled projects.
 pub async fn sweep_auto_pull(host: &Host) -> Vec<(ProjectId, AutoPullOutcome)> {
     let list = {
-        let Ok(projects) = &host.inner.projects else {
+        let Ok(projects) = host.inner.forge.projects() else {
             return Vec::new();
         };
         projects.list(false)

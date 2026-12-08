@@ -390,7 +390,8 @@ impl Host {
         }
         let (patch, source_truncated) = match self
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .turn_range_patch(
                 &args.thread_id,
                 card.resolved_cwd(),

@@ -419,7 +419,8 @@ pub(super) async fn execute_1(
                 Some(pid) => {
                     let projects = host
                         .inner
-                        .projects
+                        .forge
+                        .projects()
                         .as_ref()
                         .map_err(|why| command_error(Reason::NotAvailable, why.clone()))?
                         .clone();

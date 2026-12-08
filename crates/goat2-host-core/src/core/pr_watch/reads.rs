@@ -193,7 +193,7 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
 /// One sweep at `now` (milliseconds since the epoch; tests pass their own clock).
 pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
     let mut watches = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         read(&path(host)).map_err(|e| e.to_string())?
     };
     // A watch stored with a folder that is not on this host (written before watches checked
@@ -240,7 +240,11 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
         groups[index].push(watch);
     }
     let paused = {
-        let mut state = host.inner.pr_watch_reads.lock().expect("pr watch reads");
+        let mut state = host
+            .inner
+            .forge
+            .lock_pr_watch_reads()
+            .expect("pr watch reads");
         state
             .last
             .retain(|generation, _| present.contains(generation));
@@ -276,7 +280,7 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
     }
     // Each thread gets its pending updates together, now if it is idle, else when its turn ends.
     let threads: BTreeSet<ThreadId> = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         read(&path(host))
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -300,7 +304,11 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
 /// No sweep reads before the forge's reset (at least one sweep interval away).
 fn pause(host: &Host, retry_at: Option<u64>, now: i64) {
     let until = retry_at_ms(retry_at, now);
-    let mut state = host.inner.pr_watch_reads.lock().expect("pr watch reads");
+    let mut state = host
+        .inner
+        .forge
+        .lock_pr_watch_reads()
+        .expect("pr watch reads");
     state.paused_until_ms = state.paused_until_ms.max(until);
     tracing::info!(
         until,
@@ -317,7 +325,11 @@ fn retry_at_ms(retry_at: Option<u64>, now: i64) -> i64 {
 }
 
 fn forget(host: &Host, watches: &[Watch]) {
-    let mut state = host.inner.pr_watch_reads.lock().expect("pr watch reads");
+    let mut state = host
+        .inner
+        .forge
+        .lock_pr_watch_reads()
+        .expect("pr watch reads");
     for watch in watches {
         state.last.remove(&watch.generation);
     }
@@ -336,7 +348,11 @@ async fn read_group(
     }
     let snapshots: Vec<String> = group.iter().map(|watch| snapshot(host, watch)).collect();
     let plans: Vec<ReadPlan> = {
-        let state = host.inner.pr_watch_reads.lock().expect("pr watch reads");
+        let state = host
+            .inner
+            .forge
+            .lock_pr_watch_reads()
+            .expect("pr watch reads");
         group
             .iter()
             .zip(&snapshots)
@@ -475,7 +491,11 @@ async fn read_group(
         WatchFingerprintRead::Found(found) => Some(found),
         _ => None,
     };
-    let mut state = host.inner.pr_watch_reads.lock().expect("pr watch reads");
+    let mut state = host
+        .inner
+        .forge
+        .lock_pr_watch_reads()
+        .expect("pr watch reads");
     for ((watch, snapshot), delivered) in group.iter().zip(snapshots).zip(delivered) {
         if !delivered {
             state.last.remove(&watch.generation);
@@ -528,7 +548,7 @@ async fn record_failure(host: &Host, watch: &Watch, error: PollError, now: i64, 
         stop.store(true, Ordering::SeqCst);
         pause(host, retry_at, now);
     }
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     let Ok(mut watches) = read(&path(host)) else {
         return;
     };
