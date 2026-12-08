@@ -510,22 +510,22 @@ async fn fleet_frame_reports_goat_off_for_pen_online_worker_whose_host_is_down()
         online: remote_online.clone(),
     });
     let remote_links = RemoteLinks::new();
-    let _ = local.inner.remote_links.set(remote_links.clone());
+    let _ = local.set_remote_links(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
     bindings
         .check_and_bind(REMOTE_DEVICE_ID, REMOTE_PEN_NODE, "2026-12-01T00:00:00Z")
         .unwrap();
-    let sched = local.inner.sched.clone();
+    let sched = local.scheduler().clone();
     let pen_links = PenLinks::with_transport(
         transport,
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
-        local.inner.identity_alerts.clone(),
+        local.identity_alerts().clone(),
         Some(Arc::new(move || sched.touch())),
     );
     pen_links.set_unlinked_probe_interval(Duration::from_millis(80));
-    *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
+    *local.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
 
     pen_links.sync(&[
         member(LOCAL_PEN_NODE, "Local Mac", true),
@@ -774,19 +774,19 @@ async fn fleet_feed_reports_local_pen_relay_usage_for_bound_device() {
         name: "Local".into(),
     });
     let remote_links = RemoteLinks::new();
-    let _ = host.inner.remote_links.set(remote_links.clone());
+    let _ = host.set_remote_links(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
     bindings
         .check_and_bind(DEVICE, REMOTE, "2026-12-01T00:00:00Z")
         .unwrap();
-    let sched = host.inner.sched.clone();
+    let sched = host.scheduler().clone();
     let links = PenLinks::with_on_change(
         node,
         "/nonexistent/pen".into(),
         LOCAL.into(),
         remote_links,
         bindings,
-        host.inner.identity_alerts.clone(),
+        host.identity_alerts().clone(),
         Some(Arc::new(move || sched.touch())),
     );
     links.sync(&[SnapshotMember {
@@ -795,7 +795,7 @@ async fn fleet_feed_reports_local_pen_relay_usage_for_bound_device() {
         name: "Remote".into(),
         online: false,
     }]);
-    *host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *host.pen_links_slot().lock().unwrap() = Some(links.clone());
     let ui = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = ui.local_addr().unwrap();
     let ui_server = tokio::spawn(async move {

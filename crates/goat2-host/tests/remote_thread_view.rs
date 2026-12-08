@@ -631,7 +631,7 @@ async fn viewing_a_remote_coordinator_keeps_its_child_machines_linked_on_the_vie
         Arc::new(IdentityAlerts::default()),
         None,
     );
-    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *mesh.a.host.pen_links_slot().lock().unwrap() = Some(links.clone());
 
     // The coordinator on B launched a child on C: its log holds the thread_created item.
     let id = start_thread(&mesh.b.host).await;
@@ -706,7 +706,7 @@ async fn a_remote_view_asks_the_owner_for_every_machine_the_coordinator_launched
         Arc::new(IdentityAlerts::default()),
         None,
     );
-    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    *mesh.a.host.pen_links_slot().lock().unwrap() = Some(links.clone());
     // B's ledger: 300 newer launches onto machines A's mesh does not know, then one onto C (bound on
     // A); B's history names none of them. A's ask names its bound machines, so unknown machines
     // never hide C (final review P2).
@@ -3428,7 +3428,7 @@ async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
     let hub_host = host_full("device-b", None, false).await;
     let cache_path = hub_host._dir.path().join("remote_cards.sqlite");
     let links = RemoteLinks::with_cache(&cache_path).unwrap();
-    let _ = hub_host.host.inner.remote_links.set(links.clone());
+    let _ = hub_host.host.set_remote_links(links.clone());
     let machine = MachineRef {
         node_id: "device-a".into(),
         name: "Owner".into(),
@@ -3475,7 +3475,7 @@ async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
     .unwrap();
     restarted.start(&[]).await.unwrap();
     let links = RemoteLinks::with_cache(&cache_path).unwrap();
-    let _ = restarted.inner.remote_links.set(links.clone());
+    let _ = restarted.set_remote_links(links.clone());
     let answer = links.hub().answer(None);
     assert!(
         answer.machines[0]

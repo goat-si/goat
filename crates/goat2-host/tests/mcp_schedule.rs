@@ -2008,10 +2008,7 @@ async fn mcp_schedule_run_returns_coalesced_firing_id_even_when_last_run_is_newe
     assert_eq!(run_a3["value"]["firingId"], firing_a);
     assert_eq!(run_a3["value"]["lastRun"]["firingId"], firing_b);
     assert_eq!(run_a3["value"]["runCount"], 2);
-    assert_eq!(
-        env.host.inner.store.fold(&tid).unwrap().queued_inputs.len(),
-        2
-    );
+    assert_eq!(env.host.store().fold(&tid).unwrap().queued_inputs.len(), 2);
 
     env.shutdown().await;
 }

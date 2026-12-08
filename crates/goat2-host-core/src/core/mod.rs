@@ -26,6 +26,7 @@ mod disk_schedule;
 pub mod external_mailbox;
 #[cfg(test)]
 mod external_mailbox_tests;
+mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -701,7 +702,7 @@ struct DiskOverflow {
 
 pub struct Inner {
     doorbell: OnceLock<crate::push::doorbell::Doorbell>,
-    pub opts: HostOptions,
+    pub(crate) opts: HostOptions,
     /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
     /// number of marks gets them all when it resumes; it holds at most one entry per thread.
@@ -709,11 +710,11 @@ pub struct Inner {
     /// The repository key of each card folder, served on every card ([repository_keys]).
     pub(crate) repository_keys: repository_keys::RepositoryKeys,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
-    pub storage_cleanup: crate::worktree::storage::StorageCleanup,
+    pub(crate) storage_cleanup: crate::worktree::storage::StorageCleanup,
     /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
     /// writer of `<data dir>/worktree-snapshots.json`.
-    pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
-    pub store: Arc<dyn ThreadStore>,
+    pub(crate) worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
+    pub(crate) store: Arc<dyn ThreadStore>,
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
@@ -728,15 +729,15 @@ pub struct Inner {
     pub(crate) artifact_write_order: std::sync::Mutex<()>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
-    pub gate_logs: crate::gate_log::GateLogs,
+    pub(crate) gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
-    pub title_jobs: Arc<tokio::sync::Semaphore>,
+    pub(crate) title_jobs: Arc<tokio::sync::Semaphore>,
     /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
     /// gone (its completion could not be saved) is settled by the next request.
-    pub title_running: Mutex<std::collections::HashSet<ThreadId>>,
-    pub sched: Arc<Scheduler>,
-    pub pressure: Arc<crate::pressure::Monitor>,
+    pub(crate) title_running: Mutex<std::collections::HashSet<ThreadId>>,
+    pub(crate) sched: Arc<Scheduler>,
+    pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
     /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
     fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
@@ -760,86 +761,86 @@ pub struct Inner {
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
-    pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
+    pub(crate) remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
-    pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
+    pen_service: OnceLock<tokio::task::JoinHandle<()>>,
     /// This host's embedded Raft control plane (`goat2-control`): stopped on shutdown.
-    pub control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
+    pub(crate) control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
     /// The test-only overflow trigger (set only under the mesh test switch).
-    pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
+    overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
-    pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    pub(crate) pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// Active UI/phone `subscribe_fleet*` observer count for Client-Gated Star.
-    pub fleet_observers: Arc<std::sync::atomic::AtomicUsize>,
+    fleet_observers: Arc<std::sync::atomic::AtomicUsize>,
     /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
-    pub remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
+    pub(crate) remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
     /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
-    pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
     /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
     /// pending host-key reviews.
-    pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
+    ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
-    pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
+    identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
     /// Whether GOAT 2 answers at a tailnet address, behind `tailnet_peers_list` (tests install fakes; first call wins).
-    pub goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
+    goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
     /// Code joins on both sides (code_join_start / finish / answer, host_status.codeJoins).
-    pub code_joins: Arc<crate::code_join::CodeJoins>,
+    code_joins: Arc<crate::code_join::CodeJoins>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
-    pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
+    fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
-    pub phones: OnceLock<Arc<crate::phones::Phones>>,
+    pub(crate) phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Automatic runtime and server updates for this machine (S2/S3); set when the production
     /// server starts its loop, or on first read of its state.
-    pub auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
+    pub(crate) auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
     /// The automatic-update loop, aborted at shutdown.
-    pub auto_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) auto_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
-    pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
-    pub stall: StallRecorder,
-    pub mcp_url: OnceLock<String>,
-    pub cards_tx: broadcast::Sender<CardUpdate>,
+    pub(crate) identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
+    pub(crate) stall: StallRecorder,
+    mcp_url: OnceLock<String>,
+    pub(crate) cards_tx: broadcast::Sender<CardUpdate>,
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
-    pub card_forward: card_forward::CardForward,
+    card_forward: card_forward::CardForward,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
-    pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
+    pub(crate) runtime: Mutex<HashMap<ThreadId, Runtime>>,
     /// The workspace strategy each thread was started with (P5-W), for its preparation task.
     /// Memory only: a card left `preparing` without an entry was interrupted by a host stop.
-    pub workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
+    pub(crate) workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
     /// What a start adds to its strategy that the contract does not carry (a fork's pinned
     /// snapshot of uncommitted changes). Memory only, like [Self::workspace_strategies].
-    pub workspace_extras: Mutex<HashMap<ThreadId, crate::worktree::prepare::PrepareExtras>>,
+    pub(crate) workspace_extras: Mutex<HashMap<ThreadId, crate::worktree::prepare::PrepareExtras>>,
     /// Running workspace preparation tasks (P5-W); shutdown aborts and awaits them, so no git
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
-    pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
-    pub tokens: Mutex<HashMap<String, McpGrant>>,
-    pub client_tokens: crate::auth::ClientTokenStore,
+    preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
+    tokens: Mutex<HashMap<String, McpGrant>>,
+    client_tokens: crate::auth::ClientTokenStore,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
-    pub remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
-    pub screen: Arc<crate::screen::supervisor::Supervisor>,
+    remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
+    pub(crate) screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
-    pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
+    pub(crate) cell_journals: Arc<crate::screen::journal::CellJournalStore>,
     /// Persistent per-origin browser site notes (`site_notes.sqlite`) for `tab.note`.
-    pub site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
+    site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
     /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
-    pub ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
+    ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
     /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
-    pub code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
+    code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
     /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
-    pub sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
+    sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
     /// Per-turn shared `goat.task` counters enforcing `CODE_TASKS_PER_TURN_MAX` (8).
-    pub turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
+    turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
     /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
-    pub screen_relay: Arc<crate::screen::relay::TabRelay>,
+    pub(crate) screen_relay: Arc<crate::screen::relay::TabRelay>,
     /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
-    pub tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+    pub(crate) tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
     /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
-    pub browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
-    pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
-    pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
+    browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
+    pub(crate) approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
+    waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
-    pub wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
     /// The caller's own children whose wait a person's follow-up promoted to the background, per
     /// parent run. The wait call returned, but the child is still that run's work (the person
     /// never chose to keep it running): Stop of the run (the Stop button, a parent's thread.stop)
@@ -848,18 +849,18 @@ pub struct Inner {
     pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
     pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
     /// Child slots reserved by in-flight starts, per parent (atomic cap check).
-    pub child_reservations: Mutex<HashMap<ThreadId, usize>>,
+    child_reservations: Mutex<HashMap<ThreadId, usize>>,
     /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
-    pub child_registrations: Mutex<()>,
+    child_registrations: Mutex<()>,
     /// Per-thread run fence: a run ends and MCP writes for that run commit under this lock, so
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
-    pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    pub(crate) sessions: Mutex<HashMap<ThreadId, LiveSession>>,
     /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).
-    pub memory_withdrawals: memory_withdraw::MemoryWithdrawals,
+    memory_withdrawals: memory_withdraw::MemoryWithdrawals,
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
-    pub shutting_down: std::sync::atomic::AtomicBool,
+    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
     worktree_adoption_started: std::sync::atomic::AtomicBool,
     /// Engine starts admitted before shutdown that are not registered or discarded yet (also
     /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
@@ -874,11 +875,11 @@ pub struct Inner {
     /// kills the process group of any that did not end before it stops their tasks.
     retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
     retire_seq: std::sync::atomic::AtomicU64,
-    pub bots: Mutex<Vec<BotProfile>>,
-    pub bot: crate::bot::BotState,
+    pub(crate) bots: Mutex<Vec<BotProfile>>,
+    pub(crate) bot: crate::bot::BotState,
     /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
-    pub inbox_feed: inbox_feed::InboxFeed,
-    pub dedupe: Mutex<commands::DedupeCache>,
+    pub(crate) inbox_feed: inbox_feed::InboxFeed,
+    pub(crate) dedupe: Mutex<commands::DedupeCache>,
     /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
     /// so queued work does not auto-execute across a host restart).
     held_queues: Mutex<HashSet<ThreadId>>,
@@ -890,22 +891,22 @@ pub struct Inner {
     /// One bot reconciliation pass at a time (see [crate::bot::models]).
     pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
+    memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
-    pub terminals: Arc<crate::terminal::TerminalService>,
+    pub(crate) terminals: Arc<crate::terminal::TerminalService>,
     /// Simulator/emulator device service and serve-sim proxy hub.
-    pub devices: Arc<crate::device::DeviceService>,
+    pub(crate) devices: Arc<crate::device::DeviceService>,
     /// Process-local HMAC-SHA256 secret signing MCP `terminal.*` handles and cursors (v1
     /// `AgentTerminalTokens.ts`); never persisted or logged.
     pub(crate) terminal_token_secret: [u8; 32],
     /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
     /// frame of each thread's subscribers.
-    pub cursor: Arc<crate::cursor::CursorHub>,
-    pub cursor_phases: crate::cursor::ScreenCursorPhases,
+    cursor: Arc<crate::cursor::CursorHub>,
+    cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
-    pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
+    pub(crate) checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
-    pub forge: Arc<crate::forge::host::ForgeHost>,
+    pub(crate) forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     pub(crate) pr_sync_policy: Mutex<pr_sync::SweepPolicy>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
@@ -915,9 +916,9 @@ pub struct Inner {
     /// whether another send was asked for meanwhile (the running one then goes again).
     pub(crate) pr_watch_flushing: Mutex<HashMap<ThreadId, bool>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
-    pub assets: Arc<crate::assets::AssetService>,
+    pub(crate) assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
-    pub uploads: Arc<crate::assets::uploads::AttachmentUploads>,
+    pub(crate) uploads: Arc<crate::assets::uploads::AttachmentUploads>,
     /// Outside MCP clients' reply inboxes (lane goat2_mcp_reply_delivery S3), on the clock started at
     /// [Inner::reply_inbox_clock]; its delivery ids carry an epoch chosen at each start.
     pub(crate) reply_inbox: Mutex<crate::api::ReplyInbox>,
@@ -926,49 +927,50 @@ pub struct Inner {
     pub(crate) external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
-    pub html_renders: crate::html_render::recover::Recorded,
+    html_renders: crate::html_render::recover::Recorded,
     /// Live hydration and FIFO recovery for `goat_run` and `goat_screen_run` timeline rows.
-    pub cell_recovery: crate::mcp::cell_recover::CellRecovery,
+    cell_recovery: crate::mcp::cell_recover::CellRecovery,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
-    pub providers: Arc<crate::providers::Providers>,
+    pub(crate) providers: Arc<crate::providers::Providers>,
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
-    pub projects: Result<Arc<crate::projects::Projects>, String>,
+    pub(crate) projects: Result<Arc<crate::projects::Projects>, String>,
     pub(crate) project_clones: Arc<crate::projects::ProjectCloneTracker>,
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
-    pub project_scripts: Arc<crate::projects::ProjectScripts>,
+    pub(crate) project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
-    pub settings: Arc<crate::settings::SettingsStore>,
+    pub(crate) settings: Arc<crate::settings::SettingsStore>,
     /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
-    pub lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
+    lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
-    pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
+    pub(crate) computer_use_state:
+        tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// Serializes async emergency-stop and resume transitions across app/phone/device/browser layers.
     pub(crate) computer_use_control_lock: tokio::sync::Mutex<()>,
     /// Monotonic transition clock guarding `computer_use_state` publishes.
     pub(crate) computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
-    pub appearance: Arc<crate::appearance::AppearanceStore>,
+    pub(crate) appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
-    pub skills: crate::skills::GlobalSkills,
+    pub(crate) skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
-    pub mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+    pub(crate) mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
     /// Password-manager reference reader for external MCP server `SecretReference` slots and
     /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
-    pub secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
     /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
-    pub passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
+    passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
-    pub secret_clock: crate::secrets::Clock,
+    secret_clock: crate::secrets::Clock,
     /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
     /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
-    pub secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
+    secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
-    pub secret_events: broadcast::Sender<Option<ThreadId>>,
+    secret_events: broadcast::Sender<Option<ThreadId>>,
     /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
     /// before start or when its state could not open.
     pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
@@ -977,21 +979,21 @@ pub struct Inner {
     /// `unconfirmed`.
     secret_answers_in_flight: Mutex<HashMap<(ThreadId, RequestId), usize>>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
-    pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
+    acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
-    pub search: OnceLock<Arc<crate::search::SearchIndex>>,
+    pub(crate) search: OnceLock<Arc<crate::search::SearchIndex>>,
     /// Markdown-first memory store & Pen 2 memory sync service (Lane MS-H).
-    pub memory: Arc<crate::memory::MemoryService>,
+    pub(crate) memory: Arc<crate::memory::MemoryService>,
     /// Non-blocking incremental Usage Ledger service.
-    pub usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
+    usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
-    pub scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+    pub(crate) scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
     /// consent guard (CORE-P6-H1).
-    pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
+    diagnostics: Option<crate::diagnostics::HostDiagnostics>,
     /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
     /// servers' processes. Read-only; shown in the diagnostics snapshot.
-    pub mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
+    mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,

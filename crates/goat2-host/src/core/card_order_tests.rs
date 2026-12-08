@@ -104,13 +104,12 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
     let id = ThreadId::new("legacy");
     host.create(&id, created("legacy")).unwrap();
     let mut updates = host.watch_cards();
-    let instance = host.inner.providers.instance("codex").unwrap();
+    let instance = host.provider_registry().instance("codex").unwrap();
     let patch = ProviderConfigPatch(std::collections::BTreeMap::from([(
         "launchArgs".into(),
         Some("--permission-mode plan".into()),
     )]));
-    host.inner
-        .providers
+    host.provider_registry()
         .set_instance(&host, instance, &patch, &[])
         .unwrap();
     // `start_thread`'s creation card can still be relayed by `goat2-cards-forward` after
@@ -236,7 +235,7 @@ fn write_concurrently(host: &Host, ids: &[ThreadId], appends: usize) {
 }
 
 fn max_card_seq(host: &Host) -> u64 {
-    host.inner.store.cards_after(None).cursor.card_seq
+    host.store().cards_after(None).cursor.card_seq
 }
 
 /// Changed cardSeqs after `after` from a raw `cards_tx` receiver until `last` arrives. A card
@@ -297,7 +296,7 @@ async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let host = host_with_cards(dir.path(), &ids, store);
     let (mut ws, ws_after, server) = subscribe(&host, Default::default()).await;
-    let mut raw = host.inner.cards_tx.subscribe();
+    let mut raw = host.subscribe_card_updates();
     let raw_after = max_card_seq(&host);
 
     let writer = host.clone();
@@ -427,7 +426,7 @@ async fn write_while_held(
     let host = host.clone();
     let ids = ids.to_vec();
     tokio::task::spawn_blocking(move || {
-        let pause = host.inner.card_forward.pause.clone();
+        let pause = host.card_forward().pause.clone();
         let _held = pause.write().unwrap();
         for n in 0..appends {
             let id = &ids[n % ids.len()];
@@ -448,7 +447,7 @@ async fn a_relay_the_store_dropped_catches_up_in_card_seq_order() {
     let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
     let host = host_with_cards(dir.path(), &ids, store);
     let after = max_card_seq(&host);
-    let out = drain(host.inner.cards_tx.subscribe());
+    let out = drain(host.subscribe_card_updates());
     write_while_held(&host, &ids, PAST_FULL, |_| {}).await;
     let last = max_card_seq(&host);
     assert_eq!(last, after + PAST_FULL as u64);
@@ -475,7 +474,7 @@ async fn a_relay_the_store_dropped_catches_up_in_card_seq_order() {
     assert!(seqs.len() < PAST_FULL, "{} cards relayed", seqs.len());
     for id in &ids {
         let relayed = cards.iter().rev().find(|c| &c.id == id).unwrap();
-        assert_eq!(**relayed, host.inner.store.card(id).unwrap(), "{id}");
+        assert_eq!(**relayed, host.store().card(id).unwrap(), "{id}");
     }
     // Live cards follow on the new channel.
     host.append(&ids[0], retitle("after".into())).unwrap();
@@ -492,10 +491,10 @@ async fn a_relay_that_missed_a_deletion_tells_subscribers_to_reset() {
     let (kept, gone) = (ThreadId::from("kept"), ThreadId::from("gone"));
     let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
     let host = host_with_cards(dir.path(), &[kept.clone(), gone.clone()], store);
-    let out = drain(host.inner.cards_tx.subscribe());
+    let out = drain(host.subscribe_card_updates());
     let deleted = gone.clone();
     write_while_held(&host, std::slice::from_ref(&kept), PAST_FULL, move |host| {
-        host.inner.store.delete(&deleted).unwrap();
+        host.store().delete(&deleted).unwrap();
     })
     .await;
 
