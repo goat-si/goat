@@ -154,3 +154,8 @@ On `3e5939bfeb`, all-target clippy passed for contracts, host-forge, host-peer, 
 host-ws, host-core and host; the full forge suite passed 429 tests and host wiring passed 71.
 The template-specific peer-frame guard and remote-options handshake tests passed on
 `3e5939bfeb`. Full host-core and host-mesh suites remain NOT RUN as described above.
+
+Rebased onto `8b7c015b73` preserving issue and template capabilities. Formatting, 56
+fake-host/port tests, 14 picker browser tests, workspace typecheck, ratchets, v1-lift,
+six contract generation tests, 44 round trips and the host-core/host test-target check
+passed. Clippy was held at load 18.18; the complete prior Rust gates passed on `3e5939bfeb`.
