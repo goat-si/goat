@@ -537,6 +537,8 @@ export class HostClient {
     "pull_request_workflow_runs",
     "pull_request_deployments",
     "issue_get",
+    "issue_comments",
+    "issue_search",
     "pull_request_timeline",
     "pull_request_viewed_files",
     "pull_request_diff",
@@ -4999,6 +5001,14 @@ export class HostClient {
   issueGet(input: Omit<CommandBody<"issue_get">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "issue_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueComments(input: Omit<CommandBody<"issue_comments">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_comments", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueSearch(input: Omit<CommandBody<"issue_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

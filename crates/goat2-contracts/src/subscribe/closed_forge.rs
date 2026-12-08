@@ -714,3 +714,98 @@ pub(super) fn closed_vcs_refresh_upstream<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
+
+#[allow(clippy::type_complexity)]
+pub(super) fn closed_issue_search<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        crate::IssueSearchInput,
+        Option<ThreadId>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        input: crate::IssueSearchInput,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let q = &r.input;
+    if !(1..=34).contains(&q.page)
+        || q.offset.is_some_and(|offset| offset > 29)
+        || q.query.encode_utf16().count() > 256
+        || q.query.chars().any(char::is_control)
+        || q.labels.len() > 10
+        || q.labels.iter().any(|s| {
+            s.is_empty() || s.encode_utf16().count() > 100 || s.chars().any(char::is_control)
+        })
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.input,
+        r.thread_id,
+        r.machine,
+    ))
+}
+#[allow(clippy::type_complexity)]
+pub(super) fn closed_issue_comments<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        crate::IssueRef,
+        u16,
+        Option<ThreadId>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        issue: crate::IssueRef,
+        page: u16,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if !valid_pr_ref(&r.issue.clone().into()) || r.page > 15000 {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.issue,
+        r.page,
+        r.thread_id,
+        r.machine,
+    ))
+}

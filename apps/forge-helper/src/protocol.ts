@@ -288,6 +288,8 @@ export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
   getIssue?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueDetail>;
+  getIssueComments?(key: PullRequestKey & { page: number }, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueCommentPage>;
+  searchIssues?(key: import("./drivers/github-issue.ts").IssueSearchKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./drivers/github-issue.ts").IssueSearchPage>;
   getPullRequestViewedFiles?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;

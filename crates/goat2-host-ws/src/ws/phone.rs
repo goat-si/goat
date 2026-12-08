@@ -1092,6 +1092,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
+        | ClientFrame::IssueComments { .. }
+        | ClientFrame::IssueSearch { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }

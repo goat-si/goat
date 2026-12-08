@@ -117,11 +117,19 @@ pub enum PrReadParams {
         old_path: String,
         new_path: String,
     },
+    IssueComments {
+        page: u16,
+    },
+    IssueSearch {
+        input: goat2_contracts::IssueSearchInput,
+    },
 }
 impl PrReadParams {
     fn operation(&self) -> ForgeOperation {
         match self {
             Self::Issue => ForgeOperation::IssueGet,
+            Self::IssueComments { .. } => ForgeOperation::IssueComments,
+            Self::IssueSearch { .. } => ForgeOperation::IssueSearch,
             Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
             Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
@@ -317,6 +325,8 @@ pub enum ForgeRead {
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
     DetailWithAssignees(Box<protocol::PullRequestDetailEnvelope>),
+    IssueComments(Box<goat2_contracts::IssueCommentPage>),
+    IssueSearch(Box<goat2_contracts::IssueSearchPage>),
 }
 
 impl ForgeRead {
@@ -353,6 +363,8 @@ pub enum ForgeOperation {
     ProviderStatus,
     PullRequestList,
     PullRequestSearch,
+    IssueComments,
+    IssueSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1035,6 +1047,11 @@ impl ForgeService {
                         if !matches!(
                             (params, &read),
                             (PrReadParams::Issue, ForgeRead::Issue(_))
+                                | (
+                                    PrReadParams::IssueComments { .. },
+                                    ForgeRead::IssueComments(_)
+                                )
+                                | (PrReadParams::IssueSearch { .. }, ForgeRead::IssueSearch(_))
                                 | (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
@@ -1076,6 +1093,8 @@ impl ForgeService {
                         ForgeOperation::PullRequestList
                         | ForgeOperation::PullRequestSearch
                         | ForgeOperation::IssueGet
+                        | ForgeOperation::IssueComments
+                        | ForgeOperation::IssueSearch
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
                         | ForgeOperation::PullRequestViewedFiles
@@ -1161,6 +1180,11 @@ impl ForgeService {
                         RequestKey::PrRead(_, params) => matches!(
                             (params, &result),
                             (PrReadParams::Issue, ForgeRead::Issue(_))
+                                | (
+                                    PrReadParams::IssueComments { .. },
+                                    ForgeRead::IssueComments(_)
+                                )
+                                | (PrReadParams::IssueSearch { .. }, ForgeRead::IssueSearch(_))
                                 | (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
@@ -1258,6 +1282,8 @@ impl ForgeService {
                     }
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
                     ForgeRead::Issue(_)
+                    | ForgeRead::IssueComments(_)
+                    | ForgeRead::IssueSearch(_)
                     | ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
                     | ForgeRead::CheckLog(_)

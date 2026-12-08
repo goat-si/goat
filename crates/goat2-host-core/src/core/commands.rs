@@ -1779,6 +1779,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
         | Command::IssueGet { .. }
+        | Command::IssueComments { .. }
+        | Command::IssueSearch { .. }
         | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestDeployments { .. }
         | Command::PullRequestTimeline { .. }

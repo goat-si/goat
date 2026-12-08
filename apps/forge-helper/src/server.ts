@@ -1,4 +1,4 @@
-import { isIssueResult } from "./drivers/github-issue.ts";
+import { isIssueResult, isIssueCommentPage, isIssueSearchPage } from "./drivers/github-issue.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
@@ -266,7 +266,7 @@ export function createServer(options: ServerOptions) {
           boundReviewHunks(result, 0);
           if (Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) complete({ id, error: errorFrame("payload_too_large"), ...extra });
           else complete({ id, result, ...extra });
-        } else if (cause === undefined && ["issue.get", "pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs", "pr.deployments"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["issue.get", "issue.comments", "issue.search", "pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs", "pr.deployments"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
@@ -401,6 +401,31 @@ export function createServer(options: ServerOptions) {
           if (containsCredential(result, context.credential) || !isIssueResult(result, key)) throw new ForgeError("transport");
           return result;
         });
+      }
+      case "issue.comments":
+      case "issue.search": {
+        if (driver === undefined || !isObject(params)) throw new ForgeError("bad_request");
+        const extras = method === "issue.comments" ? ["page"] : ["page", "offset", "state", "query", "labels", "assignedToMe"];
+        if (!hasOnlyKeys(params, ["cwd", "host", "repository", "number", "credential", "pauses", ...extras]) || !Number.isSafeInteger(params.page) || (params.page as number) < (method === "issue.comments" ? 0 : 1) || (params.page as number) > (method === "issue.comments" ? 15000 : 34)) throw new ForgeError("bad_request");
+        const base: Record<string, unknown> = {};
+        for (const key of ["cwd", "host", "repository", "number", "credential", "pauses"]) if (Object.hasOwn(params, key)) base[key] = params[key];
+        const { key, context } = parsePullRequestRequest(base);
+        const page = params.page as number;
+        hold(context.credential);
+        const run = (): Promise<unknown> => {
+          if (method === "issue.comments") {
+            const input = { ...key, page };
+            const op = driver?.getIssueComments?.(input, signal, context);
+            if (!op) throw new ForgeError("unavailable");
+            return op.then((result) => { if (containsCredential(result, context.credential) || !isIssueCommentPage(result, input)) throw new ForgeError("transport"); return result; });
+          }
+          if ((params.state !== "open" && params.state !== "closed") || typeof params.query !== "string" || params.query.length > 256 || /\p{Cc}/u.test(params.query) || params.offset !== undefined && (!Number.isSafeInteger(params.offset) || (params.offset as number) < 0 || (params.offset as number) > 29) || typeof params.assignedToMe !== "boolean" || !Array.isArray(params.labels) || params.labels.length > 10 || !params.labels.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && !/\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
+          const input: import("./drivers/github-issue.ts").IssueSearchKey = { ...key, page, ...(params.offset === undefined ? {} : { offset: params.offset as number }), state: params.state, query: params.query, labels: params.labels as string[], assignedToMe: params.assignedToMe };
+          const op = driver?.searchIssues?.(input, signal, context);
+          if (!op) throw new ForgeError("unavailable");
+          return op.then((result) => { if (containsCredential(result, context.credential) || !isIssueSearchPage(result, input)) throw new ForgeError("transport"); return result; });
+        };
+        return Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run();
       }
       case "pr.get":
       case "pr.detail":
@@ -557,7 +582,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["issue.get", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["issue.get", "issue.comments", "issue.search", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

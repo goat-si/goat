@@ -450,6 +450,8 @@ pub(super) async fn host_status(
                                 "git_create_pr_base",
                                 "pull_request_list_advanced_filters_v2",
                                 "pull_request_list_involvement",
+                                "issue_comments",
+                                "issue_search",
                             ]
                             .into_iter()
                             .map(str::to_owned)

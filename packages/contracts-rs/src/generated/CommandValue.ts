@@ -39,7 +39,9 @@ import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
+import type { IssueCommentPage } from "./IssueCommentPage.ts";
 import type { IssueDetail } from "./IssueDetail.ts";
+import type { IssueSearchPage } from "./IssueSearchPage.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -544,4 +546,4 @@ liveViewControl?: LiveViewControlState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */
-liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, };
+liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, };

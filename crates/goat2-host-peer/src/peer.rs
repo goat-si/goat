@@ -132,6 +132,10 @@ pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// Peer accepts GitHub issue reads over remote panels.
 pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
+/// Peer accepts bounded issue comment pages over remote panels.
+pub const MESH_CAP_UI_ISSUE_COMMENTS: &str = "ui_remote_panels.issue_comments/1";
+/// Peer accepts repository-scoped issue search over remote panels.
+pub const MESH_CAP_UI_ISSUE_SEARCH: &str = "ui_remote_panels.issue_search/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -309,6 +313,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,
     MESH_CAP_UI_WATCH_POLICY,
+    MESH_CAP_UI_ISSUE_COMMENTS,
+    MESH_CAP_UI_ISSUE_SEARCH,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

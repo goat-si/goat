@@ -2730,6 +2730,12 @@
         "issue": {
           "$ref": "#/$defs/IssueDetail"
         },
+        "issueComments": {
+          "$ref": "#/$defs/IssueCommentPage"
+        },
+        "issueSearch": {
+          "$ref": "#/$defs/IssueSearchPage"
+        },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
           "items": {
@@ -8937,6 +8943,78 @@
       ],
       "type": "object"
     },
+    "IssueComment": {
+      "additionalProperties": false,
+      "description": "One bounded, repository-scoped issue comment.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "createdAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "body",
+        "createdAt",
+        "author"
+      ],
+      "type": "object"
+    },
+    "IssueCommentPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasOlder": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueComment"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "page": {
+          "description": "Actual server page; required for a request for the current last page (`page: 0`).",
+          "format": "uint16",
+          "maximum": 15000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "hasOlder"
+      ],
+      "type": "object"
+    },
     "IssueDetail": {
       "additionalProperties": false,
       "description": "Bounded issue detail returned by the forge issue read.",
@@ -8959,8 +9037,12 @@
           ]
         },
         "body": {
-          "maxLength": 65536,
+          "maxLength": 4096,
           "type": "string"
+        },
+        "bodyTruncated": {
+          "description": "The body is a bounded prefix; open the issue on its forge for the full text.",
+          "type": "boolean"
         },
         "commentCount": {
           "format": "uint32",
@@ -9043,6 +9125,132 @@
       "required": [
         "name",
         "color"
+      ],
+      "type": "object"
+    },
+    "IssueListItem": {
+      "additionalProperties": false,
+      "description": "Search row intentionally omits the issue body; opening it performs a detail read.",
+      "properties": {
+        "assignees": {
+          "items": {
+            "$ref": "#/$defs/IssueActor"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/IssueLabel"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "maxLength": 512,
+          "minLength": 3,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/IssueState"
+        },
+        "stateReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "title",
+        "state",
+        "stateReason",
+        "commentCount",
+        "author",
+        "labels",
+        "assignees",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "IssueSearchPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueListItem"
+          },
+          "maxItems": 30,
+          "type": "array"
+        },
+        "nextOffset": {
+          "format": "uint8",
+          "maximum": 29,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextPage": {
+          "format": "uint16",
+          "maximum": 34,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "hasMore",
+        "incomplete"
       ],
       "type": "object"
     },
