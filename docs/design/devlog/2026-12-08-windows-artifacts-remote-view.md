@@ -45,13 +45,25 @@ Baseline `origin/goat2` a94647afc4 (2026-12-08); no relevant change since f98ed2
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_fix_windows_artifacts_remote_view | lane WIN-ARV | the three fixes | c86a1727d2 (2026-12-08) |
+| goat2_fix_windows_artifacts_remote_view | lane WIN-ARV | the three fixes | 4f8cdb320e before rebase (2026-12-08) |
 
 ## Verification Proofs
 - Linux, a94647afc4 plus the test and capability edits: `cargo test -p goat2-host --test artifacts_render --test remote_thread_view`
   -> 3 passed 1 ignored; 49 passed.
 - Windows, a94647afc4: remote_thread_view large-range 0/1 (cwd refusal), remove-worktree 0/1 (`remote_outdated`);
   goat2-host-kit data_dir 2/2, goat2-engine-api owner_acl 7/7.
+- Windows, a94647afc4 plus only the two new tests: `an_owned_folder_without_write_owner_is_made_exact` and
+  `an_owned_data_dir_without_write_owner_is_made_private_on_windows` fail with os error 5 (access denied).
+- Windows, c86a1727d2: owner_acl 8/8, data_dir 3/3, goat2-host-peer remote_remove_worktree 1/1, remote_thread_view
+  49/49, artifacts_render 3 passed 1 ignored (needs Chrome); the two fixed cases 3/3 each.
+- Windows, 4f8cdb320e: owner_acl 8/8; `cargo clippy -p goat2-engine-api -p goat2-host-kit -p goat2-host-peer --all-targets -- -D warnings` clean
+  (two Unix-only test items in goat2-engine-api were already flagged on the base; now `cfg(unix)`).
+- Linux, c86a1727d2: `cargo clippy -p goat2-engine-api -p goat2-host-kit -p goat2-host-peer -p goat2-host --all-targets -- -D warnings` clean;
+  `cargo test -p goat2-engine-api -p goat2-host-kit -p goat2-host-peer` green; artifacts_render 3 passed 1 ignored,
+  remote_thread_view 49/49; `pnpm check:ratchets` exit 0.
+- Review: Terra xhigh r1 CHANGES (P1 Windows holder scan, P3 test precondition), r2 APPROVE at 93c7f5ab2e.
+- NOT RUN: the artifacts_render suite inside a Codex Windows sandbox (approvals of a sandboxed child do not reach the
+  dispatching thread); the ignored real-browser artifacts test.
 
 ## Open Gaps
 - The artifacts_render red was not reproduced in its original (sandboxed) setting; the new Windows unit tests
