@@ -193,6 +193,7 @@ pub(super) async fn handle_html_preview(
         }
     }
     let profile = root.join(format!("{:032x}", rand::random::<u128>()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

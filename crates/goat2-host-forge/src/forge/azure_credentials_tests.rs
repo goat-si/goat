@@ -102,9 +102,11 @@ impl Fake {
     fn config_dir(&self) -> PathBuf {
         self.dir.path().join("azure-config")
     }
+    #[cfg(unix)]
     fn login(&self, token: &str) {
         std::fs::write(self.config_dir().join("token"), format!("{token}\n")).unwrap();
     }
+    #[cfg(unix)]
     fn calls(&self) -> String {
         std::fs::read_to_string(self.bin().join("calls.log")).unwrap_or_default()
     }
@@ -141,6 +143,7 @@ impl Fake {
     }
 }
 
+#[cfg(unix)]
 fn account(snapshot: &CredentialSnapshot) -> &str {
     snapshot.identity().account().unwrap()
 }

@@ -21,9 +21,12 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use super::blocked_hosts::{
-    BLOCKED_HOST_CODE, BlockedActionKind, BlockedHostCategory, HostAccessDecision,
-    HumanHandoffSignal, NEEDS_HUMAN_STATUS, evaluate_passkey_rp_id, evaluate_url,
+    BLOCKED_HOST_CODE, BlockedActionKind, HostAccessDecision, HumanHandoffSignal,
+    evaluate_passkey_rp_id, evaluate_url,
 };
+#[cfg(unix)]
+use super::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
+#[cfg(unix)]
 use super::redact;
 
 /// Wire protocol version for the native macOS AuthenticationServices passkey bridge.
@@ -93,6 +96,7 @@ pub const MAX_PASSKEY_BRIDGE_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BLOB_BYTES: usize = 32 * 1024;
 
 /// Maximum character length of a sanitized bridge error detail string.
+#[cfg(unix)]
 const MAX_BRIDGE_DETAIL_CHARS: usize = 240;
 
 /// Minimum decoded byte length of a WebAuthn challenge.

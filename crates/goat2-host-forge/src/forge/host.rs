@@ -1205,7 +1205,7 @@ impl ForgeHost {
     }
 
     /// The per-repository write lock, for tests that check a cancelled write still holds it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn repo_lock_for_tests(&self, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
         self.repo_lock(key)
     }

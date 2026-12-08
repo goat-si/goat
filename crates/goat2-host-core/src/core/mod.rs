@@ -3386,7 +3386,7 @@ impl Host {
     }
 
     /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn abort_tracked_since(&self, from: usize) {
         for task in &self.inner.tasks.lock().expect("tasks")[from..] {
             task.abort();

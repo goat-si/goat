@@ -687,6 +687,7 @@ impl ClonePermit {
 
 /// After this long waiting for git's process group to be gone (helpers finishing a kernel write after SIGKILL), a
 /// warning is logged; the wait, and the claim, continue until the group is gone.
+#[cfg(unix)]
 const GROUP_EXIT_WARN: Duration = Duration::from_secs(30);
 
 /// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: a

@@ -25,7 +25,9 @@ use goat2_host::forge::credentials::{
 };
 use goat2_host::forge::git_actions::PublishRepositoryLookup;
 use goat2_host::forge::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
-use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence, GhCliPrDriver};
+#[cfg(unix)]
+use goat2_host::forge::host::GhCliPrDriver;
+use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
 use goat2_host::forge::protocol::{
     ForgeProviderStatus as ProtoProviderStatus, ProviderAuth as ProtoProviderAuth,
     PullRequestCheck as ProtoCheck, PullRequestDetail as ProtoDetail,
@@ -3272,6 +3274,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     assert_eq!(no_origin["error"]["reason"], "no_repository", "{no_origin}");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, work_a.join("escape")).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut list_paths = vec![out_cwd.clone()];
     #[cfg(unix)]
     list_paths.push(work_a.join("escape").to_string_lossy().into_owned());

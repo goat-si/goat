@@ -356,6 +356,7 @@ impl NativeDaemon {
             }
             return Ok(());
         }
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

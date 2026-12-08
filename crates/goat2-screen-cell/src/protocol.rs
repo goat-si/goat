@@ -574,6 +574,9 @@ impl Input {
 
     fn empty() -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        // Outside tests no one sends: the reader sees a closed channel.
+        #[cfg(not(test))]
+        drop(tx);
         Self {
             inner: ChannelInput::from_receiver(rx),
             #[cfg(test)]

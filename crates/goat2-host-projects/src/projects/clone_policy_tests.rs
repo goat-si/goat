@@ -1,20 +1,31 @@
 //! Security tests for clone destination hard denylist and TOCTOU pinned-root `openat`/`O_NOFOLLOW`.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
-use goat2_contracts::{
-    ProjectCloneFailureReason as Reason, ProjectCloneInput, ProjectClonePhase as Phase, ProjectText,
-};
+use goat2_contracts::ProjectCloneFailureReason as Reason;
+#[cfg(unix)]
+use goat2_contracts::{ProjectCloneInput, ProjectClonePhase as Phase, ProjectText};
 
+#[cfg(unix)]
 use super::clone::{self, CloneEffect, CloneOptions};
+#[cfg(unix)]
+use super::clone_policy::check_hard_denylist;
 use super::clone_policy::{
     ClonePathPolicy, DENIED_HOME_CREDENTIAL_STORES, DENIED_HOME_GOAT_DATA_DIRS,
-    check_hard_denylist, validate_ws_clone_destination_with_policy_struct,
+    validate_ws_clone_destination_with_policy_struct,
 };
-use super::clone_race_tests::{hook, test_home};
+#[cfg(unix)]
+use super::clone_race_tests::hook;
+use super::clone_race_tests::test_home;
+#[cfg(unix)]
 use super::clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};
+#[cfg(unix)]
 use super::{Projects, ProjectsOptions};
 
 struct Scratch(PathBuf);
@@ -33,6 +44,7 @@ impl Drop for Scratch {
     }
 }
 
+#[cfg(unix)]
 fn clone_input(url: &str, dest: &Path) -> ProjectCloneInput {
     serde_json::from_value(serde_json::json!({
         "remoteUrl": url,

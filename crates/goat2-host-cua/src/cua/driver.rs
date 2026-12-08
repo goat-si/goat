@@ -39,7 +39,10 @@ mod start;
 
 #[cfg(unix)]
 use self::child_process::*;
+#[cfg(unix)]
 pub(crate) use self::daemon::*;
+#[cfg(not(unix))]
+use self::daemon::*;
 pub use self::envelope::*;
 pub use self::helper_app::*;
 pub use self::kill_handle::*;

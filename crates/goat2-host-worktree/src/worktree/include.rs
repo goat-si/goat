@@ -496,7 +496,7 @@ pub async fn copy_worktree_include_with_build_outputs(
         };
         #[cfg(not(unix))]
         let copied: Result<u64, Skip> = {
-            let _ = budget;
+            let _ = (budget, worktree);
             Err(Skip::Reason(
                 "copying listed files needs macOS or Linux for now".into(),
             ))

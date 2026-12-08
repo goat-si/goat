@@ -1001,7 +1001,7 @@ pub fn router_with_challenge_store(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
     router_with_service_challenges_and_breaker(
         host,

@@ -3867,6 +3867,7 @@ pub fn valid_instance_id(id: &str) -> bool {
 fn prepare_home(root: &Path, home: &Path) -> std::io::Result<()> {
     for dir in [root, home] {
         plain_dir_or_absent(dir)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

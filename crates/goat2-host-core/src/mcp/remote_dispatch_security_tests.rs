@@ -542,6 +542,7 @@ async fn ui_list_refs_confines_cwd_to_registered_live_projects_and_thread_worksp
 
     // Denied: arbitrary outside repo, archived project repo, nonexistent outside path, and
     // parent-repo escape from a non-git registered subdirectory inside an unregistered outer repo.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut denied_paths = vec![
         ("outside_repo", outside_repo.clone()),
         ("archived_repo", archived_repo.clone()),

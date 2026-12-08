@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(unix)]
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
 PATH=$PATH:/usr/bin:/bin; export PATH
@@ -39,10 +40,12 @@ case "$1 $2" in
 esac
 "#;
 
+#[cfg(unix)]
 struct Fake {
     dir: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 impl Fake {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -91,6 +94,7 @@ impl Fake {
     }
 }
 
+#[cfg(unix)]
 fn account(snapshot: &CredentialSnapshot) -> &str {
     snapshot.identity().account().unwrap()
 }

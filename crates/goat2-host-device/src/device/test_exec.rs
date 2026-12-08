@@ -11,7 +11,9 @@ use std::io;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use tokio::process::{Child, Command};
+#[cfg(unix)]
+use tokio::process::Child;
+use tokio::process::Command;
 
 const RUNNABLE_WAIT: Duration = Duration::from_secs(10);
 const RUNNABLE_POLL: Duration = Duration::from_millis(20);
@@ -22,6 +24,7 @@ fn is_text_busy(err: &io::Error) -> bool {
 
 /// `command.spawn()`, retried for up to 10 s while it fails with ETXTBSY; each attempt spawns under
 /// the host's spawn lock (goat2_engine_api::spawn_guard), the waits between attempts outside it.
+#[cfg(unix)]
 pub(crate) async fn spawn_when_runnable(command: &mut Command) -> Child {
     let until = Instant::now() + RUNNABLE_WAIT;
     loop {
