@@ -148,6 +148,14 @@ computerUseEnabled?: boolean,
  */
 cuaStrictInputGuards?: boolean,
 /**
+ * Whether agents may use browser tabs on this host (default true; persisted in settings.json;
+ * v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
+ * person's setting: when false, every agent tab call is refused `browser_disabled` before
+ * anything reaches a browser. It governs agent use only; a person's own tabs and live view are
+ * unaffected.
+ */
+enableAgentBrowserAccess?: boolean,
+/**
  * Whether the agent cursor overlay is shown during screen automation (default true).
  */
 showAgentCursor?: boolean,

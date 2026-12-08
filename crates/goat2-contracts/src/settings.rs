@@ -317,6 +317,14 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub cua_strict_input_guards: bool,
+    /// Whether agents may use browser tabs on this host (default true; persisted in settings.json;
+    /// v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
+    /// person's setting: when false, every agent tab call is refused `browser_disabled` before
+    /// anything reaches a browser. It governs agent use only; a person's own tabs and live view are
+    /// unaffected.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub enable_agent_browser_access: bool,
     /// Whether the agent cursor overlay is shown during screen automation (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -529,6 +537,7 @@ impl Default for HostSettings {
             automatic_server_updates: true,
             computer_use_enabled: true,
             cua_strict_input_guards: true,
+            enable_agent_browser_access: true,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
@@ -623,6 +632,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         cua_strict_input_guards: bool,
         #[serde(default = "default_true")]
+        enable_agent_browser_access: bool,
+        #[serde(default = "default_true")]
         show_agent_cursor: bool,
         #[serde(default)]
         cursor_name_label: CursorNameLabel,
@@ -689,6 +700,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
         cua_strict_input_guards: f.cua_strict_input_guards,
+        enable_agent_browser_access: f.enable_agent_browser_access,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,
         cursor_window_border: f.cursor_window_border,

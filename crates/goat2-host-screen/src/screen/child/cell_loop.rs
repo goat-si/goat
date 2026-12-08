@@ -33,6 +33,7 @@ pub(super) struct CellEnv<'a> {
     pub(super) binding_hints: &'a screen::ScreenBindingHints,
     pub(super) upload_roots: &'a [PathBuf],
     pub(super) site_notes: Option<&'a screen::site_notes::SiteNotesStore>,
+    pub(super) browser_policy: &'a dyn screen::browser_policy::BrowserPolicySource,
     pub(super) phone_engine: &'a Option<Arc<dyn screen::phone_port::PhoneEngine>>,
     pub(super) surface_policy: &'a Option<screen::supervisor::SurfacePolicy>,
     pub(super) code_limits: screen::goat_port::CodeCellLimits,

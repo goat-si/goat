@@ -8352,6 +8352,11 @@
           },
           "type": "array"
         },
+        "enableAgentBrowserAccess": {
+          "default": true,
+          "description": "Whether agents may use browser tabs on this host (default true; persisted in settings.json;\nv1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A\nperson's setting: when false, every agent tab call is refused `browser_disabled` before\nanything reaches a browser. It governs agent use only; a person's own tabs and live view are\nunaffected.",
+          "type": "boolean"
+        },
         "enableAgentThemeWrites": {
           "default": false,
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",

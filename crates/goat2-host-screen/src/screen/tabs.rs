@@ -279,6 +279,8 @@ pub(super) struct TabCallCtx<'a> {
     pub binding_hints: &'a super::ScreenBindingHints,
     pub upload_roots: &'a [std::path::PathBuf],
     pub site_notes: Option<&'a super::site_notes::SiteNotesStore>,
+    /// The person's live agent browser policy; checked before anything else in [call_impl].
+    pub browser_policy: &'a dyn super::browser_policy::BrowserPolicySource,
 }
 
 /// Reply from a host tab call, including any reserved `(thread, origin)` site-note delivery
@@ -339,6 +341,13 @@ async fn call_impl(
     images: &Mutex<Vec<AppImage>>,
     delivered_site_note_origin: &mut Option<String>,
 ) -> (Value, bool) {
+    // A person turned agent browser use off (Settings switch or the browser skill): refuse before
+    // touching the tab table, site notes or any browser. Read live, so a mid-cell change applies
+    // to the next call.
+    let policy = ctx.browser_policy.browser_policy();
+    if !policy.allows_agents() {
+        return (browser_disabled(policy), false);
+    }
     let args = first_arg(frame);
     // The tab this call names, resolved only from the host's own table.
     let resolve = || -> Option<(Value, ScreenTabRef, Option<String>)> {

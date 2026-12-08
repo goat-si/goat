@@ -7226,6 +7226,10 @@
           },
           "type": "array"
         },
+        "enableAgentBrowserAccess": {
+          "description": "Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is\ninvalid. A person's setting: when false, agents cannot use browser tabs.",
+          "type": "boolean"
+        },
         "enableAgentThemeWrites": {
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"

@@ -200,11 +200,57 @@ impl WriterPause {
 type PreviewSubCounts =
     Arc<std::sync::Mutex<HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), usize>>>;
 
+/// Most live preview subscriptions (any surface) one connection may hold at once (Part 6A-4).
+/// A browser viewer is at most 10 fps x 256 KiB (`BrowserViewerAsk::clamped`, limits.rs), so one
+/// connection is bounded near 10 MiB/s even at the fastest pace.
+pub(crate) const MAX_PREVIEW_SUBS_PER_CONNECTION: usize = 4;
+/// Most live preview subscriptions across every connection of this host process.
+pub(crate) const MAX_PREVIEW_SUBS_PER_HOST: usize = 16;
+
+static LIVE_PREVIEW_SUBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One host-wide preview viewer slot, released when dropped.
+struct PreviewHostSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl PreviewHostSlot {
+    fn acquire() -> Option<Self> {
+        Self::acquire_from(&LIVE_PREVIEW_SUBS, MAX_PREVIEW_SUBS_PER_HOST)
+    }
+
+    fn acquire_from(counter: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
+        counter
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| (n < max).then_some(n + 1),
+            )
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for PreviewHostSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Whether a connection holding `counts` may open one more preview subscription.
+fn preview_connection_has_room(counts: &PreviewSubCounts) -> bool {
+    counts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .sum::<usize>()
+        < MAX_PREVIEW_SUBS_PER_CONNECTION
+}
+
 struct PreviewSubGuard {
     counts: PreviewSubCounts,
     queue: Arc<LiveViewControlQueue>,
     thread_id: ThreadId,
     surface: goat2_contracts::PreviewFrameSurface,
+    _host_slot: PreviewHostSlot,
 }
 
 impl Drop for PreviewSubGuard {
@@ -1670,6 +1716,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 let effective_surface =
                                     surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
                                 let guard_tid = thread_id.clone();
+                                if !preview_connection_has_room(&preview_sub_counts) {
+                                    error(&tx, Some(sub_id), None, "preview_viewer_limit", "this connection already watches the most live views it may; close one first");
+                                    continue;
+                                }
+                                let Some(host_slot) = PreviewHostSlot::acquire() else {
+                                    error(&tx, Some(sub_id), None, "preview_viewer_limit", "this computer already streams the most live views it may; close one first");
+                                    continue;
+                                };
                                 if let Some(sub) = subscribe_preview_frames(
                                     &app.host,
                                     &tx,
@@ -1692,6 +1746,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         queue: live_view_queue.clone(),
                                         thread_id: guard_tid,
                                         surface: effective_surface,
+                                        _host_slot: host_slot,
                                     });
                                     subs.insert(sub_id, sub);
                                 }
@@ -2349,3 +2404,45 @@ mod tests;
 // it woke, and sends the report a run made before that run's end.
 #[cfg(test)]
 mod storage_cleanup_feed_tests;
+
+#[cfg(test)]
+mod preview_viewer_cap_tests {
+    use super::*;
+
+    #[test]
+    fn host_preview_slots_stop_at_the_cap_and_free_on_drop() {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let held: Vec<_> = (0..3)
+            .map(|_| PreviewHostSlot::acquire_from(&COUNTER, 3).expect("under the cap"))
+            .collect();
+        assert!(
+            PreviewHostSlot::acquire_from(&COUNTER, 3).is_none(),
+            "fourth viewer refused"
+        );
+        drop(held);
+        assert_eq!(COUNTER.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(PreviewHostSlot::acquire_from(&COUNTER, 3).is_some());
+    }
+
+    #[test]
+    fn connection_preview_room_counts_every_surface() {
+        let counts: PreviewSubCounts = Arc::default();
+        assert!(preview_connection_has_room(&counts));
+        counts.lock().unwrap().insert(
+            (
+                ThreadId::new("t-1"),
+                goat2_contracts::PreviewFrameSurface::Browser,
+            ),
+            MAX_PREVIEW_SUBS_PER_CONNECTION - 1,
+        );
+        assert!(preview_connection_has_room(&counts));
+        counts.lock().unwrap().insert(
+            (
+                ThreadId::new("t-2"),
+                goat2_contracts::PreviewFrameSurface::Desktop,
+            ),
+            1,
+        );
+        assert!(!preview_connection_has_room(&counts));
+    }
+}

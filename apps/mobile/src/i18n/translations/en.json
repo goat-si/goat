@@ -1903,7 +1903,7 @@
   "cde8054f4b731275": "Computer use",
   "49814d953f8eb488": "Allow agents to see and use apps on the selected environments' computers. By default every app and foreground action is allowed without asking, including unattended work. A Mac also needs Accessibility and Screen Recording, granted at that Mac. A computer without a usable screen says why it cannot turn on.",
   "669797f8d812c005": "Strict input guards",
-  "3be9e4a2bef938d2": "Off by default: all apps and foreground actions are allowed. On restores approvals, protected and denied app rules, unattended-origin limits, and input checks.",
+  "21576b617533626b": "On by default. Agents cannot paste into apps, and sending chat messages, clicks outside the window and table-cell edits are checked first. Off removes these input checks.",
   "0c5ece104513ffb7": "Could not remove the app",
   "3745d3736b6093a2": "Computer Use skill",
   "10efe4328dcc7a6b": "Built in. Teaches agents to work one window at a time: look, act once, check the result, and hand sign-ins and other private steps to you. Off keeps the tools without the skill.",

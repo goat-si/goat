@@ -28,6 +28,7 @@ impl CellState<'_> {
             binding_hints,
             upload_roots,
             site_notes,
+            browser_policy,
             app_limits,
             deadline,
             ..
@@ -110,6 +111,7 @@ impl CellState<'_> {
             binding_hints,
             upload_roots,
             site_notes,
+            browser_policy,
         };
         let mut estop_watch = emergency_stop.clone();
         let wait_estop = async {

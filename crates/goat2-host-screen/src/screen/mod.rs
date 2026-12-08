@@ -3,6 +3,7 @@ pub mod app_port;
 pub mod audit_error;
 pub mod binding_hints;
 pub mod browser_helper;
+pub mod browser_policy;
 pub mod child;
 pub mod goat_port;
 pub mod journal;

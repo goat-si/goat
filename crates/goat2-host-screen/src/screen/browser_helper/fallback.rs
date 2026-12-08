@@ -266,6 +266,22 @@ impl TabPort for FallbackTabPort {
         self.desktop.serves() || self.helper.is_some()
     }
 
+    fn unavailable_reason(&self) -> Option<super::super::relay::TabUnavailableReason> {
+        use super::super::relay::TabUnavailableReason;
+        if self.desktop_ready() {
+            return None;
+        }
+        match self.helper.as_ref().map(|h| h.readiness()) {
+            Some(BrowserHelperReadiness::BrowserNotInstalled) => {
+                Some(TabUnavailableReason::BrowserNotInstalled)
+            }
+            Some(BrowserHelperReadiness::HelperUnavailable) => {
+                Some(TabUnavailableReason::HelperUnavailable)
+            }
+            Some(BrowserHelperReadiness::Ready) | None => None,
+        }
+    }
+
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         self.desktop.thread_key(thread)
     }

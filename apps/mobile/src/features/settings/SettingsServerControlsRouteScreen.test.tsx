@@ -304,6 +304,28 @@ describe("SettingsServerControlsRouteScreen", () => {
     expect(button("Remove").disabled).toBe(true);
   });
 
+  it("shows blocked hosts as unsupported on a computer that does not enforce them", () => {
+    mocks.targets = mocks.targets.map((target) => ({
+      ...target,
+      serverConfig: {
+        ...target.serverConfig,
+        settings: { ...target.serverConfig.settings, blockedBrowserHosts: [] },
+        environment: {
+          ...target.serverConfig.environment,
+          capabilities: {
+            ...target.serverConfig.environment.capabilities,
+            blockedBrowserHosts: false,
+          },
+        },
+      },
+    }));
+    act(() => render(<SettingsEnvironmentAgentBehaviorRouteScreen />));
+    expect(container.querySelector('input[aria-label="Host to block"]')).toBeNull();
+    expect(container.textContent).toContain(
+      "This computer does not block browser hosts for agents yet.",
+    );
+  });
+
   it("writes the GOAT tool listing to the environment and keeps it environment-wide", async () => {
     const shippedDefault = DEFAULT_SERVER_SETTINGS.agentToolListing;
     const other: AgentToolListing = shippedDefault === "core" ? "full" : "core";

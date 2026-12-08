@@ -25,6 +25,9 @@ fn supervisor(relay: &Arc<TabRelay>, app: Option<Arc<FakeApp>>) -> Supervisor {
         app.map(|a| a as Arc<dyn crate::screen::app_port::AppEngine>),
     )
     .with_tab_port(Some(relay.clone() as Arc<dyn TabPort>))
+    .with_browser_policy(Arc::new(
+        crate::screen::browser_policy::AllowAllBrowserPolicy,
+    ))
 }
 
 async fn cell(
@@ -587,6 +590,7 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-sec".into();
@@ -753,7 +757,10 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
         receipt: Some(receipt),
     }));
     let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
-        .with_tab_port(Some(port as Arc<dyn TabPort>));
+        .with_tab_port(Some(port as Arc<dyn TabPort>))
+        .with_browser_policy(Arc::new(
+            crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ));
     let result = cell(
         &s,
         "turn",
@@ -794,6 +801,7 @@ async fn open_tab_directly(
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
     let (opened, _) = super::call(
@@ -874,6 +882,7 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let small_frame = json!({
         "method": "observe",
@@ -985,6 +994,7 @@ async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let frame =
         json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
@@ -1069,6 +1079,7 @@ async fn observe_truncates_giant_cjk_and_emoji_page_on_utf8_boundaries() {
             cursor_phases: None,
             secret_requests: None,
             site_notes: None,
+            browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -1160,6 +1171,7 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let frame =
         json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
@@ -1260,6 +1272,7 @@ async fn non_observe_methods_and_tiny_observe_envelope_still_refuse_with_reply_t
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let frame =
         json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
@@ -1343,6 +1356,7 @@ async fn observe_with_screenshot_on_giant_page_keeps_image_and_fits_return_bytes
         cursor_phases: None,
         secret_requests: None,
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let frame = json!({
         "method": "observe",
@@ -1639,6 +1653,7 @@ async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_a
         binding_hints: &hints,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
 
     // Selecting by mentionId (even if caller also passed a url) resolves strictly by
@@ -1721,6 +1736,7 @@ async fn screen_binding_select_tab_by_mention_id_refuses_unknown_and_mismatched_
         binding_hints: &hints,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
 
     // 1. Unknown mentionId is refused with unsupported.
@@ -3242,6 +3258,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let (opened, _) = super::call(
         Some(relay.as_ref()),
@@ -3538,6 +3555,7 @@ async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: Some(store.as_ref()),
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let open_frame = json!({
         "method": "open_tab",
@@ -3577,6 +3595,7 @@ async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: Some(store.as_ref()),
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let status_frame = json!({
         "method": "tab_status",
@@ -3927,6 +3946,7 @@ async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_bu
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: Some(store.as_ref()),
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let open_reply = super::call_with_delivery(
         Some(relay.as_ref()),
@@ -4000,6 +4020,7 @@ async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let (body, may_have_landed) = super::call(
         Some(relay.as_ref()),
@@ -4059,6 +4080,7 @@ async fn df804_list_tabs_recovers_on_retry_after_transient_relay_stall() {
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
     let (body, may_have_landed) = super::call(
         Some(relay.as_ref()),
@@ -4377,6 +4399,7 @@ async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflic
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
 
     for (method, arg) in [
@@ -4481,6 +4504,7 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
         binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots: &[],
         site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
     };
 
     for expr in [
@@ -5278,4 +5302,160 @@ async fn stop_then_resume_before_poll_still_aborts_inflight_code_cell_tab_call()
     );
 
     relay.detach(seq);
+}
+
+// ---- Part 6A-4: agent browser policy gate and structured unavailability ----
+
+/// Counts every send and answers Unavailable with a configurable structured reason.
+struct CountingPort {
+    sends: std::sync::atomic::AtomicUsize,
+    reason: Option<crate::screen::relay::TabUnavailableReason>,
+}
+
+impl CountingPort {
+    fn new(reason: Option<crate::screen::relay::TabUnavailableReason>) -> Arc<Self> {
+        Arc::new(Self {
+            sends: std::sync::atomic::AtomicUsize::new(0),
+            reason,
+        })
+    }
+    fn sends(&self) -> usize {
+        self.sends.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl TabPort for CountingPort {
+    fn unavailable_reason(&self) -> Option<crate::screen::relay::TabUnavailableReason> {
+        self.reason
+    }
+    fn thread_key(
+        &self,
+        thread: &goat2_contracts::ThreadId,
+    ) -> Option<goat2_contracts::screen_relay::ScreenRelayThreadKey> {
+        goat2_contracts::screen_relay::ScreenRelayThreadKey::new(format!("env:{}", thread.as_str()))
+    }
+    async fn send(
+        &self,
+        _: &goat2_contracts::ThreadId,
+        _: ScreenTabRequest,
+        _: tokio::time::Instant,
+    ) -> crate::screen::relay::TabSend {
+        self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::screen::relay::TabSend::Unavailable
+    }
+}
+
+/// A policy whose answer the test flips between calls (a person toggling the switch mid-cell).
+struct Switch(std::sync::atomic::AtomicBool);
+
+impl crate::screen::browser_policy::BrowserPolicySource for Switch {
+    fn browser_policy(&self) -> crate::screen::browser_policy::BrowserPolicy {
+        crate::screen::browser_policy::BrowserPolicy {
+            agent_access: self.0.load(std::sync::atomic::Ordering::SeqCst),
+            skill_disabled: false,
+        }
+    }
+}
+
+const OPEN_AND_REPORT: &str = "try { await screen.openTab({url:'http://localhost:3000'}); return 'opened' } \
+    catch (e) { return [e.code, e.nothingSent === true, e.effectStarted === true] }";
+
+/// A supervisor whose host never installed a browser policy refuses agent tab calls (deny-all
+/// default) and never reaches the tab port.
+#[tokio::test]
+async fn supervisor_without_browser_policy_refuses_tab_calls_and_sends_nothing() {
+    let port = CountingPort::new(None);
+    let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+        .with_tab_port(Some(port.clone() as Arc<dyn TabPort>));
+    let result = cell(&s, "turn", "deny-default", OPEN_AND_REPORT).await;
+    assert_eq!(
+        result.frame["value"],
+        json!(["browser_disabled", true, false]),
+        "{}",
+        result.frame
+    );
+    assert_eq!(port.sends(), 0, "nothing may reach a browser");
+}
+
+/// Agent browser access switched off refuses with browser_disabled before the port; switched
+/// back on (read live, no restart) the very next call reaches the port again.
+#[tokio::test]
+async fn agent_browser_access_switch_is_enforced_live_per_call() {
+    let port = CountingPort::new(None);
+    let switch = Arc::new(Switch(std::sync::atomic::AtomicBool::new(false)));
+    let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+        .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+        .with_browser_policy(switch.clone());
+    let off = cell(&s, "turn", "off", OPEN_AND_REPORT).await;
+    assert_eq!(
+        off.frame["value"],
+        json!(["browser_disabled", true, false]),
+        "{}",
+        off.frame
+    );
+    assert_eq!(port.sends(), 0);
+
+    switch.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let on = cell(&s, "turn", "on", OPEN_AND_REPORT).await;
+    assert_eq!(on.frame["value"][0], "browser_unavailable", "{}", on.frame);
+    assert_eq!(port.sends(), 1, "the switch is read at each call");
+}
+
+/// The disabled built-in browser skill blocks screen.tab() at runtime, not only in instructions.
+#[tokio::test]
+async fn disabled_browser_skill_refuses_tab_calls_at_runtime() {
+    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
+        disabled_built_in_skills: vec!["browser".to_owned()],
+        ..Default::default()
+    });
+    let port = CountingPort::new(None);
+    let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+        .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+        .with_browser_policy(Arc::new(
+            crate::screen::browser_policy::SettingsBrowserPolicy::new(rx),
+        ));
+    let result = cell(&s, "turn", "skill-off", OPEN_AND_REPORT).await;
+    assert_eq!(
+        result.frame["value"],
+        json!(["browser_disabled", true, false]),
+        "{}",
+        result.frame
+    );
+    assert_eq!(port.sends(), 0);
+    drop(tx);
+}
+
+/// No desktop browser and a headless helper without an installed browser answers a structured
+/// browser_not_installed (and helper_unavailable while the helper is down), never the generic
+/// "open the GOAT desktop app" refusal.
+#[tokio::test]
+async fn unavailable_tab_port_reports_structured_reason() {
+    use crate::screen::relay::TabUnavailableReason;
+    for (reason, code) in [
+        (
+            Some(TabUnavailableReason::BrowserNotInstalled),
+            "browser_not_installed",
+        ),
+        (
+            Some(TabUnavailableReason::HelperUnavailable),
+            "helper_unavailable",
+        ),
+        (None, "browser_unavailable"),
+    ] {
+        let port = CountingPort::new(reason);
+        let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+            .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+            .with_browser_policy(Arc::new(
+                crate::screen::browser_policy::AllowAllBrowserPolicy,
+            ));
+        let result = cell(&s, "turn", code, OPEN_AND_REPORT).await;
+        assert_eq!(result.frame["value"][0], json!(code), "{}", result.frame);
+        assert_eq!(
+            result.frame["value"][2],
+            json!(false),
+            "nothing started: {}",
+            result.frame
+        );
+    }
 }

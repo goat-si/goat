@@ -63,6 +63,9 @@ async fn site_note_delivery_rolls_back_when_send_frame_fails() {
     let store = Arc::new(SiteNotesStore::new());
     let mut child = ScreenChild::spawn(&path).await.unwrap();
     child.set_site_notes(Some(store.clone()));
+    child.set_browser_policy(Arc::new(
+        crate::screen::browser_policy::AllowAllBrowserPolicy,
+    ));
 
     let err = child
         .run_with_engine(
@@ -154,6 +157,9 @@ async fn site_note_write_preserves_landed_when_send_frame_fails() {
     let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
     let mut child = ScreenChild::spawn(&path).await.unwrap();
     child.set_site_notes(Some(store.clone()));
+    child.set_browser_policy(Arc::new(
+        crate::screen::browser_policy::AllowAllBrowserPolicy,
+    ));
 
     let err = child
         .run_with_engine(

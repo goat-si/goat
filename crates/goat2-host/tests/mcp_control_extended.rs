@@ -69,7 +69,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 19] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 23] = [
+const PERSON_ONLY_SETTINGS: [&str; 24] = [
     "githubAccountChoices",
     "pullRequestWatchPolicy",
     "mcpServers",
@@ -80,6 +80,7 @@ const PERSON_ONLY_SETTINGS: [&str; 23] = [
     "automaticServerUpdates",
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
+    "enableAgentBrowserAccess",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -626,10 +627,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     assert_eq!(all["status"], "ok", "{all}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
     // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (PERF-P0-09)
-    // = 42 total (19 agent-writable, 23 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 42);
+    // + enableAgentBrowserAccess (Part 6A-4)
+    // = 43 total (19 agent-writable, 24 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 43);
     assert_eq!(all["value"]["agentWritableCount"], 19);
-    assert_eq!(all["value"]["personOnlyCount"], 23);
+    assert_eq!(all["value"]["personOnlyCount"], 24);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -681,9 +683,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 23);
+    assert_eq!(person_only["value"]["total"], 24);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 23);
+    assert_eq!(person_only["value"]["personOnlyCount"], 24);
 
     // Filter by explicit keys
     let subset = goat_call(

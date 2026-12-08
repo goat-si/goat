@@ -134,6 +134,9 @@ async fn three_surface_single_cell_executes_tab_app_and_phone_together() {
 
     let supervisor = Supervisor::with_app_engine(helper(), Some(app.clone()))
         .with_tab_port(Some(relay.clone() as Arc<dyn TabPort>))
+        .with_browser_policy(Arc::new(
+            crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ))
         .with_phone_engine(Some(phone_engine));
 
     let result = run_cell(

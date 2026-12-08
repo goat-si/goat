@@ -7842,6 +7842,7 @@ export const host_frame__settings = {
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
+    "enableAgentBrowserAccess": true,
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
     "githubAccountChoices": {},
@@ -8504,6 +8505,7 @@ export const host_settings_file__example = {
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
+    "enableAgentBrowserAccess": true,
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
     "githubAccountChoices": {},
@@ -8600,6 +8602,7 @@ export const host_settings_file__future_values = {
     "disabledGlobalSkills": [
       "goat:my-skill"
     ],
+    "enableAgentBrowserAccess": true,
     "enableAgentThemeWrites": true,
     "followChangeRequestTemplates": true,
     "githubAccountChoices": {},

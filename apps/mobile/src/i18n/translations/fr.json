@@ -1903,7 +1903,7 @@
   "cde8054f4b731275": "Utilisation de l’ordinateur",
   "49814d953f8eb488": "Autoriser les agents à voir et utiliser les applications sur les ordinateurs des environnements sélectionnés. Par défaut, chaque app et action au premier plan est autorisée sans demander, y compris en travail sans surveillance. Un Mac nécessite aussi les autorisations Accessibilité et Enregistrement de l’écran accordées sur ce Mac. Un ordinateur sans écran utilisable indique pourquoi il ne peut pas s’activer.",
   "669797f8d812c005": "Gardes d’entrée strictes",
-  "3be9e4a2bef938d2": "Désactivé par défaut : toutes les apps et actions au premier plan sont autorisées. Activé rétablit les approbations, règles d’apps protégées et refusées, limites d’origine sans surveillance et contrôles d’entrée.",
+  "21576b617533626b": "Activé par défaut. Les agents ne peuvent pas coller dans les apps, et l'envoi de messages de chat, les clics hors de la fenêtre et la modification des cellules de tableau sont vérifiés d'abord. Désactivé supprime ces vérifications de saisie.",
   "0c5ece104513ffb7": "Impossible de retirer l’application",
   "3745d3736b6093a2": "Compétence Computer Use",
   "10efe4328dcc7a6b": "Intégrée. Apprend aux agents à travailler une fenêtre à la fois : regarder, agir une fois, vérifier le résultat et vous confier les connexions et autres étapes privées. Désactiver conserve les outils sans la compétence.",

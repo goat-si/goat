@@ -1903,7 +1903,7 @@
   "cde8054f4b731275": "Uso del ordenador",
   "49814d953f8eb488": "Permitir que los agentes vean y usen aplicaciones en los equipos de los entornos seleccionados. De forma predeterminada, se permiten todas las apps y acciones en primer plano sin preguntar, incluso en trabajo desatendido. Un Mac también requiere permisos de Accesibilidad y Grabación de pantalla otorgados en ese Mac. Un equipo sin pantalla utilizable indica por qué no puede activarse.",
   "669797f8d812c005": "Controles estrictos de entrada",
-  "3be9e4a2bef938d2": "Desactivado por defecto: se permiten todas las apps y acciones en primer plano. Activado restablece aprobaciones, reglas de apps protegidas y denegadas, límites de origen desatendido y comprobaciones de entrada.",
+  "21576b617533626b": "Activado por defecto. Los agentes no pueden pegar en las apps, y el envío de mensajes de chat, los clics fuera de la ventana y la edición de celdas de tablas se comprueban antes. Desactivado quita estas comprobaciones de entrada.",
   "0c5ece104513ffb7": "No se pudo quitar la aplicación",
   "3745d3736b6093a2": "Habilidad Computer Use",
   "10efe4328dcc7a6b": "Integrada. Enseña a los agentes a trabajar en una ventana a la vez: observar, actuar una vez, comprobar el resultado y cedertete los inicios de sesión y otros pasos privados. Desactivarla mantiene las herramientas sin la habilidad.",

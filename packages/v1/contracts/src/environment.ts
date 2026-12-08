@@ -253,6 +253,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   environmentIcon: Schema.optionalKey(Schema.Boolean),
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  /** Only explicit false: the server does not enforce `blockedBrowserHosts`, so clients disable
+      the blocked-sites editor instead of showing an empty list as protection. */
+  blockedBrowserHosts: Schema.optionalKey(Schema.Boolean),
   /** Server stores `telemetryConsent` and sends no usage data before it. Older servers drop the key. */
   telemetryConsent: Schema.optionalKey(Schema.Boolean),
   /** Subscribe to command output only when advertised; older servers never send it. */
