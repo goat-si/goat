@@ -903,20 +903,20 @@ it("NEW-P2-BACK-STALE-URL: goBack/goForward await navigation commit so TabStore 
       canGoForward: () => canFwd,
       goBack: () => {
         if (!emitBackNav) return;
-        setTimeout(() => {
+        queueMicrotask(() => {
           currentUrl = "https://example.test/page-1";
           canBack = false;
           canFwd = true;
           guest.listeners.get("did-navigate")?.();
-        }, 15);
+        });
       },
       goForward: () => {
-        setTimeout(() => {
+        queueMicrotask(() => {
           currentUrl = "https://example.test/page-2";
           canBack = true;
           canFwd = false;
           (guest.listeners.get("did-navigate-in-page") as ((...args: unknown[]) => void) | undefined)?.({}, currentUrl, true);
-        }, 15);
+        });
       },
     },
   });
