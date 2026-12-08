@@ -152,3 +152,5 @@ Contract generation passed six tests, round trips passed 44, and the host-core/h
 test-target check passed on `3e5939bfeb`.
 On `3e5939bfeb`, all-target clippy passed for contracts, host-forge, host-peer, host-ports,
 host-ws, host-core and host; the full forge suite passed 429 tests and host wiring passed 71.
+The template-specific peer-frame guard and remote-options handshake tests passed on
+`3e5939bfeb`. Full host-core and host-mesh suites remain NOT RUN as described above.
