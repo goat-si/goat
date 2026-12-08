@@ -1716,7 +1716,11 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::IssueSearchPage")]
     pub issue_search: Option<Box<crate::IssueSearchPage>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
     #[schemars(with = "crate::IssueWriteResult")]
     pub issue_write: Option<Box<crate::IssueWriteResult>>,
