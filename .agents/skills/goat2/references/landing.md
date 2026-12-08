@@ -24,15 +24,22 @@ waivers: <test names | none>
 risk: <one line | none>
 ```
 
-## Desk gate with `scripts/lane-merge.sh`
+## Coordinator gate and desks
 
-When the coordinator gates branches locally, `scripts/lane-merge.sh goat2_<branch> "<what; review>"` lands one docs
-or TypeScript branch, and `scripts/lane-merge.sh --batch goat2_<a>@<sha> "<what a>" goat2_<b>@<sha> "<what b>"`
-squashes up to 6 branches (parents before children, at most one contract-first slice), gates the tip once and
-bisects by squash when red. Rust touching `crates/goat2-host/`, `crates/goat2-contracts/`, root `Cargo.toml`, a new or
-bumped external crate, `.github/workflows/`, `scripts/lane-merge.sh` or `rust-toolchain.toml` goes through the
-host/contracts desk; other Rust and Pen-only branches go through the crates desk. A slice that makes a check stricter
-lands after the slice that makes every machine pass it.
+The 2026-12-07 rule replaced the 2026-12-04 batch trains: do not run `scripts/lane-merge.sh --batch` trains or build
+train branches. `scripts/lane-merge.sh goat2_<branch> "<what; review>"` stays the local gate the coordinator may run on
+one branch; it picks the check scope by path.
+
+When READY branches go to a landing desk, route them by what they touch:
+
+| Change | Desk |
+|---|---|
+| Rust touching `crates/goat2-host/`, `crates/goat2-contracts/`, root `Cargo.toml`, a new or bumped external crate in `Cargo.lock`, `.github/workflows/`, `scripts/lane-merge.sh`, `rust-toolchain.toml` or `crates/goat2-host-core/src/core/{actor,commands,mcp_ops}.rs` | host/contracts desk |
+| any other Rust, Pen-only branches, a crate-local in-workspace path dependency | crates desk |
+| a branch stacked on another | its parent's desk |
+
+Desks push `goat2` with a plain push; a rejected push means re-squash and re-gate, never a force-push. A slice that
+makes a check stricter lands after the slice that makes every machine pass it.
 
 ## Reports
 
