@@ -275,11 +275,11 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
             ) : (
               <View
                 // No entering animation: it freezes this frame before the Compose host reports its size.
-                className="absolute overflow-hidden bg-card-alt shadow-md"
+                className="absolute overflow-hidden border border-input-border bg-card-alt shadow-md"
                 style={{
                   left,
                   width: menuWidth,
-                  borderRadius: 4 * scale,
+                  borderRadius: 12 * scale,
                   ...verticalPlacement,
                 }}
               >
