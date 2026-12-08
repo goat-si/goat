@@ -3,6 +3,7 @@
 // declarations do not list.
 import * as Rail from "./sidebar/railPrefs.ts";
 import type * as Api from "./railPrefsEntry.types.ts";
+export type { Goat2RailDestinationId, Goat2RailPrefs } from "./railPrefsEntry.types.ts";
 
 export const GOAT2_RAIL_DESTINATIONS: typeof Api.GOAT2_RAIL_DESTINATIONS = Rail.GOAT2_RAIL_DESTINATIONS;
 export const setGoat2RailDestinationShown: typeof Api.setGoat2RailDestinationShown = Rail.setGoat2RailDestinationShown;

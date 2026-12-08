@@ -3,7 +3,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostStatus } from "../host/hostStatus.ts";
 import { useWebT } from "../i18n/index.ts";
-import { machineSample, useFleetLoad } from "../v1/seam/goat2/hostLoad.ts";
+import { machineSample, useFleetLoad } from "@v1/surfaces";
 import { StatusBanners } from "./StatusBanners.tsx";
 
 type StatusClient = { watchHostStatus: (cb: (status: HostStatus | null) => void) => () => void };

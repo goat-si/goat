@@ -8,7 +8,7 @@ import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSig
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { hasDesktopOpener, startSignInFromTap } from "./signInTab.ts";
-import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../v1/components/solar/index.tsx";
+import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
 import {
   cancelCloudSignIn,
   refreshCloudAccountStatus,

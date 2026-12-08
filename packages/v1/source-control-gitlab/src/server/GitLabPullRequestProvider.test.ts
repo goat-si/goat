@@ -392,7 +392,9 @@ describe("merge request reads", () => {
     return { provider, checks, forget, calls, host };
   });
 
-  it.effect("asks for a project's merge methods once across its merge requests", () =>
+  // GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): the provider keeps no checkout-keyed read cache, so an admitted read never
+  // reuses another request's answer. GOAT 1 asked for a project's merge methods once across its merge requests.
+  it.effect("asks for a project's merge methods on every merge request read", () =>
     Effect.gen(function* () {
       const { provider, calls } = yield* countingProvider;
 
@@ -400,23 +402,25 @@ describe("merge request reads", () => {
       yield* provider.getChangeRequest(reference);
       yield* provider.getChangeRequest({ ...reference, number: 8 });
 
-      expect(calls.mergeCapabilities).toBe(1);
+      expect(calls.mergeCapabilities).toBe(3);
     }),
   );
 
-  it.effect("answers checks from the merge request the detail just read", () =>
+  // GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): the provider keeps no checkout-keyed read cache, so checks read the merge request
+  // again. GOAT 1 answered checks from the detail it had just read.
+  it.effect("reads the merge request again for checks and for a summary", () =>
     Effect.gen(function* () {
       const { provider, checks, calls } = yield* countingProvider;
 
       yield* provider.getChangeRequest(reference);
       yield* checks(reference);
 
-      expect(calls.detail).toBe(1);
+      expect(calls.detail).toBe(2);
 
       const summary = provider.getChangeRequestSummary;
       assert.isDefined(summary);
       yield* summary(reference);
-      expect(calls.detail).toBe(2);
+      expect(calls.detail).toBe(3);
     }),
   );
 
@@ -454,7 +458,8 @@ describe("merge request reads", () => {
         yield* provider.getChangeRequest(reference);
         yield* provider.getChangeRequest({ ...reference, ...other });
 
-        expect(calls).toEqual({ detail: 2, mergeCapabilities: 2 });
+        // GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): the provider keeps no checkout-keyed read cache, so every read asks again.
+        expect(calls).toEqual({ detail: 4, mergeCapabilities: 4 });
       }),
   );
 
@@ -486,7 +491,9 @@ describe("merge request reads", () => {
     }),
   );
 
-  it.effect("reads a merge request again once its reads are forgotten", () =>
+  // GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): the provider keeps no checkout-keyed read cache, so forgetting reads has nothing
+  // to drop and every read reaches GitLab. GOAT 1 read again only once a read was forgotten (3, then 5).
+  it.effect("reads a merge request again whether or not its reads are forgotten", () =>
     Effect.gen(function* () {
       const { provider, checks, forget, calls } = yield* countingProvider;
       const other = { ...reference, repository: "acme/api" };
@@ -496,13 +503,13 @@ describe("merge request reads", () => {
       yield* forget({ repository: "ACME/web", number: 7 });
       yield* checks(reference);
       yield* checks(other);
-      expect(calls.detail).toBe(3);
+      expect(calls.detail).toBe(4);
 
       yield* forget({ repository: "acme/web" });
       yield* checks(reference);
       yield* forget();
       yield* checks(other);
-      expect(calls.detail).toBe(5);
+      expect(calls.detail).toBe(6);
     }),
   );
 });
@@ -644,7 +651,8 @@ describe("review decisions", () => {
         expect(listed).not.toHaveProperty("listStates");
         expect(listed.items[0]?.reviewDecision).toBe("changes-requested");
 
-        // An unreadable version leaves the list on REST rather than failing it, and stays known.
+        // An unreadable version leaves the list on REST rather than failing it. GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): the provider keeps no checkout-keyed read cache it is
+        // asked again for each listing (GOAT 1 remembered it: 1 read).
         const unreadable = yield* providerReading(
           Effect.fail(
             new GitLabPullRequestCli.GitLabMergeRequestReadError({
@@ -659,7 +667,7 @@ describe("review decisions", () => {
         yield* unreadable.listChangeRequests(listing);
         yield* unreadable.listChangeRequests(listing);
         expect(graphqlFlags).toEqual([true, false, false]);
-        expect(versionReads).toBe(1);
+        expect(versionReads).toBe(2);
       }),
   );
 

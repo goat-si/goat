@@ -15,9 +15,7 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import * as SourceControlHost from "@goat/source-control-core/server/SourceControlHost";
 import { collectUint8StreamText } from "@goat/shared/collectStreamText";
 import type { SourceControlProviderContext } from "@goat/source-control-core/server/SourceControlProvider";
-
-// A Gitea list page can hold 50 pull request bodies; tea's output is otherwise capped at 1 MB.
-const API_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+import { HostRequestContext } from "../../../source-control-core/src/server/HostRequestContext.ts";
 
 const encodeApiBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -723,106 +721,30 @@ export const make = Effect.gen(function* () {
     return { command, login: login.name, repository, baseUrl: login.url.replace(/\/+$/, "") };
   });
   const resolveRepository = (input: ForgejoRepositoryInput) => resolveTarget(input);
+  // GOAT 2 has already admitted a snapshot for this fiber. Never consult fj keys, tea
+  // logins, or an ambient CLI account while executing a provider API call.
   const api = Effect.fn("ForgejoCli.api")(function* (input: ForgejoApiInput) {
-    const repository = yield* resolveTarget(
-      input,
-      input.path.replace(/^\/+/, "") === "user" && (!input.method || input.method === "GET"),
+    const context = yield* Effect.withFiber((fiber) =>
+      Effect.succeed(Context.getOrUndefined(fiber.context, HostRequestContext)),
     );
-    const stdin =
-      input.body === undefined
-        ? undefined
-        : yield* encodeApiBody(input.body).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ForgejoCliError({
-                  command: "tea",
-                  cwd: input.cwd,
-                  detail: "Could not encode the Forgejo request body.",
-                  cause,
-                }),
-            ),
-          );
-    let path = input.path.replace(/^\/+/, "");
-    if (input.repository && input.repository !== repository.repository) {
-      // Repository identities retain the server mount path; API routes do not.
-      const prefix = `repos/${input.repository.split("/").map(encodeURIComponent).join("/")}`;
-      if (path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`)) {
-        path = `repos/${repository.repository.split("/").map(encodeURIComponent).join("/")}${path.slice(prefix.length)}`;
-      }
+    const credential = context?.credential;
+    let origin: URL | undefined;
+    try { origin = credential ? new URL(credential.origin) : undefined; } catch { /* refused below */ }
+    if (!credential || credential.provider !== "forgejo" || !origin ||
+        !["http:", "https:"].includes(origin.protocol) || origin.origin !== credential.origin ||
+        !input.host || origin.host.toLowerCase() !== input.host.toLowerCase() ||
+        !/^[\x21-\x7e]+$/.test(credential.value)) {
+      return yield* new ForgejoCliError({ command: "fj", cwd: input.cwd,
+        reason: "authentication", detail: "No admitted Forgejo credential for this host." });
     }
-    if (repository.command === "fj") {
-      const token = (yield* readKeys(input.cwd)).hosts[repository.login]?.token;
-      if (!token)
-        return yield* new ForgejoCliError({
-          command: "fj",
-          cwd: input.cwd,
-          reason: "authentication",
-          detail: "fj has no credentials for this server.",
-        });
-      return yield* requestFj({
-        cwd: input.cwd,
-        baseUrl: repository.baseUrl,
-        token,
-        path,
-        ...(input.method === undefined ? {} : { method: input.method }),
-        ...(stdin === undefined ? {} : { body: stdin }),
-      });
-    }
-    const result = yield* execute({
-      cwd: input.cwd,
-      args: [
-        "api",
-        "--include",
-        "--login",
-        repository.login,
-        ...(repository.repository ? ["--repo", repository.repository] : []),
-        "--method",
-        input.method ?? "GET",
-        ...(input.body === undefined ? [] : ["--data", "@-"]),
-        `${repository.baseUrl}/api/v1/${path}`,
-      ],
-      ...(stdin === undefined ? {} : { stdin }),
-      maxOutputBytes: API_MAX_OUTPUT_BYTES,
-    });
-    // tea reports HTTP failures with exit code zero; use its response status.
-    const status = Number(/^HTTP\/\S+ (\d{3})/m.exec(result.stderr)?.[1]);
-    if (!status || status >= 400) {
-      const body = result.stdout.trim();
-      return yield* new ForgejoCliError({
-        command: "tea",
-        cwd: input.cwd,
-        ...(status ? { httpStatus: status } : {}),
-        ...(status === 401
-          ? { reason: "authentication" as const }
-          : status === 403
-            ? { reason: "forbidden" as const }
-            : status === 404
-              ? { reason: "not-found" as const }
-              : status === 429
-                ? { reason: "rate-limit" as const }
-                : {}),
-        detail:
-          status === 401 || status === 403
-            ? "Forgejo denied access. Check this server's `tea login` credentials and permissions."
-            : status === 404
-              ? "Forgejo repository or pull request was not found."
-              : status === 429
-                ? "Forgejo API rate limit exceeded."
-                : !status
-                  ? "Forgejo API request failed without an HTTP status."
-                  : body
-                    ? `Forgejo API request failed (HTTP ${status}): ${body}`
-                    : `Forgejo API request failed (HTTP ${status}).`,
-      });
-    }
-    if (result.stdoutTruncated)
-      return yield* new ForgejoCliError({
-        command: "tea",
-        cwd: input.cwd,
-        reason: "invalid-response",
-        detail: "Forgejo API response exceeded the output size limit.",
-      });
-    return result;
+    const body = input.body === undefined ? undefined : yield* encodeApiBody(input.body).pipe(
+      Effect.mapError(() => new ForgejoCliError({ command: "fj", cwd: input.cwd,
+        detail: "Could not encode the Forgejo request body." })),
+    );
+    return yield* requestFj({ cwd: input.cwd, baseUrl: origin.origin, token: credential.value,
+      path: input.path.replace(/^\/+/, ""),
+      ...(input.method === undefined ? {} : { method: input.method }),
+      ...(body === undefined ? {} : { body }) });
   });
   return ForgejoCli.of({ execute, listLogins, getAccount, resolveRepository, api });
 });

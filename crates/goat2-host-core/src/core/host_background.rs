@@ -592,7 +592,7 @@ impl Host {
         if disk_split {
             self.spawn_disk_monitor(clock_origin);
         }
-        let events = self.inner.pressure_refresh.clone();
+        let events = self.inner.pressure.refresh_events();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if adaptive {
             let events = events.clone();
@@ -656,6 +656,7 @@ impl Host {
                             || host
                                 .inner
                                 .pressure
+                                .monitor()
                                 .has_pending_stalls(std::time::SystemTime::now()));
                     was_active = *active.borrow_and_update() > 0;
                     schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);

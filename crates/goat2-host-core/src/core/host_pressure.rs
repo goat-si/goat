@@ -2,6 +2,73 @@
 
 use super::*;
 
+/// Disk and resource pressure state, held once as `Inner.pressure` (PART_HOT W4 A1). The fields and their
+/// locks are private to this module; the rest of core goes through the [Host] methods below or the
+/// accessors on this struct.
+pub(super) struct PressureState {
+    monitor: Arc<crate::pressure::Monitor>,
+    pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
+    /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
+    fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    disk_reader: disk_reader::DiskService,
+    disk_volumes: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, (PathBuf, u64, u64)>>,
+    disk_aliases: Mutex<HashMap<PathBuf, goat2_fleet::probe::DiskVolumeKey>>,
+    disk_versions: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
+    disk_retired: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
+    disk_overflow: Mutex<Option<DiskOverflow>>,
+    disk_refresh: tokio::sync::Notify,
+    pressure_refresh: Arc<tokio::sync::Notify>,
+    disk_sequence_floor: std::sync::atomic::AtomicU64,
+    resource_sampled: std::sync::atomic::AtomicBool,
+    pressure_feed: Mutex<()>,
+}
+
+impl PressureState {
+    pub(super) fn new(opts: &HostOptions) -> Self {
+        Self {
+            monitor: Arc::new(crate::pressure::Monitor::new(
+                opts.pressure_settings.clone(),
+                std::time::SystemTime::now(),
+            )),
+            pressure_now: tokio::sync::watch::channel(crate::pressure::Snapshot::quiet(
+                std::time::SystemTime::now(),
+            ))
+            .0,
+            fleet_reading: Mutex::new(None),
+            disk_volumes: Mutex::new(HashMap::new()),
+            disk_aliases: Mutex::new(HashMap::new()),
+            disk_versions: Mutex::new(HashMap::new()),
+            disk_retired: Mutex::new(HashMap::new()),
+            disk_overflow: Mutex::new(None),
+            disk_refresh: tokio::sync::Notify::new(),
+            pressure_refresh: Arc::new(tokio::sync::Notify::new()),
+            disk_sequence_floor: std::sync::atomic::AtomicU64::new(0),
+            resource_sampled: std::sync::atomic::AtomicBool::new(false),
+            pressure_feed: Mutex::new(()),
+            disk_reader: disk_reader::DiskService::new(opts.disk_reader.clone()),
+        }
+    }
+
+    /// The pressure monitor fed by the readings below.
+    pub(super) fn monitor(&self) -> &crate::pressure::Monitor {
+        &self.monitor
+    }
+
+    /// Wakes the resource sampler early (OS pressure events, a new hard hold).
+    pub(super) fn refresh_events(&self) -> Arc<tokio::sync::Notify> {
+        self.pressure_refresh.clone()
+    }
+}
+
+struct DiskOverflow {
+    key: goat2_fleet::probe::DiskVolumeKey,
+    path: PathBuf,
+    aliases: Vec<PathBuf>,
+    since: std::time::SystemTime,
+    sequence: Option<u64>,
+    _hold: Option<sched::AdmissionHold>,
+}
+
 impl Host {
     /// Whether starts use the adaptive, bounded disk probe.
     pub fn disk_preflight_enabled(&self) -> bool {
@@ -17,6 +84,7 @@ impl Host {
     /// True while a confirmed critical volume outside the bounded table is tracked.
     pub fn disk_overflow_active(&self) -> bool {
         self.inner
+            .pressure
             .disk_overflow
             .lock()
             .expect("disk overflow")
@@ -61,13 +129,13 @@ impl Host {
             );
             let attempt_stale = std::sync::atomic::AtomicBool::new(false);
             let read_home = async {
-                let value = self.inner.disk_reader.read(&home).await;
+                let value = self.inner.pressure.disk_reader.read(&home).await;
                 if !self.apply_disk_read(&home, value, interval) {
                     attempt_stale.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             };
             let read_cwd = async {
-                let value = self.inner.disk_reader.read(cwd).await;
+                let value = self.inner.pressure.disk_reader.read(cwd).await;
                 if !self.apply_disk_read(cwd, value, interval) {
                     attempt_stale.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -108,6 +176,7 @@ impl Host {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_disk_sequence_floor_for_test(&self, floor: u64) {
         self.inner
+            .pressure
             .disk_sequence_floor
             .store(floor, std::sync::atomic::Ordering::Relaxed);
     }
@@ -135,10 +204,30 @@ impl Host {
         now: std::time::SystemTime,
         sequence: Option<u64>,
     ) -> bool {
-        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
-        let mut volumes = self.inner.disk_volumes.lock().expect("disk volumes");
-        let mut aliases = self.inner.disk_aliases.lock().expect("disk aliases");
-        let mut versions = self.inner.disk_versions.lock().expect("disk versions");
+        let _serial = self
+            .inner
+            .pressure
+            .pressure_feed
+            .lock()
+            .expect("pressure feed");
+        let mut volumes = self
+            .inner
+            .pressure
+            .disk_volumes
+            .lock()
+            .expect("disk volumes");
+        let mut aliases = self
+            .inner
+            .pressure
+            .disk_aliases
+            .lock()
+            .expect("disk aliases");
+        let mut versions = self
+            .inner
+            .pressure
+            .disk_versions
+            .lock()
+            .expect("disk versions");
         let result_key = value
             .as_ref()
             .map(|(key, _, _)| key)
@@ -153,6 +242,7 @@ impl Host {
             && sequence
                 <= self
                     .inner
+                    .pressure
                     .disk_sequence_floor
                     .load(std::sync::atomic::Ordering::Relaxed)
         {
@@ -160,6 +250,7 @@ impl Host {
                 versions.get(key).is_some_and(|seen| *seen >= sequence)
                     || self
                         .inner
+                        .pressure
                         .disk_retired
                         .lock()
                         .expect("disk retired")
@@ -171,6 +262,7 @@ impl Host {
         if let (Some(sequence), Some(key)) = (sequence, result_key)
             && self
                 .inner
+                .pressure
                 .disk_retired
                 .lock()
                 .expect("disk retired")
@@ -188,6 +280,7 @@ impl Host {
         }
         let is_overflow = self
             .inner
+            .pressure
             .disk_overflow
             .lock()
             .expect("disk overflow")
@@ -227,11 +320,17 @@ impl Host {
                         .collect();
                     candidates.sort_by_key(|(rank, _, _)| *rank);
                     for (_, victim, representative) in candidates {
-                        if self.inner.pressure.forget_disk_volume(&representative) {
+                        if self
+                            .inner
+                            .pressure
+                            .monitor
+                            .forget_disk_volume(&representative)
+                        {
                             volumes.remove(&victim);
                             aliases.retain(|_, key| *key != victim);
                             if let Some(old) = versions.remove(&victim) {
                                 self.inner
+                                    .pressure
                                     .disk_sequence_floor
                                     .fetch_max(old, std::sync::atomic::Ordering::Relaxed);
                             }
@@ -294,11 +393,17 @@ impl Host {
             disk_total_bytes: value.as_ref().filter(|_| valid).map(|(_, _, total)| *total),
             ..Default::default()
         };
-        let snapshot = self
+        let snapshot =
+            self.inner
+                .pressure
+                .monitor
+                .feed_disk_at(&sample, representative, interval, now);
+        let mut cache = self
             .inner
             .pressure
-            .feed_disk_at(&sample, representative, interval, now);
-        let mut cache = self.inner.fleet_reading.lock().expect("fleet reading");
+            .fleet_reading
+            .lock()
+            .expect("fleet reading");
         let reading = cache.get_or_insert_with(Default::default);
         reading.disk_available_bytes = snapshot.disk_available_bytes;
         reading.disk_total_bytes = snapshot.disk_total_bytes;
@@ -316,7 +421,12 @@ impl Host {
         now: std::time::SystemTime,
         sequence: Option<u64>,
     ) -> bool {
-        let mut overflow = self.inner.disk_overflow.lock().expect("disk overflow");
+        let mut overflow = self
+            .inner
+            .pressure
+            .disk_overflow
+            .lock()
+            .expect("disk overflow");
         if overflow.is_none() {
             let Some((key, _, total)) = value.as_ref() else {
                 return false;
@@ -337,7 +447,7 @@ impl Host {
                     .hard_admission_enabled
                     .then(|| self.inner.sched.hold_new_runs()),
             });
-            self.inner.disk_refresh.notify_one();
+            self.inner.pressure.disk_refresh.notify_one();
         }
         let entry = overflow.as_mut().expect("overflow exists");
         if entry.path != path
@@ -373,13 +483,19 @@ impl Host {
             disk_total_bytes: value.as_ref().filter(|_| valid).map(|(_, _, total)| *total),
             ..Default::default()
         };
-        let mut snapshot = self
-            .inner
-            .pressure
-            .feed_disk_at(&sample, &entry.path, interval, now);
-        let cleared = if valid && self.inner.pressure.forget_disk_volume(&entry.path) {
+        let mut snapshot =
+            self.inner
+                .pressure
+                .monitor
+                .feed_disk_at(&sample, &entry.path, interval, now);
+        let cleared = if valid && self.inner.pressure.monitor.forget_disk_volume(&entry.path) {
             if let Some(sequence) = entry.sequence {
-                let mut retired = self.inner.disk_retired.lock().expect("disk retired");
+                let mut retired = self
+                    .inner
+                    .pressure
+                    .disk_retired
+                    .lock()
+                    .expect("disk retired");
                 if retired.len() >= 64
                     && !retired.contains_key(&entry.key)
                     && let Some((key, oldest)) = retired
@@ -389,19 +505,25 @@ impl Host {
                 {
                     retired.remove(&key);
                     self.inner
+                        .pressure
                         .disk_sequence_floor
                         .fetch_max(oldest, std::sync::atomic::Ordering::Relaxed);
                 }
                 retired.insert(entry.key.clone(), sequence);
             }
             let old = overflow.take();
-            snapshot = self.inner.pressure.snapshot();
+            snapshot = self.inner.pressure.monitor.snapshot();
             old
         } else {
             None
         };
         drop(overflow);
-        let mut cache = self.inner.fleet_reading.lock().expect("fleet reading");
+        let mut cache = self
+            .inner
+            .pressure
+            .fleet_reading
+            .lock()
+            .expect("fleet reading");
         let reading = cache.get_or_insert_with(Default::default);
         reading.disk_available_bytes = snapshot.disk_available_bytes;
         reading.disk_total_bytes = snapshot.disk_total_bytes;
@@ -419,6 +541,7 @@ impl Host {
             loop {
                 let mut paths: Vec<_> = host
                     .inner
+                    .pressure
                     .disk_volumes
                     .lock()
                     .expect("disk volumes")
@@ -427,6 +550,7 @@ impl Host {
                     .collect();
                 if let Some(path) = host
                     .inner
+                    .pressure
                     .disk_overflow
                     .lock()
                     .expect("disk overflow")
@@ -449,7 +573,7 @@ impl Host {
                     .map(|path| {
                         let host = host.clone();
                         async move {
-                            let value = host.inner.disk_reader.read(&path).await;
+                            let value = host.inner.pressure.disk_reader.read(&path).await;
                             (path, value)
                         }
                     })
@@ -466,7 +590,7 @@ impl Host {
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep_until(deadline) => break,
-                        _ = host.inner.disk_refresh.notified() => break,
+                        _ = host.inner.pressure.disk_refresh.notified() => break,
                         changed = active.changed() => {
                             if changed.is_err() { return; }
                             if *active.borrow_and_update() > 0 {
@@ -523,15 +647,27 @@ impl Host {
         sample: &crate::pressure::Sample,
         interval: Duration,
     ) {
-        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
-        *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
-        let snapshot = self
+        let _serial = self
             .inner
             .pressure
-            .feed(sample, interval, std::time::SystemTime::now());
+            .pressure_feed
+            .lock()
+            .expect("pressure feed");
+        *self
+            .inner
+            .pressure
+            .fleet_reading
+            .lock()
+            .expect("fleet reading") = Some(sample.reading());
+        let snapshot =
+            self.inner
+                .pressure
+                .monitor
+                .feed(sample, interval, std::time::SystemTime::now());
         self.publish_pressure(snapshot);
         if !self
             .inner
+            .pressure
             .resource_sampled
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
@@ -544,22 +680,34 @@ impl Host {
         sample: &crate::pressure::Sample,
         interval: Duration,
     ) {
-        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
+        let _serial = self
+            .inner
+            .pressure
+            .pressure_feed
+            .lock()
+            .expect("pressure feed");
         let mut reading = sample.reading();
-        let mut cache = self.inner.fleet_reading.lock().expect("fleet reading");
+        let mut cache = self
+            .inner
+            .pressure
+            .fleet_reading
+            .lock()
+            .expect("fleet reading");
         if let Some(old) = cache.as_ref() {
             reading.disk_available_bytes = old.disk_available_bytes;
             reading.disk_total_bytes = old.disk_total_bytes;
         }
         *cache = Some(reading);
         drop(cache);
-        let snapshot =
-            self.inner
-                .pressure
-                .feed_resources(sample, interval, std::time::SystemTime::now());
+        let snapshot = self.inner.pressure.monitor.feed_resources(
+            sample,
+            interval,
+            std::time::SystemTime::now(),
+        );
         self.publish_pressure(snapshot);
         if !self
             .inner
+            .pressure
             .resource_sampled
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
@@ -570,6 +718,7 @@ impl Host {
     pub(super) fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) {
         if let Some(overflow) = self
             .inner
+            .pressure
             .disk_overflow
             .lock()
             .expect("disk overflow")
@@ -587,7 +736,7 @@ impl Host {
                 message: "disk volume tracking is full; new runs are held until the additional volume recovers".to_owned(),
             });
         }
-        let before = self.inner.pressure_now.borrow().clone();
+        let before = self.inner.pressure.pressure_now.borrow().clone();
         if snapshot.level != before.level || snapshot.hard_hold != before.hard_hold {
             if snapshot.level == crate::pressure::Level::Ok {
                 tracing::info!(target: "goat2_host_core::core", level = snapshot.level.as_str(), "host pressure cleared");
@@ -612,23 +761,25 @@ impl Host {
         // admission with the old pressure.
         let level = snapshot.level;
         let hard_hold = snapshot.hard_hold;
-        self.inner.pressure_now.send_replace(snapshot);
+        self.inner.pressure.pressure_now.send_replace(snapshot);
         self.inner.sched.set_pressure(level, hard_hold);
         if hard_hold && !before.hard_hold {
-            self.inner.disk_refresh.notify_one();
-            self.inner.pressure_refresh.notify_one();
+            self.inner.pressure.disk_refresh.notify_one();
+            self.inner.pressure.pressure_refresh.notify_one();
         }
         self.inner.sched.touch();
     }
 
     pub(crate) fn has_resource_reading(&self) -> bool {
         self.inner
+            .pressure
             .resource_sampled
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn latest_fleet_reading(&self) -> Option<goat2_fleet::Reading> {
         self.inner
+            .pressure
             .fleet_reading
             .lock()
             .expect("fleet reading")
@@ -637,7 +788,7 @@ impl Host {
 
     /// This machine's pressure as last read (v1 HostPressure / HostDiskPressure).
     pub fn pressure(&self) -> crate::pressure::Snapshot {
-        self.inner.pressure_now.borrow().clone()
+        self.inner.pressure.pressure_now.borrow().clone()
     }
 
     /// Whether measured hard pressure or disk overflow holds new runs.
@@ -649,7 +800,7 @@ impl Host {
 
     /// Wakes on every pressure reading.
     pub fn watch_pressure(&self) -> tokio::sync::watch::Receiver<crate::pressure::Snapshot> {
-        self.inner.pressure_now.subscribe()
+        self.inner.pressure.pressure_now.subscribe()
     }
 
     /// Runs at once, runs waiting, and the threads held by pressure (lane C's HostAdmission).
@@ -683,3 +834,7 @@ impl Host {
         self.inner.sched.touch();
     }
 }
+
+#[cfg(test)]
+#[path = "disk_integration_tests.rs"]
+mod disk_integration_tests;

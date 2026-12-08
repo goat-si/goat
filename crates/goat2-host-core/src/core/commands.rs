@@ -2694,12 +2694,7 @@ impl WsHost for Host {
         };
         let status = crate::api::WsHost::host_status(self)?;
         let folders_not_responding = status.folders_not_responding;
-        let reading = self
-            .inner
-            .fleet_reading
-            .lock()
-            .expect("fleet reading")
-            .clone();
+        let reading = self.latest_fleet_reading();
         let sample = reading
             .and_then(|reading| {
                 goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)

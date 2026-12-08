@@ -8,7 +8,7 @@ import type {
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import { installForgePort } from "@v1/surfaces";
-import type { ForgePort } from "../v1/seam/goat2/forge/forgePort.ts";
+import type { ForgePort } from "@v1/surfaces";
 import { PullsMode } from "./PullsMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

@@ -495,6 +495,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const cli = Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        invalidateRestReads: () => undefined,
         withVerifiedCredential: (_, use) =>
           use({
             accountId: "101",

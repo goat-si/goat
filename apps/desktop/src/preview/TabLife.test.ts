@@ -769,8 +769,14 @@ it("managed popup navigate/goBack/goForward act directly on popup WebContents wi
     popupUrl = nextUrl;
   });
   const reload = mock.fn();
-  const goBack = mock.fn();
-  const goForward = mock.fn();
+  const goBack = mock.fn(() => {
+    popupUrl = "https://accounts.example.com/step1";
+    popupChild.listeners.get("did-navigate")?.();
+  });
+  const goForward = mock.fn(() => {
+    popupUrl = "https://accounts.example.com/step2";
+    popupChild.listeners.get("did-navigate")?.();
+  });
   const popupChild = makeListenedWebContents(402);
   Object.assign(popupChild.webContents, {
     getURL: () => popupUrl,
@@ -873,6 +879,92 @@ it("managed popup navigate/goBack/goForward act directly on popup WebContents wi
   assert.equal(store.get().has(closedPopupId), false, "closed popup navigate must never insert a zombie TabStore entry");
 
   await life.closeTab("tab-popup-nav");
+});
+
+it("NEW-P2-BACK-STALE-URL: goBack/goForward await navigation commit so TabStore has updated URL, and timeout rejects without DispatchExpiredError", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const { DispatchExpiredError } = await import("./automation/AutomationPort.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const guest = makeListenedWebContents(501);
+  let currentUrl = "https://example.test/page-2";
+  let canBack = true;
+  let canFwd = false;
+  let emitBackNav = true;
+  Object.assign(guest.webContents, {
+    getURL: () => currentUrl,
+    getTitle: () => "Page",
+    isDestroyed: () => false,
+    isLoading: () => false,
+    setWindowOpenHandler: mock.fn(),
+    navigationHistory: {
+      canGoBack: () => canBack,
+      canGoForward: () => canFwd,
+      goBack: () => {
+        if (!emitBackNav) return;
+        queueMicrotask(() => {
+          currentUrl = "https://example.test/page-1";
+          canBack = false;
+          canFwd = true;
+          guest.listeners.get("did-navigate")?.();
+        });
+      },
+      goForward: () => {
+        queueMicrotask(() => {
+          currentUrl = "https://example.test/page-2";
+          canBack = true;
+          canFwd = false;
+          (guest.listeners.get("did-navigate-in-page") as ((...args: unknown[]) => void) | undefined)?.({}, currentUrl, true);
+        });
+      },
+    },
+  });
+  kit.setFromId((id) => (id === 501 ? guest.webContents : null));
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async () => {},
+    ensureControlSession: async () => ({}),
+    leaveBusyPage: async () => {},
+    resumeIfFrozen: async () => {},
+  };
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: {
+      attach: () => () => {},
+      syncMenuShortcuts: () => {},
+      isExplicitHumanTakeover: () => false,
+    } as never,
+    screencast: {
+      keepFrameCaptureWebContentsUnthrottled: async () => {},
+      restoreRecordingCursor: () => {},
+      withIdleSession: async (_tabId, work) => work(),
+    },
+    mainWindow: () => undefined,
+  });
+  await life.createTab("tab-history-wait");
+  await life.registerWebview("tab-history-wait", 501);
+
+  await life.goBack("tab-history-wait");
+  const afterBack = store.get().get("tab-history-wait");
+  assert.equal(afterBack?.navStatus.kind, "Success");
+  assert.equal(afterBack?.navStatus.kind === "Success" ? afterBack.navStatus.url : "", "https://example.test/page-1");
+
+  await life.goForward("tab-history-wait");
+  const afterFwd = store.get().get("tab-history-wait");
+  assert.equal(afterFwd?.navStatus.kind, "Success");
+  assert.equal(afterFwd?.navStatus.kind === "Success" ? afterFwd.navStatus.url : "", "https://example.test/page-2");
+
+  // Timeout after dispatch must NOT throw DispatchExpiredError (so AutomationPorts settles as unknown/unverifiable).
+  emitBackNav = false;
+  await assert.rejects(
+    () => life.goBack("tab-history-wait", performance.now() + 80),
+    (err: unknown) => err instanceof Error && !(err instanceof DispatchExpiredError),
+  );
+  await life.closeTab("tab-history-wait");
 });
 
 it("Input.withAgentInputInjection falls back to resolvePopup when tab is absent from TabStore", async () => {

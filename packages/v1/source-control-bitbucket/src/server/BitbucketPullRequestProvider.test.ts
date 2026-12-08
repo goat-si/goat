@@ -69,8 +69,11 @@ for (const operation of [
   "listComments",
   "listCommits",
 ] as const) {
+  // GOAT 2 (forge helper adaptation): a detail read fails closed when mergeability, checks or the permission read fails,
+  // so a partial detail is never shown. GOAT 1 recovered those reads; activity still recovers comments and commits.
+  const recovers = operation === "listComments" || operation === "listCommits";
   it.effect.each(["response", "body read"])(
-    `preserves rate limits from ${operation} on %s errors while recovering other optional-read failures`,
+    `preserves rate limits from ${operation} on %s errors while ${recovers ? "recovering other optional-read failures" : "failing closed on other failures"}`,
     (variant) =>
       Effect.gen(function* () {
         const pullRequest = Result.getOrThrow(
@@ -128,7 +131,7 @@ for (const operation of [
               failure: { reason: "rate-limited", retryAt: 120_000 },
             });
           } else {
-            expect(result._tag).toBe("Success");
+            expect(result._tag).toBe(recovers ? "Success" : "Failure");
           }
         }
       }),

@@ -691,15 +691,6 @@ fn disk_rank(
     )
 }
 
-struct DiskOverflow {
-    key: goat2_fleet::probe::DiskVolumeKey,
-    path: PathBuf,
-    aliases: Vec<PathBuf>,
-    since: std::time::SystemTime,
-    sequence: Option<u64>,
-    _hold: Option<sched::AdmissionHold>,
-}
-
 pub struct Inner {
     doorbell: OnceLock<crate::push::doorbell::Doorbell>,
     pub(crate) opts: HostOptions,
@@ -737,21 +728,8 @@ pub struct Inner {
     /// gone (its completion could not be saved) is settled by the next request.
     pub(crate) title_running: Mutex<std::collections::HashSet<ThreadId>>,
     pub(crate) sched: Arc<Scheduler>,
-    pressure: Arc<crate::pressure::Monitor>,
-    pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
-    /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
-    fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
-    disk_reader: disk_reader::DiskService,
-    disk_volumes: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, (PathBuf, u64, u64)>>,
-    disk_aliases: Mutex<HashMap<PathBuf, goat2_fleet::probe::DiskVolumeKey>>,
-    disk_versions: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
-    disk_retired: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
-    disk_overflow: Mutex<Option<DiskOverflow>>,
-    disk_refresh: tokio::sync::Notify,
-    pressure_refresh: Arc<tokio::sync::Notify>,
-    disk_sequence_floor: std::sync::atomic::AtomicU64,
-    resource_sampled: std::sync::atomic::AtomicBool,
-    pressure_feed: Mutex<()>,
+    /// Disk and resource pressure (core/host_pressure.rs); its locks are private to that module.
+    pressure: host_pressure::PressureState,
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
@@ -1155,9 +1133,6 @@ mod tool_output_seal_tests;
 /// diagnostics log with what the person can do (Windows: the permissions are what is checked).
 #[cfg(all(test, windows))]
 mod keys_status_tests;
-
-#[cfg(test)]
-mod disk_integration_tests;
 
 #[cfg(test)]
 mod host_tokens_tests;

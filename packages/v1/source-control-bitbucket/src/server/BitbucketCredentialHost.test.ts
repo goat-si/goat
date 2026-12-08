@@ -8,6 +8,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as SourceControlRateLimit from "@goat/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceControlHost";
 import * as BitbucketApi from "./BitbucketApi.ts";
+import { admittedLayer } from "./BitbucketApi.testkit.ts";
 
 it.effect("uses the operator configured API host when resolving a saved credential", () => {
   const seen: Array<string | undefined> = [];
@@ -37,6 +38,9 @@ it.effect("uses the operator configured API host when resolving a saved credenti
       }),
     ),
     Layer.provideMerge(NodeServices.layer),
+    // GOAT 2 (forge helper adaptation): the helper admits this request's credential; the settings port answers its
+    // secret for the configured API host.
+    Layer.merge(admittedLayer({ provider: "bitbucket", origin: "https://api.internal", value: "admitted-token", field: "accessToken" })),
   );
   return Effect.gen(function* () {
     yield* (yield* BitbucketApi.BitbucketApi).probeAuth;

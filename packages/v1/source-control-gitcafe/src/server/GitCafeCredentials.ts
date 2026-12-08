@@ -1,21 +1,11 @@
-import * as Cache from "effect/Cache";
+import { HostRequestContext, normalizeDestination } from "../../../source-control-core/src/server/HostRequestContext.ts";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@goat/shared/HostProcess";
-import * as SourceControlHost from "@goat/source-control-core/server/SourceControlHost";
-import { readSourceControlHostSettings } from "@goat/source-control-core/shared/definition";
 
-import * as GitCafeClient from "../shared/definition.ts";
 
-const TOKEN_TTL = Duration.minutes(5);
-const MISSING_TTL = Duration.seconds(10);
 
 export interface GitCafeCredential {
   readonly host: string;
@@ -94,117 +84,22 @@ export function environmentToken(
   return env.CAFE_TOKEN?.trim() || null;
 }
 
-function credentialPassword(output: string): string | null {
-  for (const line of output.split(/\r?\n/u)) {
-    if (line.startsWith("password=")) return line.slice("password=".length).trim() || null;
-  }
-  return null;
-}
-
-/** @public */
+// GOAT 2: the admitted fiber is the only credential source. No provider-local cache,
+// environment, or CLI account is allowed to replace its snapshot.
 export const make = Effect.gen(function* () {
-  const sourceControlHost = yield* SourceControlHost.SourceControlHost;
-  const { process } = sourceControlHost;
-  const environment = yield* HostProcess.Environment;
-  const workingDirectory = yield* HostProcess.WorkingDirectory;
-
-  /** cafe has no auth-token command; its credential helper keeps tokens out of argv/logs. */
-  const fromCafe = (host: string) =>
-    process
-      .run({
-        operation: "GitCafeCredentials.get",
-        command: "cafe",
-        args: ["auth", "http", "credential", "--host", `https://${host}/api`, "get"],
-        cwd: workingDirectory,
-        stdin: `protocol=https\nhost=${host}\n\n`,
-        env: { CAFE_NO_UPDATE_CHECK: "1" },
-        timeoutMs: 10_000,
-      })
-      .pipe(
-        Effect.mapError((error) =>
-          error._tag === "VcsProcessSpawnError" &&
-          error.cause instanceof PlatformError.PlatformError &&
-          error.cause.reason._tag === "NotFound"
-            ? new GitCafeCliMissingError({ host })
-            : error._tag === "VcsProcessExitError"
-              ? new GitCafeNotSignedInError({ host })
-              : error._tag === "VcsProcessTimeoutError"
-                ? new GitCafeCliTimeoutError({ host, timeoutMs: error.timeoutMs, cause: error })
-                : new GitCafeCliFailedError({ host, cause: error }),
-        ),
-        Effect.map((output) => credentialPassword(output.stdout)),
-        Effect.filterOrFail(
-          (token): token is string => token !== null,
-          () => new GitCafeNotSignedInError({ host }),
-        ),
-      );
-
-  const fromSettings = (host: string) =>
-    normalizeHost(host) !== DEFAULT_HOST
-      ? Effect.succeed(null)
-      : sourceControlHost.settings.getWithSecrets(GitCafeClient.definition.kind, host).pipe(
-          Effect.map(
-            (settings) =>
-              readSourceControlHostSettings(
-                GitCafeClient.settings,
-                settings.sourceControlHosts[GitCafeClient.definition.kind],
-              ).token || null,
-          ),
-          Effect.mapError(
-            () =>
-              new GitCafeCliFailedError({
-                host,
-                cause: new Error("Could not read saved credential"),
-              }),
-          ),
-        );
-
-  const lookup = Effect.fn("GitCafeCredentials.lookup")(function* (
-    host: string,
-  ): Effect.fn.Return<GitCafeCredential, GitCafeCredentialUnavailableError> {
-    const fromEnv = environmentToken(host, environment);
-    const token = fromEnv ?? (yield* fromCafe(host));
-    return { host, token: Redacted.make(token), source: fromEnv !== null ? "env" : "cafe" };
+  const current = (host: string) => Effect.withFiber((fiber) => {
+    const credential = Context.getOrUndefined(fiber.context, HostRequestContext)?.credential;
+    const requested = normalizeDestination(host);
+    if (!credential || credential.provider !== "gitcafe" || !credential.origin.startsWith("https://") || !requested ||
+        requested !== normalizeDestination(credential.origin) || !credential.value.trim()) {
+      return Effect.fail(new GitCafeNotSignedInError({ host: normalizeHost(host) }));
+    }
+    return Effect.succeed({ host: requested, token: Redacted.make(credential.value), source: "settings" as const });
   });
-
-  const cache = yield* Cache.makeWith(lookup, {
-    capacity: 4,
-    timeToLive: (exit) =>
-      Exit.isSuccess(exit)
-        ? TOKEN_TTL
-        : Exit.findErrorOption(exit).pipe(
-              Option.exists(
-                (error) =>
-                  error._tag === "GitCafeCliFailedError" || error._tag === "GitCafeCliTimeoutError",
-              ),
-            )
-          ? Duration.zero
-          : MISSING_TTL,
-  });
-
   return GitCafeCredentials.of({
-    get: Effect.fn("GitCafeCredentials.get")(function (host) {
-      return fromSettings(host).pipe(
-        Effect.flatMap(
-          (saved): Effect.Effect<GitCafeCredential, GitCafeCredentialUnavailableError> =>
-            saved === null
-              ? Cache.get(cache, normalizeHost(host))
-              : Effect.succeed({
-                  host: normalizeHost(host),
-                  token: Redacted.make(saved),
-                  source: "settings",
-                }),
-        ),
-      );
-    }),
-    invalidate: Effect.fn("GitCafeCredentials.invalidate")(function (host) {
-      return Cache.invalidate(cache, normalizeHost(host));
-    }),
-    cliEnv: Effect.fn("GitCafeCredentials.cliEnv")(function (host) {
-      return fromSettings(host).pipe(
-        Effect.map((saved) => (saved === null ? {} : { CAFE_TOKEN: saved })),
-      );
-    }),
+    get: current,
+    invalidate: () => Effect.void,
+    cliEnv: (host) => current(host).pipe(Effect.map((credential) => ({ CAFE_TOKEN: Redacted.value(credential.token) }))),
   });
 });
 

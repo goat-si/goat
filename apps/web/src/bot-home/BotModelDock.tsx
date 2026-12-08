@@ -32,7 +32,7 @@ import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
 import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { useFleetLoad } from "../v1/seam/goat2/hostLoad.ts";
+import { useFleetLoad } from "@v1/surfaces";
 import { modelDockActionLabel, replyCaptionAriaPrefix, modelDockText, replyFallbackLabel, replyOverrideModelLabel, type ModelDockLocale } from "@goat2/contracts-rs";
 import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, StatusCheckingGlyph } from "./BotSvgChips.tsx";
 

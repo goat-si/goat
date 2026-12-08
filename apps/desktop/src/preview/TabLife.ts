@@ -9,7 +9,7 @@ import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
-import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
+import { loadUrlAllowingRedirects, navigateHistoryAndWait, stopLoad } from "./loadUrlAllowingRedirects.ts";
 import {
   adoptManagedPopupTab,
   composePopupAttachCleanup,
@@ -917,7 +917,7 @@ export const createTabLife = (deps: {
   const withWebContents = async (
     operation: string,
     tabId: string,
-    use: (wc: Electron.WebContents) => void,
+    use: (wc: Electron.WebContents) => void | Promise<void>,
     deadlineAt?: number,
   ): Promise<void> => {
     const wc = requireWebContents(tabId);
@@ -925,7 +925,7 @@ export const createTabLife = (deps: {
     if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc, deadlineAt);
     else await control.resumeIfFrozen(wc);
     if (expired(deadlineAt)) throw new DispatchExpiredError();
-    attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
+    await attemptPromise({ operation, tabId, webContentsId: wc.id }, async () => { await use(wc); });
   };
 
   const applyZoom = async (tabId: string, transform: (current: number) => number): Promise<void> => {
@@ -973,8 +973,8 @@ export const createTabLife = (deps: {
     reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose,
     registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
-    goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); }, deadlineAt),
-    goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => { if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); }, deadlineAt),
+    goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt),
+    goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => navigateHistoryAndWait(wc, "forward", deadlineAt, deadlineClock), deadlineAt),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
     stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => { stopLoad(wc); paintWatches.get(wc.id)?.cancel(); }),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),

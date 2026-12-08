@@ -141,3 +141,67 @@ export function loadUrlAllowingRedirects(wc: Electron.WebContents, url: string):
     throw error;
   });
 }
+
+const HISTORY_NAV_WAIT_MS = 5_000;
+
+/**
+ * Triggers Chromium history navigation (`goBack` / `goForward`) and waits for the navigation commit
+ * (`did-navigate`, `did-navigate-in-page`, or main-frame `did-fail-load`) within the bounded deadline.
+ * A timeout or premature destruction rejects with a regular Error (never `DispatchExpiredError`) so
+ * callers record an honest `unknown` / `unverifiable` outcome after dispatch.
+ */
+export function navigateHistoryAndWait(
+  wc: Electron.WebContents,
+  direction: "back" | "forward",
+  deadlineAt?: number,
+  now: () => number = () => Date.now(),
+): Promise<void> {
+  const can = direction === "back" ? wc.navigationHistory.canGoBack() : wc.navigationHistory.canGoForward();
+  if (!can) return Promise.resolve();
+  const remaining = deadlineAt !== undefined ? Math.max(0, deadlineAt - now()) : HISTORY_NAV_WAIT_MS;
+  const timeoutMs = Math.min(HISTORY_NAV_WAIT_MS, Math.max(50, remaining));
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      detach();
+      fn();
+    };
+    const onNavigate = () => finish(resolve);
+    const onInPage = (_event: unknown, _url?: string, isMainFrame?: boolean) => {
+      if (isMainFrame === false) return;
+      finish(resolve);
+    };
+    const onFail = (_event: unknown, code: number, _desc: string, _url: string, isMainFrame?: boolean) => {
+      if (isMainFrame === false || code === ERR_ABORTED) return;
+      finish(resolve);
+    };
+    const onDestroyed = () => finish(() => reject(new Error(`history ${direction} aborted: webContents destroyed`)));
+    const detach = () => {
+      try {
+        wc.off("did-navigate", onNavigate);
+        wc.off("did-navigate-in-page", onInPage as never);
+        wc.off("did-fail-load", onFail as never);
+        wc.off("destroyed", onDestroyed);
+      } catch {
+        // destroyed webContents
+      }
+    };
+    wc.on("did-navigate", onNavigate);
+    wc.on("did-navigate-in-page", onInPage as never);
+    wc.on("did-fail-load", onFail as never);
+    wc.on("destroyed", onDestroyed);
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(`history ${direction} did not commit within ${timeoutMs}ms`))),
+      timeoutMs,
+    );
+    try {
+      if (direction === "back") wc.navigationHistory.goBack();
+      else wc.navigationHistory.goForward();
+    } catch (error) {
+      finish(() => reject(error));
+    }
+  });
+}

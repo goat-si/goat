@@ -7,6 +7,7 @@ import * as Result from "effect/Result";
 import type * as SourceControlHost from "@goat/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceControlHost";
 import * as GitLabCli from "./GitLabCli.ts";
+import * as TestGitLabCli from "./gitLabCli.testkit.ts";
 
 it.effect("sends the merge request description over stdin", () => {
   const run = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>(() =>
@@ -28,6 +29,7 @@ it.effect("sends the merge request description over stdin", () => {
     assert.isTrue(call?.args.includes("description=@-") ?? false);
     assert.isFalse(call?.args.some((arg) => arg.includes(bodyFile)) ?? true);
   }).pipe(
+    TestGitLabCli.bind(run),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -54,6 +56,7 @@ it.effect("sends an empty description as empty stdin", () => {
     });
     assert.equal(run.mock.calls[0]?.[0].stdin, "");
   }).pipe(
+    TestGitLabCli.bind(run),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({ stream: () => Stream.empty }),

@@ -263,6 +263,7 @@ export const make = Effect.gen(function* () {
             provider: SourceControlProviderKind.make("gitcafe"),
             operation,
             reason: error.reason,
+            ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
             detail: error.detail,
             cause: error,
           }),
@@ -631,21 +632,6 @@ export const make = Effect.gen(function* () {
       return yield* failure(operation, `GitCafe's stack operation ${outcome.state}.`);
   });
 
-  // GitCafe's pulls carry no line totals, and linked pull requests are summarized every minute,
-  // so hunk totals are held per compared pair of commits. The file list that names the pair is
-  // cheap; a retarget or a landed parent layer moves the base without moving the head.
-  const lineTotals = new Map<string, { readonly additions: number; readonly deletions: number }>();
-  // The compared pair follows from the head and the target tip the pull reports, so while neither
-  // moves the stats are reused without listing the files again.
-  const statsByTips = new Map<
-    string,
-    { readonly changedFiles: number; readonly additions?: number; readonly deletions?: number }
-  >();
-  const remember = <K, V>(cache: Map<K, V>, key: K, value: V) => {
-    if (cache.size >= LINE_STATS_CACHE_SIZE) cache.delete(cache.keys().next().value!);
-    cache.set(key, value);
-  };
-
   // readLineStats owns the span.
   const countLines = Effect.fnUntraced(function* (input: PullRef, version: number) {
     const path = yield* pullPath("getChangeRequest", input);
@@ -680,13 +666,8 @@ export const make = Effect.gen(function* () {
         complete: true,
         stats: { changedFiles: 0, additions: 0, deletions: 0 },
       };
-    const key = `${input.host} ${input.repository.toLowerCase()} ${input.number} ${revision.baseOid} ${revision.headOid}`;
-    const held = lineTotals.get(key);
     const { headOid } = revision;
-    // A listing that stopped before its last page counts only part of the diff, so nothing is held.
     const listed = after === null;
-    if (held !== undefined)
-      return { headOid, complete: listed, stats: { changedFiles: files.length, ...held } };
     const tooMany = files.length > LINE_STATS_MAX_FILES;
     const details = files.some((file) => file.additions !== undefined)
       ? Option.some(files)
@@ -698,7 +679,8 @@ export const make = Effect.gen(function* () {
             { concurrency: 4 },
           ).pipe(
             Effect.map((batches) => batches.flat()),
-            Effect.option,
+            Effect.map(Option.some),
+            Effect.catchIf((error) => error.reason !== "unauthenticated" && error.reason !== "rate-limited", () => Effect.succeed(Option.none())),
           );
     // Unread hunks leave the lines unknown rather than zero; the file count still stands.
     if (Option.isNone(details))
@@ -708,7 +690,6 @@ export const make = Effect.gen(function* () {
       additions: counted.reduce((total, file) => total + (file.additions ?? 0), 0),
       deletions: counted.reduce((total, file) => total + (file.deletions ?? 0), 0),
     };
-    if (listed) remember(lineTotals, key, totals);
     return { headOid, complete: listed, stats: { changedFiles: files.length, ...totals } };
   });
 
@@ -716,17 +697,7 @@ export const make = Effect.gen(function* () {
     input: PullRef,
     pull: Json.GitCafePullDetail,
   ) {
-    const tipsKey =
-      pull.headOid === null || pull.observedBaseOid == null
-        ? null
-        : `${input.host} ${input.repository.toLowerCase()} ${input.number} ${pull.targetBranch} ${pull.observedBaseOid} ${pull.headOid}`;
-    const heldStats = tipsKey === null ? undefined : statsByTips.get(tipsKey);
-    if (heldStats !== undefined) return heldStats;
     const stats = yield* countLines(input, pull.version);
-    // A failed hunk read is retried next time rather than held as unknown, and a head that moved
-    // between the two reads would hold another pair's stats.
-    if (tipsKey !== null && stats.complete && stats.headOid === pull.headOid)
-      remember(statsByTips, tipsKey, stats.stats);
     return stats.stats;
   });
 
@@ -903,7 +874,7 @@ export const make = Effect.gen(function* () {
         const changes =
           pull.headOid === null
             ? null
-            : yield* readLineStats(input, pull).pipe(Effect.orElseSucceed(() => null));
+            : yield* readLineStats(input, pull).pipe(Effect.catchIf((error) => error.reason !== "unauthenticated" && error.reason !== "rate-limited", () => Effect.succeed(null)));
         // A count that could not be read is absent rather than zero.
         const {
           additions: _additions,
@@ -937,7 +908,7 @@ export const make = Effect.gen(function* () {
               ),
           pull.headOid === null
             ? Effect.succeed(null)
-            : readLineStats(input, pull).pipe(Effect.orElseSucceed(() => null)),
+            : readLineStats(input, pull).pipe(Effect.catchIf((error) => error.reason !== "unauthenticated" && error.reason !== "rate-limited", () => Effect.succeed(null))),
           // Reviewers need `pr:review:read`, which a contents-only token lacks.
           readPages("getChangeRequest", input, `${path}/reviewers`, Json.GitCafeActorEntries).pipe(
             // @effect-diagnostics-next-line catchConditionalRefailToCatchIf:off - catchIf widens this paginated result to any in tsc-rs.

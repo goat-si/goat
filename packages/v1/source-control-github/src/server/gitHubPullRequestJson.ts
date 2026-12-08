@@ -946,6 +946,8 @@ export function toPullRequestWatchFingerprint(
 }
 
 export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
+  readonly labelsComplete: boolean;
+  readonly mergeStateStatus: string;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
   readonly maintainerCanModify: boolean;
   readonly canEditMaintainerEdits: boolean;
@@ -1005,7 +1007,11 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
       labels: nodesOf(pr.labels),
       statusCheckRollup: toCheckContexts(nodesOf(contexts)),
     }),
+    labelsComplete: pr.labels !== null && pr.labels.nodes !== null && !pr.labels.pageInfo.hasNextPage &&
+      pr.labels.nodes.length <= 100 && pr.labels.totalCount === pr.labels.nodes.length &&
+      pr.labels.nodes.every((label) => label !== null && label.name.trim().length > 0 && !/\p{Cc}/u.test(label.name) && /^[0-9a-f]{6}$/iu.test(label.color)),
     headRepositoryNameWithOwner: trimmed(pr.headRepository?.nameWithOwner),
+    mergeStateStatus: pr.mergeStateStatus,
     maintainerCanModify: pr.maintainerCanModify,
     canEditMaintainerEdits:
       pr.state === "OPEN" &&
@@ -1265,7 +1271,11 @@ export function toReviewDismissalsPage(result: ReviewDismissals.Result): {
 
 function toThreadComment(comment: ThreadComment, viewer: string | null): PullRequestThreadComment {
   const reviewUrl = trimmed(comment.pullRequestReview?.url);
+  const hunk = comment.diffHunk && Buffer.byteLength(comment.diffHunk, "utf8") <= 8192 ? comment.diffHunk : undefined;
   return {
+    ...(hunk ? { diffHunk: hunk,
+      ...(comment.originalStartLine !== null && comment.originalStartLine > 0 ? { originalStartLine: comment.originalStartLine } : {}),
+      ...(comment.originalLine !== null && comment.originalLine > 0 ? { originalLine: comment.originalLine } : {}) } : {}),
     id: comment.id,
     author: toActor(comment.author),
     body: comment.body,

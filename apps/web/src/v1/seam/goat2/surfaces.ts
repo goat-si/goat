@@ -408,3 +408,48 @@ export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
 export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
 export { toggleThreadRightPanelMaximized } from "./rightPanel/V1ThreadRightPanel";
 export { requestThreadRename } from "./RenameThreadDialog";
+
+// PART_HOT W4 §6 W3-W6: what single GOAT 2 callers and their tests took from seam files by path.
+import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
+import { machineSample as machineSampleFn, useFleetLoad as useFleetLoadFn } from "./hostLoad.ts";
+import { pushSidebarUndo as pushSidebarUndoFn } from "../components/sidebar/sidebarUndoStore.ts";
+import { CHAT_LANE_PADDING as CHAT_LANE_PADDING_VALUE } from "./timeline/chatLanePadding.ts";
+import { parseStandaloneComposerSlashCommand as parseStandaloneComposerSlashCommandFn } from "../composer-logic.ts";
+import { formatCloneFailureMessage as formatCloneFailureMessageFn } from "./projectCloneFormatting.ts";
+import {
+  getAgentCursorSettings as getAgentCursorSettingsFn,
+  getHostAgentCursorSettings as getHostAgentCursorSettingsFn,
+  resetAgentCursorSettingsForTests as resetAgentCursorSettingsForTestsFn,
+  syncHostAgentCursorSettings as syncHostAgentCursorSettingsFn,
+} from "./browser/agentCursorSettings.ts";
+import { useCuaCopy as useCuaCopyFn } from "./cua/cuaCopy.ts";
+import { useEscEmergencyStop as useEscEmergencyStopFn } from "./cua/ComputerUseEscStopNotice.tsx";
+import { deriveThreadComputerUseStatus as deriveThreadComputerUseStatusFn } from "./cua/ThreadComputerUseStrip.tsx";
+import {
+  noteBrowserOwner as noteBrowserOwnerFn,
+  notePersonInput as notePersonInputFn,
+  reloadPersonHoldsForTests as reloadPersonHoldsForTestsFn,
+  usePersonHeldBrowserTabs as usePersonHeldBrowserTabsStore,
+} from "./browser/personHold.ts";
+import { countFleetUpdateMachines as countFleetUpdateMachinesFn } from "./updates/updateEverything.logic.ts";
+import { useNavigate as useV1NavigateFn } from "../npm/tanstack-react-router";
+export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProjectFn;
+export const useFleetLoad: typeof Api.useFleetLoad = useFleetLoadFn;
+export const machineSample: typeof Api.machineSample = machineSampleFn;
+export const pushSidebarUndo: typeof Api.pushSidebarUndo = pushSidebarUndoFn;
+export const CHAT_LANE_PADDING: typeof Api.CHAT_LANE_PADDING = CHAT_LANE_PADDING_VALUE;
+export const parseStandaloneComposerSlashCommand: typeof Api.parseStandaloneComposerSlashCommand = parseStandaloneComposerSlashCommandFn;
+export const formatCloneFailureMessage: typeof Api.formatCloneFailureMessage = formatCloneFailureMessageFn;
+export const syncHostAgentCursorSettings: typeof Api.syncHostAgentCursorSettings = syncHostAgentCursorSettingsFn;
+export const getHostAgentCursorSettings: typeof Api.getHostAgentCursorSettings = getHostAgentCursorSettingsFn;
+export const getAgentCursorSettings: typeof Api.getAgentCursorSettings = getAgentCursorSettingsFn;
+export const resetAgentCursorSettingsForTests: typeof Api.resetAgentCursorSettingsForTests = resetAgentCursorSettingsForTestsFn;
+export const useCuaCopy: typeof Api.useCuaCopy = useCuaCopyFn;
+export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
+export const deriveThreadComputerUseStatus: typeof Api.deriveThreadComputerUseStatus = deriveThreadComputerUseStatusFn;
+export const usePersonHeldBrowserTabs: typeof Api.usePersonHeldBrowserTabs = usePersonHeldBrowserTabsStore;
+export const noteBrowserOwner: typeof Api.noteBrowserOwner = noteBrowserOwnerFn;
+export const notePersonInput: typeof Api.notePersonInput = notePersonInputFn;
+export const reloadPersonHoldsForTests: typeof Api.reloadPersonHoldsForTests = reloadPersonHoldsForTestsFn;
+export const countFleetUpdateMachines: typeof Api.countFleetUpdateMachines = countFleetUpdateMachinesFn;
+export const useV1Navigate: typeof Api.useV1Navigate = useV1NavigateFn;

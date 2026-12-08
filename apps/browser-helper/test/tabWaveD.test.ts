@@ -235,11 +235,21 @@ describe("Wave D B-P1-3 & B-P2: browser-helper fetch, popup registration, and HT
 
     assert.equal(outcome.kind, "ok");
     assert.equal(mouseDrags.length, 1);
-    const probeCall = cdpCalls.find((c) => c.method === "Runtime.evaluate");
-    assert.equal(probeCall?.params?.["throwOnSideEffect"], true, "draggable probe must be side-effect-free");
-    const dragTypes = cdpCalls
-      .filter((c) => c.method === "Input.dispatchDragEvent")
-      .map((c) => c.params?.["type"]);
-    assert.deepEqual(dragTypes, ["dragEnter", "dragOver", "drop"]);
+    const evalCalls = cdpCalls.filter((c) => c.method === "Runtime.evaluate");
+    assert.equal(evalCalls.length, 2, "expected side-effect-free draggable probe + single synthetic HTML5 drag script");
+    assert.equal(evalCalls[0]?.params?.["throwOnSideEffect"], true, "draggable probe must be side-effect-free");
+    assert.match(String(evalCalls[0]?.params?.["expression"] ?? ""), /d\.matches/, "probe must check self-node sensitivity");
+    const dragExpr = String(evalCalls[1]?.params?.["expression"] ?? "");
+    assert.match(dragExpr, /dragstart/);
+    assert.match(dragExpr, /dragenter/);
+    assert.match(dragExpr, /dragover/);
+    assert.match(dragExpr, /drop/);
+    assert.match(dragExpr, /dragend/);
+    assert.match(dragExpr, /text\/uri-list/);
+    assert.equal(
+      cdpCalls.filter((c) => c.method === "Input.dispatchDragEvent").length,
+      0,
+      "synthetic HTML5 drag must replace Input.dispatchDragEvent with zero double-drop",
+    );
   });
 });

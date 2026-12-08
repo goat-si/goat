@@ -38,10 +38,12 @@ cp "$repo/apps/web/src/i18n/index.ts" "$tree/apps/web/src/i18n/"
 cp "$repo/apps/web/tsconfig.v1.paths.json" "$tree/apps/web/"
 cp "$repo/pnpm-lock.yaml" "$tree/"
 cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
-# Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only.
+# Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only,
+# plus schema/ (source-control-github/schema/github.graphql.ts, imported by the pinned GraphQL server modules).
 for pkg in "$repo"/packages/v1/contracts "$repo"/packages/v1/shared "$repo"/packages/v1/client-runtime "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
   mkdir -p "$tree/packages/v1/$(basename "$pkg")"
   cp -R "$pkg/src" "$tree/packages/v1/$(basename "$pkg")/"
+  if [ -d "$pkg/schema" ]; then cp -R "$pkg/schema" "$tree/packages/v1/$(basename "$pkg")/"; fi
 done
 if [ -d "$repo/apps/web/node_modules/@base-ui/react" ]; then
   mkdir -p "$tree/apps/web/node_modules/@base-ui"

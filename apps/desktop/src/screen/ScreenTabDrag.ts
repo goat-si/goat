@@ -127,7 +127,7 @@ export async function executeDragSequence(input: {
     if ("kind" in m0) return m0;
     const p0 = await input.sendStep(
       "Input.dispatchMouseEvent",
-      { type: "mousePressed", x: first.x, y: first.y, button: "left", clickCount: 1 },
+      { type: "mousePressed", x: first.x, y: first.y, button: "left", buttons: 1, clickCount: 1 },
       input.stepId("p0"),
     );
     if ("kind" in p0) return p0;
@@ -155,10 +155,17 @@ export async function executeDragSequence(input: {
     }
 
     if (input.html5Drag !== null) {
-      const h5 = await dispatchHtml5DragEvents(first, last, input.html5Drag, (method, params, s) =>
-        input.sendStep(method, params, input.stepId(s)),
-      );
-      if (h5 !== null) return h5;
+      if (typeof intercept?.dispatchSyntheticHtml5Drag === "function") {
+        const h5 = input.noteEffect(
+          await intercept.dispatchSyntheticHtml5Drag(first, last, input.html5Drag.text, input.stepId("h5")),
+        );
+        if ("kind" in h5) return h5;
+      } else {
+        const h5 = await dispatchHtml5DragEvents(first, last, input.html5Drag, (method, params, s) =>
+          input.sendStep(method, params, input.stepId(s)),
+        );
+        if (h5 !== null) return h5;
+      }
     }
     const rel = await input.sendStep(
       "Input.dispatchMouseEvent",

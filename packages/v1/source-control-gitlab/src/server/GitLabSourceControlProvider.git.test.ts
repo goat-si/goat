@@ -136,7 +136,7 @@ it.effect("names a fork merge request's source project from real glab list outpu
     const apiCalls: ReadonlyArray<string>[] = [];
     const provider = yield* GitLabSourceControlProvider.make.pipe(
       Effect.provide(
-        GitLabCli.layer.pipe(
+        TestGitLabCli.layer.pipe(
           Layer.provideMerge(
             TestSourceControlHost.layer({
               process: {
@@ -153,7 +153,6 @@ it.effect("names a fork merge request's source project from real glab list outpu
               },
             }),
           ),
-          Layer.provide(FileSystem.layerNoop({})),
         ),
       ),
     );

@@ -46,7 +46,7 @@ export interface DemoForgePullRequestsScene {
   readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly assignees: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
-  readonly milestones: Record<number, import("../v1/seam/goat2/forge/forgePrActionsPort.ts").MilestoneCandidates>;
+  readonly milestones: Record<number, import("./forgePrActionTypes.ts").MilestoneCandidates>;
   readonly timelines: Record<number, PullRequestActivity>;
   readonly viewedFiles: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
   readonly diffs: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;

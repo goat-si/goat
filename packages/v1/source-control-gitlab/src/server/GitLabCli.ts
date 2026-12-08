@@ -486,9 +486,17 @@ const hostOf = (value: string) =>
     .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
     .replace(/\/.*$/, "");
 
+// GOAT 2 supplies an admitted, fiber-local dispatcher. Absence is a refusal, never an
+// ambient glab login. The dispatcher validates the complete destination before adding a token.
+export class GitLabBoundExecution extends Context.Service<GitLabBoundExecution, {
+  readonly run: (
+    input: Parameters<GitLabCli["Service"]["execute"]>[0],
+    processInput: SourceControlHost.SourceControlProcessInput,
+  ) => Effect.Effect<SourceControlHost.SourceControlProcessOutput, VcsError>;
+}>()("goat2/forge/GitLabBoundExecution") {}
+
 /** @public */
 export const make = Effect.gen(function* () {
-  const { process } = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
   const defaultHost = hostOf(environment.GITLAB_HOST?.trim() || "gitlab.com");
@@ -496,27 +504,25 @@ export const make = Effect.gen(function* () {
   const run = (
     input: Parameters<GitLabCli["Service"]["execute"]>[0],
     mapError: (error: VcsError) => GitLabCliError,
-  ) =>
-    process
-      .run({
-        operation: "GitLabCli.execute",
-        command: "glab",
-        args: input.args,
-        cwd: input.cwd,
-        env: {
-          // glab may otherwise prefer a different checkout remote.
-          ...(input.host === undefined ? {} : { GITLAB_HOST: input.host }),
-          ...(input.callerNamedHost !== undefined && hostOf(input.callerNamedHost) !== defaultHost
-            ? WITHOUT_ENVIRONMENT_TOKEN
-            : {}),
-        },
-        classifyFailure: classifyGlabFailure,
-        notFoundDetail: "Merge request not found.",
-        timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
-        ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
-      })
-      .pipe(Effect.mapError(mapError));
+  ) => Effect.withFiber((fiber) => {
+    const binding = Context.getOrUndefined(fiber.context, GitLabBoundExecution);
+    if (!binding) return Effect.fail(new GitLabCliUnavailableError({
+      operation: "execute", command: "glab", cwd: input.cwd, cause: "No admitted GitLab request",
+    }));
+    return binding.run(input, {
+      operation: "GitLabCli.execute", command: "glab", args: input.args, cwd: input.cwd,
+      env: {
+        ...(input.host === undefined ? {} : { GITLAB_HOST: input.host }),
+        ...(input.callerNamedHost !== undefined && hostOf(input.callerNamedHost) !== defaultHost
+          ? WITHOUT_ENVIRONMENT_TOKEN : {}),
+      },
+      classifyFailure: classifyGlabFailure,
+      notFoundDetail: "Merge request not found.",
+      timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
+      ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
+    }).pipe(Effect.mapError(mapError));
+  });
 
   const execute: GitLabCli["Service"]["execute"] = (input) =>
     run(input, (error) =>

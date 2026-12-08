@@ -4,7 +4,7 @@ import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
-import { dispatchPreviewAction } from "../v1/components/preview/previewActionBus.ts";
+import { dispatchPreviewAction } from "@v1/ui-helpers";
 import { isImeComposingEvent } from "./ime.ts";
 
 export type DailyShortcutAction =

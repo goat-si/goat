@@ -15,8 +15,8 @@ import {
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
-import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
-import { useCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
+import { syncHostAgentCursorSettings } from "@v1/surfaces";
+import { useCuaCopy, type CuaLocale } from "@v1/surfaces";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
