@@ -130,3 +130,5 @@ On the refreshed integration, the full forge run had 423 passes and two watcher 
 `tracked_files_under_common_build_dir_names_refresh_live_while_ignored_build_dirs_stay_quiet`
 failed waiting for `VcsStatusUpdate` after 30 seconds. Both are outside template handling;
 isolated checks and a serial rerun are pending.
+Both watcher cases passed alone, then the identical four-thread full forge rerun passed all
+425 tests on `8d524eb7b6`.
