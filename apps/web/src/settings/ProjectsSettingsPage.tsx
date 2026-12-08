@@ -51,6 +51,31 @@ import { useWebT } from "../i18n/index.ts";
 
 export { projectRemovalQuestion };
 
+async function runProjectCommand(
+  client: ReturnType<typeof useClient>,
+  body: CommandBody,
+  errorTitle: string,
+  webT: ReturnType<typeof useWebT>,
+  setBusy: (busy: boolean) => void,
+): Promise<{ readonly ok: boolean; readonly errorMessage?: string }> {
+  setBusy(true);
+  try {
+    const result = await client.command(body);
+    if (!result.ok) {
+      const message = (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("settings.projects.errorGeneric");
+      projectSettingsToast("error", errorTitle, message);
+      return { ok: false, errorMessage: message };
+    }
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : webT("settings.projects.errorGeneric");
+    projectSettingsToast("error", errorTitle, message);
+    return { ok: false, errorMessage: message };
+  } finally {
+    setBusy(false);
+  }
+}
+
 export function ProjectDetails({
   project,
   allScriptIds,
@@ -116,24 +141,8 @@ export function ProjectDetails({
     };
   }, [client, editingFolder, folderDraft]);
 
-  const run = async (body: CommandBody, errorTitle: string): Promise<{ readonly ok: boolean; readonly errorMessage?: string }> => {
-    setBusy(true);
-    try {
-      const result = await client.command(body);
-      if (!result.ok) {
-        const message = (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("settings.projects.errorGeneric");
-        projectSettingsToast("error", errorTitle, message);
-        return { ok: false, errorMessage: message };
-      }
-      return { ok: true };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : webT("settings.projects.errorGeneric");
-      projectSettingsToast("error", errorTitle, message);
-      return { ok: false, errorMessage: message };
-    } finally {
-      setBusy(false);
-    }
-  };
+  const run = (body: CommandBody, errorTitle: string) =>
+    runProjectCommand(client, body, errorTitle, webT, setBusy);
 
   const rename = async () => {
     const title = name.trim();

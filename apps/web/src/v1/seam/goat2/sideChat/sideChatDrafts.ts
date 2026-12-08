@@ -5,7 +5,6 @@ import { pruneDraftChips, type ComposerDraftChips } from "../composer/composerDr
 // a side chat archived another way (its main thread's cascade, another client) keeps its draft in memory.
 // Listed in docs/PROVENANCE.md (P3-T side chat).
 import { create } from "zustand";
-import { useStore } from "zustand";
 
 export const useSideChatDrafts = create<{ readonly byThread: Readonly<Record<string, string>> }>(() => ({ byThread: {} }));
 
@@ -33,7 +32,7 @@ export function clearSideChatDrafts(threadIds: readonly string[]): void {
 
 /** The draft of one side chat (null: none, as for a main thread's column) and its setter. */
 export function useSideChatDraft(threadId: string | null): readonly [string, (update: DraftUpdate) => void] {
-  const draft = useStore(useSideChatDrafts, (state) => (threadId === null ? "" : state.byThread[threadId] ?? ""));
+  const draft = useSideChatDrafts((state) => (threadId === null ? "" : state.byThread[threadId] ?? ""));
   return [draft, (update) => { if (threadId !== null) setSideChatDraft(threadId, update); }];
 }
 

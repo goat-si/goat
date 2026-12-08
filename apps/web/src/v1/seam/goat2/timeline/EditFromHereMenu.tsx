@@ -1,6 +1,7 @@
 // GOAT 2 seam: Anchored popover for "Edit from here" on a user message, offering
 // primary "Fork & edit from here" and secondary "Restore files in this thread".
 import { useEffect, useRef } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { GitForkIcon, RotateCcwIcon } from "../../../components/solar";
 import { useWebT } from "../../../../i18n/index.ts";
 import type { CheckpointRollbackDialogRequest } from "./CheckpointRollbackDialog.tsx";
@@ -41,8 +42,7 @@ export function EditFromHereMenu({
 }: EditFromHereMenuProps) {
   const tr = useWebT();
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const onCloseRef = useLatestRef(onClose);
 
   const canFork = state.canFork;
 

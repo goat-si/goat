@@ -1,3 +1,4 @@
+import { useLatestRef, useStableCallback } from "../../../../lib/useLatest";
 import { useComposerIssueSource } from "./useComposerIssueSource.ts";
 import type { buildIssueItems } from "./composerIssueItems.ts";
 import { findThreadCard } from "../../../../host/threadIdentity";
@@ -620,7 +621,7 @@ export function useComposerTriggerSources(
             ? formatUnavailableSummary((key, params) => webT(key, params, locale), threadSearch.unavailableHosts)
             : undefined;
 
-  const retryContextRef = useRef({
+  const retryContextRef = useLatestRef({
     prSearchFailed,
     fileSearchFailed,
     threadSearchFailed,
@@ -632,19 +633,7 @@ export function useComposerTriggerSources(
     retryThreadSearch: threadSearch.retrySearch,
     retryFailedThreadPeers: threadSearch.retryFailedPeers,
   });
-  retryContextRef.current = {
-    prSearchFailed,
-    fileSearchFailed,
-    threadSearchFailed,
-    threadSearchPartial,
-    cwd,
-    pathQuery,
-    fileSearchScopeKey,
-    retryPullRequests: currentPr.retry,
-    retryThreadSearch: threadSearch.retrySearch,
-    retryFailedThreadPeers: threadSearch.retryFailedPeers,
-  };
-  const retrySearchRef = useRef<() => void>(() => {
+  const retrySearch = useStableCallback(() => {
     const ctx = retryContextRef.current;
     if (ctx.prSearchFailed) {
       ctx.retryPullRequests();
@@ -680,7 +669,7 @@ export function useComposerTriggerSources(
     errorText,
     onRetrySearch:
       prSearchFailed || fileSearchFailed || threadSearchFailed || threadSearchPartial
-        ? retrySearchRef.current
+        ? retrySearch
         : undefined,
   };
 }

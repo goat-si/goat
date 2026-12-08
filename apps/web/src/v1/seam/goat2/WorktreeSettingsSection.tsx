@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../lib/useLatest";
 // Machine-scoped rows from StorageSettings.tsx:561-750 @ 916b5ccc1b2 (keep-when row :707-750, labels :182-186).
 // Project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
 import { useRef, useState, type ReactNode } from "react";
@@ -33,10 +34,8 @@ function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
     onReset: () => { revision.current++; setErrors({}); },
     onLiveFrame: () => { revision.current++; setErrors({}); },
   });
-  const currentClient = useRef(client);
-  currentClient.current = client;
-  const currentScopeGen = useRef(scopeGeneration);
-  currentScopeGen.current = scopeGeneration;
+  const currentClient = useLatestRef(client);
+  const currentScopeGen = useLatestRef(scopeGeneration);
   if (status !== "live" || !liveSettings || !client) return null;
   // A storageCleanup this client cannot read (a newer host's field, a partial object) leaves this section out; it never
   // throws during render, which would take the whole settings screen down (lane F review P3 on ba16aa142).

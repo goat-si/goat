@@ -2,7 +2,8 @@
 // apps/web/src/components/sidebar/useThreadContextDrag.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Enables dragging sidebar thread rows (and search result rows) into any V1ThreadComposer drop target
 // via v1's SidebarPointerSensor + threadContextDrag protocol (moveThreadContextDrag / dropThreadContext / endThreadContextDrag).
-import { useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { ScopedThreadRef, ThreadId } from "@goat/contracts";
 import { parseScopedThreadKey } from "@goat/client-runtime/environment";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer";
@@ -51,13 +52,9 @@ export function useThreadContextDragHandle(input: {
   readonly refs?: ReadonlyArray<ScopedThreadRef>;
   readonly unrestricted?: boolean;
 }): { onPointerDown: (event: ReactPointerEvent<Element>) => void } | undefined {
-  const latestRef = useRef(input);
-  latestRef.current = input;
+  const latestRef = useLatestRef(input);
   const activeSensorRef = useRef<SidebarPointerSensor | null>(null);
-  const stableHandleRef = useRef<{ onPointerDown: (event: ReactPointerEvent<Element>) => void } | null>(null);
-
-  if (stableHandleRef.current === null) {
-    stableHandleRef.current = {
+  const [stableHandle] = useState<{ onPointerDown: (event: ReactPointerEvent<Element>) => void }>(() => ({
       onPointerDown: (event: ReactPointerEvent<Element>) => {
         const cur = latestRef.current;
         if (cur.disabled) return;
@@ -102,8 +99,7 @@ export function useThreadContextDragHandle(input: {
           onEnd: () => {},
         });
       },
-    };
-  }
+    }));
 
-  return input.disabled ? undefined : stableHandleRef.current;
+  return input.disabled ? undefined : stableHandle;
 }

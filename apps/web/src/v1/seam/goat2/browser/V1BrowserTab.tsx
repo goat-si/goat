@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { useWebT } from "../../../../i18n/index";
 // GOAT 2 right-panel Browser tab body.
 // Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
@@ -173,8 +174,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [pickActive, setPickActive] = useState(false);
-  const pickActiveRef = useRef(false);
-  pickActiveRef.current = pickActive;
+  const pickActiveRef = useLatestRef(pickActive);
   const pickSeqRef = useRef(0);
   const annotationBridge = previewBridge?.annotation;
   const canPick = Boolean(annotationBridge && tabId);
