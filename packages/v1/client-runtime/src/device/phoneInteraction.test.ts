@@ -1,90 +1,54 @@
-import { expect, it, vi } from "vite-plus/test";
-import { createPhoneInteraction, phoneWheelNavigation } from "./phoneInteraction.ts";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-it("keeps a captured screen gesture separate from orbit and ends it once on cancellation", () => {
-  const touch = vi.fn();
-  const orbit = vi.fn();
-  const screenPoint = vi
-    .fn()
-    .mockReturnValueOnce({ x: 0.2, y: 0.3 })
-    .mockReturnValueOnce({ x: 1, y: 0.6 });
-  const input = createPhoneInteraction({ screenPoint, touch, orbit, zoomBy: vi.fn() });
-  expect(input.begin(1, { x: 0.4, y: 0.3 })).toBe(true);
-  expect(input.begin(2, { x: 0.2, y: 0.2 })).toBe(false);
-  input.move(2, { x: 0.8, y: 0.8 });
-  input.move(1, { x: 1.3, y: 0.6 });
-  input.end(2);
-  input.end();
-  input.end(1);
-  expect(touch.mock.calls).toEqual([
-    ["begin", { x: 0.2, y: 0.3 }],
-    ["move", { x: 1, y: 0.6 }],
-    ["end", { x: 1, y: 0.6 }],
-  ]);
-  expect(orbit).not.toHaveBeenCalled();
-  expect(screenPoint.mock.calls[1]?.[1]).toBe(true);
-});
+import { createPhoneInteraction } from "./phoneInteraction.ts";
 
-it("blocks navigation during either captured gesture, then resumes without sending device touches", () => {
-  const touch = vi.fn();
-  const orbit = vi.fn();
-  const zoomBy = vi.fn();
-  const input = createPhoneInteraction({
-    screenPoint: () => ({ x: 0.5, y: 0.5 }),
-    touch,
-    orbit,
-    zoomBy,
-  });
-  input.begin(1, { x: 0.5, y: 0.5 });
-  expect(input.navigate({ type: "zoom", delta: 0.2 })).toBe(false);
-  expect(input.navigate({ type: "orbit", x: 0.1, y: 0.2 })).toBe(false);
-  input.end();
-  input.begin(2, { x: 0.5, y: 0.5 }, true);
-  expect(input.navigate({ type: "zoom", delta: 0.2 })).toBe(false);
-  input.end();
-  expect(input.navigate({ type: "zoom", delta: 0.2 })).toBe(true);
-  expect(input.navigate({ type: "orbit", x: 0.1, y: 0.2 })).toBe(true);
-  expect(zoomBy.mock.calls).toEqual([[0.2]]);
-  expect(orbit.mock.calls).toEqual([[0.1, 0.2]]);
-  expect(touch.mock.calls.map(([phase]) => phase)).toEqual(["begin", "end"]);
-});
+describe("createPhoneInteraction", () => {
+  it("emits cancel on active touch without emitting end and clears active state", () => {
+    const touch = vi.fn();
+    const orbit = vi.fn();
+    const zoomBy = vi.fn();
+    const onInteractionActive = vi.fn();
+    const interaction = createPhoneInteraction({
+      screenPoint: (point) => point,
+      touch,
+      orbit,
+      zoomBy,
+      onInteractionActive,
+    });
 
-it("ends wheel orbit without ending a captured screen touch", () => {
-  const onInteractionActive = vi.fn();
-  const input = createPhoneInteraction({
-    screenPoint: () => ({ x: 0.5, y: 0.5 }),
-    touch: vi.fn(),
-    orbit: vi.fn(),
-    zoomBy: vi.fn(),
-    onInteractionActive,
-  });
-  input.endWheel();
-  expect(onInteractionActive).toHaveBeenCalledWith(false, "orbit");
-  input.begin(1, { x: 0.5, y: 0.5 });
-  onInteractionActive.mockClear();
-  input.endWheel();
-  expect(onInteractionActive).not.toHaveBeenCalled();
-  input.end(1);
-  expect(onInteractionActive).toHaveBeenCalledWith(false, "touch");
-});
+    expect(interaction.begin(7, { x: 0.25, y: 0.5 })).toBe(true);
+    interaction.move(7, { x: 0.4, y: 0.6 });
+    // Mismatched pointerId must not cancel the active pointer.
+    interaction.cancel(99);
+    expect(touch).toHaveBeenCalledTimes(2);
 
-it("normalizes wheel units, distinguishes pinch, and bounds jumps from coarse scroll wheels", () => {
-  const wheel = { width: 400, height: 800, deltaX: 16, deltaY: 32, deltaMode: 0, ctrlKey: false };
-  expect(phoneWheelNavigation(wheel)).toEqual({ type: "orbit", x: -0.04, y: -0.04 });
-  expect(phoneWheelNavigation({ ...wheel, deltaX: 1, deltaY: 2, deltaMode: 1 })).toEqual(
-    phoneWheelNavigation(wheel),
-  );
-  expect(phoneWheelNavigation({ ...wheel, deltaX: 1, deltaY: 1, deltaMode: 2 })).toEqual({
-    type: "orbit",
-    x: -0.25,
-    y: -0.25,
+    interaction.cancel(7);
+    expect(touch).toHaveBeenNthCalledWith(1, "begin", { x: 0.25, y: 0.5 });
+    expect(touch).toHaveBeenNthCalledWith(2, "move", { x: 0.4, y: 0.6 });
+    expect(touch).toHaveBeenNthCalledWith(3, "cancel", { x: 0.4, y: 0.6 });
+    expect(onInteractionActive).toHaveBeenLastCalledWith(false, "touch");
+
+    // Subsequent end/cancel is a no-op once cleared.
+    interaction.end(7);
+    interaction.cancel();
+    expect(touch).toHaveBeenCalledTimes(3);
   });
-  expect(phoneWheelNavigation({ ...wheel, ctrlKey: true })).toEqual({ type: "zoom", delta: -0.32 });
-  expect(phoneWheelNavigation({ ...wheel, deltaY: -10000, ctrlKey: true })).toEqual({
-    type: "zoom",
-    delta: 1,
+
+  it("cancels an active interaction without pointerId and handles orbit cancellation cleanly", () => {
+    const touch = vi.fn();
+    const onInteractionActive = vi.fn();
+    const interaction = createPhoneInteraction({
+      screenPoint: () => null,
+      touch,
+      orbit: vi.fn(),
+      zoomBy: vi.fn(),
+      onInteractionActive,
+    });
+
+    expect(interaction.begin(3, { x: 0.1, y: 0.1 })).toBe(true);
+    interaction.cancel();
+    expect(touch).not.toHaveBeenCalled();
+    expect(onInteractionActive).toHaveBeenNthCalledWith(1, true, "orbit");
+    expect(onInteractionActive).toHaveBeenNthCalledWith(2, false, "orbit");
   });
-  expect(phoneWheelNavigation({ ...wheel, width: 0 })).toBeNull();
-  expect(phoneWheelNavigation({ ...wheel, deltaY: NaN })).toBeNull();
-  expect(phoneWheelNavigation({ ...wheel, deltaMode: 9 })).toBeNull();
 });

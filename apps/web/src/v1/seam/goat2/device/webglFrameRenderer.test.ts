@@ -199,7 +199,7 @@ describe("3D viewer GPU context & material disposal", () => {
       })),
     }));
     try {
-      const { createPhoneViewer } = await import("../../../packages/client-runtime/src/device/phoneViewer.ts");
+      const { createPhoneViewer } = await import("../../packages/client-runtime/src/device/phoneViewer.ts");
       const canvas = {
         width: 400, height: 800,
         addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -295,7 +295,7 @@ describe("3D viewer GPU context & material disposal", () => {
       })),
     }));
     try {
-      const { createDuoViewer } = await import("../../../packages/client-runtime/src/device/duoViewer.ts");
+      const { createDuoViewer } = await import("../../../../../../../packages/v1/client-runtime/src/device/duoViewer.ts");
       const canvas = {
         width: 500, height: 700,
         addEventListener: vi.fn(), removeEventListener: vi.fn(),

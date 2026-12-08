@@ -9,7 +9,7 @@
 #   3. --check fails on a missing bridge re-export, and write mode restores it;
 #   4. a non-bridge file at a bridge path is reported and never overwritten;
 #   5. a stale alias map or inventory fails --check and write mode regenerates it.
-#   6. a lifted file of a workspace package (packages/v1/contracts, shared, provider-*, source-control-*) is checked in
+#   6. a lifted file of a workspace package (packages/v1/contracts, shared, client-runtime, provider-*, source-control-*) is checked in
 #      place: drift fails --check and write mode, and write mode never rewrites it or copies it under
 #      apps/web/src/v1/packages/;
 #   7. a bridged workspace module (bridge: line) is listed in apps/web/src/v1/workspace-bridges.json, never gets a file
@@ -35,7 +35,7 @@ cp "$repo/apps/web/tsconfig.v1.paths.json" "$tree/apps/web/"
 cp "$repo/pnpm-lock.yaml" "$tree/"
 cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
 # Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only.
-for pkg in "$repo"/packages/v1/contracts "$repo"/packages/v1/shared "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
+for pkg in "$repo"/packages/v1/contracts "$repo"/packages/v1/shared "$repo"/packages/v1/client-runtime "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
   mkdir -p "$tree/packages/v1/$(basename "$pkg")"
   cp -R "$pkg/src" "$tree/packages/v1/$(basename "$pkg")/"
 done
@@ -127,8 +127,23 @@ if lift --check; then fail "--check passes with a drifted contracts file"; else
 if lift; then fail "write mode exits 0 with a drifted contracts file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a contracts file"
 cp "$keep" "$tree/$ws"
-for pkg in contracts shared; do
-  [ ! -e "$tree/apps/web/src/v1/packages/$pkg" ] || fail "write mode copied packages/v1/$pkg under apps/web/src/v1/packages/"
+ws="packages/v1/client-runtime/src/clock.ts"
+cp "$tree/$ws" "$keep"
+printf '// drift
+' >>"$tree/$ws"
+if lift --check; then fail "--check passes with a drifted client-runtime file"; else
+  grep -qF "lifted file differs from v1: packages/client-runtime/src/clock.ts (used in place at $ws" "$out" ||
+    fail "--check names the drifted client-runtime file"; fi
+if lift; then fail "write mode exits 0 with a drifted client-runtime file"; fi
+grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a client-runtime file"
+cp "$keep" "$tree/$ws"
+[ ! -e "$tree/apps/web/src/v1/packages" ] || fail "write mode recreated apps/web/src/v1/packages/"
+
+# A client-runtime module the web answers from the seam (bridge: line, or a module lifted files import but the lift
+# never copies) is listed in workspace-bridges.json; no re-export file is written inside packages/v1/client-runtime.
+for bridged in device/stream.ts state/runtime.ts; do
+  grep -qF "\"packages/v1/client-runtime/src/$bridged\": \"apps/web/src/v1/seam/packages/client-runtime/src/$bridged\"" \
+    "$tree/apps/web/src/v1/workspace-bridges.json" || fail "workspace-bridges.json lists client-runtime $bridged"
 done
 
 bridged="packages/v1/shared/src/themePalettes.ts" seam="apps/web/src/v1/seam/packages/shared/src/themePalettes.ts"

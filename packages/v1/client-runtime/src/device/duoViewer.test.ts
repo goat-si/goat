@@ -28,6 +28,10 @@ vi.mock("three", async () => {
       constructor() {
         gpu.instances.push(this.state);
       }
+      // The viewer releases its WebGL context on dispose (WEBGL_lose_context, GOAT 2 web adaptation).
+      getContext() {
+        return { getExtension: () => null, isContextLost: () => false };
+      }
       setDrawingBufferSize() {
         this.state.blank = true;
         this.state.allocations++;
@@ -96,6 +100,10 @@ function fixture(
   vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
   const drawImage = vi.fn();
   vi.stubGlobal("document", {
+    // The render scheduler pauses while the page is hidden (GOAT 2 web adaptation).
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
     createElement: () => ({
       width: 0,
       height: 0,

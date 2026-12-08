@@ -6,7 +6,7 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
-v1 contracts, shared, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
+v1 contracts, shared, client-runtime, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
 (mobile and the providers build and test them there): the lift checks them in place and never copies or writes them. A
 module of such a package the web answers from the seam ("bridge:" line) gets no re-export file inside the package: the
 lift lists it in apps/web/src/v1/workspace-bridges.json and apps/web/vite-plugin-v1.ts hands the seam module to every
@@ -76,9 +76,9 @@ def read_lists():
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED, BRIDGED = read_lists()
 
 # v1 packages whose lifted files the web uses in place from packages/v1/<pkg> instead of a copy under
-# apps/web/src/v1/packages/ (devlogs 2026-12-08-v1-packages-mirror-cleanup-phase1 and -phase2). They are checked like any
+# apps/web/src/v1/packages/ (devlogs 2026-12-08-v1-packages-mirror-cleanup-phase1, -phase2 and -phase3; that folder is gone). They are checked like any
 # lifted file (v1 bytes or an adapted: record) but never written, so packages/v1 stays owned by its own lanes and tests.
-WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|contracts|shared)/")
+WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|contracts|shared|client-runtime)/")
 
 def workspace_pkg(p):
     m = WORKSPACE_PKG_RE.match(p)
