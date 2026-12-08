@@ -10,6 +10,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type DragEvent as ReactDra
 
 import FileBrowserPanel from "../../../components/files/FileBrowserPanel";
 import { FileSurfaceLoading } from "../../../components/files/fileSurfaceChrome";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 // The viewer (and its source, Markdown, PDF and large-file workers) loads when a file is first opened, not with the panel.
 const FilePreviewPanel = lazy(
@@ -406,19 +407,20 @@ export function V1FilesSurface({
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
         <div className="flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
-          <span
-            className="min-w-0 flex-1 truncate text-sm text-foreground"
-            title={selected?.path}
-            data-files-drag-handle={selectedDragPath && canDragFile ? selected!.path : undefined}
-            draggable={Boolean(selectedDragPath && canDragFile)}
-            onDragStart={handleSelectedFileDragStart}
-          >
-            {selected ? (
-              selected.path
-            ) : (
-              <span className="text-muted-foreground">{projectName}</span>
-            )}
-          </span>
+          <HintTooltip label={selected?.path}>
+            <span
+              className="min-w-0 flex-1 truncate text-sm text-foreground"
+              data-files-drag-handle={selectedDragPath && canDragFile ? selected!.path : undefined}
+              draggable={Boolean(selectedDragPath && canDragFile)}
+              onDragStart={handleSelectedFileDragStart}
+            >
+              {selected ? (
+                selected.path
+              ) : (
+                <span className="text-muted-foreground">{projectName}</span>
+              )}
+            </span>
+          </HintTooltip>
           {treeOpen ? null : treeToggle}
         </div>
         {selected ? (

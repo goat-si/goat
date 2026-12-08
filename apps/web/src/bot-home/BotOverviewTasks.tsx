@@ -3,6 +3,7 @@
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
 import { useEffect, useId, useState } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
+import { HintTooltip } from "@v1/hint-tooltip";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
@@ -314,89 +315,90 @@ export function BotOverviewTasks({
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
             return (
-              <button
-                key={key}
-                type="button"
-                className="bh-group-row"
-                data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
-                data-task={key}
-                data-task-status={bucket}
-                aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
-                title={card.title}
-                onClick={() => onOpenTask(key)}
-              >
-                <TaskStatusGlyph bucket={bucket} still={still !== null ? stillRow(card, bucket)?.state : undefined} />
-                <span
-                  style={{
-                    boxSizing: "border-box",
-                    display: "flex",
-                    flex: "1 1 0%",
-                    flexDirection: "column",
-                    gap: 2,
-                    minWidth: 0,
-                  }}
+              <HintTooltip key={key} label={card.title}>
+                <button
+                  type="button"
+                  className="bh-group-row"
+                  data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
+                  data-task={key}
+                  data-task-status={bucket}
+                  aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
+                  onClick={() => onOpenTask(key)}
                 >
+                  <TaskStatusGlyph bucket={bucket} still={still !== null ? stillRow(card, bucket)?.state : undefined} />
                   <span
                     style={{
-                      alignItems: "center",
+                      boxSizing: "border-box",
                       display: "flex",
-                      gap: 6,
+                      flex: "1 1 0%",
+                      flexDirection: "column",
+                      gap: 2,
                       minWidth: 0,
                     }}
                   >
                     <span
                       style={{
-                        color: "var(--goat2-ink, #0D0D0D)",
-                        flex: "1 1 auto",
-                        fontFamily: FONT,
-                        fontSize: 13,
-                        fontWeight: 500,
-                        lineHeight: "17px",
+                        alignItems: "center",
+                        display: "flex",
+                        gap: 6,
                         minWidth: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          color: "var(--goat2-ink, #0D0D0D)",
+                          flex: "1 1 auto",
+                          fontFamily: FONT,
+                          fontSize: 13,
+                          fontWeight: 500,
+                          lineHeight: "17px",
+                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {card.title}
+                      </span>
+                      {peerName ? (
+                        <HintTooltip label={peerName}>
+                        <span
+                            className="bh-chip"
+                            data-tone="compact"
+                            data-chrome-chip="machine"
+                            data-task-peer=""
+                            style={{ maxWidth: 124 }}
+                          >
+                            <ComputerChromeIcon size={12} />
+                            <span className="bh-chip-text">{peerName}</span>
+                          </span>
+                      </HintTooltip>
+                      ) : null}
+                    </span>
+                    <span
+                      className="bh-tabular"
+                      data-task-meta=""
+                      style={{
+                        color: metaColor,
+                        fontFamily: FONT,
+                        fontSize: 12,
+                        lineHeight: "16px",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {card.title}
+                      {meta}
                     </span>
-                    {peerName ? (
-                      <span
-                        className="bh-chip"
-                        data-tone="compact"
-                        data-chrome-chip="machine"
-                        data-task-peer=""
-                        title={peerName}
-                        style={{ maxWidth: 124 }}
-                      >
-                        <ComputerChromeIcon size={12} />
-                        <span className="bh-chip-text">{peerName}</span>
-                      </span>
-                    ) : null}
+                    {/* GOAT 1's work-row pull request chips under the status line (GoatBotHomeWork.tsx:574), from the host's
+                        ThreadCard.pullRequests; lane goat2_pr_presentation_parity S3. */}
+                    <V1BotTaskPullRequestChips pullRequests={(card as TaskCardWithPullRequests).pullRequests} />
                   </span>
-                  <span
-                    className="bh-tabular"
-                    data-task-meta=""
-                    style={{
-                      color: metaColor,
-                      fontFamily: FONT,
-                      fontSize: 12,
-                      lineHeight: "16px",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {meta}
+                  <span className="bh-row-chevron" aria-hidden="true">
+                    <ChevronRightIcon size={13} />
                   </span>
-                  {/* GOAT 1's work-row pull request chips under the status line (GoatBotHomeWork.tsx:574), from the host's
-                      ThreadCard.pullRequests; lane goat2_pr_presentation_parity S3. */}
-                  <V1BotTaskPullRequestChips pullRequests={(card as TaskCardWithPullRequests).pullRequests} />
-                </span>
-                <span className="bh-row-chevron" aria-hidden="true">
-                  <ChevronRightIcon size={13} />
-                </span>
-              </button>
+                </button>
+              </HintTooltip>
             );
           })}
           {hiddenDoneCount > 0 ? (

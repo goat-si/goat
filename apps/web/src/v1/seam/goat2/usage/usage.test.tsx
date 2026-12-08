@@ -553,28 +553,28 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     // Unavailable: Antigravity (agy 1.5.11 < 1.5.20 — run agy update) + tooltip
     const agItem = quiet?.querySelector('[data-usage-quiet-item="antigravity"]');
     expect(agItem?.textContent).toBe("Antigravity (agy 1.5.11 < 1.5.20 — run agy update)");
-    expect(agItem?.getAttribute("title")).toBe("agy 1.5.11 < 1.5.20 — run agy update");
+    expect(agItem?.getAttribute("aria-description")).toBe("agy 1.5.11 < 1.5.20 — run agy update");
 
     // No reading yet: custom endpoint, CLI not installed, and generic authenticated without parens
     const codexItem = quiet?.querySelector('[data-usage-quiet-item="codex"]');
     expect(codexItem?.textContent).toBe("Codex (custom endpoint http://127.0.0.1:10100)");
-    expect(codexItem?.getAttribute("title")).toBe(
+    expect(codexItem?.getAttribute("aria-description")).toBe(
       "Native quota skipped for custom endpoint (http://127.0.0.1:10100).",
     );
 
     const openCodeItem = quiet?.querySelector('[data-usage-quiet-item="opencode"]');
     expect(openCodeItem?.textContent).toBe("OpenCode (CLI not installed)");
-    expect(openCodeItem?.getAttribute("title")).toBe("Provider CLI is not installed.");
+    expect(openCodeItem?.getAttribute("aria-description")).toBe("Provider CLI is not installed.");
 
     const grokItem = quiet?.querySelector('[data-usage-quiet-item="grok"]');
     expect(grokItem?.textContent).toBe("Grok Build");
     expect(grokItem?.textContent).not.toContain("(");
-    expect(grokItem?.getAttribute("title")).toBe("No rate-limit reading reported yet.");
+    expect(grokItem?.getAttribute("aria-description")).toBe("No rate-limit reading reported yet.");
 
     // Sign in: Keychain failure shows inline detail + tooltip while button text stays strictly "Cursor"
     const cursorItem = quiet?.querySelector('[data-usage-quiet-item="cursor"]');
     expect(cursorItem?.textContent).toBe("Cursor (Keychain access denied)");
-    expect(cursorItem?.getAttribute("title")).toBe("Keychain access denied");
+    expect(cursorItem?.getAttribute("aria-description")).toBe("Keychain access denied");
     const cursorBtn = cursorItem?.querySelector("button");
     expect(cursorBtn?.textContent?.trim()).toBe("Cursor");
     await act(async () => {
@@ -586,7 +586,7 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     const claudeItem = quiet?.querySelector('[data-usage-quiet-item="claudeAgent"]');
     expect(claudeItem?.textContent).toBe("Claude Code");
     expect(claudeItem?.textContent).not.toContain("(");
-    expect(claudeItem?.getAttribute("title")).toBe("Not signed in. Run `claude login`.");
+    expect(claudeItem?.getAttribute("aria-description")).toBe("Not signed in. Run `claude login`.");
   });
 
   it("filters providers via the All providers dropdown menu and surfaces refresh errors", async () => {

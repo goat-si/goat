@@ -1,5 +1,6 @@
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
 import { startWorkspaceFocus } from "@v1/surfaces";
+import { HintTooltip } from "@v1/hint-tooltip";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { openPaletteProject } from "../v1/seam/goat2/palette/openPaletteProject.ts";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -240,11 +241,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     if (modeHasSidebar) toggleSidebar();
   };
   const stamp = build ? (
-    <span data-build-stamp="" title={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
-      {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
-    </span>
+    <HintTooltip label={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} describe>
+      <span data-build-stamp="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+        {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
+      </span>
+    </HintTooltip>
   ) : demo ? (
-    <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
+    <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
   ) : null;
   const hostedSnap = useHostedWorkspaceStore();
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {

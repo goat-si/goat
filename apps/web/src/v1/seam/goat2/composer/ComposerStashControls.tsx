@@ -7,6 +7,7 @@ import { BookmarkIcon, FileTextIcon } from "../../../components/solar";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import { cn } from "../../../lib/utils";
 import { stashEntrySnippet, type PromptStashEntry } from "./promptStashStore.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
   readonly count: number;
@@ -214,22 +215,23 @@ export const ComposerStashButton = memo(function ComposerStashButton(props: {
 }) {
   const t = useWebT();
   return (
-    <button
-      type="button"
-      data-composer-stash-button="true"
-      disabled={props.disabled}
-      title={t(props.disabled ? "composer.stashPromptShortcut" : "composer.stashDraftShortcut", { shortcut: props.shortcutLabel })}
-      aria-label={t("composer.stashDraft")}
-      className={cn(
-        "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
-        props.disabled
-          ? "cursor-default opacity-35"
-          : "cursor-pointer hover:bg-accent hover:text-foreground",
-      )}
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={props.onStash}
-    >
-      <BookmarkIcon className="size-3.5" aria-hidden="true" />
-    </button>
+    <HintTooltip label={t(props.disabled ? "composer.stashPromptShortcut" : "composer.stashDraftShortcut", { shortcut: props.shortcutLabel })} describe>
+      <button
+        type="button"
+        data-composer-stash-button="true"
+        disabled={props.disabled}
+        aria-label={t("composer.stashDraft")}
+        className={cn(
+          "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
+          props.disabled
+            ? "cursor-default opacity-35"
+            : "cursor-pointer hover:bg-accent hover:text-foreground",
+        )}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={props.onStash}
+      >
+        <BookmarkIcon className="size-3.5" aria-hidden="true" />
+      </button>
+    </HintTooltip>
   );
 });

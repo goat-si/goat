@@ -42,7 +42,7 @@
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {
-      "max": 49,
+      "max": 0,
       "description": "Native HTML title attributes in apps/web JSX (goat/no-native-title-tooltip)"
     },
     "raw-resize-observer": {

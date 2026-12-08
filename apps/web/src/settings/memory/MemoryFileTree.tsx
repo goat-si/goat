@@ -14,6 +14,7 @@ import {
 } from "./memoryViewModel.ts";
 import { buildMemoryPageSlug } from "./memoryPageSlug.ts";
 import "./memoryStyles.css";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 export interface MemoryFileTreeProps {
   readonly files: readonly MemoryFileEntry[];
@@ -128,118 +129,118 @@ export function MemoryFileTree({
     const isTaxonomy = file.path === "TAXONOMY.md";
     const label = memoryFileRowLabel(file, displayFileName(file.path, prefix));
     return (
-      <button
-        key={file.path}
-        type="button"
-        className="memory-tree-btn"
-        aria-current={isSelected ? "true" : undefined}
-        data-memory-file-item={file.path}
-        title={label.tooltip}
-        onClick={() => onSelectFile(file.path)}
-        style={{
-          all: "unset",
-          boxSizing: "border-box",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          padding: "6px 8px",
-          borderRadius: 7,
-          cursor: "pointer",
-          backgroundColor: isSelected ? "var(--goat2-surface-muted, #F3F3F3)" : "transparent",
-        }}
-      >
-        <span
+      <HintTooltip key={file.path} label={label.tooltip} side="right" describe>
+        <button
+          type="button"
+          className="memory-tree-btn"
+          aria-current={isSelected ? "true" : undefined}
+          data-memory-file-item={file.path}
+          onClick={() => onSelectFile(file.path)}
           style={{
-            display: "inline-flex",
-            flexDirection: "column",
-            alignItems: "flex-start",
-            gap: 1,
-            minWidth: 0,
-            overflow: "hidden",
+            all: "unset",
+            boxSizing: "border-box",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "6px 8px",
+            borderRadius: 7,
+            cursor: "pointer",
+            backgroundColor: isSelected ? "var(--goat2-surface-muted, #F3F3F3)" : "transparent",
           }}
         >
           <span
             style={{
               display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
+              flexDirection: "column",
+              alignItems: "flex-start",
+              gap: 1,
               minWidth: 0,
-              maxWidth: "100%",
               overflow: "hidden",
             }}
           >
-          <span
-            data-memory-file-label={label.titled ? "title" : "path"}
-            style={{
-              ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
-              ...(label.titled ? {} : { fontFamily: "var(--font-mono, ui-monospace, monospace)" }),
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              minWidth: 0,
-            }}
-          >
-            {label.primary}
-          </span>
-          {isTaxonomy ? (
             <span
-              data-memory-filing-tag=""
               style={{
-                ...text(12, FAINT),
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 999,
-                padding: "0 5px",
-                whiteSpace: "nowrap",
-                flexShrink: 0,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                minWidth: 0,
+                maxWidth: "100%",
+                overflow: "hidden",
               }}
             >
-              ({webT("settings.memory.tree.filingTag")})
-            </span>
-          ) : null}
-          </span>
-          {label.secondary !== null ? (
             <span
-              data-memory-file-secondary=""
+              data-memory-file-label={label.titled ? "title" : "path"}
               style={{
-                ...text(11, FAINT),
-                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
+                ...(label.titled ? {} : { fontFamily: "var(--font-mono, ui-monospace, monospace)" }),
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
-                maxWidth: "100%",
+                minWidth: 0,
               }}
             >
-              {label.secondary}
+              {label.primary}
             </span>
-          ) : null}
-        </span>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          {file.hasConflict ? (
-            <span
-              aria-label={webT("settings.memory.tree.hasConflict")}
-              data-memory-file-conflict-dot=""
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: 999,
-                backgroundColor: "var(--goat2-status-warn, #C27A0E)",
-                flexShrink: 0,
-              }}
-            />
-          ) : null}
-          <span
-            style={{
-              ...text(12, FAINT),
-              whiteSpace: "nowrap",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {formatMemoryBytes(file.bytes)}
+            {isTaxonomy ? (
+              <span
+                data-memory-filing-tag=""
+                style={{
+                  ...text(12, FAINT),
+                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                  border: "1px solid var(--goat2-border, #ECECEC)",
+                  borderRadius: 999,
+                  padding: "0 5px",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
+                }}
+              >
+                ({webT("settings.memory.tree.filingTag")})
+              </span>
+            ) : null}
+            </span>
+            {label.secondary !== null ? (
+              <span
+                data-memory-file-secondary=""
+                style={{
+                  ...text(11, FAINT),
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  maxWidth: "100%",
+                }}
+              >
+                {label.secondary}
+              </span>
+            ) : null}
           </span>
-        </span>
-      </button>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            {file.hasConflict ? (
+              <span
+                aria-label={webT("settings.memory.tree.hasConflict")}
+                data-memory-file-conflict-dot=""
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 999,
+                  backgroundColor: "var(--goat2-status-warn, #C27A0E)",
+                  flexShrink: 0,
+                }}
+              />
+            ) : null}
+            <span
+              style={{
+                ...text(12, FAINT),
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {formatMemoryBytes(file.bytes)}
+            </span>
+          </span>
+        </button>
+      </HintTooltip>
     );
   };
 

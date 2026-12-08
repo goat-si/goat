@@ -11,6 +11,7 @@ import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { GOAT2_POPUP_TEXT, popupRoot } from "../../../../popup/popupRoot.ts";
 import "../../../../popup/popupPolish.css";
 import { useWebT } from "../../../../i18n/index.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export interface RailMoreBotEntry {
   readonly botId: string;
@@ -336,23 +337,24 @@ export function RailMorePopover({
                   </span>
                 </span>
                 {isMain ? (
-                  <span
-                    data-rail-bot-locked=""
-                    title={t("rail.more.alwaysOnRail")}
-                    style={{
-                      alignItems: "center",
-                      color: "var(--goat2-faint)",
-                      display: "inline-flex",
-                      flexShrink: 0,
-                      gap: 4,
-                      fontSize: 11,
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="4" y="11" width="16" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
-                      <path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                    </svg>
-                  </span>
+                  <HintTooltip label={t("rail.more.alwaysOnRail")}>
+                    <span
+                      data-rail-bot-locked="" role="img" aria-label={t("rail.more.alwaysOnRail")}
+                      style={{
+                        alignItems: "center",
+                        color: "var(--goat2-faint)",
+                        display: "inline-flex",
+                        flexShrink: 0,
+                        gap: 4,
+                        fontSize: 11,
+                      }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="4" y="11" width="16" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
+                        <path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                      </svg>
+                    </span>
+                  </HintTooltip>
                 ) : onRail ? (
                   <span
                     style={{

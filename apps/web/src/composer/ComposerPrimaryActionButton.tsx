@@ -1,6 +1,7 @@
 import type { CSSProperties, KeyboardEvent, MouseEvent } from "react";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { composerStopButtonProps } from "../threads/usePersistentComposerStop.ts";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 export interface ComposerPrimaryActionStopState {
   readonly isStopping: boolean;
@@ -125,56 +126,57 @@ export function ComposerPrimaryActionButton({
     : ({ "data-send": "" } as const);
 
   return (
-    <button
-      type="button"
-      data-composer-primary-action=""
-      data-action-state={actionState}
-      aria-label={isStop ? stopProps?.["aria-label"] : sendAriaLabel}
-      aria-disabled={
-        isStop
-          ? stopProps?.["aria-disabled"]
-          : nativeDisabled
-            ? undefined
-            : !canSend
-      }
-      disabled={!isStop && nativeDisabled ? !canSend : undefined}
-      data-disabled={isStop ? stopProps?.["data-disabled"] : undefined}
-      tabIndex={isStop ? stopProps?.tabIndex : undefined}
-      title={!isStop && sendTitle ? sendTitle : undefined}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-      className="outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      style={style}
-      {...extraAttrs}
-    >
-      {isStop ? (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          style={{ display: "block", flexShrink: 0 }}
-        >
-          <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
-        </svg>
-      ) : (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          style={{ display: "block", flexShrink: 0 }}
-        >
-          <path
-            d="M12 19V5M5 12l7-7 7 7"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
-    </button>
+    <HintTooltip label={!isStop && sendTitle ? sendTitle : undefined} describe>
+      <button
+        type="button"
+        data-composer-primary-action=""
+        data-action-state={actionState}
+        aria-label={isStop ? stopProps?.["aria-label"] : sendAriaLabel}
+        aria-disabled={
+          isStop
+            ? stopProps?.["aria-disabled"]
+            : nativeDisabled
+              ? undefined
+              : !canSend
+        }
+        disabled={!isStop && nativeDisabled ? !canSend : undefined}
+        data-disabled={isStop ? stopProps?.["data-disabled"] : undefined}
+        tabIndex={isStop ? stopProps?.tabIndex : undefined}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+        className="outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        style={style}
+        {...extraAttrs}
+      >
+        {isStop ? (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            style={{ display: "block", flexShrink: 0 }}
+          >
+            <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+          </svg>
+        ) : (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            style={{ display: "block", flexShrink: 0 }}
+          >
+            <path
+              d="M12 19V5M5 12l7-7 7 7"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
+      </button>
+    </HintTooltip>
   );
 }

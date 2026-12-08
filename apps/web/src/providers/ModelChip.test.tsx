@@ -167,7 +167,7 @@ describe("ModelChip IME guards (W7-3c)", () => {
     render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" applying /></ProvidersProvider>);
     const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
     expect(trigger.disabled).toBe(true);
-    expect(trigger.title).toBe("Applying model change…");
+    expect(trigger.getAttribute("aria-description")).toBe("Applying model change…");
   });
 
   it("shows the provider's Fast Mode switch and changes only that option", () => {

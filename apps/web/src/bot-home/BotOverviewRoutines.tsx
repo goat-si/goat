@@ -15,6 +15,7 @@ import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
 import "./botHome.css";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 export const BOT_ROUTINES_ROW_LIMIT = 5;
 /** The host pushes no scheduled-task events, so a visible card asks again this often (and when the window shows again). */
@@ -392,16 +393,17 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
             <span data-routines-count="" className="bh-section-count" />
           )}
         </span>
-        <button
-          type="button"
-          className="bh-section-icon-btn"
-          data-routines-new=""
-          aria-label={copy.routinesNewLabel}
-          title={copy.routinesNew}
-          onClick={onOpenRoutines}
-        >
-          <PlusChromeIcon size={13} />
-        </button>
+        <HintTooltip label={copy.routinesNew}>
+          <button
+            type="button"
+            className="bh-section-icon-btn"
+            data-routines-new=""
+            aria-label={copy.routinesNewLabel}
+            onClick={onOpenRoutines}
+          >
+            <PlusChromeIcon size={13} />
+          </button>
+        </HintTooltip>
       </div>
       {body}
     </section>
