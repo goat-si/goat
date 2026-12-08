@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "Renomeie projetos, configure os modelos padrão dos projetos, arquive ou remova projetos.",
   "settings.search.pageProviders.description": "Configure provedores de agentes de código, contas, chaves de API e modelos disponíveis.",
   "settings.search.pageRoutines.description": "Configure os padrões globais das rotinas agendadas e veja a disponibilidade do agendador do host.",
-  "settings.search.pageSecrets.description": "Armazene no host chaves de API, tokens e credenciais com escopo, somente de gravação.",
+  "settings.search.pageSecrets.description": "Salve no host chaves de API, tokens e credenciais com escopo somente para gravação. Os agentes ainda não podem usá-los.",
   "settings.search.pageSourceControl.description": "Veja os serviços Git detectados e configure os padrões de origem remota de worktrees no nível do host.",
   "settings.search.pageStorage.description": "Uso de disco, regras automáticas de retenção para limpeza de worktrees, capturas de tela e limpeza manual.",
   "settings.search.pageVoice.description": "Status do mecanismo local de fala, modelos de fala instalados, idioma de ditado e preferências de apertar para falar.",

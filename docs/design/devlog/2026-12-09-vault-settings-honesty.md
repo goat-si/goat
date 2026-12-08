@@ -39,3 +39,28 @@ No dead controls: Add / Rotate / Revoke all reach real host commands (`create_se
 
 `pnpm --filter @goat2/web typecheck`, `pnpm --filter @goat2/web exec vitest run src/settings/SecretsSettingsPage.test.tsx src/i18n/catalogs.test.ts`, `node scripts/check-web-i18n.ts`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`.
 
+
+## Audit (A-gate, Grok `xai/grok-4.7`, task `thr_1df82e04d54bc515814c9912e0f63d6e`)
+
+VERDICT: PASS, no P0/P1. Confirmed no reader of `managed-secret-*` values outside the vault (`rotate` reads the old value only to roll back), and that "files only your user account can read" holds on Windows (`crates/goat2-engine-api/src/private_fs.rs` owner-only DACL). P2s applied in Build:
+
+- `safetyBody` now says GOAT never shows or copies a value again (the account itself can read the files).
+- `agentAccessBody` no longer promises a later release (Stage 3+ is deferred without a ruling): "Agents, routines and integrations cannot read or use secrets saved here yet. Saving a secret only stores it on this host."
+- Catalog guard denies each locale's old claim fragments (encryption, runtime access, revoke stops integrations, tokens-in-config replacement, ko "안전하게 보관"), and ko `pageSubtitle` drops "안전하게".
+- de/es/pt-BR keep their own quote marks in `revokeConfirmPrompt`; ja keeps 取り消す.
+
+## Build
+
+- `apps/web/src/settings/SecretsSettingsPage.tsx`: status row `data-secrets-agent-access="unavailable"` (`StatusPill` muted + body) inside the safety box, shown in every load state and for remote machines.
+- `apps/web/src/settings/secrets/copy.ts`: `agentAccessTitle`, `agentAccessBody`.
+- 9 x `settings.secrets.json` (`safetyBody`, `emptyBody`, `revokeConfirmPrompt`, new `agentAccessTitle`/`agentAccessBody`, ko `pageSubtitle`) and 9 x `settings.search.json` (`pageSecrets.description`).
+- 4 tests in `apps/web/src/settings/SecretsSettingsPage.test.tsx` (red before the copy change: 4 failed / 9 passed).
+
+## Check
+
+- `pnpm exec vitest run --project unit src/settings/SecretsSettingsPage.test.tsx src/i18n/catalogs.test.ts src/settings/settingsSearch.test.ts` (in `apps/web`): 3 files, 31 passed.
+- `node scripts/check-web-i18n.ts`: 9 languages, 8014 keys, 0 missing keys, 0 problems.
+- `pnpm --filter @goat2/web typecheck`: exit 0.
+- `pnpm check:ratchets`: exit 0.
+- `node scripts/check-discipline.ts`: 0 findings.
+- Before/after captures: Playwright (Chromium headless) on the fake host, Settings > Security & System > Secrets, light and dark, list / empty / revoke confirm, seeded through `enableSecretsScene`; uploaded to the PR.

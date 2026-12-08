@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "Cambia el nombre de los proyectos, configura sus modelos predeterminados, archívalos o quítalos.",
   "settings.search.pageProviders.description": "Configura proveedores de agentes de programación, cuentas, claves de API y modelos disponibles.",
   "settings.search.pageRoutines.description": "Configura los valores predeterminados globales de las rutinas programadas y consulta la disponibilidad del programador del host.",
-  "settings.search.pageSecrets.description": "Guarda en el host claves de API, tokens y credenciales con ámbito de solo escritura.",
+  "settings.search.pageSecrets.description": "Guarda en el host claves de API, tokens y credenciales con alcance de solo escritura. Los agentes aún no pueden usarlos.",
   "settings.search.pageSourceControl.description": "Consulta los servicios de Git detectados y configura los valores predeterminados de origen remoto de los árboles de trabajo en el host.",
   "settings.search.pageStorage.description": "Uso del disco, reglas de retención de la limpieza automática de árboles de trabajo, capturas y limpieza manual.",
   "settings.search.pageVoice.description": "Estado del motor de voz local, modelos de voz instalados, idioma de dictado y preferencias de pulsar para hablar.",

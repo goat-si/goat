@@ -10,6 +10,7 @@ import {
   SECONDARY_BUTTON,
   SEGMENT_TRACK,
   segmentButtonStyle,
+  StatusPill,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
 import { getSecretsCopy } from "./secrets/copy.ts";
@@ -301,6 +302,14 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
         >
           <div style={text(12, INK, 600)}>{copy.safetyTitle}</div>
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
+          {/* The host vault is storage only: no agent turn, routine or integration reads a saved value yet. */}
+          <div
+            data-secrets-agent-access="unavailable"
+            style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, marginTop: 4 }}
+          >
+            <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
+          </div>
         </section>
 
         {remoteVault ? null : <PasskeysStatusRow />}
