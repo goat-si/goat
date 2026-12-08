@@ -28,7 +28,21 @@ const MAX_FANOUT_CONCURRENCY: usize = 8;
 const MAX_FANOUT_REMOTES: usize = 32;
 
 /// A bound mesh member: (Pen node id, device id, name).
-type Member = (String, String, String);
+pub(crate) type Member = (String, String, String);
+
+/// Orders fan-out members by their last known work (most first, then device id) so a capped fan-out (the
+/// environment.usage fleet rollup) asks the machines doing work instead of the first ones by node-id order.
+pub(crate) fn order_members_by_work(
+    members: &mut [Member],
+    known: impl Fn(&str) -> Option<PeerHostStatus>,
+) {
+    members.sort_by_cached_key(|m| {
+        (
+            std::cmp::Reverse(member_load(known(&m.1).as_ref()).unwrap_or(0)),
+            m.1.clone(),
+        )
+    });
+}
 
 /// Threads running plus waiting on a member's last known status; None when it was never seen.
 fn member_load(cached: Option<&PeerHostStatus>) -> Option<u32> {
@@ -464,6 +478,8 @@ struct EvaluatedEntry {
     /// False for a member listed from its last known status without a live query: it is shown, never ranked for
     /// placement (nothing about it was checked in this call).
     queried: bool,
+    /// Threads waiting on a person (needs you), ranked with running and queued work.
+    attention: u32,
 }
 
 fn effective_drain_state(
@@ -493,6 +509,27 @@ fn effective_relay_telemetry(
         (None, Some(remote)) => Some(remote.clone()),
         (None, None) => None,
     }
+}
+
+/// Free disk bytes and load per core from a host status (the placement ranker's inputs).
+fn headroom(status: &PeerHostStatus) -> (Option<u64>, Option<f64>) {
+    let disk_available_bytes = status
+        .disk
+        .as_ref()
+        .map(|d| d.available_bytes)
+        .or_else(|| status.sample.as_ref().map(|s| s.disk.available_bytes));
+    let load_per_core = status
+        .sample
+        .as_ref()
+        .and_then(|s| s.load_per_core)
+        .or_else(|| status.pressure.as_ref().and_then(|p| p.load_per_core))
+        .or_else(|| {
+            status
+                .sample
+                .as_ref()
+                .map(goat2_fleet::placement::cpu_as_load)
+        });
+    (disk_available_bytes, load_per_core)
 }
 
 fn entry_from_peer_status(
@@ -541,22 +578,7 @@ fn entry_from_peer_status(
             free as f64 / s.memory_total_bytes as f64
         })
     });
-    let disk_available_bytes = status
-        .disk
-        .as_ref()
-        .map(|d| d.available_bytes)
-        .or_else(|| status.sample.as_ref().map(|s| s.disk.available_bytes));
-    let load_per_core = status
-        .sample
-        .as_ref()
-        .and_then(|s| s.load_per_core)
-        .or_else(|| status.pressure.as_ref().and_then(|p| p.load_per_core))
-        .or_else(|| {
-            status
-                .sample
-                .as_ref()
-                .map(goat2_fleet::placement::cpu_as_load)
-        });
+    let (disk_available_bytes, load_per_core) = headroom(status);
     let running = status
         .admission
         .as_ref()
@@ -604,6 +626,7 @@ fn entry_from_peer_status(
             relayed,
         },
         queried: true,
+        attention: status.threads.waiting,
     }
 }
 
@@ -632,6 +655,7 @@ fn unsupported_entry(host_id: &str, compatibility: &'static str, message: &str) 
             relayed: false,
         },
         queried: true,
+        attention: 0,
     }
 }
 
@@ -663,6 +687,14 @@ fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> E
         obj.insert("running".into(), json!(running));
         obj.insert("waiting".into(), json!(waiting));
         obj.insert("serverVersion".into(), json!(status.server_version));
+        // Last known headroom, so "which host is free" can be read for a machine that was not asked live.
+        let (disk_available_bytes, load_per_core) = headroom(status);
+        if let Some(bytes) = disk_available_bytes {
+            obj.insert("freeGb".into(), json!((bytes as f64 / 1e8).round() / 10.0));
+        }
+        if let Some(load) = load_per_core {
+            obj.insert("loadPerCore".into(), json!((load * 100.0).round() / 100.0));
+        }
     }
     let mut entry = unsupported_entry(host_id, "unknown", "");
     entry.json = Value::Object(obj);
@@ -712,6 +744,7 @@ fn unreachable_entry(
             relayed: false,
         },
         queried: true,
+        attention: 0,
     }
 }
 
@@ -782,10 +815,22 @@ fn build_response(
 }
 
 fn build_response_with_truncation(
-    entries: Vec<EvaluatedEntry>,
+    mut entries: Vec<EvaluatedEntry>,
     placement: Option<&HostStatusPlacementArgs>,
     not_queried: usize,
 ) -> SurfaceResult {
+    let placement_json = placement.map(|reqs| {
+        let queried: Vec<&EvaluatedEntry> = entries.iter().filter(|e| e.queried).collect();
+        rank_placement(&queried, reqs)
+    });
+    let placement_ranks: std::collections::HashMap<String, u64> = placement_json
+        .as_ref()
+        .and_then(|p| p["eligible"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["host"].as_str()?.to_owned(), e["rank"].as_u64()?)))
+        .collect();
+    rank_entries(&mut entries, placement.is_some(), &placement_ranks);
     let hosts_json: Vec<Value> = entries.iter().map(|e| e.json.clone()).collect();
     let mut out = serde_json::Map::new();
     out.insert("hosts".into(), Value::Array(hosts_json));
@@ -793,11 +838,79 @@ fn build_response_with_truncation(
         // Listed in hosts with reachability "not_queried" (fleet of 100: no member is dropped).
         out.insert("notQueriedHosts".into(), json!(not_queried));
     }
-    if let Some(reqs) = placement {
-        let queried: Vec<&EvaluatedEntry> = entries.iter().filter(|e| e.queried).collect();
-        out.insert("placement".into(), rank_placement(&queried, reqs));
+    if let Some(placement_json) = placement_json {
+        out.insert("placement".into(), placement_json);
     }
     SurfaceResult::ok(Value::Object(out))
+}
+
+/// Threads running, queued or waiting on a person: live counts for a queried entry, the last known running and
+/// waiting for a listed one.
+fn entry_work(entry: &EvaluatedEntry) -> u64 {
+    if entry.queried {
+        u64::from(entry.candidate.running)
+            + u64::from(entry.candidate.pending)
+            + u64::from(entry.attention)
+    } else {
+        ["running", "waiting"]
+            .iter()
+            .filter_map(|k| entry.json.get(*k).and_then(Value::as_u64))
+            .sum()
+    }
+}
+
+/// Orders the answer so the machines an agent needs come first, and the MCP-edge byte budget
+/// (goat2_host_ports::mcp::host_status_budget) keeps the most detail for them: the local host first; then, with
+/// placement, the eligible hosts in the ranker's order (its recommendation first), without it the live hosts with
+/// work (most first) and then the idle live hosts by headroom (lowest load per core, then most free disk); then the
+/// other live hosts by work; then unsupported or unreachable ones; then members listed from their last known status
+/// (most work first). Ties go by host id, so the order never depends on the order answers arrived in.
+fn rank_entries(
+    entries: &mut [EvaluatedEntry],
+    placement: bool,
+    placement_ranks: &std::collections::HashMap<String, u64>,
+) {
+    let skip = usize::from(
+        entries
+            .first()
+            .is_some_and(|e| e.candidate.host_key.is_none()),
+    );
+    let group = |e: &EvaluatedEntry| -> (u8, u64) {
+        let rank = e
+            .candidate
+            .host_key
+            .as_ref()
+            .and_then(|k| placement_ranks.get(k).copied());
+        match (e.queried, e.candidate.reachable) {
+            (true, true) if placement => match rank {
+                Some(rank) => (0, rank),
+                None => (1, u64::MAX - entry_work(e)),
+            },
+            (true, true) if entry_work(e) > 0 => (0, u64::MAX - entry_work(e)),
+            (true, true) => (1, 0),
+            (true, false) => (2, 0),
+            (false, _) => (3, u64::MAX - entry_work(e)),
+        }
+    };
+    let idle_headroom = |a: &EvaluatedEntry, b: &EvaluatedEntry| {
+        let load = |e: &EvaluatedEntry| e.candidate.load_per_core.unwrap_or(f64::INFINITY);
+        let disk = |e: &EvaluatedEntry| e.candidate.disk_available_bytes.unwrap_or(0);
+        load(a)
+            .total_cmp(&load(b))
+            .then_with(|| disk(b).cmp(&disk(a)))
+    };
+    entries[skip..].sort_by(|a, b| {
+        let (ga, gb) = (group(a), group(b));
+        ga.cmp(&gb)
+            .then_with(|| {
+                if !placement && ga.0 == 1 {
+                    idle_headroom(a, b)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| a.candidate.host_key.cmp(&b.candidate.host_key))
+    });
 }
 
 fn placement_requirements(reqs: &HostStatusPlacementArgs) -> PlacementRequirements {

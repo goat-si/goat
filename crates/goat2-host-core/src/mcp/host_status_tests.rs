@@ -161,3 +161,158 @@ fn a_listed_member_names_itself_and_says_it_was_not_queried() {
     assert_eq!(value["notQueriedHosts"], 1);
     assert!(value.get("truncated").is_none());
 }
+
+/// A live answer for ranking tests: reachable, compatible, with the given work, needs-you count and headroom.
+fn live(
+    host: Option<&str>,
+    running: u32,
+    attention: u32,
+    load: f64,
+    disk_gb: u64,
+) -> EvaluatedEntry {
+    let mut entry = unsupported_entry(host.unwrap_or("local"), "compatible", "");
+    entry.json = json!({ "host": host, "reachability": "reachable" });
+    entry.candidate.host_key = host.map(str::to_owned);
+    entry.candidate.reachable = true;
+    entry.candidate.compatible = true;
+    entry.candidate.running = running;
+    entry.candidate.load_per_core = Some(load);
+    entry.candidate.disk_available_bytes = Some(disk_gb * 1_000_000_000);
+    entry.candidate.platform_os = Some("linux".into());
+    entry.attention = attention;
+    entry
+}
+
+fn answer_order(response: &SurfaceResult) -> Vec<String> {
+    let SurfaceResult::Ok { value, .. } = response else {
+        panic!("host.status answers ok");
+    };
+    value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host"].as_str().unwrap_or("local").to_owned())
+        .collect()
+}
+
+/// A fleet of 100 in node-id order, with every machine that matters at the tail: m000..m009 unreachable,
+/// m010..m038 live and idle, m039 live and idle with the most headroom, m040..m089 listed from last known status
+/// (m086 with work), m090 live with a person waiting, m091..m095 live and idle, m096..m099 live and running.
+fn fleet_of_100_in_node_id_order() -> Vec<EvaluatedEntry> {
+    let mut entries = vec![live(None, 1, 0, 0.3, 500)];
+    for i in 0..100 {
+        let host = format!("m{i:03}");
+        let entry = match i {
+            0..10 => unreachable_entry(&host, None, "unreachable"),
+            10..39 => live(Some(&host), 0, 0, 0.5, 100 + i),
+            39 => live(Some(&host), 0, 0, 0.05, 900),
+            40..90 => {
+                let mut listed = listed_entry(&host, &format!("Worker {i:03}"), None);
+                if i == 86 {
+                    listed.json["running"] = json!(2);
+                }
+                listed
+            }
+            90 => live(Some(&host), 0, 1, 0.5, 100),
+            _ => live(Some(&host), i.saturating_sub(95).min(4) as u32, 0, 0.5, 100),
+        };
+        entries.push(entry);
+    }
+    entries
+}
+
+/// H10 (R4-FLEET-H10): the answer listed hosts in the order the fan-out planned them, so an unreachable machine
+/// could sit above one with work and the byte budget at the MCP edge spent its detail on idle machines. Now the
+/// local host comes first, then the machines with work or a person waiting (most first), then the idle machine with
+/// the most headroom, then the other idle ones, the unreachable ones and last the listed ones (work first).
+#[test]
+fn a_fleet_of_100_answers_with_working_and_free_machines_first() {
+    let response = build_response_with_truncation(fleet_of_100_in_node_id_order(), None, 50);
+    let order = answer_order(&response);
+    assert_eq!(order.len(), 101);
+    assert_eq!(
+        &order[..7],
+        &["local", "m099", "m098", "m097", "m090", "m096", "m039"],
+        "{order:?}"
+    );
+    // m091..m095 have no running threads in this fixture (only m096..m099 run, m090 waits on a person).
+    let idle_start = order.iter().position(|h| h == "m091").unwrap();
+    assert!(idle_start > 6);
+    let first_unreachable = order.iter().position(|h| h == "m000").unwrap();
+    let first_listed = order.iter().position(|h| h == "m086").unwrap();
+    assert!(
+        order[7..first_unreachable]
+            .iter()
+            .all(|h| !matches!(&h[1..].parse::<u32>().unwrap(), 0..10 | 40..90))
+    );
+    assert!(first_unreachable < first_listed);
+    assert_eq!(
+        order[first_listed + 1],
+        "m040",
+        "listed with work first, then by id"
+    );
+    assert_eq!(order.last().map(String::as_str), Some("m089"));
+}
+
+/// With placement the eligible hosts follow the local host in the ranker's order, its recommendation first.
+#[test]
+fn with_placement_the_recommendation_follows_the_local_host() {
+    let response = build_response_with_truncation(
+        fleet_of_100_in_node_id_order(),
+        Some(&HostStatusPlacementArgs::default()),
+        50,
+    );
+    let SurfaceResult::Ok { value, .. } = &response else {
+        panic!();
+    };
+    let order = answer_order(&response);
+    let eligible: Vec<String> = value["placement"]["eligible"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["host"].as_str().unwrap_or("local").to_owned())
+        .collect();
+    assert!(eligible.len() > 1);
+    let recommended = value["placement"]["recommended"]
+        .as_str()
+        .unwrap_or("local");
+    assert_eq!(recommended, eligible[0]);
+    // The local host stays first (also when the ranker ranks it); the remote eligible hosts follow in its order.
+    let remote: Vec<&String> = eligible.iter().filter(|h| *h != "local").collect();
+    assert_eq!(order[0], "local");
+    let next: Vec<&String> = order[1..1 + remote.len()].iter().collect();
+    assert_eq!(next, remote, "{order:?}");
+}
+
+/// The environment.usage fleet rollup asks 32 machines live: the ones doing work, not the first 32 by node id.
+#[test]
+fn usage_fan_out_orders_members_by_last_known_work() {
+    let mut list = members(100);
+    order_members_by_work(&mut list, |_| None);
+    assert_eq!(list[0].1, "m000", "no known work keeps device-id order");
+    let mut list = members(100);
+    let busy = |device: &str| -> Option<PeerHostStatus> {
+        let n: u32 = device[1..].parse().unwrap();
+        (n >= 90).then(|| {
+            let mut status: PeerHostStatus = serde_json::from_value(json!({
+                "machine": {"nodeId": device, "name": device},
+                "serverVersion": "x", "protocolVersion": 1, "minProtocolVersion": 1, "capabilities": [],
+                "platform": "linux", "arch": "x86_64", "collectedAt": "2026-12-08T00:00:00Z",
+                "threads": {"running": 0, "waiting": 0, "queued": 0, "subagentsRunning": 0},
+                "providers": []
+            }))
+            .expect("peer status");
+            status.threads.running = n - 89;
+            status
+        })
+    };
+    order_members_by_work(&mut list, busy);
+    let first: Vec<&str> = list.iter().take(10).map(|m| m.1.as_str()).collect();
+    assert_eq!(
+        first,
+        [
+            "m099", "m098", "m097", "m096", "m095", "m094", "m093", "m092", "m091", "m090"
+        ]
+    );
+    assert_eq!(list[10].1, "m000");
+}

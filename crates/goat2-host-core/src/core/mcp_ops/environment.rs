@@ -209,6 +209,10 @@ impl Host {
                 .into_iter()
                 .filter(|(_, device_id, _)| local_machine.node_id != *device_id)
                 .collect();
+            // Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md H10): the machines doing work fill the live slots.
+            crate::mcp::host_status::order_members_by_work(&mut members, |device_id| {
+                links.cached_host_status(device_id)
+            });
             if members.len() > MAX_FANOUT_REMOTES {
                 omitted_hosts = members.len() - MAX_FANOUT_REMOTES;
                 members.truncate(MAX_FANOUT_REMOTES);
