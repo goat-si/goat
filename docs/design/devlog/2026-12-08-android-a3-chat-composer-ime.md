@@ -57,20 +57,23 @@ Achieve GOAT 2 parity on Android (verified live on Android 15 API 35 emulator an
 - `scripts/disk-preflight.sh` -> exit 0.
 - `pnpm --filter @goat/mobile typecheck` -> exit 0.
 - Red-first Vitest verification (4 new/updated tests failed before fixes, passed after fixes).
-- `vp test run` on `src/features/files`, `src/features/diffs`, `src/features/keyboard`, `modules/goat-source-text` -> 22/22 files, 118/118 tests passed.
-- `vp test run` on `src/features/threads` -> 171/171 files, 960/960 tests passed.
-- `vp test run src/reactCompilerCoverage.test.ts` -> passed.
-- `pnpm check:ratchets` -> PASS; `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `vp test run` on `modules/goat-source-text`, `src/features/files`, `src/features/diffs`, `src/features/keyboard`, `src/features/threads` (focused + `FloatingWorkingControl.screen.test.tsx` + `ComposerPopoverAnchor.android.test.tsx`), and `src/reactCompilerCoverage.test.ts` -> 24/24 files, 1,807/1,807 tests passed; full `src/features/threads` suite -> 171/171 files, 960/960 tests passed.
+- `pnpm check:ratchets` -> PASS; `node scripts/check-discipline.ts 025fedd378b HEAD` -> 0 findings.
 - Kotlin compilation (`:goat-composer-editor:compileDebugKotlin`, `:goat-composer-editor:compileDebugUnitTestKotlin`, `:goat-mobile-review-diff-native:compileDebugKotlin`, `:goat-mobile-review-diff-native:compileDebugUnitTestKotlin`, `:goat-mobile-highlights-native:compileDebugKotlin`) -> BUILD SUCCESSFUL.
-- `goat-review-diff` Robolectric unit test suite (`apps/mobile/modules/goat-review-diff/tests/android` on JDK 17) -> 21/21 tests PASSED (including `ReviewDiffAndroidParityTest`).
+- `goat-review-diff` Robolectric unit test suite (`apps/mobile/modules/goat-review-diff/tests/android` on JDK 17) -> 22/22 tests PASSED (including `ReviewDiffAndroidParityTest` and `ReviewDiffContentInsetTest`).
 - Android 15 (API 35) live emulator visual verification via Metro port 8084:
   - Thread Chat (keyboard closed): clean Kotlin syntax highlighting, Korean rendering, composer flush above gesture bar.
   - Thread Chat (keyboard open + multi-line typing): zero double bottom-inset gap, multi-line composer growth, active Send button, smooth dismissal.
   - Diff Viewer (`Review changes`): native diff canvas with syntax highlighting, word-level diff spans, sticky file headers, checkboxes.
   - File/Source Viewer (`GoatComposerEditorView.kt`): flush top inset under opaque AppBar, syntax highlighting, `File actions` -> `Select text` opens non-blocking Android WebView selection.
 - iOS Simulator boot verification via Metro port 8084: booted past splash screen into live Hermes UI with 0 JS runtime errors.
+- Independent review Round 1 (`codex` / `gpt-6.1-terra`, `xhigh`) on `f3443537060` -> `REQUEST_CHANGES`:
+  - Fixed P1 (`GoatComposerEditorView.kt`): user-driven selection changes (`selectionListener`) and text mutations (`afterTextChanged`) now discard stale `deferredSelection` before flushing chip spans; native echoes no longer store `deferredSelection`; added `resolveDeferredSelectionToApply` unit tests in `ComposerImeTest.kt`.
+  - Fixed P2 (`GoatComposerEditorView.kt`): hooked `finishComposingText()` in `SelectionAwareEditText.onCreateInputConnection` to flush deferred chip/selection updates when IME finishes composition without changing text or selection; added unit test in `ComposerImeTest.kt`.
+  - Fixed P2 (`GoatReviewDiffView.kt`): wired `paddingTop` (`contentInsetTop`) through `onDraw`, `maxVerticalOffset`, `rowHitAt`, `stickyFileHeader`, and `emitVisibleRange`; added `ReviewDiffContentInsetTest.kt` (verified passing in 22/22 Robolectric suite).
+  - Deferred P2 (fix-forward): Android pull-to-refresh gesture for `GoatReviewDiffView` (tracked as follow-up; `refreshEnabled`/`refreshing`/`onPullToRefresh` props remain declared for caller compatibility without crashing).
 - `NOT RUN:` `:goat-composer-editor:testDebugUnitTest` (requires JDK 21 toolchain configured in `build.gradle`; host only has JDK 17 and JDK 26, and toolchain installation is owner-only per `AGENTS.md`). `:app:assembleDebug` (requires generated `apps/mobile/modules/goat-pen/android/libs/goatpen.aar`; JS/TS verified live against installed Android dev client via Metro port 8084, Kotlin verified via `:compileDebugKotlin` + `goat-review-diff` Robolectric suite).
 
 ## Open Gaps
 
-- Independent Codex Terra `xhigh` review in progress; final commit SHA and post-review fresh verification floor will be recorded before push.
+- Independent review Round 2 (`continueFrom`) pending; final exact-head SHA and iOS Simulator verification will be confirmed before push.

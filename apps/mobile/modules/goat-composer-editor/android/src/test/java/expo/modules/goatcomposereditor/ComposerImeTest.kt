@@ -39,6 +39,50 @@ class ComposerImeTest {
   }
 
   @Test
+  fun deferredImeSelectionYieldsToNewerUserCursorMoveAndAppliesOnComposingFinish() {
+    // User cursor move after composition ends supersedes a stale deferred selection.
+    assertNull(
+      resolveDeferredSelectionToApply(
+        deferredSelection = 2 to 2,
+        deferredSelectionValue = "한글",
+        currentText = "한글",
+        applyDeferredSelection = false,
+      ),
+    )
+    // Text mutation after composition also discards a stale deferred selection.
+    assertNull(
+      resolveDeferredSelectionToApply(
+        deferredSelection = 2 to 2,
+        deferredSelectionValue = "한글",
+        currentText = "한글 입력",
+        applyDeferredSelection = true,
+      ),
+    )
+    // Clean finishComposingText with unchanged text applies the deferred selection.
+    assertEquals(
+      2 to 2,
+      resolveDeferredSelectionToApply(
+        deferredSelection = 2 to 2,
+        deferredSelectionValue = "한글",
+        currentText = "한글",
+        applyDeferredSelection = true,
+      ),
+    )
+  }
+
+  @Test
+  fun finishComposingTextInvokesComposingFinishedListener() {
+    val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication()).apply {
+      setText("한글")
+    }
+    var finishedCount = 0
+    editor.composingFinishedListener = { finishedCount += 1 }
+    val connection = requireNotNull(editor.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+    connection.finishComposingText()
+    assertEquals(1, finishedCount)
+  }
+
+  @Test
   fun skipsContentSizeBeforeLayoutAndReportsTrueMultilineLayoutHeight() {
     val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication()).apply {
       textSize = 16f

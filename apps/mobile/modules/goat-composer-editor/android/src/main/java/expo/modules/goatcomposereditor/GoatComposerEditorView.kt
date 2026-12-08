@@ -111,14 +111,26 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     )
     editor.selectionListener = { start, end ->
       if (!applyingNativeValue) {
+        val pureSelectionChange =
+          shouldEmitPureSelectionChange(editor.text.toString(), lastEmittedValue)
+        if (pureSelectionChange) {
+          // A user-driven cursor or selection move supersedes any earlier JS-deferred selection.
+          deferredSelection = null
+          deferredSelectionValue = null
+        }
         if (!hasComposingText()) {
-          flushDeferredImeUpdates()
+          flushDeferredImeUpdates(applyDeferredSelection = !pureSelectionChange)
         }
         // Android updates selection before afterTextChanged runs during text edits;
         // let afterTextChanged emit text and selection in one atomic revision.
-        if (shouldEmitPureSelectionChange(editor.text.toString(), lastEmittedValue)) {
+        if (pureSelectionChange) {
           emitSelectionChange(start, end)
         }
+      }
+    }
+    editor.composingFinishedListener = {
+      if (!applyingNativeValue && !hasComposingText()) {
+        flushDeferredImeUpdates(applyDeferredSelection = true)
       }
     }
     editor.pasteImagesListener = { uris ->
@@ -200,8 +212,11 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
           if (applyingNativeValue) return
           val nextValue = editable.toString()
           lastEmittedValue = nextValue
+          // Any user/IME text mutation supersedes earlier deferred JS selection requests.
+          deferredSelection = null
+          deferredSelectionValue = null
           if (!hasComposingText()) {
-            flushDeferredImeUpdates()
+            flushDeferredImeUpdates(applyDeferredSelection = false)
           }
           val selection = currentSelectionPayload()
           nativeEventCount += 1
@@ -283,7 +298,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         if (editable != null && !chipsMatchCurrentTokens(editable)) {
           hasDeferredTokenSpanUpdate = true
         }
-        if (requestedSelection != null) {
+        if (requestedSelection != null && !document.optBoolean("isNativeEcho")) {
           deferredSelection =
             requestedSelection.optInt("start", previousSelectionStart) to
               requestedSelection.optInt("end", previousSelectionEnd)
@@ -548,12 +563,15 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
 
   private fun hasComposingText(): Boolean = hasActiveComposingSpan(editor.text)
 
-  private fun flushDeferredImeUpdates() {
+  private fun flushDeferredImeUpdates(applyDeferredSelection: Boolean = true) {
     if (applyingNativeValue || hasComposingText()) return
     val needsSpans = hasDeferredTokenSpanUpdate
-    val pendingSel = deferredSelection?.takeIf {
-      deferredSelectionValue == null || deferredSelectionValue == editor.text.toString()
-    }
+    val pendingSel = resolveDeferredSelectionToApply(
+      deferredSelection = deferredSelection,
+      deferredSelectionValue = deferredSelectionValue,
+      currentText = editor.text.toString(),
+      applyDeferredSelection = applyDeferredSelection,
+    )
     if (!needsSpans && pendingSel == null) {
       deferredSelection = null
       deferredSelectionValue = null
@@ -660,6 +678,17 @@ internal fun clearComposingSpansForControlledReset(editable: Editable?) {
 internal fun shouldEmitPureSelectionChange(currentText: String, lastEmittedValue: String): Boolean =
   currentText == lastEmittedValue
 
+internal fun resolveDeferredSelectionToApply(
+  deferredSelection: Pair<Int, Int>?,
+  deferredSelectionValue: String?,
+  currentText: String,
+  applyDeferredSelection: Boolean,
+): Pair<Int, Int>? {
+  if (!applyDeferredSelection || deferredSelection == null) return null
+  if (deferredSelectionValue != null && deferredSelectionValue != currentText) return null
+  return deferredSelection
+}
+
 internal fun resolveLaidOutContentSize(layout: android.text.Layout?): Pair<Int, Int>? {
   if (layout == null) return null
   val contentHeight = layout.height
@@ -751,6 +780,7 @@ internal class SelectionAwareEditText(
 ) : EditText(context) {
   var readOnly = false
   var selectionListener: ((Int, Int) -> Unit)? = null
+  var composingFinishedListener: (() -> Unit)? = null
   var pasteImagesListener: ((List<String>) -> Unit)? = null
   var pasteContextListener: ((Map<String, String>) -> Unit)? = null
   var pasteTextListener: ((String, Int, Int) -> Unit)? = null
@@ -836,6 +866,11 @@ internal class SelectionAwareEditText(
         afterLength: Int
       ): Boolean = deleteAdjacentChip(beforeLength, afterLength) ||
         super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+      override fun finishComposingText(): Boolean {
+        val result = super.finishComposingText()
+        composingFinishedListener?.invoke()
+        return result
+      }
     }
   }
   override fun onSelectionChanged(selStart: Int, selEnd: Int) {
