@@ -264,6 +264,9 @@ export interface MachineCounterStore {
 export function createMachineCounterStore(): MachineCounterStore {
   const byKey = new Map<string, MachineCounterEntry>();
   const retiredByKey = new Map<string, string[]>();
+  // The highest (storeEpoch, counterSeq) each key accepted. A legacy or malformed update in between replaces the held
+  // counts but not this mark, so a delayed lower sequence of the same epoch is still refused after it.
+  const reachedByKey = new Map<string, { readonly storeEpoch: string | undefined; readonly counterSeq: number }>();
   return {
     apply(key, next) {
       const prev = byKey.get(key);
@@ -271,8 +274,21 @@ export function createMachineCounterStore(): MachineCounterStore {
       if (next.counts.storeEpoch !== undefined && retired?.includes(next.counts.storeEpoch) && prev !== undefined) {
         return prev;
       }
+      const reached = reachedByKey.get(key);
+      if (
+        prev !== undefined &&
+        reached !== undefined &&
+        next.counts.counterSeq !== undefined &&
+        next.counts.storeEpoch === reached.storeEpoch &&
+        next.counts.counterSeq < reached.counterSeq
+      ) {
+        return prev;
+      }
       const held = applyMachineCounterUpdate(prev, next);
       if (held === prev) return held;
+      if (held.counts.counterSeq !== undefined) {
+        reachedByKey.set(key, { storeEpoch: held.counts.storeEpoch, counterSeq: held.counts.counterSeq });
+      }
       const left = prev?.counts.storeEpoch;
       const entered = held.counts.storeEpoch;
       // Only a move to another present epoch retires the old one: a legacy update without an epoch in between says
@@ -288,6 +304,7 @@ export function createMachineCounterStore(): MachineCounterStore {
     delete: (key) => {
       byKey.delete(key);
       retiredByKey.delete(key);
+      reachedByKey.delete(key);
     },
     entries: () => byKey.entries(),
   };
