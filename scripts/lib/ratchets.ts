@@ -11,12 +11,12 @@ import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratche
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
-  normalizeRepoPath, scriptKindFor,
+  normalizeRepoPath, scriptKindFor, staleAllowlistFindings,
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
-  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
+  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
 
 export const RATCHET_IDS = [
   "rust-file-lines-over-1000",
@@ -649,6 +649,7 @@ export function measureRepoRatchets(
     }
   }
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
+  byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
   const layers = measureCrateLayers(repoRoot);
