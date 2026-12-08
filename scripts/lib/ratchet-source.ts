@@ -174,14 +174,23 @@ function maskRust(text: string, keepStrings = false): string {
   return out.join("");
 }
 
-export function rustProductionMask(text: string, keepStrings = false): string {
+/** [start, end) offsets of each #[cfg(test)] / #[test] mod or fn item, found with comments and literals masked. */
+export function rustTestItemSpans(text: string): Array<[number, number]> {
   const code = maskRust(text);
-  const out = maskRust(text, keepStrings).split("");
   const cfg = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;
+  const spans: Array<[number, number]> = [];
   for (const m of code.matchAll(cfg)) {
     let end = (m.index ?? 0) + m[0].length;
     if (m[1] === "{") { let depth = 1; while (end < code.length && depth) { if (code[end] === "{") depth++; else if (code[end] === "}") depth--; end++; } if (depth) throw new Error("unterminated Rust test item"); }
-    for (let i = m.index ?? 0; i < end; i++) if (text[i] !== "\n") out[i] = " ";
+    spans.push([m.index ?? 0, end]);
+  }
+  return spans;
+}
+
+export function rustProductionMask(text: string, keepStrings = false): string {
+  const out = maskRust(text, keepStrings).split("");
+  for (const [start, end] of rustTestItemSpans(text)) {
+    for (let i = start; i < end; i++) if (text[i] !== "\n") out[i] = " ";
   }
   return out.join("");
 }
