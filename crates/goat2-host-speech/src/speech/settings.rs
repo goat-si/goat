@@ -99,4 +99,82 @@ mod tests {
         let second = super::super::SpeechService::new(tmp.path().to_owned(), "token".into());
         assert_eq!(second.settings(), settings);
     }
+
+    /// A service as the host builds it, with no speech environment variables or bundled helper.
+    fn service_without_env(data_dir: &Path) -> std::sync::Arc<super::super::SpeechService> {
+        super::super::SpeechService::new_with_env(
+            data_dir.to_owned(),
+            "token".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn reported_preference(
+        service: &super::super::SpeechService,
+    ) -> super::super::AccelerationPreference {
+        service.capability_status().accelerator.preference
+    }
+
+    #[test]
+    fn status_reports_the_saved_acceleration_preference_at_start() {
+        use super::super::AccelerationPreference;
+        let tmp = tempfile::tempdir().unwrap();
+        // Nothing saved yet: the default setting is Auto, and status must say so.
+        assert_eq!(
+            SpeechSettings::default().acceleration,
+            SpeechAcceleration::Auto
+        );
+        assert_eq!(
+            reported_preference(&service_without_env(tmp.path())),
+            AccelerationPreference::Auto
+        );
+
+        let cpu = tempfile::tempdir().unwrap();
+        SpeechSettings {
+            model_id: "example/model".into(),
+            acceleration: SpeechAcceleration::Cpu,
+        }
+        .save(cpu.path())
+        .unwrap();
+        assert_eq!(
+            reported_preference(&service_without_env(cpu.path())),
+            AccelerationPreference::Cpu
+        );
+    }
+
+    #[test]
+    fn saving_a_new_acceleration_applies_it_to_the_running_service() {
+        use super::super::AccelerationPreference;
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service_without_env(tmp.path());
+        let mut settings = service.settings();
+        settings.acceleration = SpeechAcceleration::Cpu;
+        service.save_settings(settings.clone()).unwrap();
+        assert_eq!(reported_preference(&service), AccelerationPreference::Cpu);
+
+        settings.acceleration = SpeechAcceleration::Auto;
+        service.save_settings(settings).unwrap();
+        assert_eq!(reported_preference(&service), AccelerationPreference::Auto);
+    }
+
+    #[test]
+    fn saving_only_a_new_model_keeps_the_fallback_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service_without_env(tmp.path());
+        service
+            .fallback()
+            .record_crash(super::super::CrashKind::ProcessCrash { exit_code: Some(1) });
+        let before = service.capability_status().accelerator;
+        assert_eq!(before.recent_crash_count, 1);
+
+        let mut settings = service.settings();
+        settings.model_id = "example/other-model".into();
+        service.save_settings(settings).unwrap();
+
+        assert_eq!(service.capability_status().accelerator, before);
+    }
 }
