@@ -1483,6 +1483,7 @@ impl ScreenChild {
                                                 target_ref: accepted.clone(),
                                                 limits: app_limits,
                                                 deadline,
+                                                secret_requests: secret_requests.clone(),
                                             };
                                             if method.is_effecting() {
                                                 landed.lock().unwrap().insert(call_id);

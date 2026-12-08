@@ -8,8 +8,10 @@
 //! Values never reach the thread side ([requests::SecretRequestLedger] only ever receives the
 //! value-free `SecretRequest`, so nothing reaches `goat.jsonl`), logs, `Debug` output or error
 //! texts (fixed strings). `tests/secrets_canary.rs` checks exactly those with marker values
-//! (including a card security code). The model, screenshot and phone surfaces are not wired to
-//! this module yet; the canary covers each when it is.
+//! (including a card security code). The phone surface takes plain refs through
+//! [requests::SecretRequests::consume_for_device_if] (`phone.fillSecret`, goat2-host-screen
+//! `phone_engine.rs`), whose canary lives in goat2-host-screen `phone_fill_secret_tests.rs`. The model
+//! and screenshot surfaces are not wired to this module yet; the canary covers each when it is.
 
 pub mod approval_values;
 pub mod authenticator;

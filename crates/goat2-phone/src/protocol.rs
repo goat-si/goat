@@ -804,6 +804,13 @@ impl SecretAliasMeta {
 #[async_trait]
 pub trait SecretProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
+    /// A provider for host-held one-use refs: the engine then fills only an explicitly unlocked
+    /// device's secure field in a known, non-browser foreground app on a driver that advertises
+    /// zero-touch secrets, and re-checks its fences after resolving. Device-held aliases (the
+    /// lock-screen passcode) keep the default `false`.
+    fn requires_unlocked_device(&self) -> bool {
+        false
+    }
     async fn list_aliases(&self) -> Result<Vec<SecretAliasMeta>, PhoneError>;
     async fn resolve(
         &self,
