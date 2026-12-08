@@ -45,5 +45,10 @@ On 4da25edf36 (2026-12-08):
   the PR description, not committed.
 - NOT RUN: Playwright e2e and the packaged Desktop app (UI-only change inside the shared web renderer).
 
+Review round 1 (Codex gpt-6.1-terra xhigh, on 4da25edf36): VERDICT ship, no P0/P1. One P2 fixed forward before the
+PR opened: localStorage was written inside React state updaters, which may replay or be abandoned; the view now
+persists the committed collapsed set from an effect (per-project toggle and Collapse all alike). After the fix:
+sidebar unit 25 files / 182 tests passed, web typecheck exit 0, check:i18n 0 problems, discipline 0 findings.
+
 ## Open Gaps
 - None known. A palette command or keybinding for collapse all can follow if asked for.

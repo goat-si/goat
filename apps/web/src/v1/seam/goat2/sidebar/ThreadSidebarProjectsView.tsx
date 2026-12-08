@@ -3,7 +3,7 @@
 // needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
 // per-project "+" new-thread and overflow actions, a "Projects" row whose one button collapses or expands every
 // visible project at once (shown from two projects up), and an "Add project" CTA.
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
@@ -150,6 +150,8 @@ export function ThreadSidebarProjectsView({
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
+  // Persist only what React committed: an updater may run twice or be thrown away with an abandoned render.
+  useEffect(() => writeCollapsedProjects(collapsedKeys), [collapsedKeys]);
   const [expandedAllKeys, setExpandedAllKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
 
@@ -175,7 +177,6 @@ export function ThreadSidebarProjectsView({
       const next = new Set(current);
       if (next.has(projectKey)) next.delete(projectKey);
       else next.add(projectKey);
-      writeCollapsedProjects(next);
       return next;
     });
   };
@@ -464,7 +465,6 @@ export function ThreadSidebarProjectsView({
       setCollapsedKeys((current) => {
         const next = new Set(current);
         for (const key of visibleBucketKeys) next.delete(key);
-        writeCollapsedProjects(next);
         return next;
       });
       return;
@@ -478,7 +478,6 @@ export function ThreadSidebarProjectsView({
     setCollapsedKeys((current) => {
       const next = new Set(current);
       for (const key of visibleBucketKeys) next.add(key);
-      writeCollapsedProjects(next);
       return next;
     });
   };
