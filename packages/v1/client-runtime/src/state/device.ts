@@ -95,12 +95,15 @@ export function createDeviceEnvironmentAtoms<R, E>(
 
 export function deviceToolVersionLabels(tools: DeviceToolVersions | undefined) {
   if (!tools) return ["Device tool versions have not been checked."];
-  return (
-    [
-      ["Device hub", tools.hub],
-      ["Agent tools", tools.agent],
-    ] as const
-  ).map(([name, tool]) => {
+  const entries: Array<readonly [string, DeviceToolVersions["hub"]]> = [["Device hub", tools.hub]];
+  const hasAgent =
+    Boolean(tools.agent.requiredVersion) ||
+    tools.agent.installedVersions.length > 0 ||
+    tools.agent.runningVersion !== null;
+  if (hasAgent) {
+    entries.push(["Agent tools", tools.agent]);
+  }
+  return entries.map(([name, tool]) => {
     const installed = tool.installedVersions.length ? tool.installedVersions.join(", ") : "none";
     return `${name}: installed ${installed}; required ${tool.requiredVersion}${tool.runningVersion ? `; running ${tool.runningVersion}` : ""}.`;
   });
@@ -110,7 +113,9 @@ export function deviceToolUpdatePolicy(tools: DeviceToolVersions | undefined) {
   if (!tools) return "Versions have not been checked. Reconnect the host and check versions.";
   const outdated = [tools.hub, tools.agent].filter(
     (tool) =>
-      tool.installedVersions.length > 0 && !tool.installedVersions.includes(tool.requiredVersion),
+      Boolean(tool.requiredVersion) &&
+      tool.installedVersions.length > 0 &&
+      !tool.installedVersions.includes(tool.requiredVersion),
   );
   return outdated.length > 0
     ? "Update pending. Required tools will install automatically when next used. The host needs network access; an older install is not used as a fallback."

@@ -332,11 +332,7 @@ export function AgentDeviceSetupStatus(props: {
   if (props.pending) {
     return <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner size="xs" />{t("settings.deviceSettings.checking")}</p>;
   }
-  if (
-    props.state.agentAccessEnabled &&
-    deviceHubReadiness(props.state).ready &&
-    props.state.hosts.some((host) => host.agentDeviceInstalled)
-  ) {
+  if (props.state.agentAccessEnabled && deviceHubReadiness(props.state).ready) {
     return (
       <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
         <Check className="size-3 text-success" />

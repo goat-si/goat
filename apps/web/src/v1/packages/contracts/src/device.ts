@@ -600,10 +600,12 @@ export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
 export const DeviceToolOpenResult = Schema.Struct({
   device: DeviceSummary,
-  agentDevice: Schema.Struct({
-    command: Schema.String,
-    targetArgs: Schema.Array(Schema.String),
-  }),
+  agentDevice: Schema.optional(
+    Schema.Struct({
+      command: Schema.String,
+      targetArgs: Schema.Array(Schema.String),
+    }),
+  ),
   quickStart: Schema.String,
 });
 export type DeviceToolOpenResult = typeof DeviceToolOpenResult.Type;

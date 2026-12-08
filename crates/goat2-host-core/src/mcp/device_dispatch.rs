@@ -584,7 +584,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         })
         .await
         .map_err(map_device_error)?;
-    // Check 2: after boot/open, before configuring agent-device (v1 handlers.ts:232).
+    // Check 2: after boot/open, before building agent target metadata (v1 handlers.ts:232).
     if !backend.agent_access_allowed().await {
         release_session(
             backend,
@@ -636,9 +636,16 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
     }
     let mut payload = json!({
         "device": device,
-        "agentDevice": { "command": agent.command, "targetArgs": agent.target_args },
         "quickStart": agent.quick_start,
     });
+    if !agent.command.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "agentDevice".to_owned(),
+            json!({ "command": agent.command, "targetArgs": agent.target_args }),
+        );
+    }
     if device.platform == DevicePlatform::Ios
         && device.physical
         && let Some(obj) = payload.as_object_mut()
