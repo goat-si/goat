@@ -751,3 +751,63 @@ async fn an_unlink_while_a_watch_starts_is_never_reversed() {
     assert_eq!(persisted_watches(&host), json!([]));
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn stalled_watch_folders_are_probed_together() {
+    // Each folder check can take up to the folder probe bound; checked one after the other, many
+    // stalled folders would hold up every watch for their sum.
+    let forge = Forge::new(PullRequestState::Open);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let slow_a = checkout_named(&dir, "slow-a");
+    let slow_b = checkout_named(&dir, "slow-b");
+    let fine = checkout_named(&dir, "fine");
+    for (key, folder) in [("slow-a", &slow_a), ("slow-b", &slow_b), ("fine", &fine)] {
+        let (_, caller) = thread_in(&host, &codex, key, folder, None).await;
+        let res = handle_host(
+            &host,
+            &caller,
+            "pull_request.watch",
+            json!({ "url": url() }),
+        )
+        .await
+        .unwrap();
+        assert!(res.is_ok(), "{res:?}");
+    }
+    let reads_before = forge.cwds().len();
+    let (entered_a, release_a) = crate::core::pr_watch::write_faults::pause_next(
+        "sweep.place",
+        std::path::Path::new(&slow_a),
+    );
+    let (entered_b, release_b) = crate::core::pr_watch::write_faults::pause_next(
+        "sweep.place",
+        std::path::Path::new(&slow_b),
+    );
+    let sweep = tokio::spawn({
+        let host = host.clone();
+        async move {
+            crate::core::pr_watch::sweep_at(&host, chrono::Utc::now().timestamp_millis()).await
+        }
+    });
+    // A paused clock jumps ahead whenever nothing else can run, so a second check that only
+    // starts after the first one finished times out here at once.
+    tokio::time::pause();
+    let together = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        entered_a.notified().await;
+        entered_b.notified().await;
+    })
+    .await;
+    tokio::time::resume();
+    release_a.notify_one();
+    release_b.notify_one();
+    let swept = sweep.await.unwrap();
+    assert!(
+        together.is_ok(),
+        "both stalled folders must be checked at the same time, not one after the other"
+    );
+    assert_eq!(swept, Ok(()));
+    assert!(
+        forge.cwds().len() > reads_before,
+        "the watches are read once the folder checks answered"
+    );
+    host.shutdown().await;
+}

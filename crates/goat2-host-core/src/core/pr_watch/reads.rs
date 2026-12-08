@@ -198,6 +198,8 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
         let folder = match placed.get(&watch.cwd) {
             Some(folder) => folder.clone(),
             None => {
+                #[cfg(test)]
+                super::write_faults::reach("sweep.place", &watch.cwd).await;
                 let folder = host.forge().credential_context_cwd(&watch.cwd).await;
                 placed.insert(watch.cwd.clone(), folder.clone());
                 folder
