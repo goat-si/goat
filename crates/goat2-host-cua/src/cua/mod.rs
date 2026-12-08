@@ -17,6 +17,7 @@ pub mod cursor_sync;
 pub mod desktop;
 pub mod driver;
 pub mod driver_outcome;
+pub mod driver_setup;
 pub mod engine;
 pub mod helper;
 pub mod human_input;

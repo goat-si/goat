@@ -134,8 +134,10 @@ impl Goat2PhoneAdapter {
 
     /// Creates an adapter backed by a shared supervised `agent-iphone` daemon provider.
     pub fn for_daemon_provider(provider: Arc<dyn SidecarDaemonProvider>) -> Self {
+        let privacy_curtain = provider.privacy_curtain();
         Self::new(Goat2PhoneConfig {
             sidecar: SidecarConfig::with_daemon_provider(provider),
+            privacy_curtain,
             ..Goat2PhoneConfig::default()
         })
     }
@@ -372,11 +374,10 @@ impl Goat2PhoneAdapter {
         expected_epoch: Option<u64>,
     ) -> Result<u64, ControlLockDenied> {
         if self.use_sidecar_for(device_id).await {
-            return self.sidecar.revoke_control(device_id).await.map_err(|_| {
-                ControlLockDenied::DeviceNotFound {
-                    device_id: device_id.to_owned(),
-                }
-            });
+            return self
+                .sidecar
+                .release_control(device_id, owner, expected_epoch)
+                .await;
         }
         self.engine
             .release_control(device_id, owner, expected_epoch)
@@ -408,37 +409,188 @@ impl Goat2PhoneAdapter {
             self.engine.resume(device_id).await
         };
         if res.is_ok() {
-            let remaining_sidecar: Vec<String> = {
+            self.clear_device_stopped_state(device_id).await;
+        }
+        res
+    }
+
+    async fn clear_device_stopped_state(&self, device_id: &str) {
+        let mut remaining_sidecar: Vec<String> = {
+            let mut stopped = self
+                .sidecar_stopped_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            stopped.retain(|id| !id.eq_ignore_ascii_case(device_id));
+            stopped.iter().cloned().collect()
+        };
+        self.privacy_curtain.set_device_curtain(device_id, false);
+        if self.privacy_curtain.is_global_curtain() {
+            if remaining_sidecar.is_empty()
+                && self.has_active_sidecar().await
+                && let Ok(listed) = self.sidecar.list_devices().await
+            {
+                // Update known_sidecar_devices BEFORE locking sidecar_stopped_devices so locks
+                // are never nested in inverted order across concurrent single/global resumes.
+                for dev in &listed {
+                    self.note_sidecar_device(&dev.device_id);
+                }
                 let mut stopped = self
                     .sidecar_stopped_devices
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                stopped.remove(device_id);
-                stopped.iter().cloned().collect()
-            };
-            self.privacy_curtain.set_device_curtain(device_id, false);
-            if self.privacy_curtain.is_global_curtain() {
-                // Demote global curtain onto any still-stopped sidecar or local devices so the
-                // resumed device is immediately usable while unresumed devices stay curtained.
-                for other_id in &remaining_sidecar {
-                    self.privacy_curtain.set_device_curtain(other_id, true);
-                }
-                for dev in self.engine.list_devices().await {
-                    if dev.device_id != device_id
-                        && self
-                            .engine
-                            .lock_state(&dev.device_id)
-                            .await
-                            .is_some_and(|l| l.paused)
-                    {
-                        self.privacy_curtain
-                            .set_device_curtain(&dev.device_id, true);
+                for dev in listed {
+                    if !dev.device_id.eq_ignore_ascii_case(device_id) {
+                        stopped.insert(dev.device_id.clone());
+                        remaining_sidecar.push(dev.device_id);
                     }
                 }
-                self.privacy_curtain.set_global_curtain(false);
+            }
+            // Demote global curtain onto any still-stopped sidecar or local devices so the
+            // resumed device is immediately usable while unresumed devices stay curtained.
+            for other_id in &remaining_sidecar {
+                self.privacy_curtain.set_device_curtain(other_id, true);
+            }
+            for dev in self.engine.list_devices().await {
+                if !dev.device_id.eq_ignore_ascii_case(device_id)
+                    && self
+                        .engine
+                        .lock_state(&dev.device_id)
+                        .await
+                        .is_some_and(|l| l.paused)
+                {
+                    self.privacy_curtain
+                        .set_device_curtain(&dev.device_id, true);
+                }
+            }
+            self.privacy_curtain.set_global_curtain(false);
+        }
+        // Always demote CommandEngine's global emergency-stop flag onto remaining paused local
+        // devices even if a shared curtain gate was already demoted earlier.
+        self.engine.demote_global_emergency_stop().await;
+    }
+
+    /// Resumes `device_id` without triggering unsolicited sidecar spawning when no sidecar is active.
+    pub async fn resume_device_best_effort(&self, device_id: &str) -> Result<bool, PhoneError> {
+        if self.engine.has_local_device(device_id).await {
+            self.resume(device_id).await?;
+            return Ok(true);
+        }
+        if self.has_active_sidecar().await {
+            match self.resume(device_id).await {
+                Ok(_) => return Ok(true),
+                Err(PhoneError::DeviceNotFound(_)) => {
+                    self.clear_device_stopped_state(device_id).await;
+                    return Ok(true);
+                }
+                Err(err) => return Err(err),
             }
         }
-        res
+        self.clear_device_stopped_state(device_id).await;
+        Ok(true)
+    }
+
+    /// Resumes all paused or emergency-stopped devices across local drivers and any active sidecar.
+    pub async fn resume_all(&self) -> Result<usize, PhoneError> {
+        // Keep the global privacy curtain raised until sidecar resume completes.
+        let mut resumed = self.engine.resume_all_local().await;
+        let mut sidecar_targets: BTreeSet<String> = self
+            .known_sidecar_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        sidecar_targets.extend(
+            self.sidecar_stopped_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
+        let mut first_err: Option<PhoneError> = None;
+        let mut failed_ids: Vec<String> = Vec::new();
+        let mut sidecar_global_failed = false;
+        if self.has_active_sidecar().await {
+            match self.sidecar.list_devices().await {
+                Ok(listed) => {
+                    for dev in listed {
+                        self.note_sidecar_device(&dev.device_id);
+                        sidecar_targets.insert(dev.device_id);
+                    }
+                }
+                Err(err) => {
+                    sidecar_global_failed = true;
+                    first_err = Some(err);
+                }
+            }
+            if let Err(err) = self.sidecar.resume_all().await {
+                sidecar_global_failed = true;
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+            for id in &sidecar_targets {
+                match self.sidecar.resume(id).await {
+                    Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {
+                        self.privacy_curtain.set_device_curtain(id, false);
+                        resumed += 1;
+                    }
+                    Err(err) => {
+                        failed_ids.push(id.clone());
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+        } else {
+            for id in &sidecar_targets {
+                self.privacy_curtain.set_device_curtain(id, false);
+            }
+            resumed += sidecar_targets.len();
+        }
+        {
+            let mut stopped = self
+                .sidecar_stopped_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            stopped.clear();
+            for id in &failed_ids {
+                stopped.insert(id.clone());
+                self.privacy_curtain.set_device_curtain(id, true);
+            }
+        }
+        if sidecar_global_failed {
+            // Sidecar discovery or global resume failed before all sidecar devices were verified:
+            // fail closed by keeping the global curtain raised and surfacing the transport error.
+            return Err(first_err.unwrap_or_else(|| {
+                PhoneError::Transport("sidecar resume_all failed before verifying devices".into())
+            }));
+        }
+        self.privacy_curtain.set_global_curtain(false);
+        if let Some(err) = first_err
+            && !failed_ids.is_empty()
+        {
+            return Err(err);
+        }
+        Ok(resumed)
+    }
+
+    /// Returns `true` when global emergency stop / global privacy curtain is active.
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.privacy_curtain.is_global_curtain()
+    }
+
+    /// Returns `true` when `device_id` is currently curtained or stopped by an emergency stop.
+    pub fn is_device_stopped(&self, device_id: &str) -> bool {
+        if self.privacy_curtain.is_global_curtain() || self.privacy_curtain.is_active(device_id) {
+            return true;
+        }
+        self.sidecar_stopped_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(device_id))
     }
 
     /// Returns the current [`ControlLockState`] for `device_id`.
@@ -498,7 +650,13 @@ impl Goat2PhoneAdapter {
                 });
             }
         }
-        if self.engine.has_local_device(device_id).await {
+        if self.use_sidecar_for(device_id).await {
+            if self.has_active_sidecar().await {
+                self.sidecar
+                    .clear_taint(device_id, observed_snapshot_id)
+                    .await?;
+            }
+        } else if self.engine.has_local_device(device_id).await {
             self.engine
                 .clear_taint(device_id, observed_snapshot_id)
                 .await?;
@@ -578,7 +736,33 @@ impl Goat2PhoneAdapter {
 
     /// Stops active media streams on a single device (or all devices when `None`).
     pub async fn stop_streams(&self, device_id: Option<&str>) -> Result<usize, PhoneError> {
-        self.engine.stop_streams(device_id).await
+        let mut stopped = match self.engine.stop_streams(device_id).await {
+            Ok(n) => n,
+            Err(PhoneError::DeviceNotFound(_))
+                if device_id.is_some() && self.has_active_sidecar().await =>
+            {
+                0
+            }
+            Err(err) => return Err(err),
+        };
+        if self.has_active_sidecar().await {
+            let targets: Vec<String> = match device_id {
+                Some(id) => vec![id.to_owned()],
+                None => self
+                    .known_sidecar_devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .cloned()
+                    .collect(),
+            };
+            for id in targets {
+                if self.sidecar.stop_video(&id).await.unwrap_or(false) {
+                    stopped += 1;
+                }
+            }
+        }
+        Ok(stopped)
     }
 
     /// Opens a host-owned `wait_auth` handoff challenge on `device_id`, releasing HID first.
@@ -839,8 +1023,32 @@ impl Goat2PhoneAdapter {
             };
         }
         if self.use_sidecar_for(&target.device_id).await {
+            if has_mutating && self.privacy_curtain.is_active(&target.device_id) {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("privacy_curtain_active".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({
+                            "method": "phone.batch",
+                            "reason": "privacy curtain is active; batch refused before sending",
+                        }),
+                    }],
+                };
+            }
             let mut batch = match self.sidecar.batch(&target, &request).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    if has_mutating && r.receipts.iter().any(|s| s.effect.is_tainting()) {
+                        self.mark_adapter_tainted(&target.device_id);
+                    }
+                    r
+                }
                 Err(err) => {
                     if has_mutating && matches!(err, PhoneError::Transport(_)) {
                         self.mark_adapter_tainted(&target.device_id);
@@ -955,7 +1163,19 @@ impl Goat2PhoneAdapter {
                     };
                 }
                 Some(expected) => expected,
-                None => lock.control_epoch,
+                None => {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("control_locked".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({
+                            "method": "phone.swipe",
+                            "reason": "explicit controlEpoch is required for paced/edge swipe",
+                        }),
+                    };
+                }
             };
 
             if let Some(cached) = self

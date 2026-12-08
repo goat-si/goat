@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommandBody, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
+import type { CommandBody, PullRequestDetail, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { installForgePort } from "./forgePort.ts";
 import { DEFAULT_PULL_REQUEST_FILTERS, PULL_REQUEST_FILTERS_STORAGE_KEY } from "./pullRequestsScreen.logic.ts";
 import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures.ts";
@@ -95,6 +95,57 @@ afterEach(() => {
 });
 
 describe("V1PullRequestsScreen", () => {
+  it("updates a row in place on a pull_request_changed push and keeps loaded-more pages; a capability change reloads", async () => {
+    const calls: ListInput[] = [];
+    const cursor = { updatedBefore: "2026-12-03T12:00:00Z", delivered: 1, scopeHash: "all" };
+    const listeners = new Set<() => void>();
+    const pushListeners = new Set<(detail: PullRequestDetail) => void>();
+    let version = 1;
+    let listVersion = 1;
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      getVersion: () => version,
+      getListVersion: () => listVersion,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+      subscribePullRequestChanges: (listener) => (pushListeners.add(listener), () => pushListeners.delete(listener)),
+      listPullRequests: async (input) => {
+        calls.push(input);
+        if (input.involvement !== "all") return listResult([]);
+        if (input.cursor) return listResult([MINE]);
+        return { ...listResult([OTHER]), continues: true, truncated: true, nextCursor: cursor };
+      },
+    });
+    const rowTitles = () => [...container.querySelectorAll("[data-pulls-row]")].map((row) => row.querySelector(".truncate.text-sm")?.textContent ?? "").sort();
+    await renderScreen();
+    const loadMore = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Load more pull requests"));
+    await act(async () => { loadMore?.click(); });
+    await flush();
+    expect(rowTitles()).toEqual(["My own change", "Someone else's change"]);
+    const callsBeforePush = calls.length;
+
+    // The host pushes a newer state for one listed PR: the port bumps its version, not its list version.
+    await act(async () => {
+      version += 1;
+      const detail: PullRequestDetail = { summary: { ...MINE, title: "My own change (CI green)", updatedAt: "2026-12-04T00:00:00Z", syncedAt: "2026-12-04T00:00:00Z" } };
+      for (const listener of pushListeners) listener(detail);
+      for (const listener of listeners) listener();
+    });
+    await flush();
+    expect(calls.length).toBe(callsBeforePush);
+    expect(rowTitles()).toEqual(["My own change (CI green)", "Someone else's change"]);
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent?.includes("Load more pull requests"))).toBe(false);
+
+    // A capability change moves the list version and reloads the lists from page 1.
+    await act(async () => {
+      version += 1;
+      listVersion += 1;
+      for (const listener of listeners) listener();
+    });
+    await flush();
+    expect(calls.length).toBeGreaterThan(callsBeforePush);
+    expect(calls.at(-1)?.cursor).toBeUndefined();
+  });
+
   it("continues partition cursors after the main list ends and retains membership", async () => {
     const calls: ListInput[] = [];
     const cursor = { updatedBefore: "2026-12-03T12:00:00Z", delivered: 1, scopeHash: "authored" };

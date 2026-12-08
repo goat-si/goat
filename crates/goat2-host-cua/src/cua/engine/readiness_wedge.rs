@@ -32,21 +32,17 @@ pub(super) fn linux_session_not_ready(code: Option<&'static str>) -> Option<AppR
 
 /// Evaluates cross-OS (non-macOS) readiness from the resolved executable path and live
 /// `permissions::probe_platform_preflight` diagnostics, failing closed on missing/invalid
-/// executables or any blocking preflight condition.
+/// executables (answering with `missing`'s platform-specific next step) or any blocking
+/// preflight condition.
 pub(super) fn evaluate_non_macos_readiness(
     executable: Option<&std::path::Path>,
     preflight: &crate::cua::permissions::PlatformPreflightDiagnostics,
+    missing: crate::cua::driver_setup::DriverMissingCause,
 ) -> AppReadiness {
-    let Some(exe) = executable else {
+    if !executable.is_some_and(is_valid_driver_executable) {
         return AppReadiness::NotReady {
-            code: "computer_use_driver_missing",
-            next_step: "Install a GOAT 2 build that includes computer use.",
-        };
-    };
-    if !is_valid_driver_executable(exe) {
-        return AppReadiness::NotReady {
-            code: "computer_use_driver_missing",
-            next_step: "Install a GOAT 2 build that includes computer use.",
+            code: crate::cua::driver_setup::DRIVER_MISSING_CODE,
+            next_step: missing.next_step(),
         };
     }
     if preflight.has_blocking() {

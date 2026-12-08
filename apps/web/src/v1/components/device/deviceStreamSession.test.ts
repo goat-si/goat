@@ -88,6 +88,7 @@ import {
   buildPhysicalIosInputUrl,
   deviceStreamScreenAtom,
   deviceStreamSessionAtom,
+  TICKET_REFRESH_COOLDOWN_MS,
 } from "./deviceStreamSession";
 
 describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
@@ -717,6 +718,91 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
         writable: true,
         value: originalWebSocket,
       });
+      getContextSpy.mockRestore();
+    }
+  });
+
+  it("throttles 0-frame wsTicket refreshes within the per-device cooldown and resets cooldown on frame presentation or explicit reconnect", async () => {
+    vi.useFakeTimers();
+    streamMock.hevcStart.mockClear();
+    streamMock.hevcStop.mockClear();
+    streamMock.refreshDeviceHubAccess.mockClear();
+    streamMock.hevcOptions = null;
+
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+
+    try {
+      const envId = EnvironmentId.make("goat2-local");
+      const registry = AtomRegistry.make();
+      const makeAtom = (wsTicket: string) =>
+        deviceStreamSessionAtom({
+          environmentId: envId,
+          hostId: "local",
+          platform: "ios",
+          deviceId: "00008130-COOLDOWN",
+          physical: true,
+          access: {
+            httpBase: "http://127.0.0.1:49201/api/device-hub",
+            wsBase: "ws://127.0.0.1:49201/api/device-hub",
+            query: { wsTicket, hostId: "local" },
+            credentials: false,
+          },
+          viewId: "view-physical-cooldown",
+        });
+
+      const atom1 = makeAtom("ticket-1");
+      const unsub1 = registry.subscribe(atom1, () => {});
+      const session1 = registry.get(atom1);
+
+      // 1st 0-frame reconnect refreshes once.
+      streamMock.hevcOptions?.onReconnecting?.(1, new Error("handshake timeout"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(1);
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledWith(envId);
+
+      // Repeated 0-frame reconnects on the same session within cooldown must NOT spam refreshDeviceHubAccess.
+      vi.advanceTimersByTime(5_000);
+      streamMock.hevcOptions?.onReconnecting?.(2, new Error("still 0 frames"));
+      streamMock.hevcOptions?.onReconnecting?.(3, new Error("still 0 frames"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(1);
+
+      // Even if a new wsTicket re-instantiates the session for the same device with 0 frames,
+      // per-device cooldown still suppresses an infinite refresh storm.
+      unsub1();
+      const atom2 = makeAtom("ticket-2");
+      const unsub2 = registry.subscribe(atom2, () => {});
+      const session2 = registry.get(atom2);
+      vi.advanceTimersByTime(5_000); // 10s since first refresh (< 30s)
+      streamMock.hevcOptions?.onReconnecting?.(1, new Error("0 frames on new ticket"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(1);
+
+      // Once the full cooldown elapses, a 0-frame reconnect may refresh again.
+      vi.advanceTimersByTime(TICKET_REFRESH_COOLDOWN_MS);
+      streamMock.hevcOptions?.onReconnecting?.(2, new Error("cooldown expired"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(2);
+
+      // Delivering a real frame immediately resets the cooldown so the next post-frame reconnect refreshes.
+      const fakeFrame = document.createElement("canvas");
+      vi.advanceTimersByTime(1_000);
+      expect(streamMock.hevcOptions?.sink.present(fakeFrame, 1179, 2556)).toBe(true);
+      expect(registry.get(atom2).state.hasFrame).toBe(true);
+
+      streamMock.hevcOptions?.onReconnecting?.(1, new Event("close"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(3);
+
+      // A second immediate 0-frame reconnect after that post-frame refresh is suppressed again.
+      streamMock.hevcOptions?.onReconnecting?.(2, new Event("close"));
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(3);
+
+      // Explicit session.reconnect() resets the cooldown and refreshes immediately.
+      void session1;
+      session2.reconnect();
+      expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledTimes(4);
+
+      unsub2();
+    } finally {
+      vi.useRealTimers();
       getContextSpy.mockRestore();
     }
   });

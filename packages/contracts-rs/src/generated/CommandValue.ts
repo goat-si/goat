@@ -143,6 +143,10 @@ export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: 
  */
 deviceSettings?: unknown,
 /**
+ * `fleet_routing`: that machine's Remote MCP Connect JSON for that step.
+ */
+fleetRouting?: unknown,
+/**
  * `list_bots`: that machine's bots, archived ones included.
  */
 bots?: Array<BotProfile>, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,

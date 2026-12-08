@@ -200,7 +200,8 @@ describe("SnapShotSettingsMain", () => {
       openBtn.click();
       await Promise.resolve();
     });
-    expect(mocks.openPermissionGuide).toHaveBeenCalledWith("screen-recording");
+    // SnapShot's grantee is GOAT 2 itself, never the Computer Use helper.
+    expect(mocks.openPermissionGuide).toHaveBeenCalledWith("screen-recording", { self: true });
   });
 
   it("renders honest non-macOS and browser fallback messages without fake-active toggles", async () => {

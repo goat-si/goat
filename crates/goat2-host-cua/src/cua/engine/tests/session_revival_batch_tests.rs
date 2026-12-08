@@ -321,21 +321,23 @@ async fn df704_protocol_errors_session_required_and_transport_lease_required_nev
 }
 
 #[test]
-fn non_bundled_service_host_missing_driver_error_explains_outside_app_bundle() {
+fn non_bundled_service_host_missing_driver_error_names_its_typed_cause() {
     let standalone = std::path::Path::new("/Users/example/.local/bin/goat2-host");
+    let cause =
+        DriverMissingCause::classify(Some(standalone), crate::cua::provision::TargetPlatform::current());
+    assert_ne!(cause, DriverMissingCause::Unknown);
     let err = CuaAppEngine::missing_driver_error(Some(standalone), None, true);
     assert_eq!(err.code(), "computer_use_driver_missing");
     assert_eq!(err.effect(), Effect::NotSent);
-    assert!(
-        err.message().contains("outside a GOAT 2 app bundle"),
-        "expected honest outside-app-bundle message, got: {}",
-        err.message()
-    );
+    assert_eq!(err.message(), cause.message());
+    assert_eq!(err.next_step(), Some(cause.next_step()));
     assert!(
         !err.message()
             .contains("This build has no computer use driver."),
         "non-bundled host must not emit misleading build-has-no-driver text"
     );
+    // Packaged hosts ignore environment overrides, so the advice never names them.
+    assert!(!err.next_step().unwrap_or_default().contains("GOAT2_CUA_"));
 
     let with_detail = CuaAppEngine::missing_driver_error(
         Some(standalone),
@@ -345,11 +347,7 @@ fn non_bundled_service_host_missing_driver_error_explains_outside_app_bundle() {
         true,
     );
     assert_eq!(with_detail.code(), "computer_use_driver_missing");
-    assert!(
-        with_detail
-            .message()
-            .contains("outside a GOAT 2 app bundle")
-    );
+    assert_eq!(with_detail.message(), cause.message());
 
     // Synthetic test engine (no data_dir, no diagnostic) preserves default message.
     let synthetic = CuaAppEngine::missing_driver_error(None, None, false);

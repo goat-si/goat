@@ -764,3 +764,303 @@ async fn and01_alias_resolves_pause_resume_agent_target_and_refuses_ambiguous_na
         "ambiguous AVD name across two booted emulators must not silently resolve to one"
     );
 }
+
+#[derive(Default)]
+struct FakePhoneEngineBridge {
+    emergency_stopped: std::sync::atomic::AtomicBool,
+    stopped_devices: StdMutex<std::collections::HashSet<String>>,
+    resumed_devices: StdMutex<Vec<String>>,
+    resume_all_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FakePhoneEngineBridge {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn set_emergency_stopped(&self, stopped: bool) {
+        self.emergency_stopped
+            .store(stopped, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn stop_device(&self, device_id: &str) {
+        self.stopped_devices
+            .lock()
+            .unwrap()
+            .insert(device_id.to_owned());
+    }
+
+    fn resumed_devices(&self) -> Vec<String> {
+        self.resumed_devices.lock().unwrap().clone()
+    }
+
+    fn resume_all_count(&self) -> usize {
+        self.resume_all_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl PhoneEngineBridge for FakePhoneEngineBridge {
+    fn is_emergency_stopped(&self) -> bool {
+        self.emergency_stopped
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn is_device_stopped(&self, device_id: &str) -> bool {
+        self.stopped_devices.lock().unwrap().contains(device_id)
+    }
+
+    async fn resume_device(&self, device_id: &str) {
+        self.stopped_devices.lock().unwrap().remove(device_id);
+        self.resumed_devices
+            .lock()
+            .unwrap()
+            .push(device_id.to_owned());
+    }
+
+    async fn resume_all(&self) {
+        self.emergency_stopped
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.stopped_devices.lock().unwrap().clear();
+        self.resume_all_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn sim14_phone_engine_bridge_overlay_reflects_emergency_stop_in_state_list_and_sse() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let udid = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(udid, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), fake);
+    enable_device_support(&svc, true).await;
+
+    let bridge = FakePhoneEngineBridge::new();
+    svc.attach_phone_bridge(bridge.clone());
+
+    assert_eq!(svc.state().await.devices[0].paused, None);
+    let mut events = svc.subscribe();
+
+    bridge.set_emergency_stopped(true);
+    svc.notify_state_changed();
+
+    let sse_stopped = events
+        .try_recv()
+        .expect("notify_state_changed must broadcast SSE with bridge overlay");
+    assert_eq!(sse_stopped.devices[0].paused, Some(true));
+    assert_eq!(svc.state().await.devices[0].paused, Some(true));
+    assert_eq!(
+        svc.list(false, None).await.unwrap().devices[0].paused,
+        Some(true)
+    );
+
+    let mut events_after_list = svc.subscribe();
+    svc.resume_all_devices().await;
+    assert_eq!(bridge.resume_all_count(), 1);
+    let sse_resumed = events_after_list
+        .try_recv()
+        .expect("resume_all_devices must broadcast SSE");
+    assert_eq!(sse_resumed.devices[0].paused, None);
+    assert_eq!(svc.state().await.devices[0].paused, None);
+    assert_eq!(svc.list(false, None).await.unwrap().devices[0].paused, None);
+}
+
+#[tokio::test]
+async fn sim14_resume_device_and_resume_physical_android_forward_to_phone_engine_bridge() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), fake);
+    enable_device_support(&svc, true).await;
+
+    svc.open(DeviceOpenInput {
+        thread_id: "t-sim14".to_owned(),
+        host_id: None,
+        device_id: "goat-dev".to_owned(),
+        platform: DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+
+    let bridge = FakePhoneEngineBridge::new();
+    svc.attach_phone_bridge(bridge.clone());
+
+    bridge.stop_device("emulator-5554");
+    assert_eq!(
+        svc.state()
+            .await
+            .devices
+            .iter()
+            .find(|d| d.id == "emulator-5554")
+            .unwrap()
+            .paused,
+        Some(true)
+    );
+
+    // Resuming by AVD alias must forward the canonical runtime device id to the bridge.
+    let resumed_emu = svc.resume_device(None, "goat-dev").await.unwrap();
+    assert_eq!(
+        resumed_emu
+            .devices
+            .iter()
+            .find(|d| d.id == "emulator-5554")
+            .unwrap()
+            .paused,
+        None
+    );
+    assert_eq!(bridge.resumed_devices(), vec!["emulator-5554".to_owned()]);
+
+    // Physical Android resume also forwards to the phone engine bridge.
+    svc.inner
+        .lock()
+        .unwrap()
+        .state
+        .devices
+        .push(physical_android("R5CT-BRIDGE"));
+    bridge.stop_device("R5CT-BRIDGE");
+    assert_eq!(
+        svc.state()
+            .await
+            .devices
+            .iter()
+            .find(|d| d.id == "R5CT-BRIDGE")
+            .unwrap()
+            .paused,
+        Some(true)
+    );
+    let resumed_phys = svc
+        .resume_physical_android(None, "R5CT-BRIDGE")
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed_phys
+            .devices
+            .iter()
+            .find(|d| d.id == "R5CT-BRIDGE")
+            .unwrap()
+            .paused,
+        None
+    );
+    assert_eq!(
+        bridge.resumed_devices(),
+        vec!["emulator-5554".to_owned(), "R5CT-BRIDGE".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn sim14_resume_all_devices_clears_all_device_pauses_and_notifies_bridge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    let bridge = FakePhoneEngineBridge::new();
+    svc.attach_phone_bridge(bridge.clone());
+
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        guard.state.devices = vec![
+            DeviceSummary {
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                id: "iphone-phys-all".into(),
+                platform: DevicePlatform::Ios,
+                name: "iPhone".into(),
+                version: "27.0".into(),
+                booted: true,
+                physical: true,
+                transport: Some("usb".into()),
+                paused: Some(true),
+                allow_control: Some(true),
+                locked: Some(false),
+                wait_auth: None,
+            },
+            physical_android("R5CT-ALL"),
+            DeviceSummary {
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                id: "SIM-ALL".into(),
+                platform: DevicePlatform::Ios,
+                name: "Sim".into(),
+                version: "iOS 27.0".into(),
+                booted: true,
+                physical: false,
+                transport: None,
+                paused: Some(true),
+                allow_control: None,
+                locked: None,
+                wait_auth: None,
+            },
+            DeviceSummary {
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                id: "emulator-5554".into(),
+                platform: DevicePlatform::Android,
+                name: "Pixel Emu".into(),
+                version: "Android 16.0".into(),
+                booted: true,
+                physical: false,
+                transport: None,
+                paused: Some(true),
+                allow_control: None,
+                locked: None,
+                wait_auth: None,
+            },
+        ];
+        guard
+            .paused_devices
+            .insert((LOCAL_DEVICE_HOST_ID.into(), "R5CT-ALL".into()));
+        guard
+            .paused_devices
+            .insert((LOCAL_DEVICE_HOST_ID.into(), "SIM-ALL".into()));
+        guard
+            .paused_devices
+            .insert((LOCAL_DEVICE_HOST_ID.into(), "emulator-5554".into()));
+    }
+    bridge.set_emergency_stopped(true);
+    let mut events = svc.subscribe();
+
+    svc.resume_all_devices().await;
+    assert_eq!(bridge.resume_all_count(), 1);
+    assert!(svc.inner.lock().unwrap().paused_devices.is_empty());
+
+    let evt = events
+        .try_recv()
+        .expect("resume_all_devices must broadcast SSE");
+    let state = svc.state().await;
+    for snapshot in [&evt, &state] {
+        let ios = snapshot
+            .devices
+            .iter()
+            .find(|d| d.id == "iphone-phys-all")
+            .unwrap();
+        assert_eq!(ios.paused, Some(false));
+        for id in ["R5CT-ALL", "SIM-ALL", "emulator-5554"] {
+            let dev = snapshot.devices.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(dev.paused, None, "{id} must be unpaused after resume_all");
+        }
+    }
+}
+
+#[tokio::test]
+async fn h2_11_emergency_stop_physical_sessions_broadcasts_sse_for_physical_android_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    svc.inner
+        .lock()
+        .unwrap()
+        .state
+        .devices
+        .push(physical_android("R5CT-ONLY-ANDROID"));
+
+    let rev_before = svc.state().await.revision;
+    let mut events = svc.subscribe();
+
+    let halted_threads = svc.emergency_stop_physical_sessions().await;
+    assert!(halted_threads.is_empty());
+
+    let evt = events
+        .try_recv()
+        .expect("H2-11: emergency stop must broadcast SSE when only physical Android is halted");
+    assert!(evt.revision > rev_before);
+    assert_eq!(evt.devices[0].paused, Some(true));
+}

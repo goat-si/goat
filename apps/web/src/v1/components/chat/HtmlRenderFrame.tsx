@@ -16,7 +16,7 @@ import {
 import { memo, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
-import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useAssetHostConnectionOpen, useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { observeResize } from "~/lib/observeResize";
 
 import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru";
@@ -28,6 +28,16 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
+
+/**
+ * The URL the frame shows. `stale` marks a URL that may be dead (the host restarted, or it expired while the page was
+ * dehydrated): "showing" lets the page already on screen stay until a new URL arrives, "held" mounts no page with it.
+ */
+interface LoadedUrl {
+  readonly src: string;
+  readonly expiresAt: number;
+  readonly stale: "showing" | "held" | null;
+}
 
 export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
@@ -60,6 +70,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
   );
   const [runtimeError, setRuntimeError] = useState<GoatVizErrorMessage | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
+  const connectionOpen = useAssetHostConnectionOpen();
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes saved HTML frame to shared MAX_ACTIVE_WEB_WIDGETS=4 Viewport LRU.
   useEffect(() => {
@@ -86,14 +97,35 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  // The frame keeps the first URL it loads, so later mints do not reload the page.
-  const [loaded, setLoaded] = useState<{ src: string; expiresAt: number } | null>(null);
-  const assetUrl = useLongLivedAssetUrl(loaded === null ? props.environmentId : null, resource);
-  if (loaded === null && assetUrl._tag === "Success") {
-    setLoaded({ src: assetUrl.url, expiresAt: assetUrl.expiresAt });
+  // The frame keeps the URL it loaded, so later mints do not reload a page that is showing. It mints again only when
+  // that URL may be dead: asset tokens live in the host process's memory, so a dropped connection (maybe a restart)
+  // ends them, and a page mounting again from the dehydrated state needs a URL that has not expired.
+  const [loaded, setLoaded] = useState<LoadedUrl | null>(null);
+  const [seen, setSeen] = useState({ open: connectionOpen, active: isActive });
+  if (seen.open !== connectionOpen || seen.active !== isActive) {
+    setSeen({ open: connectionOpen, active: isActive });
+    if (loaded !== null) {
+      let stale = loaded.stale;
+      if (seen.open && !connectionOpen) stale = isActive && stale !== "held" ? "showing" : "held";
+      // A deactivated page unmounts, so a stale URL must not mount it again.
+      if (seen.active && !isActive && stale === "showing") stale = "held";
+      if (!seen.active && isActive && loaded.expiresAt - Date.now() <= MIN_URL_LIFE_MS) stale = "held";
+      if (stale !== loaded.stale) setLoaded({ ...loaded, stale });
+    }
+  }
+  const needsUrl = loaded === null || loaded.stale !== null;
+  const assetUrl = useLongLivedAssetUrl(needsUrl ? props.environmentId : null, resource);
+  // While re-minting, the hook may still return the URL the frame already has; only a new mint replaces it.
+  if (
+    needsUrl &&
+    assetUrl._tag === "Success" &&
+    (loaded === null || assetUrl.url !== loaded.src || assetUrl.expiresAt > loaded.expiresAt)
+  ) {
+    setLoaded({ src: assetUrl.url, expiresAt: assetUrl.expiresAt, stale: null });
   }
   const src = loaded?.src ?? null;
-  const failed = loaded === null && assetUrl._tag === "Failure";
+  const held = loaded?.stale === "held";
+  const failed = (loaded === null || held) && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
   const { onFullscreenChange } = props;
@@ -119,7 +151,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
       className="group/html-render relative w-full min-w-0"
       style={wrapperStyle}
     >
-      {src !== null && isActive ? (
+      {src !== null && isActive && !held ? (
         <header
           data-visual-toolbar="true"
           className="mb-1 flex min-h-6 items-center justify-between gap-2"
@@ -139,7 +171,9 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
                     className="text-muted-foreground hover:text-foreground"
                     onClick={async () => {
                       const url =
-                        loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+                        loaded !== null &&
+                        loaded.stale === null &&
+                        loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
                           ? src
                           : await refresh().catch(() => null);
                       if (url !== null) setExpandedSrc(url);
@@ -163,37 +197,47 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
       <div className="relative w-full" style={{ height }}>
         {src !== null ? (
           isActive ? (
-            <>
-              <RenderErrorBoundary
-                resetKeys={[attachmentId, src]}
-                fallback={
-                  <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
-                    Unable to render {title}
-                  </p>
-                }
-              >
-                <HtmlRenderDocument
-                  src={src}
-                  title={title}
-                  threadRef={props.threadRef}
-                  className="block size-full"
-                  onContentHeight={handleContentHeight}
-                  onRuntimeError={(err) => {
-                    setRuntimeError(err);
-                    setErrorDismissed(false);
-                  }}
-                  onFullscreenChange={onFullscreenChange}
-                />
-              </RenderErrorBoundary>
-              {expandedSrc !== null ? (
-                <HtmlRenderDialog
-                  src={expandedSrc}
-                  htmlRender={props.htmlRender}
-                  threadRef={props.threadRef}
-                  onClose={() => setExpandedSrc(null)}
-                />
-              ) : null}
-            </>
+            held ? (
+              failed ? (
+                <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
+                  Unable to load {title}
+                </p>
+              ) : null
+            ) : (
+              <>
+                <RenderErrorBoundary
+                  resetKeys={[attachmentId, src]}
+                  fallback={
+                    <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
+                      Unable to render {title}
+                    </p>
+                  }
+                >
+                  <HtmlRenderDocument
+                    // The document keeps the src it mounted with; a re-minted URL mounts a new one.
+                    key={src}
+                    src={src}
+                    title={title}
+                    threadRef={props.threadRef}
+                    className="block size-full"
+                    onContentHeight={handleContentHeight}
+                    onRuntimeError={(err) => {
+                      setRuntimeError(err);
+                      setErrorDismissed(false);
+                    }}
+                    onFullscreenChange={onFullscreenChange}
+                  />
+                </RenderErrorBoundary>
+                {expandedSrc !== null ? (
+                  <HtmlRenderDialog
+                    src={expandedSrc}
+                    htmlRender={props.htmlRender}
+                    threadRef={props.threadRef}
+                    onClose={() => setExpandedSrc(null)}
+                  />
+                ) : null}
+              </>
+            )
           ) : (
             <button
               type="button"

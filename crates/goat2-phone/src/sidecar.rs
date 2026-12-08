@@ -35,8 +35,11 @@ mod uds;
 
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
-use uds::uds_roundtrip;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
+use uds::{
+    map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied, uds_roundtrip,
+    wait_for_sidecar_ready,
+};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -106,6 +109,12 @@ pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
 
     /// Gracefully stops and seals the shared daemon.
     async fn shutdown(&self);
+
+    /// Optional host-shared [`crate::guards::PrivacyCurtainGate`] unifying `PhysicalIosService`
+    /// and `Goat2PhoneEngine` curtain state on a single gate.
+    fn privacy_curtain(&self) -> Option<Arc<crate::guards::PrivacyCurtainGate>> {
+        None
+    }
 }
 
 /// Configuration for [`SidecarTransport`].
@@ -417,13 +426,10 @@ impl SidecarTransport {
         Err(map_uds_error(resp.error))
     }
 
-    pub async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        let val = self
-            .call_with_fallback("list_devices", json!({}), "describe", json!({}))
-            .await?;
+    fn parse_device_list(val: Value, label: &str) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         if let Some(arr) = val.as_array() {
             serde_json::from_value(Value::Array(arr.clone()))
-                .map_err(|e| PhoneError::Transport(format!("invalid list_devices response: {e}")))
+                .map_err(|e| PhoneError::Transport(format!("invalid {label} response: {e}")))
         } else if let Some(devices) = val.get("devices") {
             serde_json::from_value(devices.clone())
                 .map_err(|e| PhoneError::Transport(format!("invalid devices field: {e}")))
@@ -432,20 +438,18 @@ impl SidecarTransport {
         }
     }
 
+    pub async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        let val = self
+            .call_with_fallback("list_devices", json!({}), "describe", json!({}))
+            .await?;
+        Self::parse_device_list(val, "list_devices")
+    }
+
     pub async fn refresh_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let val = self
             .call_with_fallback("refresh_devices", json!({}), "list_devices", json!({}))
             .await?;
-        if let Some(arr) = val.as_array() {
-            serde_json::from_value(Value::Array(arr.clone())).map_err(|e| {
-                PhoneError::Transport(format!("invalid refresh_devices response: {e}"))
-            })
-        } else if let Some(devices) = val.get("devices") {
-            serde_json::from_value(devices.clone())
-                .map_err(|e| PhoneError::Transport(format!("invalid devices field: {e}")))
-        } else {
-            Ok(Vec::new())
-        }
+        Self::parse_device_list(val, "refresh_devices")
     }
 
     pub async fn describe(&self, device_id: Option<&str>) -> Result<Value, PhoneError> {
@@ -551,9 +555,7 @@ impl SidecarTransport {
                 json!({ "deviceId": device_id, "owner": owner }),
             )
             .await
-            .map_err(|_| ControlLockDenied::ReadOnly {
-                device_id: device_id.to_owned(),
-            })?;
+            .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
         let val = if resp.ok {
             resp.result.unwrap_or(Value::Null)
         } else if resp
@@ -561,18 +563,74 @@ impl SidecarTransport {
             .as_ref()
             .is_some_and(|e| e.code == "method_not_found")
         {
-            self.call_result(
-                "control",
-                json!({ "action": "grant", "deviceId": device_id, "owner": owner }),
-            )
-            .await
-            .map_err(|e| phone_err_to_lock_denied(device_id, e))?
+            let fb = self
+                .call_raw(
+                    "control",
+                    json!({ "action": "claim", "deviceId": device_id, "owner": owner }),
+                )
+                .await
+                .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
+            if fb.ok {
+                fb.result.unwrap_or(Value::Null)
+            } else {
+                return Err(uds_err_to_lock_denied(device_id, fb.error));
+            }
         } else {
             return Err(uds_err_to_lock_denied(device_id, resp.error));
         };
         serde_json::from_value(val).map_err(|_| ControlLockDenied::ReadOnly {
             device_id: device_id.to_owned(),
         })
+    }
+
+    pub async fn release_control(
+        &self,
+        device_id: &str,
+        owner: Option<&str>,
+        expected_epoch: Option<u64>,
+    ) -> Result<u64, ControlLockDenied> {
+        if owner.is_some_and(|o| o.trim().is_empty()) {
+            return Err(ControlLockDenied::InvalidOwner);
+        }
+        let mut params = json!({ "action": "release", "deviceId": device_id });
+        if let Some(map) = params.as_object_mut() {
+            if let Some(o) = owner {
+                map.insert("owner".to_owned(), Value::String(o.to_owned()));
+            }
+            if let Some(ep) = expected_epoch {
+                map.insert("controlEpoch".to_owned(), json!(ep));
+            }
+        }
+        let resp = self
+            .call_raw("control", params)
+            .await
+            .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
+        let val = if resp.ok {
+            resp.result.unwrap_or(Value::Null)
+        } else if owner.is_none()
+            && expected_epoch.is_none()
+            && resp.error.as_ref().is_some_and(|e| {
+                matches!(
+                    e.code.as_str(),
+                    "method_not_found" | "unimplemented" | "invalid_argument"
+                )
+            })
+        {
+            // Only unscoped releases (no owner/epoch guard) may fall back to legacy `revoke`;
+            // scoped releases require atomic daemon-side owner/epoch verification and fail closed
+            // rather than risking a TOCTOU revoke of a newer owner's lease.
+            return self
+                .revoke_control(device_id)
+                .await
+                .map_err(|e| phone_err_to_lock_denied(device_id, e));
+        } else {
+            return Err(uds_err_to_lock_denied(device_id, resp.error));
+        };
+        Ok(val
+            .get("controlEpoch")
+            .and_then(Value::as_u64)
+            .or_else(|| val.as_u64())
+            .unwrap_or(0))
     }
 
     pub async fn grant_control(
@@ -626,6 +684,43 @@ impl SidecarTransport {
             )
             .await?;
         Ok(val.get("controlEpoch").and_then(Value::as_u64).unwrap_or(0))
+    }
+
+    async fn call_optional(
+        &self,
+        method: &str,
+        params: Value,
+        tolerate_invalid_arg: bool,
+    ) -> Result<bool, PhoneError> {
+        let resp = self.call_raw(method, params).await?;
+        if resp.ok {
+            return Ok(true);
+        }
+        if resp.error.as_ref().is_some_and(|e| {
+            matches!(e.code.as_str(), "method_not_found" | "unimplemented")
+                || (tolerate_invalid_arg && e.code == "invalid_argument")
+        }) {
+            return Ok(false);
+        }
+        Err(map_uds_error(resp.error))
+    }
+
+    pub async fn resume_all(&self) -> Result<bool, PhoneError> {
+        self.call_optional("control", json!({ "action": "resume_all" }), true)
+            .await
+    }
+
+    pub async fn clear_taint(
+        &self,
+        device_id: &str,
+        snapshot_id: &crate::protocol::SnapshotId,
+    ) -> Result<bool, PhoneError> {
+        self.call_optional(
+            "clear_taint",
+            json!({ "deviceId": device_id, "snapshotId": snapshot_id.as_str() }),
+            false,
+        )
+        .await
     }
 
     pub async fn lock_state(&self, device_id: &str) -> Result<ControlLockState, PhoneError> {
@@ -693,6 +788,11 @@ impl SidecarTransport {
                 .unwrap_or(true),
             errors: Vec::new(),
         })
+    }
+
+    pub async fn stop_video(&self, device_id: &str) -> Result<bool, PhoneError> {
+        self.call_optional("stop_video", json!({ "deviceId": device_id }), false)
+            .await
     }
 
     pub async fn list_displays(&self, device_id: &str) -> Result<Value, PhoneError> {
@@ -855,115 +955,4 @@ fn default_data_dir() -> PathBuf {
         return PathBuf::from(home).join(".goat2");
     }
     std::env::temp_dir().join("goat2")
-}
-
-async fn wait_for_sidecar_ready(
-    child: &mut tokio::process::Child,
-    socket_path: &Path,
-) -> Result<(), PhoneError> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let Some(stdout) = child.stdout.take() else {
-        return Err(PhoneError::Transport(
-            "sidecar stdout pipe unavailable".to_owned(),
-        ));
-    };
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    match tokio::time::timeout(SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
-        Ok(Ok(0)) => Err(PhoneError::Transport(
-            "agent-iphone sidecar exited before reporting ready".to_owned(),
-        )),
-        Ok(Ok(_)) => {
-            if std::fs::symlink_metadata(socket_path).is_ok() {
-                Ok(())
-            } else {
-                Err(PhoneError::Transport(
-                    "agent-iphone sidecar reported ready without binding UDS socket".to_owned(),
-                ))
-            }
-        }
-        Ok(Err(e)) => Err(PhoneError::Transport(format!(
-            "failed reading sidecar readiness line: {e}"
-        ))),
-        Err(_) => Err(PhoneError::Transport(
-            "timed out waiting for agent-iphone sidecar readiness".to_owned(),
-        )),
-    }
-}
-
-fn map_uds_error(err: Option<UdsError>) -> PhoneError {
-    let Some(err) = err else {
-        return PhoneError::Transport("UDS error response missing error details".to_owned());
-    };
-    match err.code.as_str() {
-        "unimplemented" | "method_not_found" => PhoneError::Unimplemented(err.message),
-        "device_not_found" => PhoneError::DeviceNotFound(err.message),
-        "invalid_argument" => PhoneError::InvalidArgument(err.message),
-        "stale_control_epoch" => PhoneError::StaleControlEpoch {
-            expected: 0,
-            current: 0,
-        },
-        "control_locked"
-        | "control_paused"
-        | "device_paused"
-        | "emergency_stopped"
-        | "missing_control_epoch"
-        | "privacy_curtain_active"
-        | "wait_auth_pending" => PhoneError::ControlLocked(err.message),
-        "policy_denied" | "blocked_bundle" => PhoneError::PolicyDenied {
-            code: err.code,
-            reason: err.message,
-        },
-        "tainted_session" => PhoneError::TaintedSession {
-            call_id: 0,
-            reason: err.message,
-        },
-        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
-            PhoneError::StaleSnapshot {
-                expected: "fresh".to_owned(),
-                got: err.message,
-            }
-        }
-        "secret_not_found" => PhoneError::SecretNotFound(err.message),
-        "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
-        _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
-    }
-}
-
-fn uds_err_to_lock_denied(device_id: &str, err: Option<UdsError>) -> ControlLockDenied {
-    let code = err.as_ref().map(|e| e.code.as_str()).unwrap_or("");
-    match code {
-        "control_paused" | "device_paused" | "emergency_stopped" => ControlLockDenied::Paused {
-            device_id: device_id.to_owned(),
-        },
-        "device_not_found" => ControlLockDenied::DeviceNotFound {
-            device_id: device_id.to_owned(),
-        },
-        "control_lock_denied" | "already_held" => ControlLockDenied::AlreadyHeld {
-            device_id: device_id.to_owned(),
-        },
-        "invalid_argument" => ControlLockDenied::InvalidOwner,
-        _ => ControlLockDenied::ReadOnly {
-            device_id: device_id.to_owned(),
-        },
-    }
-}
-
-fn phone_err_to_lock_denied(device_id: &str, err: PhoneError) -> ControlLockDenied {
-    match err {
-        PhoneError::DeviceNotFound(_) => ControlLockDenied::DeviceNotFound {
-            device_id: device_id.to_owned(),
-        },
-        PhoneError::StaleControlEpoch { expected, current } => {
-            ControlLockDenied::StaleControlEpoch {
-                device_id: device_id.to_owned(),
-                expected,
-                current,
-            }
-        }
-        PhoneError::InvalidArgument(_) => ControlLockDenied::InvalidOwner,
-        _ => ControlLockDenied::ReadOnly {
-            device_id: device_id.to_owned(),
-        },
-    }
 }

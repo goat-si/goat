@@ -427,7 +427,7 @@ it("deduplicates a single tab across domain navigations by tabId, updates its li
   }
 });
 
-it("suppresses completed ghost prior-domain browser cards without tabId and disables keepLive on completed popup cards alongside a live session", async () => {
+it("suppresses completed ghost prior-domain browser cards without tabId and binds open popup cards to their live opener until closed", async () => {
   const at = "2026-12-07T00:00:00.000Z";
   vi.useFakeTimers();
   vi.setSystemTime(new Date(at));
@@ -471,7 +471,7 @@ it("suppresses completed ghost prior-domain browser cards without tabId and disa
   expect(popupCard).toMatchObject({ kind: "browser", status: "stopped", tabId: "tab-1:popup:1", keepLive: false });
 
   // Hook with a live hosted v.daum.net session: ghost tabId-less kakao.com card is suppressed completely,
-  // and the completed popup card never remains as a keepLive ghost card (and is evicted when closed).
+  // and the open popup card keeps its scoped live binding until closed.
   const snapshot = { state, connection: "open" };
   const client = {
     setDocumentHidden: () => {},
@@ -507,7 +507,8 @@ it("suppresses completed ghost prior-domain browser cards without tabId and disa
       status: "working",
     });
     const remainingPopup = latest?.cards.find((card) => card.tabId === "tab-1:popup:1");
-    expect(remainingPopup?.keepLive).not.toBe(true);
+    // UI-BR-1: an open popup whose opener session is live keeps its scoped live binding instead of stalling on a blank grey globe.
+    expect(remainingPopup?.keepLive).toBe(true);
 
     // Closing the popup evicts it immediately, leaving only v.daum.net.
     await act(async () => {
@@ -553,4 +554,255 @@ it("keeps the projection through a routine frame of an active card and changes i
   expect(renamed.cards[0]?.title).toBe("Renamed");
   const archived = publish({ ...state.cards.t!, archivedAt: at });
   expect(archived.cards).toEqual([]);
+});
+
+it("preserves :popup:<n> imageRef on multi-target cells and keeps live opener popup binding until closed (UI-BR-1)", async () => {
+  const at = "2026-12-08T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const state = emptyState();
+  state.cards.t = {
+    ...thread_card__example,
+    id: "t",
+    title: "Popup flow",
+    activeRunId: "r",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-1"]);
+  const popupRuntimeTabId = `${runtimeTabId}:popup:1`;
+  const popupImg = { attachmentId: "img-popup-1", mimeType: "image/png", width: 800, height: 600, byteLen: 42 };
+  const multiTargetCall = item("t", "r", "call-multi", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: {
+      screenRun: {
+        targets: [
+          { kind: "tab", label: "daum.net", tabId: runtimeTabId },
+          { kind: "tab", label: "accounts.kakaocorp.com", tabId: popupRuntimeTabId },
+        ],
+      },
+    },
+  });
+  const multiTargetCell = item("t", "r", "cell-multi", at, {
+    type: "screen_cell",
+    cellStatus: "completed",
+    action: "screenshot",
+    durationMs: 12,
+    images: [popupImg],
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: multiTargetCall }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: multiTargetCell }),
+    ],
+    running: {},
+  };
+
+  // Multi-target cell (opener + single :popup:1) preserves the captured imageRef on :popup:1.
+  const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  const popupCard = collected.find((card) => card.tabId === "tab-1:popup:1");
+  expect(popupCard?.imageRef?.attachmentId).toBe("img-popup-1");
+
+  // Multi-target cell with an unrelated second tab ([tab-1, tab-2, tab-1:popup:1]) must NOT guess image ownership.
+  const unrelatedRuntimeTab2 = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-2"]);
+  const unrelatedCall = item("t", "r", "call-unrelated", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: {
+      screenRun: {
+        targets: [
+          { kind: "tab", label: "daum.net", tabId: runtimeTabId },
+          { kind: "tab", label: "other.example", tabId: unrelatedRuntimeTab2 },
+          { kind: "tab", label: "accounts.kakaocorp.com", tabId: popupRuntimeTabId },
+        ],
+      },
+    },
+  });
+  const unrelatedCell = item("t", "r", "cell-unrelated", at, {
+    type: "screen_cell",
+    cellStatus: "completed",
+    action: "screenshot",
+    durationMs: 10,
+    images: [popupImg],
+  });
+  const unrelatedState = {
+    ...state,
+    threads: {
+      t: {
+        ...emptyThread("t", null),
+        lines: [
+          line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: unrelatedCall }),
+          line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: unrelatedCell }),
+        ],
+        running: {},
+      },
+    },
+  };
+  const unrelatedCollected = collectComputerUseSessions(unrelatedState, [], Date.parse(at) + 1_000);
+  expect(unrelatedCollected.find((card) => card.tabId === "tab-1:popup:1")?.imageRef).toBeUndefined();
+
+  // With a live opener tab-1 session, :popup:1 retains both imageRef and keepLive: true until closed.
+  const snapshot = { state, connection: "open" };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let latest: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { latest = useComputerUseSessions(); return null; }
+  try {
+    useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    await act(async () => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-1",
+        runtimeTabId,
+        url: "https://daum.net/",
+      });
+      root.render(
+        <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <Probe />
+        </HostProvider>,
+      );
+    });
+    const livePopup = latest?.cards.find((card) => card.tabId === "tab-1:popup:1");
+    expect(livePopup).toMatchObject({
+      kind: "browser",
+      tabId: "tab-1:popup:1",
+      keepLive: true,
+      imageRef: popupImg,
+    });
+  } finally {
+    await act(async () => {
+      root.unmount();
+      useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    });
+  }
+});
+
+it("preserves PiP card order in place when a card upgrades from domain-only to tabId or navigates across domains (UI-BR-2)", async () => {
+  const at = "2026-12-08T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const state = emptyState();
+  state.cards.t = {
+    ...thread_card__example,
+    id: "t",
+    title: "Multi-tab task",
+    activeRunId: "r",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  // Tab A initially appears domain-only at slot 0, Tab B appears at slot 1, then Tab A upgrades to tabId="tab-a".
+  const callA1 = item("t", "r", "call-a1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "alpha.example" }] } },
+  });
+  const callB1 = item("t", "r", "call-b1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "beta.example", tabId: "tab-b" }] } },
+  });
+  const callA2 = item("t", "r", "call-a2", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "alpha.example", tabId: "tab-a" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: callA1 }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: callB1 }),
+      line(3, at, { type: "item.completed", runId: "r", engineLocator: null, item: callA2 }),
+    ],
+    running: {},
+  };
+
+  // Pure collector must keep [tab-a, tab-b] order instead of deleting + re-appending tab-a after tab-b.
+  const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(collected.map((card) => card.tabId)).toEqual(["tab-a", "tab-b"]);
+
+  // Hook across live navigation & cell expiry: tab-a navigates to gamma.example and its old cell expires -> order stays [tab-a, tab-b].
+  const runtimeA = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-a"]);
+  const runtimeB = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-b"]);
+  const atLater = "2026-12-08T00:00:50.000Z";
+  const callB2 = item("t", "r", "call-b2", atLater, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "beta.example", tabId: "tab-b" }] } },
+  });
+  state.threads.t = {
+    ...state.threads.t,
+    lines: [
+      ...state.threads.t.lines,
+      line(4, atLater, { type: "item.completed", runId: "r", engineLocator: null, item: callB2 }),
+    ],
+  };
+  let snapshot = { state, connection: "open" };
+  const listeners = new Set<() => void>();
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let latest: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { latest = useComputerUseSessions(); return null; }
+  try {
+    useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    await act(async () => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-a",
+        runtimeTabId: runtimeA,
+        url: "https://alpha.example/",
+      });
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-b",
+        runtimeTabId: runtimeB,
+        url: "https://beta.example/",
+      });
+      root.render(
+        <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <Probe />
+        </HostProvider>,
+      );
+    });
+    expect(latest?.cards.map((card) => card.tabId)).toEqual(["tab-a", "tab-b"]);
+
+    // Tab A navigates to gamma.example AND time advances past callA1/callA2 RECENT_MS while callB2 is still recent.
+    await act(async () => {
+      useAgentBrowserSessions.getState().updateUrl(runtimeA, "https://gamma.example/top");
+      vi.advanceTimersByTime(61_000);
+      snapshot = { ...snapshot, state: { ...state } };
+      for (const listener of listeners) listener();
+    });
+    expect(latest?.cards.map((card) => [card.tabId, card.target])).toEqual([
+      ["tab-a", "gamma.example"],
+      ["tab-b", "beta.example"],
+    ]);
+  } finally {
+    await act(async () => {
+      root.unmount();
+      useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    });
+  }
 });

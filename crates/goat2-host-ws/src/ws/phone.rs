@@ -1039,7 +1039,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine: Some(_), ..
         }
         // Settings > Devices is desktop-only, here and for another machine.
-        | ClientFrame::DeviceSettings { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::DeviceSettings { .. }
+        // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
+        | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
         // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
         // host's artifacts (list, versions, text, a render and its storage bridge) through the same
         // Pen session it reads threads with; another machine's artifacts it reads from that machine

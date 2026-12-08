@@ -43,6 +43,9 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "revoke_computer_use_app",
     // Settings > Devices on the target (MESH_CAP_UI_REMOTE_DEVICES): one step of its device service.
     "device_settings",
+    // Fleet > Routing on the target (MESH_CAP_UI_REMOTE_FLEET_ROUTING): its Remote MCP Connect, with
+    // thread-control trust (a client token gives an MCP client its threads).
+    "fleet_routing",
     // Settings > Memory on the target (MESH_CAP_UI_REMOTE_MEMORY): its memory store's status,
     // files, history, search, dreams and maintenance, with thread-control trust.
     "subscribe_memory",
@@ -165,6 +168,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
         | ClientFrame::MemoryListFiles { machine, .. }
         | ClientFrame::MemoryReadFile { machine, .. }
@@ -232,6 +236,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
         | ClientFrame::MemoryListFiles { machine, .. }
         | ClientFrame::MemoryReadFile { machine, .. }
@@ -345,6 +350,12 @@ pub fn is_devices_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::DeviceSettings { .. })
 }
 
+/// True for the Fleet > Routing frame that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING] accepts (older peers decode the allowlist closed).
+pub fn is_fleet_routing_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::FleetRouting { .. })
+}
+
 /// True for the Settings > Bots & Channels frames that only a peer advertising
 /// [crate::peer::MESH_CAP_UI_REMOTE_BOTS] accepts (older peers decode the allowlist closed).
 pub fn is_bots_frame(frame: &ClientFrame) -> bool {
@@ -369,6 +380,7 @@ pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
         ClientFrame::DeviceSettings { request, .. } => request.changes_setup(),
+        ClientFrame::FleetRouting { .. } => true,
         _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
     }
 }
@@ -461,6 +473,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
     ) || matches!(
         frame,
         ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
+    ) || matches!(
+        frame,
+        ClientFrame::FleetRouting { request, .. } if request.changes_setup()
     ) || matches!(
         frame,
         ClientFrame::ForgeGithubApp { action, .. }

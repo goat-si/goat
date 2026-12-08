@@ -349,6 +349,42 @@ function summariesEqual(a: PullRequestSummary, b: PullRequestSummary): boolean {
   );
 }
 
+function checksEqual(a: ReadonlyArray<PullRequestCheck>, b: ReadonlyArray<PullRequestCheck>): boolean {
+  return (
+    a.length === b.length &&
+    a.every((check, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        check.name === other.name &&
+        check.status === other.status &&
+        check.description === other.description &&
+        check.url === other.url &&
+        check.required === other.required &&
+        check.placeholder === other.placeholder
+      );
+    })
+  );
+}
+
+function actorLogins(actors: PullRequestDetail["reviewers"]): string {
+  return actors.map((actor) => actor.login).join("\u0000");
+}
+
+// Detail-only fields the PR surfaces render that can change while the summary (and its updatedAt) stays the same:
+// CI checks, body, head commit, requested reviewers and merge methods. Summary-derived fields are covered by summariesEqual.
+function detailFieldsEqual(a: PullRequestDetail, b: PullRequestDetail): boolean {
+  return (
+    a.body === b.body &&
+    a.headSha === b.headSha &&
+    checksEqual(a.checks, b.checks) &&
+    actorLogins(a.reviewers) === actorLogins(b.reviewers) &&
+    a.mergeCapabilities.merge === b.mergeCapabilities.merge &&
+    a.mergeCapabilities.squash === b.mergeCapabilities.squash &&
+    a.mergeCapabilities.rebase === b.mergeCapabilities.rebase
+  );
+}
+
 function recordObservation(
   wireSummary: WirePullRequestSummary,
   wireDetail: WirePullRequestDetail | undefined,
@@ -364,7 +400,7 @@ function recordObservation(
   const detailChanged =
     entry.detail === null ||
     summaryChanged ||
-    (wireDetail !== undefined && (entry.detail.checks.length !== incomingDetail.checks.length || entry.detail.body !== incomingDetail.body));
+    (wireDetail !== undefined && nextSummary === incomingSummary && !detailFieldsEqual(entry.detail, incomingDetail));
   if (summaryChanged) entry.summary = nextSummary;
   if (detailChanged) entry.detail = incomingDetail;
   if (summaryChanged || detailChanged) {
