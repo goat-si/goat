@@ -39,6 +39,7 @@ import {
   restoreWorkspaceTabLinkState,
   withoutPairingTarget,
   pairingFormLinkAction,
+  workspaceTabLinkAction,
 } from "./lib/appLinking";
 import { APP_SCHEMES } from "@goat/shared/mobileAppIdentity";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
@@ -98,6 +99,7 @@ const appLinking = {
     return (
       // Our router handles the selection; React Navigation's type only lists its own actions.
       (workspaceDetailLinkAction(state) as ReturnType<typeof getActionFromState>) ??
+      (workspaceTabLinkAction(state, current) as ReturnType<typeof getActionFromState>) ??
       pairingFormLinkAction(state, current) ??
       settingsLinkAction(state, current) ??
       getActionFromState(state, options)

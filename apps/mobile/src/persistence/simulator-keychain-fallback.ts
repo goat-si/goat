@@ -28,7 +28,10 @@ export function isMissingKeychainEntitlementError(error: unknown): boolean {
       readonly message?: unknown;
       readonly cause?: unknown;
     };
-    if (typeof record.code === "string" && record.code.trim() === "-34018") {
+    if (
+      record.code === -34018 ||
+      (typeof record.code === "string" && record.code.trim() === "-34018")
+    ) {
       return true;
     }
     if (typeof record.message === "string" && MISSING_KEYCHAIN_ENTITLEMENT_PATTERN.test(record.message)) {

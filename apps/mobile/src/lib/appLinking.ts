@@ -61,6 +61,32 @@ export function restoreWorkspaceTabLinkState(
   };
 }
 
+/**
+ * On warm links to a top-level workspace tab (`Home` with `params.tab`), reset to the existing
+ * root `Home` route (preserving its key so it doesn't remount) instead of letting `StackRouter`
+ * push a duplicate `Home` route on top of `Settings` or `Thread`.
+ */
+export function workspaceTabLinkAction(
+  link: LinkState | undefined,
+  current: NavigationState | undefined,
+) {
+  if (!current || !link || link.routes.length !== 1) return undefined;
+  const [target] = link.routes;
+  if (!target || target.name !== "Home" || target.state) return undefined;
+  const rawTab = (target.params as { readonly tab?: unknown } | undefined)?.tab;
+  const tab = typeof rawTab === "string" ? parseWorkspaceTabLinkPath(rawTab) : null;
+  if (!tab) return undefined;
+  const existingHome = current.routes.find((route) => route.name === "Home");
+  const homeRoute = existingHome
+    ? { ...existingHome, params: { ...(existingHome.params as object | undefined), tab } }
+    : { name: "Home", params: { tab } };
+  return {
+    type: "RESET" as const,
+    payload: { ...current, index: 0, routes: [homeRoute] },
+    target: current.key,
+  };
+}
+
 /** Keep the published draft URLs while using the root thread screen. */
 export function restoreDraftLinkState(
   state: PartialState<NavigationState> | undefined,

@@ -32,6 +32,9 @@ describe("simulator keychain entitlement fallback (GMOB-01)", () => {
     expect(isMissingKeychainEntitlementError({ code: "-34018", message: "Keychain failure" })).toBe(
       true,
     );
+    expect(isMissingKeychainEntitlementError({ code: -34018, message: "Keychain failure" })).toBe(
+      true,
+    );
     expect(
       isMissingKeychainEntitlementError(
         new Error("Wrapper", { cause: new Error("errSecMissingEntitlement") }),

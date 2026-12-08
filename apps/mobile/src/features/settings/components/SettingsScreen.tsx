@@ -55,7 +55,7 @@ export function SettingsScreen(
         value={
           deviceType === "pad"
             ? 80
-            : compactTabs
+            : workspaceRoot && compactTabs
               ? museDockBottomClearance({ bottomInset: 0, showsComposer: false })
               : 0
         }

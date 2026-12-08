@@ -13,6 +13,7 @@ import {
   restoreWorkspaceTabLinkState,
   shouldHandleAppLink,
   withoutPairingTarget,
+  workspaceTabLinkAction,
 } from "./appLinking";
 
 describe("pairing links", () => {
@@ -358,5 +359,56 @@ describe("workspace tab deep links (GMOB-08)", () => {
       "nonexistent/route",
     );
     expect(unknownState?.routes.at(-1)?.name).toBe("NotFound");
+  });
+
+  it.each([
+    ["Home", [{ name: "Home" }]],
+    ["Settings", [{ name: "Home" }, { name: "Settings" }]],
+    ["SettingsAppearance", [{ name: "Home" }, { name: "Settings" }, { name: "SettingsAppearance" }]],
+    [
+      "Thread",
+      [{ name: "Home" }, { name: "Thread", params: { environmentId: "env-1", threadId: "t-1" } }],
+    ],
+  ])("resets to existing root Home without duplicating it on warm link from %s", async (_label, initialRoutes) => {
+    const require = NodeModule.createRequire(import.meta.url);
+    const nativeRequire = NodeModule.createRequire(require.resolve("@react-navigation/native"));
+    const corePath = nativeRequire.resolve("@react-navigation/core");
+    const coreRequire = NodeModule.createRequire(corePath);
+    const { getStateFromPath, getActionFromState } = await import(
+      NodeURL.pathToFileURL(corePath).href
+    );
+    const { StackRouter } = await import(
+      NodeURL.pathToFileURL(coreRequire.resolve("@react-navigation/routers")).href
+    );
+    const linking = {
+      initialRouteName: "Home",
+      screens: {
+        Home: { path: "", alias: ["bots", "threads", "inbox", "library"] },
+        Thread: { path: "threads/:environmentId?/:threadId?" },
+        Settings: "settings",
+        SettingsAppearance: "settings/appearance",
+      },
+    };
+    const router = StackRouter({});
+    const options = {
+      routeNames: Object.keys(linking.screens),
+      routeParamList: {},
+      routeGetIdList: {},
+    };
+    const open = router.getRehydratedState(
+      { index: initialRoutes.length - 1, routes: initialRoutes },
+      options,
+    );
+    const link = restoreWorkspaceTabLinkState(getStateFromPath("inbox", linking), "inbox");
+    const action = workspaceTabLinkAction(link, open) ?? getActionFromState(link, linking);
+    const next = router.getStateForAction(open, action, options);
+
+    expect(next?.index).toBe(0);
+    expect(next?.routes).toHaveLength(1);
+    expect(next?.routes[0]).toMatchObject({
+      key: open.routes[0]?.key,
+      name: "Home",
+      params: { tab: "inbox" },
+    });
   });
 });

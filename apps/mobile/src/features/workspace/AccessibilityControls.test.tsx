@@ -181,13 +181,22 @@ describe("GMOB-06 accessibility roles & GMOB-09 GlassSurface shadow", () => {
     unmount();
   });
 
-  it("sets explicit button accessibilityRole and Copy message label on UserMessageCopyButton Menu wrapper", () => {
+  it("sets explicit button accessibilityRole and mirrors dynamic Copied label on UserMessageCopyButton Menu wrapper", async () => {
+    const onCopy = vi.fn(async () => {});
     const { host, unmount } = render(
-      <UserMessageCopyButton text="hello world" onCopy={async () => {}} tintColor="#ffffff" />,
+      <UserMessageCopyButton text="hello world" onCopy={onCopy} tintColor="#ffffff" />,
     );
     const menu = host.querySelector('[data-testid="menu-wrapper"]');
     expect(menu?.getAttribute("role")).toBe("button");
     expect(menu?.getAttribute("aria-label")).toBe("Copy message");
+
+    const innerButton = host.querySelector('button[aria-label="Copy message"]') as HTMLButtonElement;
+    expect(innerButton).not.toBeNull();
+    await act(async () => {
+      innerButton.click();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(menu?.getAttribute("aria-label")).toBe("Copied");
     unmount();
   });
 

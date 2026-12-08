@@ -11,6 +11,8 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
   readonly accessibilityLabel: string;
   readonly text: string;
   readonly onCopy?: () => Promise<void>;
+  /** Lets a wrapping Menu mirror the dynamic "Copied" accessibility label on iOS. */
+  readonly onCopiedChange?: (copied: boolean) => void;
   /** Lets a long-press menu wrap the button (`Menu` injects it on Android). */
   readonly onLongPress?: () => void;
   readonly tintColor?: ColorValue;
@@ -51,11 +53,13 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
           return;
         }
         setCopied(true);
+        props.onCopiedChange?.(true);
         if (resetTimeoutRef.current) {
           clearTimeout(resetTimeoutRef.current);
         }
         resetTimeoutRef.current = setTimeout(() => {
           setCopied(false);
+          props.onCopiedChange?.(false);
           resetTimeoutRef.current = null;
         }, COPY_FEEDBACK_DURATION_MS);
       }}

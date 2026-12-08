@@ -29,16 +29,17 @@ export function WorkspaceRootScreen(props: {
   const navigation = useNavigation();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
+  const { dispatch } = workspace;
   const rawTab = props.route?.params?.tab;
   const linkedTab =
     typeof rawTab === "string" ? (parseWorkspaceTabLinkPath(rawTab) ?? undefined) : undefined;
   useEffect(() => {
     if (!linkedTab) return;
-    workspace.dispatch({ type: "select", tab: linkedTab });
+    dispatch({ type: "select", tab: linkedTab });
     (navigation as { setParams?: (params: { tab?: WorkspaceTab }) => void }).setParams?.({
       tab: undefined,
     });
-  }, [linkedTab, navigation, workspace]);
+  }, [dispatch, linkedTab, navigation]);
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
