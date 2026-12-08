@@ -24,6 +24,17 @@ struct FakeState {
     event_streams: Vec<(mpsc::UnboundedSender<Vec<u8>>, u32)>,
     /// Version string reported in the `hello` reply (`"fake"` by default).
     hello_version: Option<String>,
+    /// When set and readable, the `hello` version is read from this file on every connection (a
+    /// fake `hc server restart` writes the next core's version there).
+    version_file: Option<PathBuf>,
+    /// Bumped by [FakeCore::drop_clients]: every open connection ends (the core restarted).
+    kick: Option<Arc<tokio::sync::watch::Sender<u64>>>,
+    /// The version each `hello` reported, in connection order.
+    hellos: Vec<Option<String>>,
+    /// Never answer `server.status` (a core that hangs).
+    hang_status: bool,
+    /// Answer `server.status` with this result instead of the computed one.
+    status_result: Option<Value>,
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
     log: Vec<String>,
@@ -83,6 +94,7 @@ impl FakeCore {
             terminals: preload,
             hello_version,
             lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
+            kick: Some(Arc::new(tokio::sync::watch::channel(0).0)),
             ..Default::default()
         }));
         let shared = state.clone();
@@ -122,6 +134,37 @@ impl FakeCore {
     /// From now on every `terminal.run` fails.
     pub fn fail_runs(&self) {
         self.state.lock().unwrap().fail_runs = true;
+    }
+
+    /// From now on `hello` reports the trimmed contents of `path` as the core's version (the
+    /// configured version while the file is missing or empty).
+    pub fn set_version_file(&self, path: PathBuf) {
+        self.state.lock().unwrap().version_file = Some(path);
+    }
+
+    /// The version each `hello` reported, in connection order.
+    pub fn hellos(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().hellos.clone()
+    }
+
+    /// From now on `server.status` gets no reply.
+    pub fn hang_status(&self) {
+        self.state.lock().unwrap().hang_status = true;
+    }
+
+    /// From now on `server.status` answers with `result`.
+    pub fn status_result(&self, result: Value) {
+        self.state.lock().unwrap().status_result = Some(result);
+    }
+
+    /// Ends every open connection, as a core that stops or restarts does.
+    pub fn drop_clients(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.streams.clear();
+        st.event_streams.clear();
+        if let Some(kick) = &st.kick {
+            kick.send_modify(|n| *n += 1);
+        }
     }
 
     /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
@@ -255,6 +298,7 @@ fn error(id: &Value, kind: &str, message: String) -> Value {
 async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
+    let mut kick = state.lock().unwrap().kick.as_ref().unwrap().subscribe();
     let mut line = String::new();
     if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
         return;
@@ -262,8 +306,19 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
     let hello: Value = serde_json::from_str(&line).unwrap();
     let mut result = json!({"framed": true, "generation": 1,
         "core": {"id": "x", "name": "fake"}, "methods": [], "features": ["framed"]});
-    if let Some(version) = state.lock().unwrap().hello_version.clone() {
-        result["version"] = json!(version);
+    {
+        let mut st = state.lock().unwrap();
+        let from_file = st
+            .version_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let version = from_file.or_else(|| st.hello_version.clone());
+        st.hellos.push(version.clone());
+        if let Some(version) = version {
+            result["version"] = json!(version);
+        }
     }
     let reply = json!({"jsonrpc": "2.0", "id": hello["id"], "result": result});
     write
@@ -271,16 +326,28 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         .await
         .unwrap();
     let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let mut writer_kick = kick.clone();
     tokio::spawn(async move {
-        while let Some(bytes) = out_rx.recv().await {
-            if write.write_all(&bytes).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                bytes = out_rx.recv() => match bytes {
+                    Some(bytes) if write.write_all(&bytes).await.is_ok() => {}
+                    _ => break,
+                },
+                _ = writer_kick.changed() => break,
             }
         }
     });
     let mut channels: HashMap<u32, String> = HashMap::new();
     let mut next_channel = 1u32;
-    while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
+    loop {
+        let f = tokio::select! {
+            f = frame::read_frame(&mut reader) => match f {
+                Ok(Some(f)) => f,
+                _ => break,
+            },
+            _ = kick.changed() => break,
+        };
         if f.channel != 0 {
             let address = channels.get(&f.channel).cloned().unwrap_or_default();
             let mut st = state.lock().unwrap();
@@ -358,6 +425,18 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                         lists.send_modify(|n| *n += 1);
                     }
                     json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
+                }
+                // hc 0.1.22 `server.status`: `live` counts live terminals, `holders` the processes
+                // that keep programs across core restarts.
+                "server.status" => {
+                    st.log.push("status".into());
+                    let live = st.terminals.iter().filter(|t| t["state"] == "live").count();
+                    let result = st.status_result.clone().unwrap_or_else(|| {
+                        json!({"core": {"id": "x", "name": "fake"}, "live": live,
+                            "finished": st.terminals.len() - live, "holders": [], "holder": null,
+                            "version": st.hello_version})
+                    });
+                    json!({"jsonrpc": "2.0", "id": id, "result": result})
                 }
                 "events.subscribe" => {
                     let channel = next_channel;
@@ -437,6 +516,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         let hold = match method {
             "terminal.get" => state.lock().unwrap().hold_get.take(),
             "terminal.kill" => state.lock().unwrap().hold_kill.take(),
+            "server.status" if state.lock().unwrap().hang_status => continue,
             _ => None,
         };
         if let Some((held, release)) = hold {

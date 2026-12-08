@@ -1,0 +1,78 @@
+// Settings > Bots & Channels for another machine of the fleet: the machine the page applies to when this home host can
+// open that machine's bots there (host_status remoteBots), and that machine's bots, read with list_bots every few seconds
+// and again after each change made here. Inside the scope every useClient() command of the page goes to that machine.
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { BotProfile, MachineRef } from "@goat2/contracts-rs";
+import { ScopedClientProvider, useHostContext } from "../../host/HostProvider.tsx";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
+import { remoteBotsClient } from "../../host/remoteBotsClient.ts";
+import { ScopedProviderEntries } from "../../providers/context.tsx";
+import { useMachineProviders } from "../../providers/machineProviders.ts";
+import type { SettingsMachineScopeContextValue } from "../settingsScope.tsx";
+
+/** How often another machine's bots are read while its page is open (no bot feed crosses Pen 2). */
+const REMOTE_BOTS_INTERVAL_MS = 5000;
+
+export interface RemoteBots {
+  readonly machine: MachineRef;
+  readonly bots: Readonly<Record<string, BotProfile>>;
+  readonly loaded: boolean;
+  readonly error: string | null;
+}
+
+const RemoteBotsContext = createContext<RemoteBots | null>(null);
+
+/** Another machine's bots when the page is scoped to it; null for this machine. */
+export function useRemoteBots(): RemoteBots | null {
+  return useContext(RemoteBotsContext);
+}
+
+/** The scoped machine is another one (online or not); `openable` when this home host can open its bots now. */
+export function useBotsScopeMachine(scopeCtx: SettingsMachineScopeContextValue | null): { readonly machine: MachineRef; readonly openable: boolean } | null {
+  const hostCtx = useHostContext();
+  const capable = useHostCapability(hostCtx.client, "remoteBots") === true;
+  if (scopeCtx?.scope.kind !== "environment" || scopeCtx.scope.isLocal || !scopeCtx.scope.remoteMachine) return null;
+  return { machine: scopeCtx.scope.remoteMachine, openable: capable && scopeCtx.scope.online };
+}
+
+export function RemoteBotsScope({ machine, children }: { readonly machine: MachineRef; readonly children: ReactNode }) {
+  const hostCtx = useHostContext();
+  const [state, setState] = useState<Omit<RemoteBots, "machine">>({ bots: {}, loaded: false, error: null });
+  const seq = useRef(0);
+  const read = () => {
+    const n = ++seq.current;
+    void hostCtx.client.command({ type: "list_bots", machine }).then(
+      (result) => {
+        if (n !== seq.current) return;
+        if (result.ok) {
+          const bots = result.value?.bots ?? [];
+          setState({ bots: Object.fromEntries(bots.map((bot) => [bot.botId, bot])), loaded: true, error: null });
+        } else {
+          setState((prev) => ({ ...prev, loaded: true, error: result.error?.message ?? null }));
+        }
+      },
+      (reason: unknown) => {
+        if (n === seq.current) setState((prev) => ({ ...prev, loaded: true, error: reason instanceof Error ? reason.message : null }));
+      },
+    );
+  };
+  const [client] = useState(() => remoteBotsClient(hostCtx.client, machine, read));
+  // That machine's bots run on its own providers: every model picker on the page lists them.
+  const providers = useMachineProviders(machine);
+  // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins
+  useEffect(() => {
+    read();
+    const timer = setInterval(read, REMOTE_BOTS_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+      seq.current += 1;
+    };
+  }, []);
+  return (
+    <ScopedClientProvider client={client}>
+      <ScopedProviderEntries entries={providers.entries}>
+        <RemoteBotsContext.Provider value={{ machine, ...state }}>{children}</RemoteBotsContext.Provider>
+      </ScopedProviderEntries>
+    </ScopedClientProvider>
+  );
+}

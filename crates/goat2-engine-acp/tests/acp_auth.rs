@@ -13,31 +13,40 @@
 mod test_script;
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
     CredentialOwner, EngineConfig, ModelSelection, ProviderAuthInteraction, ProviderAuthMethodType,
-    ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState, ProviderAuthTerminalSize,
-    ProviderInstanceId, RuntimeMode, ServerProviderAuthStatus, ServerProviderState,
+    ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState, ProviderInstanceId, RuntimeMode,
 };
+#[cfg(unix)]
+use goat2_contracts::{ProviderAuthTerminalSize, ServerProviderAuthStatus, ServerProviderState};
+use goat2_engine_acp::AcpEngineFactory;
+#[cfg(unix)]
+use goat2_engine_acp::LaunchCommand;
+#[cfg(unix)]
 use goat2_engine_acp::agents::antigravity::{
     Antigravity, AntigravityInstallation, AntigravityLaunch,
 };
+#[cfg(unix)]
 use goat2_engine_acp::agents::antigravity_auth::{
     AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile,
 };
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::{GROK_API_KEY_ENV, GrokAuth};
 use goat2_engine_acp::agents::grok_sign_in::{API_KEY_FIELD, API_KEY_METHOD_ID};
+#[cfg(unix)]
 use goat2_engine_acp::flavor::ObservedAccount;
+#[cfg(unix)]
 use goat2_engine_acp::registry::RegistryAgentFlavor;
+#[cfg(unix)]
 use goat2_engine_acp::sign_in::{self, SignInFlows};
-use goat2_engine_acp::{AcpEngineFactory, LaunchCommand};
-use goat2_engine_api::{
-    EngineError, EngineFactory, LaunchSpec, McpEndpoint, ProviderTarget, SessionSpec,
-};
+#[cfg(unix)]
+use goat2_engine_api::EngineError;
+use goat2_engine_api::{EngineFactory, LaunchSpec, McpEndpoint, ProviderTarget, SessionSpec};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

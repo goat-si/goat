@@ -26,7 +26,7 @@ target folders. Their counterparts are `threadKeyParts`, `encodeRemoteMachineThr
 ## Decisions
 
 - `packages/goat2-client/src/remoteCaps.ts`: `extractRemoteHostCapabilities(status)` returns every boolean `remote*`
-  field of host_status (26 at baseline), true only for a literal `true`. The flag table is typed
+  field of host_status (27 after the merge with goat2, which added remoteBots), true only for a literal `true`. The flag table is typed
   `{ [K in RemoteHostCapabilityFlag]: true }` over a key type derived from the generated host_status type, so a new
   `remote*` field fails the typecheck until it is mapped; `remoteCaps.test.ts` also compares the list against the
   generated `HostFrame.ts` source.

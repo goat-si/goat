@@ -6,4 +6,8 @@ import type { IssueState } from "./IssueState.ts";
 /**
  * Bounded issue detail returned by the forge issue read.
  */
-export type IssueDetail = { host: string, repository: string, number: number, url: string, title: string, state: IssueState, stateReason: string | null, body: string, commentCount: number, author: IssueActor | null, labels: Array<IssueLabel>, assignees: Array<IssueActor>, };
+export type IssueDetail = { host: string, repository: string, number: number, url: string, title: string, state: IssueState, stateReason: string | null, body: string, commentCount: number, author: IssueActor | null, labels: Array<IssueLabel>, assignees: Array<IssueActor>,
+/**
+ * The body is a bounded prefix; open the issue on its forge for the full text.
+ */
+bodyTruncated?: boolean, };

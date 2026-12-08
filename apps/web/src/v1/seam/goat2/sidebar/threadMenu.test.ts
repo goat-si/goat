@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat/contracts";
 import { resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
+import { parseScopedThreadLinkToken, parseThreadLinkHref } from "@goat/shared/threadLinks";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
 import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
@@ -259,6 +260,49 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const expectedTime = formatShortTimestamp(new Date(NOW.getTime() + 45 * 60_000).toISOString(), "24-hour");
     expect(snoozePresets[0]?.whenLabel).toBe(expectedTime);
     expect(byId(items, "snooze:after:45")?.detail).toBe(expectedTime);
+  });
+});
+
+// AUDIT-SAME-PEN-UNIFIED-UX: the row menu of a thread on another machine copies a link that names that machine, and
+// never opens this machine's Settings with that machine's project id.
+describe("the menu of a thread on another machine", () => {
+  const machine = { nodeId: "studio node", name: "Mac Studio" };
+  const recorder = () => {
+    const calls: unknown[][] = [];
+    const actions = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => { calls.push([String(name), ...args]); } }) as ThreadMenuActions;
+    return { calls, actions };
+  };
+
+  it("Copy > Thread copies the machine-scoped link, which opens that machine's thread wherever it is pasted", () => {
+    const remote = card({ machine, title: "Fix [the] build" });
+    const markdown = threadLinkMarkdown(remote);
+    expect(markdown).toBe("[Thread: Fix the build](thread:studio%20node:thr_1)");
+    // The chat renderer reads the link as a scoped token naming the machine (MarkdownThreadLink opens it there).
+    const href = /\]\((.+)\)$/.exec(markdown)?.[1] ?? "";
+    const token = parseThreadLinkHref(href);
+    expect(token).not.toBeNull();
+    expect(parseScopedThreadLinkToken(token!)).toEqual({ host: "studio node", threadId: "thr_1" });
+    const { calls, actions } = recorder();
+    const { snoozePresets } = threadMenuItems(remote, NOW);
+    runThreadMenuPick("copy-thread", remote, snoozePresets, NOW, actions);
+    runThreadMenuPick("copy-thread-id", remote, snoozePresets, NOW, actions);
+    expect(calls).toEqual([["copy", markdown, "thread link"], ["copy", "thr_1", "thread ID"]]);
+    // A thread on this machine keeps GOAT's thread link, unchanged.
+    expect(threadLinkMarkdown(card({ title: "Fix [the] build" }))).toBe("[Fix [the] build](goat-thread://v1/thr_1)");
+  });
+
+  it("Project settings stays disabled and does nothing: this machine has no settings page for another machine's project", () => {
+    const remote = card({ machine, projectId: "proj-remote" });
+    const forwarding = { remoteThreadCommands: true, remoteSideChatFork: true };
+    const { items, snoozePresets } = threadMenuItems(remote, NOW, forwarding);
+    expect(byId(items, "project-settings")).toMatchObject({ disabled: true, detail: "Project settings on Mac Studio isn't available yet · Local threads only for now" });
+    const { calls, actions } = recorder();
+    runThreadMenuPick("project-settings", remote, snoozePresets, NOW, actions, forwarding);
+    expect(calls).toEqual([]);
+    // A thread on this machine still opens its project's settings.
+    live(threadMenuItems(card({ projectId: "proj-local" }), NOW).items, "project-settings");
+    runThreadMenuPick("project-settings", card({ projectId: "proj-local" }), snoozePresets, NOW, actions);
+    expect(calls).toEqual([["openProjectSettings", "proj-local"]]);
   });
 });
 

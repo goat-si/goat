@@ -181,8 +181,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         },
         "not_editable" => PassThroughGuidance {
             reason: "Target element is not editable or did not accept focus; nothing was sent.",
-            next_step: "Switch window focus (Window menu), click the input first, or try setValue/type on an editable control.",
-            next_call: Some("await app.observe()"),
+            next_step: "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.",
+            next_call: Some("await app.setValue(ref, text)"),
             playbook: Some("electron-webview"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
@@ -715,7 +715,7 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         )),
         "not_editable" => Some((
             "Target element is not editable",
-            "The target did not accept focus or is not editable; nothing was sent. Switch window focus, click the input first, or use setValue/another control.",
+            "The target did not accept focus or is not editable; nothing was sent. Try background app.setValue(ref, text) first when AXTextArea/AXTextField supports AXValue, or click the input / use bringToFront() + click + type.",
         )),
         "action_unavailable" => Some((
             "Action unavailable on control",

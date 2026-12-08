@@ -345,43 +345,43 @@
         "../../apps/web/src/v1/packages/contracts/src/settings.ts"
       ],
       "@goat/provider-acp-registry/client": [
-        "../../apps/web/src/v1/packages/provider-acp-registry/src/client.ts"
+        "../../packages/v1/provider-acp-registry/src/client.ts"
       ],
       "@goat/provider-acp-registry/localPresets": [
-        "../../apps/web/src/v1/packages/provider-acp-registry/src/localPresets.ts"
+        "../../packages/v1/provider-acp-registry/src/localPresets.ts"
       ],
       "@goat/provider-acp-registry/settings": [
-        "../../apps/web/src/v1/packages/provider-acp-registry/src/settings.ts"
+        "../../packages/v1/provider-acp-registry/src/settings.ts"
       ],
       "@goat/provider-claude-cloud/client": [
-        "../../apps/web/src/v1/packages/provider-claude-cloud/src/client.ts"
+        "../../packages/v1/provider-claude-cloud/src/client.ts"
       ],
       "@goat/provider-core/client": [
-        "../../apps/web/src/v1/packages/provider-core/src/client.ts"
+        "../../packages/v1/provider-core/src/client.ts"
       ],
       "@goat/provider-cursor/client": [
-        "../../apps/web/src/v1/packages/provider-cursor/src/client.ts"
+        "../../packages/v1/provider-cursor/src/client.ts"
       ],
       "@goat/provider-devin-cloud/client": [
-        "../../apps/web/src/v1/packages/provider-devin-cloud/src/client.ts"
+        "../../packages/v1/provider-devin-cloud/src/client.ts"
       ],
       "@goat/provider-fx/client": [
-        "../../apps/web/src/v1/packages/provider-fx/src/client.ts"
+        "../../packages/v1/provider-fx/src/client.ts"
       ],
       "@goat/provider-grok/client": [
-        "../../apps/web/src/v1/packages/provider-grok/src/client.ts"
+        "../../packages/v1/provider-grok/src/client.ts"
       ],
       "@goat/provider-muse/client": [
-        "../../apps/web/src/v1/packages/provider-muse/src/client.ts"
+        "../../packages/v1/provider-muse/src/client.ts"
       ],
       "@goat/provider-opencode/client": [
-        "../../apps/web/src/v1/packages/provider-opencode/src/client.ts"
+        "../../packages/v1/provider-opencode/src/client.ts"
       ],
       "@goat/provider-pi/client": [
-        "../../apps/web/src/v1/packages/provider-pi/src/client.ts"
+        "../../packages/v1/provider-pi/src/client.ts"
       ],
       "@goat/provider-pi/omo/client": [
-        "../../apps/web/src/v1/packages/provider-pi/src/omoClient.ts"
+        "../../packages/v1/provider-pi/src/omoClient.ts"
       ],
       "@goat/shared/Array": [
         "../../apps/web/src/v1/packages/shared/src/Array.ts"
@@ -394,9 +394,6 @@
       ],
       "@goat/shared/assistantCitations": [
         "../../apps/web/src/v1/packages/shared/src/assistantCitations.ts"
-      ],
-      "@goat/shared/backgroundActivitySettings": [
-        "../../apps/web/src/v1/packages/shared/src/backgroundActivitySettings.ts"
       ],
       "@goat/shared/changedFileKind": [
         "../../apps/web/src/v1/packages/shared/src/changedFileKind.ts"
@@ -457,9 +454,6 @@
       ],
       "@goat/shared/goatBotPreviewText": [
         "../../apps/web/src/v1/packages/shared/src/goatBotPreviewText.ts"
-      ],
-      "@goat/shared/goatConnect": [
-        "../../apps/web/src/v1/packages/shared/src/goatConnect.ts"
       ],
       "@goat/shared/goatMark": [
         "../../apps/web/src/v1/packages/shared/src/goatMark.ts"
@@ -651,13 +645,13 @@
         "v1/packages/source-control-azure-devops/src/server/driver.ts"
       ],
       "@goat/source-control-azure-devops/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts"
+        "../../packages/v1/source-control-azure-devops/src/shared/definition.ts"
       ],
       "@goat/source-control-bitbucket/server/driver": [
         "v1/packages/source-control-bitbucket/src/server/driver.ts"
       ],
       "@goat/source-control-bitbucket/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-bitbucket/src/shared/definition.ts"
+        "../../packages/v1/source-control-bitbucket/src/shared/definition.ts"
       ],
       "@goat/source-control-core/server/PullRequestProvider": [
         "v1/packages/source-control-core/src/server/PullRequestProvider.ts"
@@ -690,31 +684,31 @@
         "v1/packages/source-control-core/src/server/pullRequestChecks.ts"
       ],
       "@goat/source-control-core/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-core/src/shared/definition.ts"
+        "../../packages/v1/source-control-core/src/shared/definition.ts"
       ],
       "@goat/source-control-core/shared/threadPullRequests": [
-        "../../apps/web/src/v1/packages/source-control-core/src/shared/threadPullRequests.ts"
+        "../../packages/v1/source-control-core/src/shared/threadPullRequests.ts"
       ],
       "@goat/source-control-cursor-origin/server/driver": [
         "v1/packages/source-control-cursor-origin/src/server/driver.ts"
       ],
       "@goat/source-control-cursor-origin/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-cursor-origin/src/shared/definition.ts"
+        "../../packages/v1/source-control-cursor-origin/src/shared/definition.ts"
       ],
       "@goat/source-control-definitions/registry": [
-        "../../apps/web/src/v1/packages/source-control-definitions/src/registry.ts"
+        "../../packages/v1/source-control-definitions/src/registry.ts"
       ],
       "@goat/source-control-forgejo/server/driver": [
         "v1/packages/source-control-forgejo/src/server/driver.ts"
       ],
       "@goat/source-control-forgejo/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-forgejo/src/shared/definition.ts"
+        "../../packages/v1/source-control-forgejo/src/shared/definition.ts"
       ],
       "@goat/source-control-gitcafe/server/driver": [
         "v1/packages/source-control-gitcafe/src/server/driver.ts"
       ],
       "@goat/source-control-gitcafe/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-gitcafe/src/shared/definition.ts"
+        "../../packages/v1/source-control-gitcafe/src/shared/definition.ts"
       ],
       "@goat/source-control-github/server/driver": [
         "v1/packages/source-control-github/src/server/driver.ts"
@@ -723,13 +717,13 @@
         "v1/packages/source-control-github/src/server/gitHubMediaFetch.testkit.ts"
       ],
       "@goat/source-control-github/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-github/src/shared/definition.ts"
+        "../../packages/v1/source-control-github/src/shared/definition.ts"
       ],
       "@goat/source-control-gitlab/server/driver": [
         "v1/packages/source-control-gitlab/src/server/driver.ts"
       ],
       "@goat/source-control-gitlab/shared/definition": [
-        "../../apps/web/src/v1/packages/source-control-gitlab/src/shared/definition.ts"
+        "../../packages/v1/source-control-gitlab/src/shared/definition.ts"
       ],
       "@goat/source-control-testing/TestSourceControlHost": [
         "v1/packages/source-control-testing/src/TestSourceControlHost.ts"

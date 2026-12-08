@@ -186,3 +186,14 @@ fn issue_detail_and_read_frame_roundtrip() {
     let frame: goat2_contracts::ClientFrame = serde_json::from_value(request.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), request);
 }
+
+#[test]
+fn issue_search_accepts_literal_punctuation_but_rejects_control_characters() {
+    let mut request: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/client_frame/issue_search.json")).unwrap();
+    request["input"]["query"] = "C++ repo:other/repo".into();
+    request["input"]["labels"] = serde_json::json!(["needs \"review\""]);
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(request.clone()).is_ok());
+    request["input"]["query"] = "bad\nquery".into();
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(request).is_err());
+}

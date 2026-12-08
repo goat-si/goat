@@ -9,6 +9,7 @@ export {
   resolveLauncherOwnerKey,
   resolveLauncherOwnerNode,
   resolveParentScope,
+  resolveThreadLinkKey,
   resolveThreadOpenKey,
   threadKey,
   threadKeyNodeId,

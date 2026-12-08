@@ -156,6 +156,8 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
+        | ClientFrame::IssueComments { .. }
+        | ClientFrame::IssueSearch { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -884,6 +886,8 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
+        | ClientFrame::IssueComments { .. }
+        | ClientFrame::IssueSearch { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -906,6 +910,8 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
                 | ClientFrame::IssueGet { cwd, .. }
+                | ClientFrame::IssueComments { cwd, .. }
+                | ClientFrame::IssueSearch { cwd, .. }
                 | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                 | ClientFrame::PullRequestDeployments { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -936,6 +942,8 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
                     | ClientFrame::IssueGet { cwd, .. }
+                    | ClientFrame::IssueComments { cwd, .. }
+                    | ClientFrame::IssueSearch { cwd, .. }
                     | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                     | ClientFrame::PullRequestDeployments { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }

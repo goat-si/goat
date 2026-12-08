@@ -1,13 +1,12 @@
-//! Test fakes for the device seam (`host::DeviceHost`): an in-process fake `expo-device-hub`, a fake
-//! `agent-device` HTTP daemon, and `FakeDeviceHost`, which starts them the way `LocalDeviceHost` starts the real
-//! processes (hub on `ensure_ready`, daemon on `ensure_agent_ready`, both stopped by `shutdown`).
+//! Test fakes for the device seam (`host::DeviceHost`): an in-process fake `expo-device-hub`
+//! and `FakeDeviceHost`, which starts it the way `LocalDeviceHost` starts the real process
+//! (hub on `ensure_ready`, stopped by `stop_hub` / `shutdown`).
 //!
 //! Compiled for this crate's tests and, with the `test-support` feature, for goat2-host tests. Each fake binds its
 //! loopback listener before the call that starts it returns, so a test never arms a deadline against a fake that
 //! has not started yet (AGENTS.md, tests with a fake child and a short deadline).
 
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -17,7 +16,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMsg, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE};
-use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -26,9 +24,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::agent::{AgentCloseResult, AgentSessionTarget, agent_device_session};
 use super::host::{DeviceHost, HostPhaseFn};
-use super::local_host::{AgentDaemonEndpoint, LocalHostAgentReady, LocalHostReady};
+use super::local_host::LocalHostReady;
 use super::toolchain::{DeviceHelperPaths, DeviceToolKind};
 use super::{
     DeviceConfigureInput, DeviceError, DeviceHostDiagnostics, DeviceHostKind, DeviceHostStatus,
@@ -251,6 +248,7 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/vendor/serve-sim/grid/api/start", post(hub_attach))
         .route("/vendor/serve-sim/grid/api/shutdown", post(hub_shutdown))
         .route("/vendor/serve-sim/api/screenshot", post(hub_screenshot))
+        .route("/vendor/serve-emu/api/screenshot", post(hub_screenshot))
         .route("/vendor/serve-sim/helper/ws", get(hub_ws_echo))
         .route("/vendor/serve-emu/ws", get(hub_ws_echo))
         .route("/vendor/serve-emu/api/devices", get(hub_list))
@@ -334,19 +332,22 @@ fn body_str(body: &Value, key: &str) -> String {
 async fn hub_boot(State(state): State<Arc<FakeHubState>>, Json(body): Json<Value>) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.boots.push(id.clone()));
-    if id == "Pixel_8_API_35" {
+    if let Some(serial) = match id.as_str() {
+        "goat-dev" => Some("emulator-5554"),
+        "Pixel_8_API_35" => Some("emulator-5556"),
+        _ => None,
+    } {
         let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
-            device.id = "emulator-5556".into();
-            device.booted = true;
-            return Json(json!({ "ok": true, "serial": device.id }));
+        if let Some(dev) = devices.iter_mut().find(|d| d.id == id) {
+            (dev.id, dev.booted) = (serial.into(), true);
+            return Json(json!({ "ok": true, "serial": dev.id }));
         }
     }
-    if state.set_booted(&id, true) {
-        Json(json!({ "ok": true, "id": id }))
+    Json(if state.set_booted(&id, true) {
+        json!({ "ok": true, "id": id })
     } else {
-        Json(json!({ "ok": false, "error": format!("Unknown device {id}") }))
-    }
+        json!({ "ok": false, "error": format!("Unknown device {id}") })
+    })
 }
 
 async fn hub_android_shutdown(
@@ -355,7 +356,15 @@ async fn hub_android_shutdown(
 ) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.shutdowns.push(id.clone()));
-    Json(json!({ "ok": state.set_booted(&id, false) }))
+    let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let ok = devices.iter_mut().find(|d| d.id == id).is_some_and(|dev| {
+        dev.booted = false;
+        if dev.id == "emulator-5554" && dev.name == "goat-dev" {
+            dev.id = "goat-dev".into();
+        }
+        true
+    });
+    Json(json!({ "ok": ok }))
 }
 
 async fn hub_attach(
@@ -544,161 +553,15 @@ async fn hub_mjpeg(
         .into_response()
 }
 
-/// State of the fake `agent-device` HTTP daemon.
-pub struct FakeAgentState {
-    token: String,
-    commands: StdMutex<Vec<Value>>,
-}
-
-impl FakeAgentState {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            token: format!("fake-daemon-{}", uuid::Uuid::new_v4().simple()),
-            commands: StdMutex::new(Vec::new()),
-        })
-    }
-
-    /// The daemon's own bearer token (only the host and its proxy may hold it).
-    pub fn token(&self) -> &str {
-        &self.token
-    }
-
-    /// `params` of every authorized `/rpc` call, with the token removed.
-    pub fn commands(&self) -> Vec<Value> {
-        self.commands
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    /// Session names the daemon was asked to close.
-    pub fn closed_sessions(&self) -> Vec<String> {
-        self.commands()
-            .iter()
-            .filter(|p| p.get("command").and_then(Value::as_str) == Some("close"))
-            .filter_map(|p| p.get("session").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    }
-}
-
-fn fake_agent_router(state: Arc<FakeAgentState>) -> Router {
-    Router::new()
-        .route(
-            "/health",
-            get(|| async {
-                Json(json!({
-                    "ok": true,
-                    "service": "agent-device",
-                    "version": "fake",
-                    "rpcProtocolVersion": 2,
-                }))
-            }),
-        )
-        .route("/rpc", post(agent_rpc))
-        .route("/artifacts", get(agent_artifact))
-        .route("/artifacts/{id}", get(agent_artifact))
-        .with_state(state)
-}
-
-/// `GET /artifacts[/<id>]` of the fake daemon: like the real one, it serves any artifact to its own token.
-async fn agent_artifact(
-    State(state): State<Arc<FakeAgentState>>,
-    headers: HeaderMap,
-    id: Option<AxumPath<String>>,
-) -> (StatusCode, String) {
-    let token_ok = headers
-        .get("x-agent-device-token")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == state.token);
-    match (token_ok, id) {
-        (false, _) => (StatusCode::UNAUTHORIZED, String::new()),
-        (true, Some(AxumPath(id))) => (StatusCode::OK, format!("bytes-of-{id}")),
-        (true, None) => (StatusCode::OK, "inventory".to_owned()),
-    }
-}
-
-async fn agent_rpc(
-    State(state): State<Arc<FakeAgentState>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let expected = state.token.as_str();
-    let bearer_ok = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|v| v == expected);
-    let header_ok = headers
-        .get("x-agent-device-token")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == expected);
-    let mut params = body.get("params").cloned().unwrap_or(Value::Null);
-    let body_ok = params
-        .get("token")
-        .and_then(Value::as_str)
-        .is_some_and(|v| v == expected);
-    let id = body.get("id").cloned().unwrap_or(Value::Null);
-    if !(bearer_ok && header_ok && body_ok) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32001, "message": "Invalid daemon token" },
-            })),
-        )
-            .into_response();
-    }
-    if let Some(obj) = params.as_object_mut() {
-        obj.remove("token");
-    }
-    // A screenshot returns one downloadable artifact named after its session, as the real daemon's `data.artifacts`;
-    // the JSON-RPC id is echoed as given, as the real daemon does.
-    let result = match (params["command"].as_str(), params["session"].as_str()) {
-        (Some("screenshot"), Some(session)) => json!({
-            "ok": true,
-            "data": { "artifacts": [{ "artifactId": format!("art-{session}"), "field": "path", "fileName": "shot.png" }] }
-        }),
-        _ => json!({ "ok": true }),
-    };
-    let progress = params["meta"]["requestProgress"] == json!("command");
-    state
-        .commands
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .push(params);
-    let response = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-    if !progress {
-        return (StatusCode::OK, Json(response)).into_response();
-    }
-    // meta.requestProgress = "command": NDJSON progress records, then the wrapped final response
-    // (`{"type":"response","response":<jsonrpc>}`, matching agent-device request-progress-protocol.js).
-    let lines = format!(
-        "{}\n{}\n",
-        json!({ "type": "progress", "event": { "phase": "capturing" } }),
-        json!({ "type": "response", "response": response }),
-    );
-    (
-        StatusCode::OK,
-        [(CONTENT_TYPE, "application/x-ndjson")],
-        lines,
-    )
-        .into_response()
-}
-
-/// `DeviceHost` backed by the in-process fake hub and fake daemon (no Node.js, no simulator).
+/// `DeviceHost` backed by the in-process fake hub (no Node.js, no simulator).
 pub struct FakeDeviceHost {
     http: reqwest::Client,
     ios_available: bool,
     android_available: bool,
     hub_state: Arc<FakeHubState>,
-    agent_state: Arc<FakeAgentState>,
     hub: AsyncMutex<Option<FakeServer>>,
-    agent: AsyncMutex<Option<FakeServer>>,
     hub_starts: AtomicUsize,
     hub_stops: AtomicUsize,
-    agent_starts: AtomicUsize,
-    agent_stops: AtomicUsize,
 }
 
 impl FakeDeviceHost {
@@ -727,22 +590,14 @@ impl FakeDeviceHost {
             ios_available,
             android_available: false,
             hub_state: FakeHubState::new(devices),
-            agent_state: FakeAgentState::new(),
             hub: AsyncMutex::new(None),
-            agent: AsyncMutex::new(None),
             hub_starts: AtomicUsize::new(0),
             hub_stops: AtomicUsize::new(0),
-            agent_starts: AtomicUsize::new(0),
-            agent_stops: AtomicUsize::new(0),
         }
     }
 
     pub fn hub(&self) -> &FakeHubState {
         &self.hub_state
-    }
-
-    pub fn agent(&self) -> &FakeAgentState {
-        &self.agent_state
     }
 
     /// How many times the fake hub was started (a running hub is reused).
@@ -754,56 +609,6 @@ impl FakeDeviceHost {
     pub fn hub_stops(&self) -> usize {
         self.hub_stops.load(Ordering::SeqCst)
     }
-
-    /// How many times the fake daemon was started (a running daemon is reused).
-    pub fn agent_starts(&self) -> usize {
-        self.agent_starts.load(Ordering::SeqCst)
-    }
-
-    /// How many times the fake daemon was stopped (idle reclamation or disable/shutdown).
-    pub fn agent_stops(&self) -> usize {
-        self.agent_stops.load(Ordering::SeqCst)
-    }
-
-    pub async fn agent_running(&self) -> bool {
-        self.agent.lock().await.is_some()
-    }
-
-    fn agent_endpoint(&self, base_url: &str) -> AgentDaemonEndpoint {
-        AgentDaemonEndpoint {
-            base_url: base_url.to_owned(),
-            token: self.agent_state.token.clone(),
-            entry_path: PathBuf::from("/fake/agent-device/bin/agent-device.mjs"),
-            node_path: PathBuf::from("/fake/bin/node"),
-            version: Some("fake".to_owned()),
-            pid: None,
-        }
-    }
-
-    async fn close_via(
-        &self,
-        base_url: &str,
-        token: &str,
-        session: &str,
-    ) -> Result<reqwest::Response, reqwest::Error> {
-        self.http
-            .post(format!("{}/rpc", base_url.trim_end_matches('/')))
-            .header(AUTHORIZATION, format!("Bearer {token}"))
-            .header("x-agent-device-token", token)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "agent_device.command",
-                "params": { "token": token, "command": "close", "session": session },
-            }))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-    }
-}
-
-fn close_failed(message: String) -> DeviceError {
-    DeviceError::operation_failed("close agent session", "command_failed", message, true)
 }
 
 #[async_trait]
@@ -849,7 +654,7 @@ impl DeviceHost for FakeDeviceHost {
             tools: None,
             tool_inspection_error: None,
             hub_installed: true,
-            agent_device_installed: true,
+            agent_device_installed: false,
         }
     }
 
@@ -875,42 +680,10 @@ impl DeviceHost for FakeDeviceHost {
         })
     }
 
-    async fn ensure_agent_ready(
-        &self,
-        on_phase: HostPhaseFn<'_>,
-    ) -> Result<LocalHostAgentReady, DeviceError> {
-        let host = self.ensure_ready(on_phase).await?;
-        let mut agent = self.agent.lock().await;
-        if agent.is_none() {
-            on_phase(DeviceHostStatus::Starting, None);
-            let server = FakeServer::bind(fake_agent_router(self.agent_state.clone()))
-                .await
-                .map_err(|err| fake_start_error("agent-device daemon", err))?;
-            self.agent_starts.fetch_add(1, Ordering::SeqCst);
-            *agent = Some(server);
-        }
-        let base_url = agent.as_ref().map(|s| s.origin.clone()).unwrap_or_default();
-        Ok(LocalHostAgentReady {
-            host,
-            agent: self.agent_endpoint(&base_url),
-        })
-    }
-
-    async fn current_agent_endpoint(&self) -> Option<AgentDaemonEndpoint> {
-        let agent = self.agent.lock().await;
-        agent.as_ref().map(|s| self.agent_endpoint(&s.origin))
-    }
-
     async fn stop_hub(&self) {
         if self.hub.lock().await.take().is_some() {
             self.hub_state.stop_streams();
             self.hub_stops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    async fn stop_agent(&self) {
-        if self.agent.lock().await.take().is_some() {
-            self.agent_stops.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -919,49 +692,10 @@ impl DeviceHost for FakeDeviceHost {
             self.hub_state.stop_streams();
             self.hub_stops.fetch_add(1, Ordering::SeqCst);
         }
-        if self.agent.lock().await.take().is_some() {
-            self.agent_stops.fetch_add(1, Ordering::SeqCst);
-        }
     }
 
     async fn install_tool(&self, _tool: DeviceToolKind) -> Result<(), DeviceError> {
         Ok(())
-    }
-
-    /// Mirrors `resolve_agent_close_config`: the host-owned daemon authority first, then the issued per-project
-    /// config (through the host's agent proxy), else pending. A daemon that no longer answers counts as absent,
-    /// like a dead local daemon pid.
-    async fn close_agent_session(
-        &self,
-        target: &AgentSessionTarget,
-        authority: Option<&AgentDaemonEndpoint>,
-        issued_config: Option<&Path>,
-    ) -> Result<AgentCloseResult, DeviceError> {
-        let session = agent_device_session(&target.thread_id, &target.host_id, &target.device_id);
-        let (base_url, token) = if let Some(ep) = authority {
-            (ep.base_url.clone(), ep.token.clone())
-        } else if let Some(path) = issued_config.filter(|p| p.is_file()) {
-            let raw = tokio::fs::read_to_string(path)
-                .await
-                .map_err(|err| close_failed(format!("Could not read agent config: {err}")))?;
-            let cfg: Value = serde_json::from_str(&raw)
-                .map_err(|err| close_failed(format!("Invalid agent config: {err}")))?;
-            (
-                body_str(&cfg, "daemonBaseUrl"),
-                body_str(&cfg, "daemonAuthToken"),
-            )
-        } else {
-            return Ok(AgentCloseResult::Pending);
-        };
-        match self.close_via(&base_url, &token, &session).await {
-            Ok(resp) if resp.status().is_success() => Ok(AgentCloseResult::Closed),
-            Ok(resp) => Err(close_failed(format!(
-                "agent-device close was refused with HTTP {}",
-                resp.status()
-            ))),
-            Err(err) if err.is_connect() => Ok(AgentCloseResult::Absent),
-            Err(err) => Err(close_failed(format!("agent-device close failed: {err}"))),
-        }
     }
 }
 

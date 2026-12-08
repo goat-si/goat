@@ -718,3 +718,50 @@ it("projects only the host Plan capability to the phone control", () => {
   const { planMode: _omitted, ...older } = entry;
   expect(toV1ServerProvider({ ...older, showInteractionModeToggle: true }).showInteractionModeToggle).toBe(false);
 });
+
+// Drift fixed by the shared @goat2/client sanitizer: the phone used to keep any non-blank sign-in or documentation
+// link from the host (javascript:, file:, credentials), while the web kept only safe http(s) links. The phone opens
+// both (provider sign-in, Settings > Provider accounts), so it now drops them like the web.
+it("drops unsafe provider sign-in and documentation links on the phone like the web", () => {
+  const origWarn = console.warn;
+  const warnCalls: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    warnCalls.push(args);
+  };
+  try {
+    const unsafe = toV1ServerProvider(
+      makeProviderEntry("acp", "acp", {
+        setup: { canAuthenticate: true, canInstall: false, documentationUrl: "file:///etc/passwd" },
+        probe: {
+          ...makeProviderEntry("acp", "acp").probe,
+          auth: {
+            status: "unauthenticated",
+            action: { elicitationId: "e1", url: "javascript:alert(1)", message: "Sign in" },
+          },
+        },
+      }),
+    );
+    expect(unsafe.auth.action).toBeUndefined();
+    expect(unsafe.setup).toEqual({ canAuthenticate: true, canInstall: false });
+    const warned = warnCalls.map((args) => args.map(String).join(" "));
+    expect(warned.filter((text) => text.includes("auth.action") && text.includes("setup.documentationUrl"))).toHaveLength(1);
+    expect(warned.join(" ")).not.toContain("javascript:");
+
+    const safe = toV1ServerProvider(
+      makeProviderEntry("acp", "acp", {
+        setup: { canAuthenticate: true, canInstall: false, documentationUrl: "https://example.com/docs" },
+        probe: {
+          ...makeProviderEntry("acp", "acp").probe,
+          auth: {
+            status: "unauthenticated",
+            action: { elicitationId: "e1", url: "https://example.com/sign-in", message: "Sign in" },
+          },
+        },
+      }),
+    );
+    expect(safe.auth.action?.url).toBe("https://example.com/sign-in");
+    expect(safe.setup?.documentationUrl).toBe("https://example.com/docs");
+  } finally {
+    console.warn = origWarn;
+  }
+});

@@ -233,6 +233,47 @@ export function resolveThreadOpenKey<C extends { readonly id: string; readonly m
   return { key: own, held: false, ambiguous: false };
 }
 
+/**
+ * Where a bare `goat-thread://v1/<id>` link in a message opens (audit P1-2: a link inside a thread on machine A to a
+ * thread machine B runs opened A:<id> and waited forever). Unlike a child row or a turn's card, which know the thread
+ * runs on the source machine (resolveThreadOpenKey), an agent may write any thread's id in a link. GOAT 1
+ * (packages/v1/shared/src/threadLinks.ts:171-192 resolveThreadLinkRef) and the phone
+ * (apps/mobile/src/lib/mobileThreadLinks.ts resolveMobileThreadLink) resolve it:
+ * 1. on the source's machine (`contextNodeId`, null for this machine);
+ * 2. on the one other machine holding the id, this machine included; two or more are ambiguous (GOAT 1 fails closed
+ *    where the phone prefers this machine: two machines sharing an id never open the wrong one).
+ * Each step tries every written form of the id (`ids`: as written, then percent-decoded) before the next step.
+ * Unheld (the source machine's key) when no held card names it: the caller asks the host (locate_thread), since this
+ * app holds only part of a linked machine's cards. A scoped key passes through.
+ */
+export function resolveThreadLinkKey<C extends { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
+  cards: Readonly<Record<string, C | undefined>>,
+  ids: readonly string[],
+  contextNodeId: string | null,
+): { readonly key: string; readonly held: boolean; readonly ambiguous: boolean } {
+  for (const id of ids) {
+    if (threadKeyParts(id) !== null) return { key: id, held: cards[id] !== undefined, ambiguous: false };
+  }
+  const sourceKey = (id: string) => (contextNodeId === null ? id : threadKey(id, { nodeId: contextNodeId }));
+  for (const id of ids) {
+    const key = sourceKey(id);
+    if (cards[key] !== undefined) return { key, held: true, ambiguous: false };
+  }
+  const unheld = { key: sourceKey(ids[0] ?? ""), held: false, ambiguous: false } as const;
+  for (const id of ids) {
+    let match: string | null = null;
+    for (const key in cards) {
+      const card = cards[key];
+      if (!card || card.id !== id) continue;
+      const cardKey = threadKey(card.id, card.machine);
+      if (match !== null && match !== cardKey) return { ...unheld, ambiguous: true };
+      match = cardKey;
+    }
+    if (match !== null) return { key: match, held: true, ambiguous: false };
+  }
+  return unheld;
+}
+
 /** Shown when two other machines hold the id a link or child row names: neither opens. */
 export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
 

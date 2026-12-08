@@ -537,6 +537,8 @@ export class HostClient {
     "pull_request_workflow_runs",
     "pull_request_deployments",
     "issue_get",
+    "issue_comments",
+    "issue_search",
     "pull_request_timeline",
     "pull_request_viewed_files",
     "pull_request_diff",
@@ -572,6 +574,10 @@ export class HostClient {
   /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
    * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the
    * composer's thread skills path (remoteSkills), gated elsewhere. */
+  /** Settings > Bots & Channels frames a client sends with machine only when host_status.remoteBots. */
+  private static readonly REMOTE_BOT_COMMAND_TYPES = new Set<string>([
+    "list_bots", "create_bot", "update_bot", "archive_bot", "restore_bot", "delete_bot", "slack_channel",
+  ]);
   private static readonly REMOTE_SKILLS_MCP_COMMAND_TYPES = new Set<string>([
     "rescan_global_skills",
     "remove_global_skill",
@@ -604,6 +610,9 @@ export class HostClient {
   private remoteDevices = false;
   /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
   private remoteMemory = false;
+  private remoteArtifacts = false;
+  /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
+  private remoteBots = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -815,6 +824,8 @@ export class HostClient {
       this.remoteComputerUse = caps?.remoteComputerUse === true;
       this.remoteDevices = caps?.remoteDevices === true;
       this.remoteMemory = caps?.remoteMemory === true;
+      this.remoteArtifacts = caps?.remoteArtifacts === true;
+      this.remoteBots = caps?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2218,6 +2229,10 @@ export class HostClient {
     if (body.type.startsWith("memory_") && body.type !== "memory_turn_receipt") {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteMemory ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (HostClient.REMOTE_BOT_COMMAND_TYPES.has(body.type)) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteBots ? remoteSettingsOutdatedError(target) : null;
     }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
@@ -4983,6 +4998,14 @@ export class HostClient {
   issueGet(input: Omit<CommandBody<"issue_get">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "issue_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueComments(input: Omit<CommandBody<"issue_comments">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_comments", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueSearch(input: Omit<CommandBody<"issue_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

@@ -60,6 +60,7 @@ import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionRea
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
 import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { Deployments } from "./Deployments.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
@@ -165,6 +166,7 @@ export function V1PullRequestDetailSurface({
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
+  const [selectedIssue, setSelectedIssue] = useState<{ scope: string; issue: { host: string; repository: string; number: number } } | null>(null);
   const refKey = pullRequestKey(reference);
   const resolvedMachine = resolveScopeMachineNodeId(client, threadId);
   const machineNodeId = resolvedMachine.machineNodeId ?? null;
@@ -320,6 +322,10 @@ export function V1PullRequestDetailSurface({
   };
 
   const safeSummaryUrl = summary ? safeHttpUrl(summary.url) : null;
+
+  if (selectedIssue?.scope === actionScopeKey && cwd && visible && enabled) {
+    return <V1IssueDetailSurface key={JSON.stringify(selectedIssue.issue)} port={port} cwd={cwd} issue={selectedIssue.issue} threadId={threadId} machine={machine} onBack={() => setSelectedIssue(null)} />;
+  }
 
   return (
     <PullRequestDiscussionContext value={controls}>
@@ -545,7 +551,7 @@ export function V1PullRequestDetailSurface({
                         const url = safeHttpUrl(issue.url);
                         const label = `${issue.repository.toLowerCase() === reference.repository.toLowerCase() ? "" : `${issue.repository} `}#${issue.number} ${issue.title}`;
                         return <div key={`${issue.repository}#${issue.number}`}>
-                          {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
+                          {url && port.supportsIssueGet?.() && port.getIssue && cwd ? <button type="button" className="text-left text-foreground underline" onClick={() => setSelectedIssue({ scope: actionScopeKey, issue: { host: reference.host, repository: issue.repository, number: issue.number } })}>{label}</button> : url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
                           <span className="text-muted-foreground"> {webT(issue.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}</span>
                         </div>;
                       })}

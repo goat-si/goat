@@ -43,10 +43,10 @@ function makeState(
         ],
         tools: {
           hub: { requiredVersion: "0.19.1", installedVersions: ["0.19.1"], runningVersion: "0.19.1" },
-          agent: { requiredVersion: "0.21.36", installedVersions: ["0.21.36"], runningVersion: "0.21.36" },
+          agent: { requiredVersion: "", installedVersions: [], runningVersion: null },
         },
         hubInstalled: true,
-        agentDeviceInstalled: true,
+        agentDeviceInstalled: false,
       },
     ],
     hostStatus: "ready",
@@ -184,6 +184,7 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
       expect(container.textContent).toContain("usbmuxd RSD DDI Device Hub ok");
       expect(container.textContent).toContain("0.19.1");
     });
+    expect(container.textContent).not.toContain('"agent"');
   });
 
   it("opens DeviceAuthModal from Connect physical device button and disables it when read-only", async () => {

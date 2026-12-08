@@ -46,7 +46,7 @@ import type {
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
-import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
@@ -72,6 +72,7 @@ import {
   Goat2SubscriptionError,
   Goat2WireClosedError,
   Goat2WireError,
+  remoteHostCapabilities,
   type makeGoat2Wire,
 } from "./wire.ts";
 
@@ -1136,6 +1137,8 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
 const REMOTE_CONTROL_COMMANDS: ReadonlyArray<string> = ["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"];
 const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
   "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
+  // Also needs host status remoteMoreThreadCommands (REMOTE_THREAD_OPS reorder_pinned_thread); checked below.
+  "thread.pin.reorder",
   "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
   "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
   // Rename and title regeneration; workspace-only metadata updates use their own capability below.
@@ -1229,9 +1232,8 @@ export function dispatchGoat2Command(
     // (crates/goat2-host-core/src/mcp/remote_attachments.rs). An owner without that refuses with its reason.
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
-        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web), read
-        // against every remote* flag of the host status, as the web client does.
-        const op = remoteThreadOp(body.type, wire.remoteCapabilities() ?? undefined);
+        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
+        const op = remoteThreadOp(body.type, remoteHostCapabilities(wire));
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"
@@ -1509,6 +1511,7 @@ function isKnownForkRefusal(reason: string): reason is OrchestrationV2ThreadFork
 function mapForkRefusal(error: Goat2CommandError): OrchestrationV2ThreadForkRefusal {
   if (isKnownForkRefusal(error.reason)) return error.reason;
   if (
+    error.reason === "remote_unsupported" ||
     error.reason === "not_allowed" ||
     error.reason === "not_available" ||
     error.code === "unsupported" ||
@@ -1583,9 +1586,12 @@ export function forkGoat2Thread(
           }),
         );
       }
+      // A fork of a thread on another machine is created there (host_status remoteSideChatFork): the host answers that
+      // machine's id, addressed on the phone like every remote thread.
+      const source = decodeRemoteMachineThreadId(input.sourceThreadId);
       return Effect.succeed<OrchestrationV2ThreadForkResult>({
         sequence: nextSequence(),
-        targetThreadId: ThreadId.make(value.threadId),
+        targetThreadId: ThreadId.make(source ? encodeRemoteMachineThreadId(source.nodeId, value.threadId) : value.threadId),
       });
     }),
     Effect.mapError((error) => mapForkError(input, error)),
@@ -1832,14 +1838,8 @@ export function stopGoat2HeldTurn(
   wire: Wire,
   input: OrchestrationV2StopHeldTurnInput,
 ): Effect.Effect<OrchestrationV2StopHeldTurnResult, OrchestrationV2StopHeldTurnError> {
-  if (decodeRemoteMachineThreadId(input.threadId) !== null) {
-    return Effect.fail(
-      new OrchestrationV2StopHeldTurnError({
-        threadId: input.threadId,
-        detail: "Stopping a held Codex turn is only available on the owning machine.",
-      }),
-    );
-  }
+  // A thread on another machine: the wire sends it there through a host with remoteMoreThreadCommands and refuses it
+  // with its reason on an older host (scopeRemoteThreadCommand, REMOTE_THREAD_OPS stop_held_turn).
   return wire
     .command({
       type: "stop_held_turn",
@@ -1882,13 +1882,13 @@ export function controlGoat2Goal(
   wire: Wire,
   input: Goat2GoalControlInput,
 ): Effect.Effect<GoalControlResult, Error> {
-  const target = wireThread(input.threadId, wire);
+  // The remote id goes to the wire as it is: scopeRemoteThreadCommand adds the thread's machine through a host with
+  // remoteMoreThreadCommands and refuses it on an older host, which would act on a local thread of the same id.
   return wire
     .command({
       type: "goal_control",
-      threadId: target.threadId,
+      threadId: input.threadId,
       action: input.action,
-      ...(target.machine ? { machine: target.machine } : {}),
     })
     .pipe(
       Effect.map(

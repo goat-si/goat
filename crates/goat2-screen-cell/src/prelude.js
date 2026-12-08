@@ -1806,6 +1806,7 @@ const __phoneQuery = (raw) => {
   const chosen = trimmed[0];
   return { deviceId: chosen && chosen.length > 0 ? chosen : 'auto' };
 };
+const __phoneEpochClearers = new Set();
 const __phone = (bound) => {
   const bindingKey = __bindingKeys.get(bound);
   if (bindingKey === undefined)
@@ -1818,6 +1819,12 @@ const __phone = (bound) => {
     : (typeof ref.deviceId === 'string' ? ref.deviceId : undefined);
   let currentSnapshotId;
   let currentControlEpoch = Number.isSafeInteger(bound.controlEpoch) ? bound.controlEpoch : undefined;
+  __phoneEpochClearers.add({ deviceId, clear: () => { currentControlEpoch = undefined; } });
+  const clearPhoneEpochs = (all, targetDeviceId) => {
+    for (const entry of __phoneEpochClearers) {
+      if (all || (targetDeviceId !== undefined && entry.deviceId === targetDeviceId)) entry.clear();
+    }
+  };
   const phoneCall = async (method, arg = {}) => {
     const reply = await __checked(method, { ...arg, targetRef: ref });
     const value = __plain(reply.v);
@@ -1830,10 +1837,17 @@ const __phone = (bound) => {
         __referenceKeys.set(ref, bindingKey);
         guestRef = __freeze(__guestValue(ref));
       }
-      if (typeof value.snapshotId === 'string' && value.snapshotId.length > 0)
-        currentSnapshotId = value.snapshotId;
+      const obsSnap = (typeof value.snapshotId === 'string' && value.snapshotId.length > 0)
+        ? value.snapshotId
+        : (typeof value.snapshot_id === 'string' && value.snapshot_id.length > 0 ? value.snapshot_id : undefined);
+      if (obsSnap) currentSnapshotId = obsSnap;
       if (method === 'phone_release_control' || value.released === true) {
         currentControlEpoch = undefined;
+        clearPhoneEpochs(false, typeof value.deviceId === 'string' ? value.deviceId : deviceId);
+      } else if (method === 'phone_emergency_stop') {
+        const stopAll = arg.all === true || value.scope !== 'device';
+        currentControlEpoch = undefined;
+        clearPhoneEpochs(stopAll, typeof value.deviceId === 'string' ? value.deviceId : deviceId);
       } else if (Number.isSafeInteger(value.controlEpoch)) {
         currentControlEpoch = value.controlEpoch;
       }
@@ -1861,13 +1875,16 @@ const __phone = (bound) => {
           throw new ScreenError('invalid_argument', 'phone.tap({ x, y }) requires finite numeric x and y; nothing was sent.', true);
         return { x: pt.x, y: pt.y };
       }
-      const spec = __only('phone target', target, ['ref', 'snapshotId']);
-      if (typeof spec.ref !== 'string' || !/^@e\d+$/.test(spec.ref))
-        throw new ScreenError('invalid_argument', 'Phone element target ref must match @e<digits>; nothing was sent.', true);
-      if (spec.snapshotId !== undefined && (typeof spec.snapshotId !== 'string' || spec.snapshotId.length === 0))
+      const spec = __only('phone target', target, ['ref', 'refId', 'snapshotId']);
+      if (spec.ref !== undefined && spec.refId !== undefined && spec.ref !== spec.refId)
+        throw new ScreenError('invalid_argument', 'Pass either ref or refId, not conflicting values; nothing was sent.', true);
+      const refVal = spec.ref ?? spec.refId;
+      if (typeof refVal !== 'string' || !/^@e\d+$/.test(refVal))
+        throw new ScreenError('invalid_argument', 'Phone element target ref/refId must match @e<digits>; nothing was sent.', true);
+      if (spec.snapshotId !== undefined && (typeof spec.snapshotId !== 'string' || spec.snapshotId.trim().length === 0))
         throw new ScreenError('invalid_argument', 'snapshotId must be a nonempty string; nothing was sent.', true);
       return {
-        ref: spec.ref,
+        ref: refVal,
         ...(spec.snapshotId !== undefined ? { snapshotId: spec.snapshotId } : currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
       };
     }
@@ -1876,7 +1893,7 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'Phone element target must match @e<digits>; nothing was sent.', true);
       return { ref: target, ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}) };
     }
-    throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref }, obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
+    throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref } / { refId } (el.elementRef), obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
   };
   const surface = {
     kind: 'phone',
@@ -1981,9 +1998,14 @@ const __phone = (bound) => {
       return phoneCall('phone_release_control', {});
     },
     emergencyStop: (...extra) => {
-      if (extra.length > 0 && extra[0] !== undefined)
-        throw new ScreenError('invalid_argument', 'phone.emergencyStop() takes no arguments; nothing was sent.', true);
-      return phoneCall('phone_emergency_stop', {});
+      if (extra.length > 1)
+        throw new ScreenError('invalid_argument', 'phone.emergencyStop(options?) takes at most one options object { all?: boolean }; nothing was sent.', true);
+      if (extra.length === 0 || extra[0] === undefined)
+        return phoneCall('phone_emergency_stop', {});
+      const checked = __only('phone emergencyStop options', extra[0], ['all']);
+      if (checked.all !== undefined && typeof checked.all !== 'boolean')
+        throw new ScreenError('invalid_argument', 'phone.emergencyStop({ all }) requires a boolean all flag; nothing was sent.', true);
+      return phoneCall('phone_emergency_stop', checked.all === true ? { all: true } : {});
     },
   };
   const phoneTargetSlots = { tap: [0], type: [0] };

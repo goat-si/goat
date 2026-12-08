@@ -525,6 +525,7 @@ impl CuaAppEngine {
         }
         if !is_subagent {
             inner.drop_thread_targets(&thread, "turn_ended");
+            inner.foreground_ended.retain(|(t, _)| t != &thread);
             self.activity_handle().clear_thread(&thread);
             self.live_control_state.revoke_thread(&thread);
         }

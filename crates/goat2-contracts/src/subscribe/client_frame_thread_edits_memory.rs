@@ -311,6 +311,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots`): that machine's bots and channels answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
             /// Electron main attaches as this host's desktop screen relay (P3-S; see

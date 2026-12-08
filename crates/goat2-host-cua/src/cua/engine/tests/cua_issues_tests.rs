@@ -1,0 +1,581 @@
+// Regression tests for macOS CUA issues #4435, #4436, and #4443.
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_4435_end_foreground_preserves_full_access_reentry_while_gating_non_full_access_and_explicit_deny()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-issue-4435-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "bring_to_front":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "issue-4435-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    // 1. Cell 1 in full-access person-started turn: bringToFront -> endForeground.
+    let mut cell1 = bound_ctx();
+    cell1.cell_id = "cell-1".into();
+    engine
+        .call(cell1.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("first bringToFront in full-access turn succeeds");
+    let ended = engine
+        .call(cell1, AppMethod::EndForeground, json!({}))
+        .await
+        .expect("endForeground succeeds");
+    assert_eq!(ended.value["ended"], true);
+
+    // 2. Cell 2 of the SAME full-access turn: bringToFront MUST succeed again!
+    let mut cell2 = bound_ctx();
+    cell2.cell_id = "cell-2".into();
+    cell2.call_id = 2;
+    engine
+        .call(cell2.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("second bringToFront in same full-access turn must succeed after endForeground");
+
+    // 3. Explicit foreground decline in the same full-access turn MUST still refuse.
+    desk.foreground_denied
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let denied_err = engine
+        .call(cell2.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect_err("explicit foreground decline must refuse even in full-access");
+    assert_eq!(denied_err.code(), "foreground_not_approved");
+    desk.foreground_denied
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // 4. Non-full-access turn with explicit foreground approval: endForeground MUST revoke
+    //    foreground authority for the rest of that run.
+    desk.full_access
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    desk.foreground_allowed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let mut non_fa = bound_ctx();
+    non_fa.run_id = RunId::new("run-non-fa");
+    non_fa.cell_id = "cell-non-fa-1".into();
+    engine
+        .call(non_fa.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("explicitly approved bringToFront succeeds in non-full-access run");
+    engine
+        .call(non_fa.clone(), AppMethod::EndForeground, json!({}))
+        .await
+        .expect("endForeground succeeds in non-full-access run");
+    non_fa.cell_id = "cell-non-fa-2".into();
+    non_fa.call_id = 3;
+    let non_fa_err = engine
+        .call(non_fa, AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect_err("endForeground must still revoke explicit foreground grant in non-full-access");
+    assert_eq!(non_fa_err.code(), "foreground_not_approved");
+
+    // 5. Full-access unattended (non-person-started) run MUST NOT gain implicit foreground.
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.foreground_allowed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    desk.not_person
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut unattended = bound_ctx();
+    unattended.run_id = RunId::new("run-unattended");
+    let unattended_err = engine
+        .call(unattended, AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect_err("non-person-started run must not get implicit foreground");
+    assert_eq!(unattended_err.code(), "foreground_not_approved");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_4436_background_type_not_editable_keys_sent_false_with_unchanged_readback_returns_tier2_refusal()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-issue-4436-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "get_window_state":
+            count = sum(1 for line in open(LOG_PATH) if '"get_window_state"' in line)
+            text_val = "mutated" if count >= 4 else ""
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Grok Bot",
+                "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                "tree_markdown":f"- [0] AXWindow \"Grok Bot\"\n  - [1] AXWebArea\n    - [2] AXTextArea = \"{text_val}\" (Prompt)",
+                "elements_complete":True,"snapshot_id":f"snap-{count}",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Grok Bot","frame":{"x":0,"y":0,"w":800,"h":600}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXWebArea","frame":{"x":0,"y":40,"w":800,"h":560}},
+                    {"element_index":2,"element_token":"t2","parent_index":1,"role":"AXTextArea","label":"Prompt","value":text_val,"actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                ]
+            })})
+            handled = True
+        elif name == "type_text":
+            if args.get("text") == "window-not-key":
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "code":"window_not_key",
+                    "effect":"partial",
+                    "keys_sent":False,
+                    "message":"window did not become key; no keys sent"
+                })})
+            else:
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "code":"not_editable",
+                    "effect":"partial",
+                    "keys_sent":False,
+                    "message":"the focus action was not confirmed; no value or keys were sent."
+                })})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "issue-4436-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    // 1. Full observe populates baseline rows + elements_by_token.
+    let obs = engine
+        .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("observe");
+    let text_area_ref = obs.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 2)
+        .unwrap()["ref"]
+        .clone();
+
+    // 2. Background type_text returns partial + not_editable + keys_sent: false, and readback
+    //    proves the tree is unchanged -> MUST return clean Tier 2 Pass-Through refusal (NotSent)
+    //    suggesting app.setValue(ref, text), NOT partial/unknown_outcome!
+    let reply = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "hello draft", "elementRef": text_area_ref}),
+        )
+        .await
+        .expect("clean Tier 2 pass-through refusal");
+    assert_eq!(reply.effect, Effect::NotSent, "{reply:?}");
+    assert_eq!(reply.value["category"], "refused", "{}", reply.value);
+    assert_eq!(reply.value["refusal"]["recoverable"], true);
+    assert_eq!(reply.value["refusal"]["effectStarted"], false);
+    assert_eq!(reply.value["refusal"]["nothingSent"], true);
+    assert_eq!(reply.value["refusal"]["code"], "not_editable");
+    assert_eq!(reply.value["refusal"]["refusalCode"], "not_editable");
+    assert_eq!(
+        reply.value["refusal"]["nextCall"],
+        "await app.setValue(ref, text)"
+    );
+    assert_eq!(reply.value["refusal"]["playbook"], "electron-webview");
+    assert!(
+        reply.value["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str() == Some("observed:readback_unchanged")),
+        "{}",
+        reply.value
+    );
+
+    // 3. Same for window_not_key + keys_sent: false with unchanged readback.
+    let reply_wnk = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "window-not-key", "elementRef": text_area_ref}),
+        )
+        .await
+        .expect("clean Tier 2 refusal for window_not_key");
+    assert_eq!(reply_wnk.effect, Effect::NotSent);
+    assert_eq!(reply_wnk.value["category"], "refused");
+    assert_eq!(reply_wnk.value["refusal"]["code"], "window_not_key");
+    assert_eq!(reply_wnk.value["refusal"]["nothingSent"], true);
+    assert_eq!(
+        reply_wnk.value["refusal"]["nextCall"],
+        "await app.setValue(ref, text)"
+    );
+
+    // 4. Fail-closed: if readback shows the tree actually changed (4th get_window_state returns
+    //    value="mutated"), MUST remain category: "partial" with Effect::Started!
+    let reply_changed = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "changed draft", "elementRef": text_area_ref}),
+        )
+        .await
+        .expect("partial reply when tree mutated");
+    assert_eq!(reply_changed.effect, Effect::Started);
+    assert_eq!(reply_changed.value["category"], "partial");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_4443_thread_mentioned_app_admitted_on_scheduled_full_access_turn_and_approval_errors_clarify_prompt()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-issue-4443-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "launch_app":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"launched":True,"pid":42,"window_id":7})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "issue-4443-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // Simulate a scheduled wake (not person-started) on the same full-access thread.
+    desk.not_person
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.thread_mentioned_apps
+        .lock()
+        .unwrap()
+        .insert(("t1".into(), app_key("com.anysphere.sand")));
+    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+    let mut sched_ctx = startup_ctx();
+    sched_ctx.thread = ThreadId::new("t1");
+    sched_ctx.run_id = RunId::new("run-sched-1");
+
+    // 1. Thread-mentioned app on same full-access thread succeeds on scheduled wake!
+    engine
+        .call(
+            sched_ctx.clone(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.anysphere.sand"}),
+        )
+        .await
+        .expect("mentioned app on full-access thread must be admitted on scheduled wake");
+
+    // 2. Unmentioned app on same scheduled wake still requires approval AND clarifies prompt.
+    let unmentioned_err = engine
+        .call(
+            sched_ctx.clone(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.apple.iCal"}),
+        )
+        .await
+        .expect_err("unmentioned app on scheduled wake must require approval");
+    assert_eq!(unmentioned_err.code(), "app_needs_approval");
+    assert!(
+        unmentioned_err
+            .next_step()
+            .unwrap_or("")
+            .contains("interactive approval prompt was surfaced")
+            && unmentioned_err
+                .next_step()
+                .unwrap_or("")
+                .contains("computer_use.request"),
+        "expected clarified surfaced-prompt next_step, got: {:?}",
+        unmentioned_err.next_step()
+    );
+
+    // 3. When approval prompt cannot be opened, error clearly states none was surfaced.
+    desk.ask_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let no_prompt_err = engine
+        .call(
+            sched_ctx.clone(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.apple.Notes"}),
+        )
+        .await
+        .expect_err("ask failure must return app_needs_approval");
+    assert_eq!(no_prompt_err.code(), "app_needs_approval");
+    assert!(
+        no_prompt_err
+            .next_step()
+            .unwrap_or("")
+            .contains("No approval prompt was surfaced")
+            && no_prompt_err
+                .next_step()
+                .unwrap_or("")
+                .contains("computer_use.request"),
+        "expected clarified unsurfaced-prompt next_step, got: {:?}",
+        no_prompt_err.next_step()
+    );
+    desk.ask_fails
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // 4. Different thread does NOT inherit t1's mention admission.
+    let mut other_thread = sched_ctx.clone();
+    other_thread.thread = ThreadId::new("t2");
+    other_thread.run_id = RunId::new("run-other");
+    let other_err = engine
+        .call(
+            other_thread,
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.anysphere.sand"}),
+        )
+        .await
+        .expect_err("different thread must not inherit mention admission");
+    assert_eq!(other_err.code(), "app_needs_approval");
+
+    // 5. Non-full-access (supervised) thread does NOT bypass approval via mention.
+    desk.full_access
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let supervised_err = engine
+        .call(
+            sched_ctx.clone(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.anysphere.sand"}),
+        )
+        .await
+        .expect_err("non-full-access thread must still ask even if mentioned");
+    assert_eq!(supervised_err.code(), "app_needs_approval");
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    // 6. Explicit same-run Deny overrides mention admission.
+    *desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
+    let denied_err = engine
+        .call(
+            sched_ctx.clone(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.anysphere.sand"}),
+        )
+        .await
+        .expect_err("explicit deny must override mention admission");
+    assert_eq!(denied_err.code(), "app_denied");
+    *desk.answer.lock().unwrap() = None;
+
+    // 7. Excluded app is NEVER admitted even if mentioned.
+    desk.thread_mentioned_apps
+        .lock()
+        .unwrap()
+        .insert(("t1".into(), app_key("com.apple.keychainaccess")));
+    let excl_err = engine
+        .call(
+            sched_ctx,
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.apple.keychainaccess"}),
+        )
+        .await
+        .expect_err("excluded app must stay blocked even if mentioned");
+    assert_eq!(excl_err.code(), "app_excluded");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_4436_readback_stays_fail_closed_on_missing_baseline_incomplete_tree_wrong_window_and_stop()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-issue-4436-failclosed-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "get_window_state":
+            count = sum(1 for line in open(LOG_PATH) if '"get_window_state"' in line)
+            if count == 1:
+                # 1st call (depth-limited observe) -> no full_rows_baseline
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "pid":42,"window_id":7,"window_title":"Grok Bot",
+                    "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                    "tree_markdown":"- [0] AXWindow \"Grok Bot\"\n  - [1] AXTextArea = \"\" (Prompt)",
+                    "elements_complete":True,"snapshot_id":"snap-depth",
+                    "elements":[
+                        {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Grok Bot","frame":{"x":0,"y":0,"w":800,"h":600}},
+                        {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Prompt","value":"","actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                    ]
+                })})
+            elif count == 2:
+                # 2nd call (full observe) -> populates full_rows_baseline
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "pid":42,"window_id":7,"window_title":"Grok Bot",
+                    "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                    "tree_markdown":"- [0] AXWindow \"Grok Bot\"\n  - [1] AXTextArea = \"\" (Prompt)",
+                    "elements_complete":True,"snapshot_id":"snap-full",
+                    "elements":[
+                        {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Grok Bot","frame":{"x":0,"y":0,"w":800,"h":600}},
+                        {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Prompt","value":"","actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                    ]
+                })})
+            elif count == 3:
+                # 3rd call (readback #1): elements_complete=False -> must stay fail-closed!
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "pid":42,"window_id":7,"window_title":"Grok Bot",
+                    "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                    "tree_markdown":"- [0] AXWindow \"Grok Bot\"\n  - [1] AXTextArea = \"\" (Prompt)",
+                    "elements_complete":False,"snapshot_id":"snap-incomp",
+                    "elements":[
+                        {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Grok Bot","frame":{"x":0,"y":0,"w":800,"h":600}},
+                        {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Prompt","value":"","actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                    ]
+                })})
+            elif count == 4:
+                # 4th call (readback #2): wrong window_id=99 -> must stay fail-closed!
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "pid":42,"window_id":99,"window_title":"Other",
+                    "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                    "tree_markdown":"- [0] AXWindow \"Grok Bot\"\n  - [1] AXTextArea = \"\" (Prompt)",
+                    "elements_complete":True,"snapshot_id":"snap-wrong-wid",
+                    "elements":[
+                        {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Grok Bot","frame":{"x":0,"y":0,"w":800,"h":600}},
+                        {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Prompt","value":"","actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                    ]
+                })})
+            else:
+                # 5th call (readback #3): stopped_by_person -> must propagate Err(Effect::Unknown)!
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "code":"stopped_by_person",
+                    "effect":"refused"
+                },"Esc")})
+            handled = True
+        elif name == "type_text":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "code":"not_editable",
+                "effect":"partial",
+                "keys_sent":False,
+                "message":"focus unconfirmed; no keys sent"
+            })})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "issue-4436-fc-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    // 1. Depth-limited observe (no full_rows_baseline) -> MUST stay partial (Effect::Started).
+    let obs_depth = engine
+        .call(bound_ctx(), AppMethod::GetWindowState, json!({"depth": 2}))
+        .await
+        .expect("depth observe");
+    let ref_depth = obs_depth.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 1)
+        .unwrap()["ref"]
+        .clone();
+    let r_no_baseline = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "no-baseline", "elementRef": ref_depth}),
+        )
+        .await
+        .expect("partial without full baseline");
+    assert_eq!(r_no_baseline.effect, Effect::Started);
+    assert_eq!(r_no_baseline.value["category"], "partial");
+
+    // 2. Full observe establishes baseline.
+    let obs_full = engine
+        .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("full observe");
+    let ref_full = obs_full.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 1)
+        .unwrap()["ref"]
+        .clone();
+
+    // 3. Incomplete readback (`elements_complete: false`) -> MUST stay partial.
+    let r_incomp = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "incomplete", "elementRef": ref_full}),
+        )
+        .await
+        .expect("partial on incomplete readback");
+    assert_eq!(r_incomp.effect, Effect::Started);
+    assert_eq!(r_incomp.value["category"], "partial");
+
+    // 4. Mismatched `window_id` on readback -> MUST stay partial.
+    let r_wrong_wid = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "wrong-wid", "elementRef": ref_full}),
+        )
+        .await
+        .expect("partial on wrong window_id readback");
+    assert_eq!(r_wrong_wid.effect, Effect::Started);
+    assert_eq!(r_wrong_wid.value["category"], "partial");
+
+    // 5. `stopped_by_person` during readback -> MUST propagate Err(stopped_by_person, Effect::Unknown).
+    let stop_err = engine
+        .call(
+            bound_ctx(),
+            AppMethod::TypeText,
+            json!({"text": "stopped", "elementRef": ref_full}),
+        )
+        .await
+        .expect_err("stopped_by_person during readback must propagate");
+    assert_eq!(stop_err.code(), "stopped_by_person");
+    assert_eq!(stop_err.effect(), Effect::Unknown);
+}

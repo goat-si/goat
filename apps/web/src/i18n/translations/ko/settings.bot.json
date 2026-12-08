@@ -91,6 +91,8 @@
   "settings.bot.picker.mainBot": "메인 봇",
   "settings.bot.picker.memberBot": "멤버 봇",
   "settings.bot.picker.unsaved": "저장 안 됨",
+  "settings.bot.remoteOn": "{machine}의 봇과 채널이에요. 읽기와 변경은 그쪽에서 이뤄져요.",
+  "settings.bot.remoteUnavailable": "지금은 여기서 {machine}의 봇과 채널을 열 수 없어요. {machine}이(가) 오프라인이거나 이 기기의 GOAT 2를 업데이트해야 해요.",
   "settings.bot.save": "저장",
   "settings.bot.saving": "저장하는 중…",
   "settings.bot.subtitle": "봇을 골라 모습, 모델, 지침, 메모리를 바꿔요.",

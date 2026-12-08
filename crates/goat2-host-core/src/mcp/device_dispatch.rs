@@ -113,6 +113,9 @@ trait DeviceBackend: Send + Sync {
     fn local_host_base_url(&self) -> Option<String> {
         None
     }
+    fn resolve_device_alias(&self, _host_id: &str, device_id: &str) -> String {
+        device_id.to_owned()
+    }
     async fn agent_target(
         &self,
         thread_id: &str,
@@ -159,6 +162,9 @@ impl DeviceBackend for HostDeviceBackend<'_> {
     }
     fn local_host_base_url(&self) -> Option<String> {
         self.host.devices().local_host_base_url()
+    }
+    fn resolve_device_alias(&self, host_id: &str, device_id: &str) -> String {
+        self.host.devices().resolve_device_alias(host_id, device_id)
     }
     async fn agent_target(
         &self,
@@ -316,9 +322,46 @@ fn host_failure_detail(state: &DeviceServiceState, host_id: &str) -> Option<Stri
         .flatten()
 }
 
+/// Resolves `device_id` on `host_id` by exact id, recorded AVD alias, or unique booted Android
+/// emulator AVD name (AND-01). Refuses alias resolution if multiple booted emulators share the
+/// same name so an ambiguous AVD name can never silently route to one.
+fn find_device_by_id_or_avd<'a>(
+    devices: &'a [DeviceSummary],
+    host_id: &str,
+    device_id: &str,
+    resolved_alias: &str,
+) -> Option<&'a DeviceSummary> {
+    if let Some(exact) = devices
+        .iter()
+        .find(|d| d.host_id == host_id && d.id == device_id)
+    {
+        return Some(exact);
+    }
+    let mut name_matches = devices.iter().filter(|d| {
+        d.host_id == host_id
+            && d.platform == DevicePlatform::Android
+            && !d.physical
+            && d.booted
+            && d.name == device_id
+    });
+    let first_match = name_matches.next();
+    if name_matches.next().is_some() {
+        return None;
+    }
+    if resolved_alias != device_id
+        && let Some(aliased) = devices
+            .iter()
+            .find(|d| d.host_id == host_id && d.id == resolved_alias)
+    {
+        return Some(aliased);
+    }
+    first_match
+}
+
 /// Priority: explicit `deviceId` -> open thread session -> booted simulator -> first iOS simulator.
 /// Without an explicit id, simulators and emulators win over physical devices, so an agent never
 /// silently takes over a plugged-in phone while a virtual device exists.
+#[cfg(test)]
 fn pick_device(
     state: &DeviceServiceState,
     thread_id: &str,
@@ -326,14 +369,22 @@ fn pick_device(
     platform: Option<DevicePlatform>,
     host_id: Option<&str>,
 ) -> Result<DeviceSummary, Box<SurfaceResult>> {
+    pick_device_with_alias(state, thread_id, device_id, None, platform, host_id)
+}
+
+fn pick_device_with_alias(
+    state: &DeviceServiceState,
+    thread_id: &str,
+    device_id: Option<&str>,
+    resolved_alias: Option<&str>,
+    platform: Option<DevicePlatform>,
+    host_id: Option<&str>,
+) -> Result<DeviceSummary, Box<SurfaceResult>> {
     let host_id = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID);
     let failure = host_failure_detail(state, host_id);
     if let Some(device_id) = device_id {
-        if let Some(found) = state
-            .devices
-            .iter()
-            .find(|d| d.host_id == host_id && d.id == device_id)
-        {
+        let alias = resolved_alias.unwrap_or(device_id);
+        if let Some(found) = find_device_by_id_or_avd(&state.devices, host_id, device_id, alias) {
             return Ok(found.clone());
         }
         let detail = failure.map(|f| format!("{f} ")).unwrap_or_default();
@@ -499,10 +550,16 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         return Err(Box::new(device_support_disabled_error()));
     }
     let host_id = resolve_host_id(&state.hosts, input.host_id.as_deref())?;
-    let target = pick_device(
+    let effective_host = host_id.as_deref().unwrap_or(LOCAL_DEVICE_HOST_ID);
+    let resolved_alias = input
+        .device_id
+        .as_deref()
+        .map(|d| backend.resolve_device_alias(effective_host, d));
+    let target = pick_device_with_alias(
         &state,
         caller.thread_id.as_str(),
         input.device_id.as_deref(),
+        resolved_alias.as_deref(),
         input.platform,
         host_id.as_deref(),
     )?;
@@ -527,7 +584,7 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         })
         .await
         .map_err(map_device_error)?;
-    // Check 2: after boot/open, before configuring agent-device (v1 handlers.ts:232).
+    // Check 2: after boot/open, before building agent target metadata (v1 handlers.ts:232).
     if !backend.agent_access_allowed().await {
         release_session(
             backend,
@@ -579,9 +636,16 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
     }
     let mut payload = json!({
         "device": device,
-        "agentDevice": { "command": agent.command, "targetArgs": agent.target_args },
         "quickStart": agent.quick_start,
     });
+    if !agent.command.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "agentDevice".to_owned(),
+            json!({ "command": agent.command, "targetArgs": agent.target_args }),
+        );
+    }
     if device.platform == DevicePlatform::Ios
         && device.physical
         && let Some(obj) = payload.as_object_mut()
@@ -620,7 +684,17 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
     let Some(target) = state.sessions.iter().rev().find(|s| {
         s.thread_id == caller.thread_id.as_str()
             && host_id.as_deref().is_none_or(|h| s.host_id == h)
-            && input.device_id.as_deref().is_none_or(|d| s.device_id == d)
+            && input.device_id.as_deref().is_none_or(|d| {
+                if s.device_id == d {
+                    return true;
+                }
+                let resolved = backend.resolve_device_alias(&s.host_id, d);
+                if resolved == s.device_id {
+                    return true;
+                }
+                find_device_by_id_or_avd(&state.devices, &s.host_id, d, &resolved)
+                    .is_some_and(|dev| dev.id == s.device_id)
+            })
     }) else {
         let message = match &input.device_id {
             None => "No device is open in this thread. Call goat_device_open first.".to_owned(),

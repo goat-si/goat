@@ -171,6 +171,16 @@ pub trait ApprovalDesk: Send + Sync {
     async fn foreground_allowed(&self, _thread: &ThreadId, _run: &RunId) -> bool {
         false
     }
+    /// Whether whole-desktop foreground control was explicitly declined for `thread`'s `run`.
+    async fn foreground_denied(&self, _thread: &ThreadId, _run: &RunId) -> bool {
+        false
+    }
+    /// Whether a person explicitly mentioned `app` (`@App` / `@Window`) in a person-authored
+    /// message on `thread` and has not subsequently revoked it. Honored only on `FullAccess`
+    /// threads so bound scheduled / follow-up runs on the same thread keep mention admission.
+    async fn thread_mentioned_app(&self, _thread: &ThreadId, _app: &str) -> bool {
+        false
+    }
     /// Whether the person chose Always allow for `app` in an earlier run of `thread` (GOAT 2's
     /// Always allow lasts across runs and host restarts: docs/parity/computer-use-approvals.md).
     async fn always_allowed(&self, _thread: &ThreadId, _app: &str) -> bool {
@@ -398,7 +408,8 @@ struct Inner {
     implicit_window_bindings: HashSet<(ThreadId, u64, u64)>,
     /// Bound windows by (thread, targetRef id).
     bound: HashMap<(ThreadId, String), BoundWindow>,
-    /// Runs that explicitly called `end_foreground` to relinquish foreground delivery.
+    /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
+    /// foreground approval.
     foreground_ended: HashSet<(ThreadId, RunId)>,
     /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
     last_driver_resolve_ms: Option<u64>,

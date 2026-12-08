@@ -138,15 +138,8 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
             .map(|(_, value)| std::ffi::OsString::from(value))
             .or_else(|| std::env::var_os(wanted))
     };
-    let child_path = child_var("PATH");
     let cwd = (!context.cwd.is_empty()).then(|| std::path::Path::new(&context.cwd));
-    let (resolved, lead_args) = crate::process::resolve_launch(
-        program,
-        child_path.as_deref(),
-        child_var("PATHEXT").as_deref(),
-        cwd,
-    )
-    .ok()?;
+    let (resolved, lead_args) = crate::process::resolve_launch(program, &child_var, cwd).ok()?;
     let mut command = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command

@@ -1445,3 +1445,244 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
 
     server.abort();
 }
+
+#[tokio::test]
+async fn sim01_sim07_sim13_element_ref_rebind_lease_unobserved_stale_and_scoped_estop() {
+    let driver_a = Arc::new(goat2_phone::MockPhoneDriver::new("sim-a"));
+    driver_a.set_locked(false);
+    let driver_b = Arc::new(goat2_phone::MockPhoneDriver::new("usb-b"));
+    driver_b.set_locked(false);
+
+    let adapter = Arc::new(Goat2PhoneAdapter::with_mock(Arc::clone(&driver_a)));
+    adapter
+        .register_device_driver(driver_b.descriptor(), driver_b.clone())
+        .await;
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    // 1. SIM-07 (unobserved @eN): tapping '@e2' before any observe() returns stale_reference.
+    let before_obs = run_cell(
+        &supervisor,
+        "t-multi",
+        "turn-1",
+        "cell-1",
+        r#"
+            const phone = await screen.phone('sim-a');
+            const lease = await phone.claimControl();
+            let err = null;
+            try {
+                await phone.tap('@e2');
+            } catch (e) {
+                err = { code: e.code, nothingSent: e.nothingSent };
+            }
+            return { epoch: lease.controlEpoch, err };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        before_obs.frame["status"], "completed",
+        "{}",
+        before_obs.frame
+    );
+    assert_eq!(
+        before_obs.frame["value"]["err"],
+        json!({ "code": "stale_reference", "nothingSent": true }),
+        "{}",
+        before_obs.frame
+    );
+    let claimed_epoch = before_obs.frame["value"]["epoch"].as_u64().unwrap();
+
+    // 2. SIM-07 (rebind preserves control lease) + SIM-01/AND-02 (tap/type accept el.elementRef).
+    // New turn + new cell in the SAME thread rebinds screen.phone('sim-a') WITHOUT calling claimControl().
+    let rebind_same = run_cell(
+        &supervisor,
+        "t-multi",
+        "turn-2",
+        "cell-2",
+        r#"
+            const phone = await screen.phone('sim-a');
+            const rehydratedEpoch = phone.controlEpoch;
+            const obs = await phone.observe();
+            const tapRes = await phone.tap(obs.elements[1].elementRef);
+            const typeRes = await phone.type(obs.elements[0].elementRef, 'hello');
+            const ptTap = await phone.tap({ x: 100, y: 200 });
+            return { rehydratedEpoch, tapRef: tapRes.refId, typeLen: typeRes.textLength, ptVerdict: ptTap.verdict };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        rebind_same.frame["status"], "completed",
+        "{}",
+        rebind_same.frame
+    );
+    assert_eq!(
+        rebind_same.frame["value"],
+        json!({
+            "rehydratedEpoch": claimed_epoch,
+            "tapRef": "@e2",
+            "typeLen": 5,
+            "ptVerdict": "confirmed",
+        }),
+        "{}",
+        rebind_same.frame
+    );
+
+    // 3. SIM-07 isolation: ANOTHER thread binding 'sim-a' MUST NOT inherit t-multi's lease!
+    let other_thread = run_cell(
+        &supervisor,
+        "t-other",
+        "turn-1",
+        "cell-other",
+        r#"
+            const phone = await screen.phone('sim-a');
+            let ptErr = null;
+            try { await phone.tap({ x: 50, y: 50 }); }
+            catch (e) { ptErr = { code: e.code, nothingSent: e.nothingSent }; }
+            return { epoch: phone.controlEpoch ?? null, ptErr };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        other_thread.frame["status"], "completed",
+        "{}",
+        other_thread.frame
+    );
+    assert_eq!(
+        other_thread.frame["value"],
+        json!({
+            "epoch": null,
+            "ptErr": { "code": "control_locked", "nothingSent": true },
+        }),
+        "{}",
+        other_thread.frame
+    );
+
+    // 4. SIM-13: device-scoped phone.emergencyStop() on 'sim-a' MUST NOT stop or block 'usb-b'!
+    let scoped_estop = run_cell(
+        &supervisor,
+        "t-multi",
+        "turn-3",
+        "cell-3",
+        r#"
+            const simA = await screen.phone('sim-a');
+            const usbB = await screen.phone('usb-b');
+            await usbB.claimControl();
+            await usbB.observe();
+            const estopA = await simA.emergencyStop();
+            let simAErr = null;
+            try { await simA.press('home'); }
+            catch (e) { simAErr = { code: e.code, nothingSent: e.nothingSent }; }
+            const usbBTap = await usbB.tap('@e2');
+            return {
+                estopAStopped: estopA.stoppedDevices,
+                estopAScope: estopA.scope,
+                simAErr,
+                usbBRef: usbBTap.refId,
+            };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        scoped_estop.frame["status"], "completed",
+        "{}",
+        scoped_estop.frame
+    );
+    assert_eq!(
+        scoped_estop.frame["value"]["estopAStopped"],
+        json!(1),
+        "{}",
+        scoped_estop.frame
+    );
+    assert_eq!(
+        scoped_estop.frame["value"]["estopAScope"],
+        json!("device"),
+        "{}",
+        scoped_estop.frame
+    );
+    assert_eq!(
+        scoped_estop.frame["value"]["simAErr"]["nothingSent"],
+        json!(true),
+        "{}",
+        scoped_estop.frame
+    );
+    assert_eq!(
+        scoped_estop.frame["value"]["usbBRef"],
+        json!("@e2"),
+        "stopping sim-a must NOT block usb-b: {}",
+        scoped_estop.frame
+    );
+    assert_eq!(driver_b.tapped_refs(), vec!["@e2".to_owned()]);
+    assert_eq!(
+        driver_b.release_hid_count(),
+        0,
+        "scoped emergencyStop on sim-a must not release HID on usb-b"
+    );
+
+    // 5. Explicit phone.emergencyStop({ all: true }) stops ALL devices including usb-b,
+    //    AND clears controlEpoch on ALL bound phone handles in the same cell (R1-P1 #5).
+    let global_estop = run_cell(
+        &supervisor,
+        "t-multi",
+        "turn-4",
+        "cell-4",
+        r#"
+            const simA = await screen.phone('sim-a');
+            const usbB = await screen.phone('usb-b');
+            const usbBEpochBefore = usbB.controlEpoch ?? null;
+            let badSecretRefErr = null;
+            try { await screen.phone_fill_secret({ targetRef: usbB.targetRef, refId: '@e5' }); }
+            catch (e) { badSecretRefErr = { code: e.code, nothingSent: e.nothingSent }; }
+            const estopAll = await simA.emergencyStop({ all: true });
+            const usbBEpochAfter = usbB.controlEpoch ?? null;
+            let usbBErr = null;
+            try { await usbB.press('home'); }
+            catch (e) { usbBErr = { code: e.code, nothingSent: e.nothingSent }; }
+            return {
+                stopped: estopAll.stoppedDevices,
+                scope: estopAll.scope,
+                usbBEpochBefore,
+                usbBEpochAfter,
+                usbBErr,
+                badSecretRefErr,
+            };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        global_estop.frame["status"], "completed",
+        "{}",
+        global_estop.frame
+    );
+    assert_eq!(global_estop.frame["value"]["stopped"], json!(2));
+    assert_eq!(global_estop.frame["value"]["scope"], json!("all"));
+    assert!(
+        global_estop.frame["value"]["usbBEpochBefore"].is_number(),
+        "usb-b should hold a rehydrated controlEpoch before global stop: {}",
+        global_estop.frame
+    );
+    assert_eq!(
+        global_estop.frame["value"]["usbBEpochAfter"],
+        json!(null),
+        "simA.emergencyStop({{ all: true }}) must clear usbB.controlEpoch in the same cell: {}",
+        global_estop.frame
+    );
+    assert_eq!(
+        global_estop.frame["value"]["usbBErr"]["nothingSent"],
+        json!(true)
+    );
+    assert_eq!(
+        global_estop.frame["value"]["badSecretRefErr"],
+        json!({ "code": "invalid_argument", "nothingSent": true }),
+        "phone_fill_secret must reject refId/@eN element refs: {}",
+        global_estop.frame
+    );
+    assert!(driver_b.release_hid_count() >= 1);
+}

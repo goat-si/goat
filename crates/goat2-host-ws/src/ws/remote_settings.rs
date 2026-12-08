@@ -229,6 +229,13 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemoryRemoveFile { .. }
             | ClientFrame::MemorySemanticAction { .. }
             | ClientFrame::MemoryEffectivePrompt { .. }
+            | ClientFrame::ListBots { .. }
+            | ClientFrame::CreateBot { .. }
+            | ClientFrame::UpdateBot { .. }
+            | ClientFrame::ArchiveBot { .. }
+            | ClientFrame::RestoreBot { .. }
+            | ClientFrame::DeleteBot { .. }
+            | ClientFrame::SlackChannel { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -483,6 +490,13 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::MemoryRemoveFile { req_id, .. }
                 | ClientFrame::MemorySemanticAction { req_id, .. }
                 | ClientFrame::MemoryEffectivePrompt { req_id, .. }
+                | ClientFrame::ListBots { req_id, .. }
+                | ClientFrame::CreateBot { req_id, .. }
+                | ClientFrame::UpdateBot { req_id, .. }
+                | ClientFrame::ArchiveBot { req_id, .. }
+                | ClientFrame::RestoreBot { req_id, .. }
+                | ClientFrame::DeleteBot { req_id, .. }
+                | ClientFrame::SlackChannel { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

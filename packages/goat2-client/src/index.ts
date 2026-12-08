@@ -84,6 +84,25 @@ export {
 export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
+  droppedProviderFieldsWarning,
+  formatProviderInstanceIdForLog,
+  isProviderRecord,
+  providerSchemaErrorField,
+  sanitizeNullableString,
+  sanitizeOptionalString,
+  sanitizeProviderAuthFields,
+  sanitizeProviderCli,
+  sanitizeProviderList,
+  sanitizeProviderModel,
+  sanitizeProviderOptionDescriptor,
+  sanitizeProviderSetup,
+  sanitizeProviderSkill,
+  sanitizeProviderSlashCommand,
+  sanitizeProviderWorkspaceSnapshot,
+  trimNonEmpty,
+  type DroppedProviderFields,
+} from "./providerSanitize.ts";
+export {
   applyQueueFoldLine,
   createQueueReplay,
   emptyFold,
@@ -110,6 +129,7 @@ export {
   type RemoteHostCapabilities,
   type RemoteHostCapabilityFlag,
 } from "./remoteCaps.ts";
+export { safeHttpUrl } from "./safeHttpUrl.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
 export {
   applyChildReportedDraft,
@@ -173,6 +193,7 @@ export {
   resolveLauncherOwnerKey,
   resolveLauncherOwnerNode,
   resolveParentScope,
+  resolveThreadLinkKey,
   resolveThreadOpenKey,
   scopeRemoteTurnItem,
   threadKey,

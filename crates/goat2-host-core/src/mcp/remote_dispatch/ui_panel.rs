@@ -107,6 +107,30 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueComments { .. })
+        && !client.supports_ui_issue_comments
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to read issue comments there"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueSearch { .. })
+        && !client.supports_ui_issue_search
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to search issues there"),
+            retryable: false,
+            details: None,
+        });
+    }
     // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
     if matches!(
         frame,
@@ -304,6 +328,8 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::Devices
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
+    } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
+        RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
@@ -552,6 +578,8 @@ pub(super) enum RemoteMachineSurface {
     Devices,
     /// Settings > Memory (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY]).
     Memory,
+    /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
+    BotsChannels,
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
@@ -575,6 +603,9 @@ impl RemoteMachineSurface {
             ),
             Self::Memory => format!(
                 "{label} runs an older GOAT 2; update it to open its memory from this machine"
+            ),
+            Self::BotsChannels => format!(
+                "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
             ),
             Self::ComputerUse => format!(
                 "{label} runs an older GOAT 2; update it to see its computer use permissions from this machine"
@@ -607,6 +638,9 @@ impl RemoteMachineSurface {
                 client.supports_ui_remote_settings && client.supports_ui_remote_devices
             }
             Self::Memory => client.supports_ui_remote_settings && client.supports_ui_remote_memory,
+            Self::BotsChannels => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_bots
+            }
             Self::McpEdit => {
                 client.supports_ui_remote_settings
                     && client.supports_ui_remote_skills_mcp

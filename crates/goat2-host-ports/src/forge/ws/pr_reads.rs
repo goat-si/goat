@@ -3,6 +3,8 @@ use super::*;
 
 pub enum PrRead {
     Issue(goat2_contracts::PullRequestRef),
+    IssueComments(goat2_contracts::PullRequestRef, u16),
+    IssueSearch(goat2_contracts::IssueSearchInput),
     Timeline(goat2_contracts::PullRequestRef),
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
@@ -16,6 +18,35 @@ pub enum PrRead {
 #[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::IssueSearch {
+            req_id,
+            client_request_id,
+            cwd,
+            input,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::IssueSearch(input),
+        ),
+        ClientFrame::IssueComments {
+            req_id,
+            client_request_id,
+            cwd,
+            issue,
+            page,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::IssueComments(issue.into(), page),
+        ),
         ClientFrame::PullRequestDeployments {
             req_id,
             client_request_id,
@@ -190,6 +221,22 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
+        PrRead::IssueSearch(input) => {
+            result.issue_search = Some(Box::new(
+                forge
+                    .issue_search(cwd, input)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
+        PrRead::IssueComments(reference, page) => {
+            result.issue_comments = Some(Box::new(
+                forge
+                    .issue_comments(cwd, reference, page)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
         PrRead::Deployments(reference) => {
             result.pull_request_deployments = Some(Box::new(
                 forge

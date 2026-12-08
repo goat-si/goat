@@ -687,6 +687,15 @@ pub struct CommandValue {
     #[ts(optional, type = "unknown")]
     #[schemars(with = "serde_json::Value")]
     pub device_settings: Option<Box<serde_json::Value>>,
+    /// `list_bots`: that machine's bots, archived ones included.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional, as = "Option<Vec<BotProfile>>")]
+    #[schemars(with = "Vec<BotProfile>")]
+    pub bots: Option<Box<Vec<BotProfile>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1687,6 +1696,22 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     pub pull_request_deployments: Option<Box<PullRequestDeployments>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IssueCommentPage")]
+    pub issue_comments: Option<Box<crate::IssueCommentPage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IssueSearchPage")]
+    pub issue_search: Option<Box<crate::IssueSearchPage>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
@@ -2107,6 +2132,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_memory: bool,
+        /// This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,
+        /// `restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer
+        /// (Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_bots: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only

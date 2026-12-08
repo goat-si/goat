@@ -1,5 +1,6 @@
 //! Cached zoom and the desktop input methods.
 
+use super::input_reply::verified_type_text_refusal_reply;
 use super::*;
 
 impl CuaAppEngine {
@@ -267,10 +268,17 @@ impl CuaAppEngine {
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
         let foreground_granted = if wants_foreground {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-            !inner.foreground_ended.contains(&run_key)
-                && (self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
-                    || (self.desk.person_started(&ctx.thread, &ctx.run_id).await
-                        && self.desk.full_access(&ctx.thread).await))
+            // Explicit (non-full-access) foreground approval is relinquished for the rest of the
+            // run when `end_foreground` is called. In a person-started FullAccess turn,
+            // `end_foreground` releases the active foreground lease/focus hold without stripping
+            // the turn's ability to re-enter foreground on a later `bring_to_front`, while still
+            // respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
+            let explicit_foreground = !inner.foreground_ended.contains(&run_key)
+                && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
+            let full_access_foreground = self.desk.person_started(&ctx.thread, &ctx.run_id).await
+                && self.desk.full_access(&ctx.thread).await
+                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
+            explicit_foreground || full_access_foreground
         } else {
             false
         };
@@ -371,7 +379,7 @@ impl CuaAppEngine {
             let full_rows_baseline = bound
                 .full_rows
                 .as_ref()
-                .filter(|rows| !rows.is_empty())
+                .filter(|rows| !rows.is_empty() && bound.connection_generation == *generation)
                 .map(|rows| TreeBaseline {
                     rows: rows.clone(),
                     window_id: bound_window_id,
@@ -489,6 +497,7 @@ impl CuaAppEngine {
         let mut result = driver_result(tool, &reply);
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
+        let mut verify_window_changed = false;
         if verify
             && !self.is_emergency_stopped()
             && !self.pause().is_paused()
@@ -539,6 +548,8 @@ impl CuaAppEngine {
                 bound_window_id,
                 closure.map(WindowClosure::as_str),
             );
+            verify_window_changed =
+                !win_evidence.is_empty() || closure == Some(WindowClosure::Closed);
             for ev in win_evidence {
                 if !result.evidence.contains(&ev) {
                     result.evidence.push(ev);
@@ -551,6 +562,105 @@ impl CuaAppEngine {
             }
         } else if grouped || hit_close {
             result = without_unproven_close(tool, result);
+        }
+        // Issue #4436: when background `type_text` reports `keys_sent: false` with `not_editable`
+        // or `window_not_key`/`focused_window_mismatch` as `Partial`/`SuspectedNoop` (e.g. an
+        // Electron `AXWebArea` `AXTextArea` where AX focus did not take), verify via readback that
+        // nothing changed and return a clean Tier 2 refusal (`effectStarted: false`,
+        // `nothingSent: true`, `nextCall: "await app.setValue(ref, text)"`) instead of false
+        // `unknown_outcome (mayHaveLanded: true)`. Any detected change or readback failure stays
+        // fail-closed.
+        let type_text_refusal_code = if tool == "type_text"
+            && !wants_foreground
+            && matches!(
+                result.category,
+                DispatchCategory::Partial | DispatchCategory::SuspectedNoop
+            )
+            && replied.and_then(|v| v.get("keys_sent")) == Some(&Value::Bool(false))
+        {
+            driver_refusal_code(&reply).filter(|code| {
+                matches!(
+                    *code,
+                    "not_editable" | "window_not_key" | "focused_window_mismatch"
+                )
+            })
+        } else {
+            None
+        };
+        if let Some(raw_code) = type_text_refusal_code
+            && !hit_close
+            && !verify_window_changed
+            && let Some(baseline) = full_rows_baseline.as_ref()
+            && inner.generation.to_string() == baseline.connection_generation
+            && deadline_ms(ctx.deadline) - now_ms() >= 1500
+            && !self.is_emergency_stopped()
+            && !self.pause().is_paused()
+            && let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+        {
+            let read_args = crate::cua::desktop::bound::build_desktop_read_args(
+                bound_pid,
+                bound_window_id,
+                false,
+                false,
+                false,
+                crate::cua::desktop::observe_read::READ_BOUNDS[0],
+                None,
+                None,
+            );
+            let env = driver
+                .call_envelope("get_window_state", read_args, ctx.deadline)
+                .await;
+            if driver_envelope_wedge_kind(&env.envelope) == DriverWedgeKind::Immediate {
+                inner.timeout_suspect = true;
+            }
+            let person_stopped = self.dispatch_embedded_daemon_signals(inner, &env.envelope);
+            Self::record_driver_call_outcome(inner, &env.envelope);
+            if is_driver_connection_lost(&env.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
+            if person_stopped {
+                return Err(AppError::new(
+                    "stopped_by_person",
+                    "A person stopped computer use.",
+                    Effect::Unknown,
+                ));
+            }
+            if let Some(err) = driver_error(&env.envelope, Some("get_window_state"), None) {
+                if err.code == "stopped_by_person" {
+                    return Err(AppError::new(
+                        "stopped_by_person",
+                        "A person stopped computer use.",
+                        Effect::Unknown,
+                    ));
+                }
+                if err.code == "screen_locked" {
+                    return Err(AppError::new(
+                        "screen_locked",
+                        "The screen is locked.",
+                        Effect::Unknown,
+                    ));
+                }
+            } else if inner.generation.to_string() == baseline.connection_generation
+                && let Some(state) = driver_value(&env.envelope).and_then(Value::as_object)
+                && state.get("window_id").and_then(Value::as_u64) == Some(bound_window_id)
+                && state.get("degraded") != Some(&Value::Bool(true))
+                && state.get("truncated") != Some(&Value::Bool(true))
+                && state.get("elements_complete") != Some(&Value::Bool(false))
+            {
+                let parsed = parse_desktop_tree_state(state, false, None, false);
+                let unchanged = !parsed.rows.is_empty()
+                    && crate::cua::desktop::tree_effect::tree_change(&baseline.rows, &parsed.rows)
+                        .is_none();
+                if unchanged {
+                    return Ok(verified_type_text_refusal_reply(raw_code, result.evidence));
+                }
+            }
         }
         // Wire `confirm_by_tree` for `SuspectedNoop` writes when a whole-tree baseline exists.
         if result.category == DispatchCategory::SuspectedNoop
