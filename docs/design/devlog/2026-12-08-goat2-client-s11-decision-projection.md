@@ -48,6 +48,27 @@ phone carries it only when the host sent one. The shared helper keeps the phone 
 from `origin/goat2` against the shared helpers on 20,000 random inputs (control characters, surrogates, blank and
 wrong-typed fields): identical output for questions (both shapes) and options.
 
+One exception on malformed data, found by the Terra review: a `null` entry in `item.options` used to throw (the phone
+caught it and skipped the whole decision; the web feed threw). The shared sanitizer skips only that option. The host
+contract and GOAT 1's schema never send a null option, and skipping it is the safer reading, so it stays.
+
+## Review
+
+Codex `gpt-6.1-terra` xhigh on `47338199e3`: APPROVE. P2 the null-option case above (recorded, kept). P3 no
+caller-level test of absent/false `multiSelect` and optional-key parity (covered by the helper tests and the existing
+`feed.test.ts` / `decisionMethod*.test.ts`; not added).
+
 ## Verification (2026-12-08)
 
-See the PR body for the fresh run on the final head.
+On `47338199e3` (code unchanged after it; this entry is docs only):
+
+- `@goat2/client`: `tsc -p tsconfig.json` exit 0; `vitest run` 25 files, 184 tests passed.
+- `packages/v1/client-runtime`: `tsc --noEmit` exit 0; `vp test run` 5146 passed.
+- `apps/web`: `pnpm run typecheck` exit 0; `vitest run --project unit src/v1/seam/goat2/inbox src/v1/seam/state src/inbox`
+  22 files, 125 passed.
+- `apps/mobile`: `tsc --noEmit` exit 0.
+- `python3 scripts/v1-lift.py --check` 0 problems; `pnpm check:ratchets` pass; `node scripts/check-discipline.ts
+  origin/goat2 HEAD` 0 findings.
+
+NOT RUN: full `apps/web` unit suite, Playwright/browser projects, mobile simulator (no `apps/mobile` file changed),
+full CI (`scripts/ci-full.sh`).
