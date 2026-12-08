@@ -90,3 +90,6 @@ After rebasing onto `8b7c015b73`, the host test-target check failed to compile b
 new quota integration changed `restore_frame` to require the active helper generation.
 The parent dispatch now passes that generation, matching the other scoped reads. Verification
 of the fix is in progress.
+The focused parent-dispatch test then failed to compile with `E0063: missing field restored`
+in its fake helper generation. The fixture now initializes the new per-generation state;
+the focused test will be rerun.
