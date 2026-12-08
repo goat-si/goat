@@ -451,6 +451,12 @@ impl Actor {
                     if let Some(hook) = self.host.inner.opts.before_start_dispatch_hook.clone() {
                         hook(&self.id, &run_id).await;
                     }
+                    // Out-of-band interrupts sent for an older start of this thread name no turn:
+                    // one that lands during this dispatch would cancel it, so the start waits them
+                    // out first (a stop of this start ends the wait; it is skipped below then).
+                    self.host
+                        .await_start_interrupts(&self.id, &stopped_during_start, &start_stop_notify)
+                        .await;
                     let sent = if memory_gate.is_some() {
                         inputs.clone()
                     } else {

@@ -193,6 +193,13 @@ pub struct Runtime {
     /// `stop_held_turn` and `stop_thread` reach the engine immediately without queueing behind
     /// the actor's inline start await.
     pub(crate) pending_start: Option<PendingStart>,
+    /// Stops and cancels that found no start registered and went to the actor
+    /// ([Host::stop_thread], [Host::cancel_task], [Host::stop_for_capability_change]): a start that
+    /// registers while one is armed registers already stopped, so it never reaches the engine.
+    pub(crate) stop_requests: Vec<StopRequest>,
+    /// Out-of-band interrupts of a stopped start still on their way to the engine: they name no
+    /// turn, so the thread's next start does not dispatch until they were delivered or abandoned.
+    pub(crate) start_interrupts: StartInterruptFence,
     /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
     /// the thread's card as `runStop`.
     pub run_stop: Option<goat2_contracts::RunStopState>,
@@ -307,6 +314,92 @@ impl std::fmt::Debug for PendingStart {
                     .load(std::sync::atomic::Ordering::SeqCst),
             )
             .finish()
+    }
+}
+
+/// A stop or cancel that found no start of its thread registered and asked the actor instead
+/// ([Runtime::stop_requests]). While `armed`, a start that registers takes it and registers
+/// already stopped with its `cause`; the actor disarms it when it handles the matching message,
+/// and its requester withdraws it once answered.
+#[derive(Debug, Clone)]
+pub(crate) struct StopRequest {
+    pub(crate) token: u64,
+    pub(crate) cause: StartStopCause,
+    /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
+    pub(crate) deadline: Option<goat2_host_ports::brain_deadline::BrainDeadline>,
+    pub(crate) armed: bool,
+    /// The run whose start this request stopped at registration.
+    pub(crate) stopped_run: Option<RunId>,
+}
+
+/// Counts a thread's out-of-band interrupts still on their way to the engine
+/// ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one until dropped.
+#[derive(Clone, Default)]
+pub(crate) struct StartInterruptFence(Arc<StartInterruptFenceState>);
+
+#[derive(Default)]
+struct StartInterruptFenceState {
+    outstanding: std::sync::atomic::AtomicUsize,
+    settled: tokio::sync::Notify,
+}
+
+impl StartInterruptFence {
+    /// Counts one interrupt until the returned guard is dropped (delivered or abandoned).
+    pub(crate) fn arm(&self) -> StartInterruptGuard {
+        self.0
+            .outstanding
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        StartInterruptGuard(self.clone())
+    }
+
+    /// Waits until no interrupt is outstanding, or until `stopped` is set (`stop_notify` wakes
+    /// the wait for it).
+    pub(crate) async fn settled_or_stopped(
+        &self,
+        stopped: &std::sync::atomic::AtomicBool,
+        stop_notify: &tokio::sync::Notify,
+    ) {
+        loop {
+            let settled = self.0.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            let stop = stop_notify.notified();
+            tokio::pin!(stop);
+            stop.as_mut().enable();
+            if self.0.outstanding.load(std::sync::atomic::Ordering::SeqCst) == 0
+                || stopped.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            tokio::select! {
+                () = &mut settled => {}
+                () = &mut stop => {}
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for StartInterruptFence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartInterruptFence")
+            .field(
+                "outstanding",
+                &self.0.outstanding.load(std::sync::atomic::Ordering::SeqCst),
+            )
+            .finish()
+    }
+}
+
+/// One outstanding out-of-band interrupt ([StartInterruptFence::arm]).
+pub(crate) struct StartInterruptGuard(StartInterruptFence);
+
+impl Drop for StartInterruptGuard {
+    fn drop(&mut self) {
+        let state = &(self.0).0;
+        state
+            .outstanding
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        state.settled.notify_waiters();
     }
 }
 

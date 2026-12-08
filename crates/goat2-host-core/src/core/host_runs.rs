@@ -87,26 +87,45 @@ impl Host {
         let stop_notify = Arc::new(tokio::sync::Notify::new());
         let stop_cause = Arc::new(Mutex::new(None));
         let mut changed = false;
+        let mut stopped_at_registration: Option<RunId> = None;
         self.runtime_update(id, |rt| {
             if rt.process_generation != process_generation {
                 return;
             }
             rt.start_hold_pending_run = run_id.cloned();
             rt.pending_start = match (run_id, session) {
-                (Some(run), Some(sess)) => Some(PendingStart {
-                    run_id: run.clone(),
-                    session: sess,
-                    stopped_by_person: stopped_by_person.clone(),
-                    stop_cause: stop_cause.clone(),
-                    stop_notify: stop_notify.clone(),
-                    phase: StartDispatchPhase::Preparing,
-                }),
+                (Some(run), Some(sess)) => {
+                    // A stop or cancel that came while this start was entering begin_run, before
+                    // it was registered here, went to the actor with a request armed: the start
+                    // registers already stopped with its cause, so begin_run never dispatches it.
+                    let phase = match take_stop_requests(rt, run) {
+                        Some(cause) => {
+                            *stop_cause.lock().expect("start stop cause") = Some(cause);
+                            stopped_by_person.store(true, std::sync::atomic::Ordering::SeqCst);
+                            rt.stopping = true;
+                            stopped_at_registration = Some(run.clone());
+                            StartDispatchPhase::CancelledBeforeStart
+                        }
+                        None => StartDispatchPhase::Preparing,
+                    };
+                    Some(PendingStart {
+                        run_id: run.clone(),
+                        session: sess,
+                        stopped_by_person: stopped_by_person.clone(),
+                        stop_cause: stop_cause.clone(),
+                        stop_notify: stop_notify.clone(),
+                        phase,
+                    })
+                }
                 _ => None,
             };
             if run_id.is_none() && rt.start_hold.take().is_some() {
                 changed = true;
             }
         });
+        if let Some(run) = stopped_at_registration {
+            self.set_run_stop(id, &run, false);
+        }
         if changed {
             self.refresh_overlay_card(id);
         }
@@ -160,10 +179,10 @@ impl Host {
         }
     }
 
-    /// `Msg::Stop` with the out-of-band guard ([Host::stop_start_in_flight]): a start in flight
-    /// inside `begin_run` is stopped at once (a person's stop when `hold`, as the Stop button;
-    /// unmarked otherwise, as an agent's or a peer's `thread.stop`) and `Msg::Stop` follows
-    /// unawaited. Otherwise the actor answers as before.
+    /// Msg::Stop with the stop guard ([Host::admit_stop]): a start in flight inside begin_run is
+    /// stopped at once (a person's stop when hold, as the Stop button; unmarked otherwise, as an
+    /// agent's or a peer's thread.stop) and Msg::Stop follows unawaited; a start still entering
+    /// begin_run registers already stopped. Otherwise the actor answers as before.
     pub(crate) async fn stop_thread(
         &self,
         id: &ThreadId,
@@ -174,21 +193,25 @@ impl Host {
         } else {
             StartStopCause::Stop
         };
-        if let Some(stopped) = self.stop_start_in_flight(id, cause, Msg::Stop { hold, reply: None })
-        {
-            return stopped.map(Some);
-        }
-        commands::ask(self, id, |reply| Msg::Stop {
+        let request = match self.admit_stop(id, cause, Msg::Stop { hold, reply: None }) {
+            StopAdmission::Done(stopped) => return stopped.map(Some),
+            StopAdmission::Ask(request) => request,
+        };
+        let answer = commands::ask(self, id, |reply| Msg::Stop {
             hold,
             reply: Some(reply),
         })
-        .await
+        .await;
+        match request.and_then(StopRequestGuard::finish) {
+            Some(run_id) => Ok(Some(run_id)),
+            None => answer,
+        }
     }
 
-    /// `task.cancel` on a thread with the out-of-band guard ([Host::stop_start_in_flight]): a
-    /// start in flight inside `begin_run` is cancelled at once with the cancel's reason and origin
-    /// for its run, and `Msg::CancelTask` follows unawaited for the rest of its work once
-    /// `begin_run` is done. Otherwise the actor answers as before.
+    /// task.cancel on a thread with the stop guard ([Host::admit_stop]): a start in flight inside
+    /// begin_run is cancelled at once with the cancel's reason and origin for its run, and
+    /// Msg::CancelTask follows unawaited for the rest of its work once begin_run is done; a start
+    /// still entering begin_run registers already cancelled. Otherwise the actor answers as before.
     pub(crate) async fn cancel_task(
         &self,
         id: &ThreadId,
@@ -205,25 +228,32 @@ impl Host {
             stopped_by: stopped_by.clone(),
             reply,
         };
-        if let Some(stopped) = self.stop_start_in_flight(id, cause, follow_up) {
-            return stopped.map(|run_id| actor::CancelTaskOutcome {
-                cancelled: true,
-                status: "cancelled",
-                stopped_run_id: Some(run_id),
-            });
-        }
-        commands::ask(self, id, |reply| Msg::CancelTask {
+        let cancelled = |run_id| actor::CancelTaskOutcome {
+            cancelled: true,
+            status: "cancelled",
+            stopped_run_id: Some(run_id),
+        };
+        let request = match self.admit_stop(id, cause, follow_up) {
+            StopAdmission::Done(stopped) => return stopped.map(cancelled),
+            StopAdmission::Ask(request) => request,
+        };
+        let answer = commands::ask(self, id, |reply| Msg::CancelTask {
             reason,
             stopped_by,
             reply,
         })
-        .await
+        .await;
+        match request.and_then(StopRequestGuard::finish) {
+            Some(run_id) => Ok(cancelled(run_id)),
+            None => answer,
+        }
     }
 
-    /// `Msg::StopForCapabilityChange` with the out-of-band guard ([Host::stop_start_in_flight]):
-    /// a start in flight inside `begin_run` is cancelled at once (its run records the capability
-    /// change and `reason`) and the stop follows unawaited, ending the run and the session once
-    /// `begin_run` is done. Otherwise the actor answers as before.
+    /// Msg::StopForCapabilityChange with the stop guard ([Host::admit_stop]): a start in flight
+    /// inside begin_run is cancelled at once (its run records the capability change and reason)
+    /// and the stop follows unawaited, ending the run and the session once begin_run is done; a
+    /// start still entering begin_run registers already cancelled. Otherwise the actor answers as
+    /// before.
     pub(crate) async fn stop_for_capability_change(
         &self,
         id: &ThreadId,
@@ -235,122 +265,190 @@ impl Host {
         };
         let (reply, _unawaited) = oneshot::channel();
         let follow_up = Msg::StopForCapabilityChange(reason.clone(), reply);
-        if let Some(stopped) = self.stop_start_in_flight(id, cause, follow_up) {
-            return stopped.map(|_| ());
-        }
-        commands::ask(self, id, |reply| {
+        let request = match self.admit_stop(id, cause, follow_up) {
+            StopAdmission::Done(stopped) => return stopped.map(|_| ()),
+            StopAdmission::Ask(request) => request,
+        };
+        let answer = commands::ask(self, id, |reply| {
             Msg::StopForCapabilityChange(reason, reply)
         })
-        .await
+        .await;
+        match request.and_then(StopRequestGuard::finish) {
+            Some(_) => Ok(()),
+            None => answer,
+        }
     }
 
-    /// The out-of-band stop of a start in flight inside `begin_run` (preparing, or awaiting the
-    /// engine's `start_turn`), so a stop or cancel never waits behind it. None when no start of
-    /// this thread is in flight: the caller asks the actor as before. Otherwise:
+    /// Orders a stop or cancel against the thread's start admission, under the runtime lock that
+    /// also registers starts ([Host::set_start_hold_pending]), so it never waits behind a start:
     /// - past the Pool brain deadline of the call this runs in (GOAT2_POOL=1): refused before
     ///   anything is done, as the actor refuses a message it takes after that deadline;
-    /// - else the start is stopped now with `cause` for its run ([Host::stop_pending_start_for]),
-    ///   and `follow_up` is queued for the actor carrying the call's deadline
-    ///   ([commands::with_call_deadline]), so it does nothing once that deadline passed;
-    /// - a follow-up the actor can no longer take is an error, never a claimed stop.
-    fn stop_start_in_flight(
-        &self,
-        id: &ThreadId,
-        cause: StartStopCause,
-        follow_up: Msg,
-    ) -> Option<Result<RunId, actor::Refusal>> {
-        if !self.start_in_flight(id, None) {
-            return None;
-        }
+    /// - a start in flight inside begin_run (preparing, or awaiting the engine's start_turn) is
+    ///   stopped now with cause for its run: skipped before dispatch, or interrupted during it by
+    ///   a detached interrupt that never holds the caller and that the thread's next start waits
+    ///   out ([Runtime::start_interrupts]). follow_up is queued for the actor carrying the call's
+    ///   deadline ([commands::with_call_deadline]), so it does nothing once that deadline passed;
+    ///   a follow-up the actor can no longer take is an error, never a claimed stop;
+    /// - otherwise the caller asks the actor, with a stop request armed meanwhile
+    ///   ([Runtime::stop_requests]): a start that registers before the actor takes the message
+    ///   registers already stopped, so the ask never waits on the engine.
+    fn admit_stop(&self, id: &ThreadId, cause: StartStopCause, follow_up: Msg) -> StopAdmission {
         if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
-            return Some(Err(actor::Refusal::new(
+            return StopAdmission::Done(Err(actor::Refusal::new(
                 crate::api::Reason::BrainFenced,
                 commands::BRAIN_PERMIT_RAN_OUT,
             )));
         }
-        let run_id = self.stop_pending_start_for(id, cause)?;
-        if !self.send(id, commands::with_call_deadline(follow_up)) {
-            return Some(Err(actor::Refusal::new(
-                crate::api::Reason::ThreadNotFound,
-                format!("thread {id} not found"),
-            )));
+        let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
+        let token = NEXT_STOP_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut cause = Some(cause);
+        let mut admitted = Admitted::Fenced;
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            let Some(cause) = cause.take() else {
+                return;
+            };
+            match rt.pending_start.as_mut() {
+                Some(pending) => {
+                    // The first stop decides what the run records.
+                    pending
+                        .stop_cause
+                        .lock()
+                        .expect("start stop cause")
+                        .get_or_insert(cause);
+                    pending
+                        .stopped_by_person
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let should_interrupt = match pending.phase {
+                        StartDispatchPhase::Preparing
+                        | StartDispatchPhase::CancelledBeforeStart => {
+                            pending.phase = StartDispatchPhase::CancelledBeforeStart;
+                            false
+                        }
+                        StartDispatchPhase::Dispatching | StartDispatchPhase::StopRequested => {
+                            pending.phase = StartDispatchPhase::StopRequested;
+                            true
+                        }
+                    };
+                    pending.stop_notify.notify_waiters();
+                    admitted = Admitted::InFlight {
+                        run_id: pending.run_id.clone(),
+                        session: pending.session.clone(),
+                        interrupt: should_interrupt.then(|| rt.start_interrupts.arm()),
+                    };
+                    rt.stopping = true;
+                }
+                None => {
+                    rt.stop_requests.push(StopRequest {
+                        token,
+                        cause,
+                        deadline,
+                        armed: true,
+                        stopped_run: None,
+                    });
+                    admitted = Admitted::Requested;
+                }
+            }
+        });
+        match admitted {
+            Admitted::Fenced => StopAdmission::Ask(None),
+            Admitted::Requested => StopAdmission::Ask(Some(StopRequestGuard {
+                host: self.clone(),
+                thread: id.clone(),
+                token,
+            })),
+            Admitted::InFlight {
+                run_id,
+                session,
+                interrupt,
+            } => {
+                self.set_run_stop(id, &run_id, false);
+                if let Some(guard) = interrupt {
+                    self.spawn_start_interrupt(id, &run_id, session, guard);
+                }
+                if !self.send(id, commands::with_call_deadline(follow_up)) {
+                    return StopAdmission::Done(Err(actor::Refusal::new(
+                        crate::api::Reason::ThreadNotFound,
+                        format!("thread {id} not found"),
+                    )));
+                }
+                StopAdmission::Done(Ok(run_id))
+            }
         }
-        Some(Ok(run_id))
     }
 
-    /// Whether the thread's actor is inside `begin_run` with a start in flight (that of `run`,
-    /// when given).
-    fn start_in_flight(&self, id: &ThreadId, run: Option<&RunId>) -> bool {
+    /// Interrupts a stopped start that is being dispatched, detached so the stop answers at once
+    /// even when the engine's driver never answers. The interrupt names no turn, and an engine
+    /// applies such an interrupt to the start it holds when it lands (Codex: its current dispatch):
+    /// it goes out only while run is still the start in flight (once begin_run settled it, the
+    /// actor's own stop handling owns the engine), and guard keeps the thread's next start from
+    /// dispatching until it was delivered or abandoned ([Host::await_start_interrupts]).
+    fn spawn_start_interrupt(
+        &self,
+        id: &ThreadId,
+        run_id: &RunId,
+        session: Arc<dyn goat2_engine_api::EngineSession>,
+        guard: StartInterruptGuard,
+    ) {
+        let host = self.clone();
+        let thread = id.clone();
+        let run = run_id.clone();
+        let task = tokio::spawn(async move {
+            let _delivered_or_abandoned = guard;
+            if host.start_in_flight(&thread, &run) {
+                if let Some(hook) = host.inner.opts.before_out_of_band_interrupt_hook.clone() {
+                    hook(&thread, &run).await;
+                }
+                let _ = session.interrupt("").await;
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Whether run is the start in flight inside the thread's begin_run.
+    fn start_in_flight(&self, id: &ThreadId, run: &RunId) -> bool {
         let guard = self.inner.runtime.lock().expect("runtime");
         guard.get(id).is_some_and(|rt| {
             rt.fenced.is_none()
                 && rt
                     .pending_start
                     .as_ref()
-                    .is_some_and(|pending| run.is_none_or(|run| pending.run_id == *run))
+                    .is_some_and(|pending| pending.run_id == *run)
         })
     }
 
-    /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
-    /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
-    /// still preparing) or interrupted (when already dispatching). The first stop's `cause` is
-    /// what the run records. The engine's interrupt is never awaited here: a driver that does not
-    /// answer it must not hold the caller.
-    fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
-        let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
-        self.runtime_update(id, |rt| {
-            if rt.fenced.is_some() {
-                return;
-            }
-            if let Some(pending) = rt.pending_start.as_mut() {
-                // The first stop decides what the run records.
-                pending
-                    .stop_cause
-                    .lock()
-                    .expect("start stop cause")
-                    .get_or_insert(cause);
-                pending
-                    .stopped_by_person
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                rt.stopping = true;
-                let should_interrupt = match pending.phase {
-                    StartDispatchPhase::Preparing | StartDispatchPhase::CancelledBeforeStart => {
-                        pending.phase = StartDispatchPhase::CancelledBeforeStart;
-                        false
-                    }
-                    StartDispatchPhase::Dispatching | StartDispatchPhase::StopRequested => {
-                        pending.phase = StartDispatchPhase::StopRequested;
-                        true
-                    }
-                };
-                pending.stop_notify.notify_waiters();
-                target = Some((
-                    pending.run_id.clone(),
-                    pending.session.clone(),
-                    should_interrupt,
-                ));
-            }
-        });
-        let (run_id, session, should_interrupt) = target?;
-        self.set_run_stop(id, &run_id, false);
-        if should_interrupt {
-            // Detached, so the stop answers at once. It interrupts only while this run's start is
-            // still the one in flight: once begin_run settled it, the actor's own stop handling
-            // owns the engine, and a later start never takes this interrupt.
-            let host = self.clone();
-            let thread = id.clone();
-            let run = run_id.clone();
-            let task = tokio::spawn(async move {
-                if host.start_in_flight(&thread, Some(&run)) {
-                    if let Some(hook) = host.inner.opts.before_out_of_band_interrupt_hook.clone() {
-                        hook(&thread, &run).await;
-                    }
-                    let _ = session.interrupt("").await;
-                }
-            });
-            self.track(&task);
+    /// Waits, inside begin_run right before a start dispatches, until the out-of-band interrupts
+    /// sent for older starts of the thread were delivered or abandoned (they name no turn, so
+    /// one landing during this dispatch would cancel it); a stop of this start ends the wait.
+    pub(crate) async fn await_start_interrupts(
+        &self,
+        id: &ThreadId,
+        stopped: &std::sync::atomic::AtomicBool,
+        stop_notify: &tokio::sync::Notify,
+    ) {
+        let fence = {
+            let guard = self.inner.runtime.lock().expect("runtime");
+            guard.get(id).map(|rt| rt.start_interrupts.clone())
+        };
+        if let Some(fence) = fence {
+            fence.settled_or_stopped(stopped, stop_notify).await;
         }
-        Some(run_id)
+    }
+
+    /// The actor took a Msg::Stop, Msg::CancelTask or Msg::StopForCapabilityChange: the oldest
+    /// armed stop request of the same cause no longer stops a later start (the actor does the
+    /// stop itself now).
+    pub(crate) fn stop_request_handled(&self, id: &ThreadId, cause: &StartStopCause) {
+        let mut guard = self.inner.runtime.lock().expect("runtime");
+        if let Some(request) = guard.get_mut(id).and_then(|rt| {
+            rt.stop_requests
+                .iter_mut()
+                .find(|request| request.armed && request.cause == *cause)
+        }) {
+            request.armed = false;
+        }
     }
 
     /// Targeted stop for an unowned native turn currently holding this thread's next start
@@ -428,7 +526,11 @@ impl Host {
         hold: Option<goat2_contracts::RunStartHold>,
     ) {
         let mut changed = false;
-        let mut reinterrupt_session: Option<Arc<dyn goat2_engine_api::EngineSession>> = None;
+        let mut reinterrupt: Option<(
+            Arc<dyn goat2_engine_api::EngineSession>,
+            StartInterruptGuard,
+        )> = None;
+        let hold_run = hold.as_ref().map(|hold| hold.run_id.clone());
         self.runtime_update(id, |rt| {
             if rt.process_generation != process_generation || !rt.session_alive {
                 return;
@@ -448,7 +550,7 @@ impl Host {
                             .stopped_by_person
                             .load(std::sync::atomic::Ordering::SeqCst)
                     {
-                        reinterrupt_session = Some(pending.session.clone());
+                        reinterrupt = Some((pending.session.clone(), rt.start_interrupts.arm()));
                         if rt.start_hold.take().is_some() {
                             changed = true;
                         }
@@ -471,11 +573,8 @@ impl Host {
                 }
             }
         });
-        if let Some(session) = reinterrupt_session {
-            let task = tokio::spawn(async move {
-                let _ = session.interrupt("").await;
-            });
-            self.track(&task);
+        if let (Some((session, guard)), Some(hold)) = (reinterrupt, hold_run.as_ref()) {
+            self.spawn_start_interrupt(id, hold, session, guard);
         }
         if changed {
             self.refresh_overlay_card(id);
@@ -958,5 +1057,71 @@ impl Host {
             }
         }
         delivered
+    }
+}
+
+/// Where [Host::admit_stop] left a stop: done out of band (or refused), or for the actor to
+/// answer with an armed stop request (none on a fenced thread).
+enum StopAdmission {
+    Done(Result<RunId, actor::Refusal>),
+    Ask(Option<StopRequestGuard>),
+}
+
+/// The cause of the first armed stop request of a thread whose start `run` registers now: every
+/// armed request is taken by it (each asked the actor to stop what comes next) and records `run`;
+/// one past its call's brain deadline stops nothing.
+fn take_stop_requests(rt: &mut Runtime, run: &RunId) -> Option<StartStopCause> {
+    let mut cause = None;
+    for request in rt.stop_requests.iter_mut().filter(|request| request.armed) {
+        request.armed = false;
+        if request.deadline.is_some_and(|deadline| deadline.passed()) {
+            continue;
+        }
+        request.stopped_run = Some(run.clone());
+        cause.get_or_insert_with(|| request.cause.clone());
+    }
+    cause
+}
+
+enum Admitted {
+    Fenced,
+    Requested,
+    InFlight {
+        run_id: RunId,
+        session: Arc<dyn goat2_engine_api::EngineSession>,
+        interrupt: Option<StartInterruptGuard>,
+    },
+}
+
+static NEXT_STOP_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// An armed stop request of its requester ([Runtime::stop_requests]); withdrawn when it is
+/// finished or dropped (a requester that gave up), so it never outlives the ask it covers.
+struct StopRequestGuard {
+    host: Host,
+    thread: ThreadId,
+    token: u64,
+}
+
+impl StopRequestGuard {
+    /// Withdraws the request; the run whose start it stopped at registration, if one did.
+    fn finish(self) -> Option<RunId> {
+        self.withdraw()
+    }
+
+    fn withdraw(&self) -> Option<RunId> {
+        let mut guard = self.host.inner.runtime.lock().expect("runtime");
+        let rt = guard.get_mut(&self.thread)?;
+        let index = rt
+            .stop_requests
+            .iter()
+            .position(|request| request.token == self.token)?;
+        rt.stop_requests.remove(index).stopped_run
+    }
+}
+
+impl Drop for StopRequestGuard {
+    fn drop(&mut self) {
+        let _ = self.withdraw();
     }
 }
