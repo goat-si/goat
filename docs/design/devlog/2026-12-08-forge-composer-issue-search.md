@@ -17,3 +17,11 @@ Restacked on GH-35c `a11b69f35590ae4452c2315b12f527ae34f0b25e`, based on `8489e1
 On code head `dfa417e93a2df1a72c2d1440f5414bad051943d1`, workspace typecheck, ratchets, v1-lift, helper tests (211 + 280), fakeHost and composer unit tests (47), browser tests (17), contract bless (6), issue fixtures (13), roundtrip (44), formatting, clippy, host check, host-forge (420), forge wiring (71), and remote-panel peer tests (11) passed. The first peer test filter selected zero tests; the corrected filter ran all 11. No dSYM bundles were found.
 
 NOT RUN: rebase onto `origin/goat2` after GH-35c lands; live GitHub search; independent review.
+
+## Review fixes
+
+On GH-35c `a11b69f35590ae4452c2315b12f527ae34f0b25e`, four regressions failed before fixes: empty issue queries dispatched reads, a PR-shaped issue response reported transport failure, late issue results changed the highlighted PR, and the listbox announced PR-only search before issue results arrived. The picker now skips empty and single-character nonnumeric queries, debounces and deduplicates in-flight work, and keeps compact, bounded per-session caches. It cancels stale timers and responses, supplies abort signals to ports that support them, and checks cancellation before exact-number reads. The host command transport does not expose an abort operation, so already-sent host reads can finish. PR-shaped issue reads map to `not_found`; numeric search keeps any other matches. Selection tracks item IDs, PR rows remain ahead of later issue rows, and the listbox label follows the advertised capability.
+
+On code head `20b5ae651550ff54e4c6725e34e6cfe38ac7dad7`, workspace typecheck, ratchets, v1-lift, helper tests (211 + 281), fakeHost/composer unit tests (54), browser tests (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (420), forge wiring (71), and peer routing (11) passed. An unrelated GitLab fake-transport test failed in the first helper run and passed on full rerun; a VCS status-stream test timed out in the first host-forge run and passed on full rerun.
+
+NOT RUN: post-landing rebase onto `origin/goat2`; live GitHub search.
