@@ -121,7 +121,8 @@ impl Default for SshHostPrepareConfig {
             command_timeout: Duration::from_secs(30),
             transfer_timeout: Duration::from_secs(120),
             install_timeout: Duration::from_secs(120),
-            health_wait_timeout: Duration::from_secs(20),
+            // An upgrade through the installer's keepalive waits for its next check (30 s).
+            health_wait_timeout: Duration::from_secs(60),
             health_poll_interval: Duration::from_millis(500),
             install_script_source: Some(DEFAULT_INSTALL_SCRIPT.to_owned()),
         }
@@ -730,10 +731,13 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         };
 
         // Stage 5: Install
+        // An upgrade installs the files only (--no-service): Stage 5b switches the running service.
+        let is_upgrade = probe.installed_bin.is_some();
         let install_res = match platform.install_command(
             &remote_script_path,
             staged_artifact.as_ref(),
             &validated,
+            is_upgrade,
         ) {
             Ok(install_cmd) => {
                 exec_on(
@@ -767,13 +771,50 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         }
 
         // Stage 5b: ServiceStart
-        let is_upgrade = probe.installed_bin.is_some();
         let installer_confirmed_running = install_out.stdout.contains(SERVICE_RUNNING_CONFIRMATION)
             || install_out.stderr.contains(SERVICE_RUNNING_CONFIRMATION);
+        // Set when the SSH session closed while the activation ran (its Pen 2 route ends with the
+        // host): the activation's run id and the transport error.
+        let mut detached: Option<(String, String)> = None;
 
-        if is_upgrade || !installer_confirmed_running {
-            let service_subcmd = if is_upgrade { "restart" } else { "install" };
-            let service_out = match platform.service_command(service_subcmd, &validated.data_dir) {
+        if is_upgrade {
+            let run_id = uuid::Uuid::new_v4().simple().to_string();
+            let activation = match platform.activation_command(&validated.data_dir, &run_id) {
+                Ok(cmd) => {
+                    exec_on(
+                        transport,
+                        &validated.host,
+                        &cmd,
+                        config.command_timeout,
+                        validated.join_code.as_deref(),
+                    )
+                    .await
+                }
+                Err(msg) => Err(SshTransportError::Io(msg)),
+            };
+            match activation {
+                Ok(out) if out.exit_code == 0 => {}
+                Ok(out) => {
+                    state.server_healthy = false;
+                    return state.fail(
+                        SshHostPrepareStage::ServiceStart,
+                        format_exec_failure(
+                            "remote service activation",
+                            &out,
+                            validated.join_code.as_deref(),
+                        ),
+                    );
+                }
+                Err(err) if upgrade::may_be_restart_drop(&err) => {
+                    detached = Some((run_id, err.to_string()));
+                }
+                Err(err) => {
+                    state.server_healthy = false;
+                    return state.fail(SshHostPrepareStage::ServiceStart, err.to_string());
+                }
+            }
+        } else if !installer_confirmed_running {
+            let service_out = match platform.service_command("install", &validated.data_dir) {
                 Ok(service_cmd) => {
                     exec_on(
                         transport,
@@ -798,7 +839,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 return state.fail(
                     SshHostPrepareStage::ServiceStart,
                     format_exec_failure(
-                        &format!("remote service {service_subcmd}"),
+                        "remote service install",
                         &service_out,
                         validated.join_code.as_deref(),
                     ),
@@ -812,15 +853,49 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             Ok(cmd) => cmd,
             Err(msg) => return state.fail(SshHostPrepareStage::HealthWait, msg),
         };
-        match wait_for_remote_health(
+        let health = wait_for_remote_health(
             transport,
             &validated.host,
             &health_cmd,
             config,
             validated.join_code.as_deref(),
+            is_upgrade,
         )
-        .await
+        .await;
+        // After a closed session the activation's own result still decides: a recorded non-zero
+        // exit fails the update even when a host answers.
+        let activation = match &detached {
+            Some((run_id, _)) => {
+                read_activation_result(
+                    transport,
+                    &validated.host,
+                    platform,
+                    run_id,
+                    config,
+                    validated.join_code.as_deref(),
+                )
+                .await
+            }
+            None => None,
+        };
+        if let (Some((_, drop)), Some((upgrade::ActivationResult::Exited(code), detail))) =
+            (&detached, &activation)
+            && *code != 0
         {
+            state.server_healthy = false;
+            let detail = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            };
+            return state.fail(
+                SshHostPrepareStage::ServiceStart,
+                format!(
+                    "remote service activation failed (exit {code}) after the SSH session closed ({drop}){detail}"
+                ),
+            );
+        }
+        match health {
             Ok(reported_version) => {
                 state.server_healthy = true;
                 if let Some(ver) = reported_version {
@@ -833,6 +908,20 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             }
             Err(msg) => {
                 state.server_healthy = false;
+                let msg = match (&detached, &activation) {
+                    (Some((_, drop)), Some((result, _))) => format!(
+                        "{msg} (the SSH session closed during the service activation: {drop}; activation {})",
+                        match result {
+                            upgrade::ActivationResult::Exited(code) => format!("exited {code}"),
+                            upgrade::ActivationResult::Running => "still running".into(),
+                            upgrade::ActivationResult::Gone => "left no result".into(),
+                        }
+                    ),
+                    (Some((_, drop)), None) => format!(
+                        "{msg} (the SSH session closed during the service activation: {drop})"
+                    ),
+                    _ => msg,
+                };
                 return state.fail(SshHostPrepareStage::HealthWait, msg);
             }
         }
@@ -1535,6 +1624,7 @@ fn build_install_command(
     remote_script_path: &str,
     staged_artifact: Option<&(ArtifactKind, String, String)>,
     validated: &ValidatedRequest,
+    upgrade: bool,
 ) -> String {
     let mut parts = vec!["sh".to_owned(), shell_quote(remote_script_path)];
 
@@ -1568,6 +1658,11 @@ fn build_install_command(
     parts.push("--data-dir".to_owned());
     parts.push(shell_quote_remote_path(&validated.data_dir));
 
+    if upgrade {
+        // The running service is switched by Stage 5b; see host_prepare_upgrade.rs.
+        parts.push("--no-service".to_owned());
+    }
+
     if let Some(ref join_code) = validated.join_code {
         parts.push("--join".to_owned());
         parts.push(shell_quote(join_code));
@@ -1588,17 +1683,26 @@ if [ ! -x \"$HOST_BIN\" ]; then HOST_BIN=$(command -v goat2-host 2>/dev/null || 
 }
 
 fn build_health_check_command(port: u16) -> String {
+    // HEALTH_BODY is the running server's /health (its version is the binary that runs); VERSION is
+    // the launcher's (the installed version). An upgrade is done only when the two agree.
     format!(
         "CODE=\"000\"\n\
+BODY=\"\"\n\
 if command -v curl >/dev/null 2>&1; then\n\
-  CODE=$(curl -sS -o /dev/null -w '%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
+  OUT=$(curl -sS -w '\\n%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null) || OUT=\"\"\n\
+  CODE=$(printf '%s\\n' \"$OUT\" | tail -n 1)\n\
+  BODY=$(printf '%s\\n' \"$OUT\" | sed '$d')\n\
+  [ -n \"$CODE\" ] || CODE=\"000\"\n\
 elif command -v wget >/dev/null 2>&1; then\n\
-  wget -q -T 3 -O /dev/null \"http://127.0.0.1:{port}/health\" 2>/dev/null && CODE=\"200\" || CODE=\"000\"\n\
+  BODY=$(wget -q -T 3 -O - \"http://127.0.0.1:{port}/health\" 2>/dev/null) && CODE=\"200\" || CODE=\"000\"\n\
 elif command -v python3 >/dev/null 2>&1; then\n\
-  CODE=$(python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); print(r.status)' \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
+  OUT=$(python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); print(r.status); print(r.read().decode(\"utf-8\",\"replace\").replace(\"\\n\",\" \"))' \"http://127.0.0.1:{port}/health\" 2>/dev/null) || OUT=000\n\
+  CODE=$(printf '%s\\n' \"$OUT\" | head -n 1)\n\
+  BODY=$(printf '%s\\n' \"$OUT\" | sed '1d')\n\
 fi\n\
 printf 'HTTP_STATUS=%s\\n' \"$CODE\"\n\
 if [ \"$CODE\" = \"200\" ]; then\n\
+  printf 'HEALTH_BODY=%s\\n' \"$(printf '%s' \"$BODY\" | tr -d '\\r\\n')\"\n\
   BIN=\"\"\n\
   if [ -x \"$HOME/.local/bin/goat2-host\" ]; then\n\
     BIN=\"$HOME/.local/bin/goat2-host\"\n\
@@ -1613,34 +1717,54 @@ fi"
     )
 }
 
-fn parse_health_output(stdout: &str, join_code: Option<&str>) -> (bool, Option<String>) {
-    let mut healthy = false;
-    let mut version = None;
+/// One health check: whether /health answered 200, the version the running server reports in its
+/// /health body, and the installed launcher's version.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HealthReading {
+    healthy: bool,
+    running: Option<String>,
+    installed: Option<String>,
+}
+
+fn parse_health_output(stdout: &str, join_code: Option<&str>) -> HealthReading {
+    let mut reading = HealthReading::default();
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed == "200" {
-            healthy = true;
+            reading.healthy = true;
         } else if let Some((k, v)) = trimmed.split_once('=') {
             match k.trim() {
                 "HTTP_STATUS" if v.trim() == "200" => {
-                    healthy = true;
+                    reading.healthy = true;
                 }
                 "VERSION" => {
-                    version = parse_host_version(v, join_code);
+                    reading.installed = parse_host_version(v, join_code);
+                }
+                "HEALTH_BODY" => {
+                    // Only the body's own top-level version; a body without one (an older build)
+                    // names no running version.
+                    reading.running = serde_json::from_str::<serde_json::Value>(v.trim())
+                        .ok()
+                        .and_then(|body| body.get("version")?.as_str().map(str::to_owned))
+                        .and_then(|ver| parse_host_version(&ver, join_code));
                 }
                 _ => {}
             }
         }
     }
-    (healthy, version)
+    reading
 }
 
+/// Waits for /health. With `require_installed` (an upgrade) a server still running another version
+/// than the installed launcher's is not ready yet; a /health without a version (an older build) is
+/// taken as it is. Returns the running version, else the launcher's.
 async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
     health_cmd: &str,
     config: &SshHostPrepareConfig,
     join_code: Option<&str>,
+    require_installed: bool,
 ) -> Result<Option<String>, String> {
     let deadline = Instant::now() + config.health_wait_timeout;
     let mut last_reason = String::from("health endpoint did not return HTTP 200");
@@ -1654,12 +1778,24 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
 
         match exec_on(transport, host, health_cmd, attempt_timeout, join_code).await {
             Ok(out) if out.exit_code == 0 => {
-                let (healthy, version) = parse_health_output(&out.stdout, join_code);
-                if healthy {
-                    return Ok(version);
+                let reading = parse_health_output(&out.stdout, join_code);
+                let stale = match (&reading.running, &reading.installed) {
+                    (Some(running), Some(installed))
+                        if require_installed && running != installed =>
+                    {
+                        Some(format!(
+                            "the host still runs {running}, not the installed {installed}"
+                        ))
+                    }
+                    _ => None,
+                };
+                if reading.healthy && stale.is_none() {
+                    return Ok(reading.running.or(reading.installed));
                 }
                 let trimmed = out.stdout.trim();
-                if !trimmed.is_empty() {
+                if let Some(stale) = stale {
+                    last_reason = stale;
+                } else if !trimmed.is_empty() {
                     last_reason = format!(
                         "health endpoint not ready ({})",
                         command_output_detail(trimmed, join_code)
@@ -1695,6 +1831,34 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     Err(format!(
         "remote host failed to become healthy within {timeout_label}: {last_reason}"
     ))
+}
+
+/// The result of a detached activation whose SSH session closed, with its output (redacted and
+/// bounded), or None when this platform keeps none or it cannot be read.
+async fn read_activation_result<T: SshTransport + ?Sized>(
+    transport: &T,
+    host: &str,
+    platform: Platform,
+    run_id: &str,
+    config: &SshHostPrepareConfig,
+    join_code: Option<&str>,
+) -> Option<(upgrade::ActivationResult, String)> {
+    let wait_secs = config
+        .command_timeout
+        .saturating_sub(Duration::from_secs(2))
+        .as_secs()
+        .min(15);
+    let cmd = platform
+        .activation_result_command(run_id, wait_secs)?
+        .ok()?;
+    let out = exec_on(transport, host, &cmd, config.command_timeout, join_code)
+        .await
+        .ok()?;
+    if out.exit_code != 0 {
+        return None;
+    }
+    let result = upgrade::parse_activation_result(&out.stdout)?;
+    Some((result, command_output_detail(&out.stderr, join_code)))
 }
 
 /// Joins the remote host's Pen node: the one goat2-host supervises at <data dir>/pen
@@ -1838,11 +2002,13 @@ fn format_exec_failure(label: &str, out: &SshExecOutput, join_code: Option<&str>
     }
 }
 
-#[path = "host_prepare_windows.rs"]
-mod windows;
+#[path = "host_prepare_upgrade.rs"]
+mod upgrade;
 #[cfg(all(test, unix))]
 #[path = "host_prepare_upgrade_tests.rs"]
 mod upgrade_tests;
+#[path = "host_prepare_windows.rs"]
+mod windows;
 
 pub use windows::DEFAULT_WINDOWS_INSTALL_SCRIPT;
 use windows::Platform;
@@ -2240,7 +2406,10 @@ mod tests {
             let cmds = transport.exec_commands();
             assert!(cmds[2].contains("--base-url 'https://releases.example.com/goat2'"));
             assert!(cmds[2].contains("--version '0.5.0'"));
-            assert!(cmds[4].contains("service restart --data-dir"));
+            // Files only; the activation switches the service (host_prepare_upgrade.rs).
+            assert!(cmds[2].contains("--no-service"));
+            assert!(cmds[4].contains("service install --data-dir"));
+            assert!(!cmds[4].contains("service restart"));
         }
 
         // Case B: same version installed, but force_upgrade = true
@@ -2267,7 +2436,7 @@ mod tests {
             assert_eq!(res.status, SshHostPrepareStatus::Ready);
             assert_eq!(res.stage, SshHostPrepareStage::Complete);
             assert_eq!(res.version.as_deref(), Some("0.5.0"));
-            assert!(transport.exec_commands()[4].contains("service restart --data-dir"));
+            assert!(transport.exec_commands()[4].contains("service install --data-dir"));
         }
     }
 
@@ -2681,6 +2850,7 @@ WRITABLE=yes";
             "health",
             &fast_test_config(),
             Some(JOIN),
+            false,
         )
         .await
         .expect_err("never healthy");

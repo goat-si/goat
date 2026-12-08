@@ -268,7 +268,9 @@ impl FleetBackend for LiveFleetBackend {
                 command_timeout: Duration::from_secs(20),
                 transfer_timeout: Duration::from_secs(90),
                 install_timeout: Duration::from_secs(90),
-                health_wait_timeout: Duration::from_secs(20),
+                // The restarted host and its Pen 2 route must come back; a keepalive host
+                // (Linux without a systemd user manager) restarts within its 30 s interval.
+                health_wait_timeout: Duration::from_secs(75),
                 ..Default::default()
             };
             let prep_res = crate::ssh::host_prepare::prepare_host_with_config(

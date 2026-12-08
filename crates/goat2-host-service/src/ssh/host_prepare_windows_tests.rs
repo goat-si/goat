@@ -413,8 +413,10 @@ async fn a_windows_remote_sha256_mismatch_fails_closed_before_install() {
     assert!(script(&calls[4]).contains("Remove-Item"));
 }
 
+/// The installer leaves the running task alone (-NoService) and `service install` switches it: it
+/// points the junction at the new version and restarts it, which `service restart` never does.
 #[tokio::test]
-async fn a_windows_upgrade_restarts_the_service() {
+async fn a_windows_upgrade_switches_the_service_to_the_new_version() {
     let remote = Remote::default();
     remote.answer(1, "", CMD_ERROR);
     remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
@@ -424,7 +426,9 @@ async fn a_windows_upgrade_restarts_the_service() {
     ));
     remote.ok("");
     remote.ok("{}\r\n");
-    remote.ok("HTTP_STATUS=200\r\nVERSION=0.5.0\r\n");
+    // The old task still answers first; the upgrade waits for the installed version.
+    remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.4.0\"}\r\nVERSION=0.5.0\r\n");
+    remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.5.0\"}\r\nVERSION=0.5.0\r\n");
     remote.ok(&diag());
     let req = SshHostPrepareRequest {
         base_url: Some(BASE_URL.into()),
@@ -437,11 +441,13 @@ async fn a_windows_upgrade_restarts_the_service() {
     assert_eq!(res.version.as_deref(), Some("0.5.0"));
     let calls = remote.calls();
     assert!(script(&calls[3]).contains(r"-DataDir 'D:\goat2 data'"));
+    assert!(script(&calls[3]).contains("-NoService"));
     let service = script(&calls[5]);
     assert!(
-        service.contains(r"service restart --data-dir 'D:\goat2 data'"),
+        service.contains(r"service install --data-dir 'D:\goat2 data'"),
         "{service}"
     );
+    assert!(script(&calls[6]).contains("HEALTH_BODY="));
 }
 
 #[tokio::test]

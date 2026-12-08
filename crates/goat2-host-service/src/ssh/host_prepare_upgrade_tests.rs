@@ -160,7 +160,10 @@ impl Machine {
         std::fs::create_dir_all(&launcher).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
         write_exe(&launcher.join("goat2-host"), FAKE_HOST);
-        write_exe(&root.join("bin/uname"), &format!("#!/bin/sh\nprintf '%s\\n' {uname}\n"));
+        write_exe(
+            &root.join("bin/uname"),
+            &format!("#!/bin/sh\nprintf '%s\\n' {uname}\n"),
+        );
         write_exe(
             &root.join("bin/flock"),
             "#!/bin/sh\nif [ -f \"$FAKE_ROOT/keepalive-held\" ]; then exit 1; fi\nexit 0\n",
@@ -200,7 +203,10 @@ impl Machine {
             .env_clear()
             .env("HOME", &self.home)
             .env("FAKE_ROOT", &self.root)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
+            )
             .output()
             .unwrap();
         SshExecOutput {
@@ -238,11 +244,13 @@ fn on(remote: &Remote, machine: &Arc<Machine>) {
 fn health_polls(remote: &Remote, machine: &Arc<Machine>, count: usize) {
     for _ in 0..count {
         let m = machine.clone();
-        remote.with(move |_| Ok(SshExecOutput {
-            exit_code: 0,
-            stdout: m.health(),
-            stderr: String::new(),
-        }));
+        remote.with(move |_| {
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: m.health(),
+                stderr: String::new(),
+            })
+        });
     }
 }
 
@@ -266,7 +274,10 @@ async fn macos_upgrade_installs_files_only_then_switches_the_service_to_the_new_
     assert!(calls[2].contains("--no-service"), "{}", calls[2]);
     assert_eq!(machine.running().as_deref(), Some("0.5.0"));
     let host_calls = machine.host_calls();
-    assert!(host_calls.contains("service install --data-dir"), "{host_calls}");
+    assert!(
+        host_calls.contains("service install --data-dir"),
+        "{host_calls}"
+    );
     assert!(!host_calls.contains("service restart"), "{host_calls}");
 }
 
@@ -332,7 +343,11 @@ async fn activation_failure_recorded_after_the_session_closed_fails_the_update()
     installed(&remote, "Linux");
     remote.with(|_| Err(SshTransportError::Unreachable(PEN_DROP.into())));
     remote.ok(&healthy("0.5.0", "0.5.0"));
-    remote.answer(0, "ACTIVATION_CODE=1\n", "goat2-host service: verification failed\n");
+    remote.answer(
+        0,
+        "ACTIVATION_CODE=1\n",
+        "goat2-host service: verification failed\n",
+    );
     let res = prepare_host_with_config(&remote, &request("goat2-pen-lidge"), &config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Failed);
     assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
@@ -354,7 +369,11 @@ async fn activation_exit_code_fails_without_waiting_for_health() {
     let res = prepare_host_with_config(&remote, &request("mac-studio"), &config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Failed);
     assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
-    assert!(res.error.unwrap().contains("refusing --no-start replacement"));
+    assert!(
+        res.error
+            .unwrap()
+            .contains("refusing --no-start replacement")
+    );
     assert_eq!(remote.calls().len(), 5);
 }
 
@@ -410,3 +429,87 @@ async fn linux_keepalive_for_another_data_folder_is_refused() {
     assert!(!machine.host_calls().contains("stop"));
 }
 
+/// The health check reads the running server's version from its /health body (a real local HTTP
+/// answer through the machine's curl, wget or python3) beside the launcher's.
+#[test]
+fn health_check_reports_the_running_and_the_installed_version() {
+    use std::io::{Read, Write};
+    let machine = Machine::new("Linux");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).unwrap();
+        let body = r#"{"ok":true,"version":"0.4.0","controlPlane":{"version":"x"}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let out = machine.run(&super::build_health_check_command(port));
+    server.join().unwrap();
+    assert_eq!(out.exit_code, 0, "{out:?}");
+    let reading = super::parse_health_output(&out.stdout, None);
+    assert!(reading.healthy, "{}", out.stdout);
+    assert_eq!(reading.running.as_deref(), Some("0.4.0"), "{}", out.stdout);
+    assert_eq!(
+        reading.installed.as_deref(),
+        Some("0.5.0"),
+        "{}",
+        out.stdout
+    );
+}
+
+/// A /health body without a version (an older build) names no running version; the launcher's stands.
+#[test]
+fn health_body_without_a_version_names_no_running_version() {
+    let reading = super::parse_health_output(
+        "HTTP_STATUS=200\nHEALTH_BODY={\"ok\":true}\nVERSION={\"version\":\"0.5.0\"}\n",
+        None,
+    );
+    assert!(reading.healthy);
+    assert_eq!(reading.running, None);
+    assert_eq!(reading.installed.as_deref(), Some("0.5.0"));
+    let reading = super::parse_health_output("HTTP_STATUS=200\nHEALTH_BODY=not json\n", None);
+    assert_eq!(reading.running, None);
+}
+
+/// The result of a detached activation is read once, with its output, and its folder removed.
+#[test]
+fn activation_result_is_read_and_removed() {
+    let machine = Machine::new("Linux");
+    let id = "0123456789abcdef0123456789abcdef";
+    let cmd = super::upgrade::build_activation_result_command(id, 1).unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Gone)
+    );
+
+    let run = machine
+        .home
+        .join(".local/share/goat2-host/activation")
+        .join(id);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("out"), "goat2-host service: verification failed\n").unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Running)
+    );
+    assert!(run.exists());
+
+    std::fs::write(run.join("code"), "1\n").unwrap();
+    let out = machine.run(&cmd);
+    assert_eq!(
+        super::upgrade::parse_activation_result(&out.stdout),
+        Some(super::upgrade::ActivationResult::Exited(1))
+    );
+    assert!(out.stderr.contains("verification failed"), "{out:?}");
+    assert!(!run.exists());
+    assert!(super::upgrade::build_activation_result_command("../x", 1).is_err());
+    assert!(super::upgrade::build_activation_command("~/.goat2", "a b").is_err());
+}
