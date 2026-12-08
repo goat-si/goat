@@ -2,8 +2,10 @@ import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
-import { useCallback, useMemo, useState } from "react";
+import { useNavigation } from "@react-navigation/native";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
+import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
@@ -21,9 +23,22 @@ import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
 
-export function WorkspaceRootScreen() {
+export function WorkspaceRootScreen(props: {
+  readonly route?: { readonly params?: { readonly tab?: WorkspaceTab } };
+}) {
+  const navigation = useNavigation();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
+  const rawTab = props.route?.params?.tab;
+  const linkedTab =
+    typeof rawTab === "string" ? (parseWorkspaceTabLinkPath(rawTab) ?? undefined) : undefined;
+  useEffect(() => {
+    if (!linkedTab) return;
+    workspace.dispatch({ type: "select", tab: linkedTab });
+    (navigation as { setParams?: (params: { tab?: WorkspaceTab }) => void }).setParams?.({
+      tab: undefined,
+    });
+  }, [linkedTab, navigation, workspace]);
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();

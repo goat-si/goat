@@ -25,6 +25,42 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
 const CLOUD_ONLY_LINK_PATH =
   /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?(?:connect-onboarding|settings\/(?:auth|waitlist))\/*$/i;
 
+export const WORKSPACE_TAB_LINK_PATHS = ["bots", "threads", "inbox", "library"] as const;
+export type WorkspaceTabLinkTarget = (typeof WORKSPACE_TAB_LINK_PATHS)[number];
+
+export function parseWorkspaceTabLinkPath(path: string): WorkspaceTabLinkTarget | null {
+  const normalized = path
+    .split(/[?#]/)[0]
+    ?.replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+  if (
+    normalized === "bots" ||
+    normalized === "threads" ||
+    normalized === "inbox" ||
+    normalized === "library"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+/**
+ * Map top-level tab deep links (`goat2://inbox`, `goat2-dev://threads`, `bots`, `library`)
+ * to `Home` with the requested workspace tab instead of falling through to `NotFound` (404)
+ * or matching `Thread` with empty optional params.
+ */
+export function restoreWorkspaceTabLinkState(
+  state: PartialState<NavigationState> | undefined,
+  path: string,
+): PartialState<NavigationState> | undefined {
+  const tab = parseWorkspaceTabLinkPath(path);
+  if (!tab) return state;
+  return {
+    index: 0,
+    routes: [{ name: "Home", params: { tab } }],
+  };
+}
+
 /** Keep the published draft URLs while using the root thread screen. */
 export function restoreDraftLinkState(
   state: PartialState<NavigationState> | undefined,

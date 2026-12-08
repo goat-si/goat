@@ -111,8 +111,13 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
-  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
-    <div data-testid={props.testID} className={props.className}>
+  View: (props: {
+    children?: ReactNode;
+    testID?: string;
+    className?: string;
+    accessibilityRole?: string;
+  }) => (
+    <div data-testid={props.testID} className={props.className} role={props.accessibilityRole}>
       {props.children}
     </div>
   ),
@@ -375,9 +380,11 @@ describe("LibraryTabScreen live production data", () => {
     const { host, unmount } = renderLibrary();
 
     // Switch to Files segment
-    const filesTab = Array.from(host.querySelectorAll('button[role="tab"]')).find((btn) =>
-      btn.textContent?.includes("Files"),
+    const filesTab = host.querySelector(
+      '[data-testid="library-segment-files"]',
     ) as HTMLButtonElement;
+    expect(filesTab.getAttribute("role")).toBe("button");
+    expect(filesTab.getAttribute("aria-label")).toBe("Files");
     act(() => {
       filesTab.click();
     });
@@ -561,6 +568,9 @@ describe("LibraryTabScreen live production data", () => {
       "env-notes",
     );
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-notes");
+    // GMOB-04: Memory subtitle always shows ~/.goat2/memory, never legacy ~/.goat/memory, even when goatBotNotes is enabled.
+    expect(host.textContent).toContain("~/.goat2/memory");
+    expect(host.textContent).not.toContain("~/.goat/memory");
     expect(getFleetUiState().selectedEnvironmentId).toBeNull();
     act(() => selectFleetMachine(EnvironmentId.make("env-goat2")));
     expect(machinePill.textContent).toContain("Mac Studio");

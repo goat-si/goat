@@ -629,7 +629,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       : {}),
     Home: createNativeStackScreen({
       screen: WorkspaceRootScreen,
-      linking: "",
+      linking: { path: "", alias: ["bots", "threads", "inbox", "library"] },
       options: {
         ...GLASS_HEADER_OPTIONS,
         ...FIXED_DUO_HEADER,

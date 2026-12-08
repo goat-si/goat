@@ -3707,6 +3707,8 @@ export const ThreadFeed = memo(function ThreadFeed({
             ref={attachList}
             // LegendList cannot see adjustedContentInset; remount so initial positioning waits for UIKit attachment.
             key={listMountKey}
+            // Thread rows hold stateful disclosures/media/webviews; keep remount-on-reuse explicit to silence LegendList's default warning.
+            recycleItems={false}
             style={settling ? { flex: 1, opacity: 0 } : { flex: 1 }}
             // RN 0.81+ drops inset-area touches (facebook/react-native#54123), making blank post-send space unscrollable.
             applyWorkaroundForContentInsetHitTestBug

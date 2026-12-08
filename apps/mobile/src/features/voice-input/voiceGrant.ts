@@ -1,9 +1,12 @@
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Effect from "effect/Effect";
+import * as Device from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import { File, Paths } from "expo-file-system";
+import { Platform } from "react-native";
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
+import { isMissingKeychainEntitlementError } from "../../persistence/simulator-keychain-fallback";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { uuidv4 } from "../../lib/uuid";
 import { createVoiceGrantStorage, type VoiceGrant } from "./voiceGrantStorage";
@@ -11,9 +14,39 @@ import { createVoiceGrantStorage, type VoiceGrant } from "./voiceGrantStorage";
 const key = "goat.voice.environment-grant.v1";
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const marker = () => new File(Paths.document, "goat-voice-grant-id");
+const isIosSimulator = () => Platform.OS === "ios" && Device.isDevice === false;
+let simulatorGrantFallback: string | null = null;
+let simulatorFallbackActive = false;
+
 const storage = createVoiceGrantStorage({
-  readSecret: () => SecureStore.getItemAsync(key, options),
-  writeSecret: (value) => SecureStore.setItem(key, value, options),
+  readSecret: async () => {
+    if (simulatorFallbackActive) return simulatorGrantFallback;
+    try {
+      return await SecureStore.getItemAsync(key, options);
+    } catch (error) {
+      if (isIosSimulator() && isMissingKeychainEntitlementError(error)) {
+        simulatorFallbackActive = true;
+        return simulatorGrantFallback;
+      }
+      throw error;
+    }
+  },
+  writeSecret: (value) => {
+    if (simulatorFallbackActive) {
+      simulatorGrantFallback = value || null;
+      return;
+    }
+    try {
+      SecureStore.setItem(key, value, options);
+    } catch (error) {
+      if (isIosSimulator() && isMissingKeychainEntitlementError(error)) {
+        simulatorFallbackActive = true;
+        simulatorGrantFallback = value || null;
+        return;
+      }
+      throw error;
+    }
+  },
   // iOS can keep keychain items across a reinstall while the app's documents are erased.
   readMarker: () => {
     const file = marker();

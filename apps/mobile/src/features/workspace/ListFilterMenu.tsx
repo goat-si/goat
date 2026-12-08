@@ -18,6 +18,9 @@ export function ListFilterMenu(props: {
     <Menu
       title={props.accessibilityLabel}
       actions={props.actions}
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityState={{ selected: Boolean(props.active) }}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
       <Pressable

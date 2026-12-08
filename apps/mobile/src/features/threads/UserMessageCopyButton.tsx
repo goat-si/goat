@@ -29,6 +29,9 @@ export function UserMessageCopyButton(props: {
   if (linkText.length > PROMPT_LINK_MAX_PROMPT_LENGTH) return button;
   return (
     <Menu
+      accessibilityRole="button"
+      accessibilityLabel="Copy message"
+      accessibilityState={{ disabled: props.text.length === 0 }}
       actions={USER_MESSAGE_COPY_MENU_ACTIONS}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "copy-prompt-link") void copyPromptLink(linkText);

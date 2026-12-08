@@ -36,6 +36,7 @@ import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
   shouldHandleAppLink,
   restoreDraftLinkState,
+  restoreWorkspaceTabLinkState,
   withoutPairingTarget,
   pairingFormLinkAction,
 } from "./lib/appLinking";
@@ -105,7 +106,10 @@ const appLinking = {
   getStateFromPath: (path: string, options: Parameters<typeof getStateFromPath>[1]) =>
     takeScheduledTaskNewLink(
       restoreSettingsLinkState(
-        restoreDraftLinkState(withoutPairingTarget(getStateFromPath(path, options)), path),
+        restoreWorkspaceTabLinkState(
+          restoreDraftLinkState(withoutPairingTarget(getStateFromPath(path, options)), path),
+          path,
+        ),
         settingsLinkPage(),
       ),
     ),

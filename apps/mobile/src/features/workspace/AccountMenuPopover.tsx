@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import { Modal, Platform, Pressable, View } from "react-native";
+import { Modal, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -138,12 +138,16 @@ export function AccountMenuPopover(props: {
       statusBarTranslucent
       onRequestClose={closeAll}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt("Close account menu")}
-        onPress={closeAll}
-        className="flex-1 bg-backdrop"
-      >
+      {/* Keep the popover card a sibling of the full-screen backdrop Pressable: on iOS, an
+          accessible Pressable collapses its entire subtree into one element and hides all 5 rows. */}
+      <View className="flex-1" accessibilityViewIsModal>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Close account menu")}
+          onPress={closeAll}
+          style={StyleSheet.absoluteFill}
+          className="bg-backdrop"
+        />
         <View
           pointerEvents="box-none"
           style={{
@@ -151,10 +155,7 @@ export function AccountMenuPopover(props: {
             paddingHorizontal: 16,
           }}
         >
-          <Pressable
-            onPress={(event) => event.stopPropagation()}
-            style={{ maxWidth: 310, width: "100%" }}
-          >
+          <View style={{ maxWidth: 310, width: "100%" }}>
             <GlassSurface
               className="border border-border bg-card"
               fallbackClassName="bg-card"
@@ -220,9 +221,9 @@ export function AccountMenuPopover(props: {
                 />
               </View>
             </GlassSurface>
-          </Pressable>
+          </View>
         </View>
-      </Pressable>
+      </View>
     </Modal>
   );
 }

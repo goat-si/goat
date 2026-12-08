@@ -1,5 +1,5 @@
 import { memo, useId } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
@@ -270,8 +270,12 @@ function ModeCard(props: {
   return (
     <Pressable
       accessibilityLabel={gt("{mode} appearance", { mode: props.label })}
-      accessibilityRole="radio"
-      accessibilityState={{ checked: props.selected, disabled: props.disabled }}
+      accessibilityRole={Platform.OS === "ios" ? "button" : "radio"}
+      accessibilityState={{
+        checked: props.selected,
+        selected: props.selected,
+        disabled: props.disabled,
+      }}
       className={cn(
         "min-w-0 flex-1 gap-2 rounded-[24px] p-2 active:scale-[0.97]",
         props.selected

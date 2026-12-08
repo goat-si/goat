@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   gt: ((source: string) => source) as (source: string, vars?: Record<string, unknown>) => string,
   savedConnectionsById: {} as Record<string, unknown>,
   botSupported: false,
+  compactTabs: false,
+  bottomInsets: [] as number[],
 }));
 
 vi.mock("react-native", () => ({
@@ -67,7 +69,9 @@ vi.mock("../workspace/workspace-tab-navigation", () => ({ rememberedSettingsPage
 vi.mock("../workspace/useSelectWorkspaceTab", () => ({ useSelectWorkspaceTab: () => vi.fn() }));
 vi.mock("../workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
 vi.mock("../workspace/useWorkspaceSurface", () => ({ useWorkspaceSurface: () => ({ className: "" }) }));
-vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({ useCompactWorkspaceTabs: () => false }));
+vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({
+  useCompactWorkspaceTabs: () => mocks.compactTabs,
+}));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
 }));
@@ -78,7 +82,10 @@ vi.mock("../../native/v5-workspace-context", async () => {
 });
 vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: (props: { children?: ReactNode }) => <main>{props.children}</main>,
-  ScreenScrollViewBottomInset: (props: { children?: ReactNode }) => <>{props.children}</>,
+  ScreenScrollViewBottomInset: (props: { value: number; children?: ReactNode }) => {
+    mocks.bottomInsets.push(props.value);
+    return <>{props.children}</>;
+  },
 }));
 vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: (props: { title: string }) => <p>{props.title}</p>,
@@ -222,5 +229,14 @@ describe("Settings root list", () => {
       "프로젝트 및 스레드",
       "앱",
     ]);
+  });
+
+  // Regression: GMOB-10 — compact iOS phones must reserve enough bottom inset to clear the Muse dock.
+  it("reserves full floating dock clearance in ScreenScrollViewBottomInset on compact iOS phones", () => {
+    mocks.compactTabs = true;
+    mocks.bottomInsets = [];
+    render();
+    expect(mocks.bottomInsets.at(-1)).toBe(98);
+    mocks.compactTabs = false;
   });
 });

@@ -8,7 +8,9 @@ import { finishHubPairing, resolveConnectHubIntent } from "../features/connectio
 import {
   findLinkedRoute,
   pairingFormLinkAction,
+  parseWorkspaceTabLinkPath,
   restoreDraftLinkState,
+  restoreWorkspaceTabLinkState,
   shouldHandleAppLink,
   withoutPairingTarget,
 } from "./appLinking";
@@ -273,5 +275,88 @@ describe("settings link routes", () => {
       autoConnect: "1",
     });
     expect(findLinkedRoute(settingsLink, ["ConnectionsNew"])).toBeUndefined();
+  });
+});
+
+describe("workspace tab deep links (GMOB-08)", () => {
+  it.each([
+    ["goat2://inbox", "inbox"],
+    ["goat2-dev://inbox", "inbox"],
+    ["goat2-dev://threads", "threads"],
+    ["goat2://bots", "bots"],
+    ["goat2-dev://library", "library"],
+    ["goat2-dev://settings", "settings"],
+  ])("accepts top-level deep link %s", (url) => {
+    expect(shouldHandleAppLink(url, false)).toBe(true);
+  });
+
+  it.each([
+    ["inbox", "inbox"],
+    ["/inbox/", "inbox"],
+    ["inbox?from=notif", "inbox"],
+    ["threads", "threads"],
+    ["bots", "bots"],
+    ["library", "library"],
+    ["INBOX", "inbox"],
+  ] as const)("maps %s to Home tab %s instead of 404 or empty Thread", async (path, expectedTab) => {
+    const require = NodeModule.createRequire(import.meta.url);
+    const nativeRequire = NodeModule.createRequire(require.resolve("@react-navigation/native"));
+    const { getStateFromPath } = await import(
+      NodeURL.pathToFileURL(nativeRequire.resolve("@react-navigation/core")).href
+    );
+    const linking = {
+      initialRouteName: "Home",
+      screens: {
+        Home: { path: "", alias: ["bots", "threads", "inbox", "library"] },
+        Thread: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
+        Settings: "settings",
+        NotFound: "*",
+      },
+    };
+    const rawState = getStateFromPath(path, linking);
+    const restored = restoreWorkspaceTabLinkState(rawState, path);
+    expect(restored).toEqual({
+      index: 0,
+      routes: [{ name: "Home", params: { tab: expectedTab } }],
+    });
+  });
+
+  it("keeps deep thread links, settings links, and unknown routes intact", async () => {
+    const require = NodeModule.createRequire(import.meta.url);
+    const nativeRequire = NodeModule.createRequire(require.resolve("@react-navigation/native"));
+    const { getStateFromPath } = await import(
+      NodeURL.pathToFileURL(nativeRequire.resolve("@react-navigation/core")).href
+    );
+    const linking = {
+      initialRouteName: "Home",
+      screens: {
+        Home: { path: "", alias: ["bots", "threads", "inbox", "library"] },
+        Thread: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
+        Settings: "settings",
+        NotFound: "*",
+      },
+    };
+
+    expect(parseWorkspaceTabLinkPath("threads/env-1/thread-1")).toBeNull();
+    const threadState = restoreWorkspaceTabLinkState(
+      getStateFromPath("threads/env-1/thread-1", linking),
+      "threads/env-1/thread-1",
+    );
+    expect(threadState?.routes.at(-1)).toMatchObject({
+      name: "Thread",
+      params: { environmentId: "env-1", threadId: "thread-1" },
+    });
+
+    const settingsState = restoreWorkspaceTabLinkState(
+      getStateFromPath("settings", linking),
+      "settings",
+    );
+    expect(settingsState?.routes.map((route) => route.name)).toEqual(["Home", "Settings"]);
+
+    const unknownState = restoreWorkspaceTabLinkState(
+      getStateFromPath("nonexistent/route", linking),
+      "nonexistent/route",
+    );
+    expect(unknownState?.routes.at(-1)?.name).toBe("NotFound");
   });
 });
