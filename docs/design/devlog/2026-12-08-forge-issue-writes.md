@@ -18,4 +18,6 @@ The helper test first failed because the write driver did not exist; the host-ha
 
 On the integration base `62d0c3e69f`, `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `cargo fmt --check`, and clippy with warnings denied for contracts and all touched host crates passed. Contract generation/bless, fixture roundtrips and the full `goat2-contracts` suite passed; `cargo check -p goat2-host-core -p goat2-host --tests` passed. `cargo test -p goat2-host-forge` passed 428 tests, `cargo test -p goat2-host --test forge_wiring` passed 72, the older-owner issue-write refusal passed, the five issue-specific host-ports receipt/routing tests passed, and the peer-envelope issue-write test passed. Focused helper tests passed 9 unit and 23 adapter/read cases; the three focused browser files passed 14 tests and the fake-host unit suite passed 33.
 
+After rebasing onto `8a2bd3f997` (Windows CLI discovery), `cargo fmt --check` and `cargo check -p goat2-host-core -p goat2-host --tests` passed again.
+
 NOT RUN: cross-platform host tests and full test suites of the other touched host crates.
