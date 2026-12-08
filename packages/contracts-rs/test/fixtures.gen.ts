@@ -840,6 +840,17 @@ export const client_frame__artd_artifact_restore = {
   "version": 1
 } satisfies ClientFrame;
 
+export const client_frame__bot_chat_tab = {
+  "action": {
+    "op": "open",
+    "title": "Release notes"
+  },
+  "botId": "bot-example",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "type": "bot_chat_tab"
+} satisfies ClientFrame;
+
 export const client_frame__browse_directory = {
   "clientRequestId": "c",
   "cwd": "/Users/demo/Developer/web",

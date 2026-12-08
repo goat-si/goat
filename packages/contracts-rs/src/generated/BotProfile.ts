@@ -8,6 +8,7 @@ import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { BotTrustOrigin } from "./BotTrustOrigin.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
 /**
@@ -51,6 +52,13 @@ tools?: BotTools,
  * carries the person's consent ([crate::validate_approved_fallbacks]).
  */
 approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the
+ * bot chat's runtime mode picker, `bot.update`). Absent = the host default
+ * (full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are
+ * approved; it never widens the bot's capabilities, tools or memory isolation.
+ */
+runtimeMode?: RuntimeMode,
 /**
  * More chats of this bot (#4246): `bot` threads of the same bot beside
  * [Self::session_thread_id], in tab order. Each shares the bot's identity, instructions,

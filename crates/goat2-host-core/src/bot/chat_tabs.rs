@@ -287,6 +287,7 @@ mod tests {
                 },
                 model_selection: selection("gpt-5"),
                 approved_fallbacks: None,
+                runtime_mode: None,
             },
         )
         .await
