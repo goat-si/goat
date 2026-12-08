@@ -163,6 +163,11 @@ import {
   workspaceDetailRouter,
 } from "./features/workspace/workspace-detail-selection";
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
+// Keep Android 15 Material 3 sheet corners consistent across every routed formSheet.
+const ANDROID_FORM_SHEET_OPTIONS = {
+  ...HORIZONTAL_FORM_SHEET_OPTIONS,
+  ...(Platform.OS === "android" ? { sheetCornerRadius: 28 } : {}),
+};
 type AppScreenOptions = NativeStackNavigationOptions & {
   readonly unstable_navigationItemStyle?: "editor";
   readonly unstable_headerMinimizationBehavior?: "onScrollUp" | "never";
@@ -657,7 +662,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: {
         ...SHEET_SOLID_HEADER_OPTIONS,
         title: "Start work",
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.92),
         sheetGrabberVisible: true,
       },
@@ -692,10 +697,9 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: PullRequestFilesSheet,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.6),
         sheetGrabberVisible: true,
-        sheetCornerRadius: Platform.OS === "android" ? 28 : undefined,
       },
     }),
     PullRequestReviewers: createNativeStackScreen({
@@ -703,7 +707,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: {
         ...DETAIL_HEADER_OPTIONS,
         ...FIXED_DUO_HEADER,
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.75),
         sheetGrabberVisible: true,
         headerBackVisible: false,
@@ -717,7 +721,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
           ? { presentation: "card", headerShown: false }
           : {
               ...DETAIL_HEADER_OPTIONS,
-              ...HORIZONTAL_FORM_SHEET_OPTIONS,
+              ...ANDROID_FORM_SHEET_OPTIONS,
               sheetAllowedDetents: formSheetDetents(0.75),
               sheetGrabberVisible: true,
               headerBackVisible: false,
@@ -732,7 +736,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
           ? { presentation: "card", headerShown: false }
           : {
               ...DETAIL_HEADER_OPTIONS,
-              ...HORIZONTAL_FORM_SHEET_OPTIONS,
+              ...ANDROID_FORM_SHEET_OPTIONS,
               sheetAllowedDetents: formSheetDetents(0.75),
               sheetGrabberVisible: true,
               headerBackVisible: false,
@@ -747,7 +751,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: {
         ...(Platform.OS === "android"
           ? { presentation: "fullScreenModal" as const }
-          : { ...SHEET_GLASS_HEADER_OPTIONS, ...HORIZONTAL_FORM_SHEET_OPTIONS }),
+          : { ...SHEET_GLASS_HEADER_OPTIONS, ...ANDROID_FORM_SHEET_OPTIONS }),
         sheetAllowedDetents: Platform.OS === "android" ? undefined : formSheetDetents(0.75),
         sheetGrabberVisible: Platform.OS !== "android",
       },
@@ -756,7 +760,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: PullRequestReviewSheet,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.75),
         sheetGrabberVisible: true,
       },
@@ -765,7 +769,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: PullRequestEditScreen,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.75),
         sheetGrabberVisible: true,
       },
@@ -892,7 +896,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
         // Android formSheets cannot host the keyboard-driven comment composer.
         ...(Platform.OS === "android"
           ? { presentation: "fullScreenModal" as const }
-          : HORIZONTAL_FORM_SHEET_OPTIONS),
+          : ANDROID_FORM_SHEET_OPTIONS),
         sheetAllowedDetents: Platform.OS === "android" ? undefined : formSheetDetents(0.55),
         sheetGrabberVisible: Platform.OS !== "android",
       },
@@ -943,7 +947,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadQueue: createNativeStackScreen({
       screen: ThreadQueueSheet,
       options: {
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
         sheetAllowedDetents: formSheetDetents(0.65, 0.95),
         sheetGrabberVisible: true,
@@ -952,7 +956,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadBackgroundWork: createNativeStackScreen({
       screen: ThreadBackgroundWorkSheet,
       options: {
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
         sheetAllowedDetents: formSheetDetents(0.5, 0.9),
         sheetGrabberVisible: true,
@@ -961,7 +965,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,
       options: {
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
         sheetAllowedDetents: formSheetDetents(0.5, 0.9),
         sheetGrabberVisible: true,
@@ -972,7 +976,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: `${THREAD_LINKING_PREFIX}/git`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.55),
         sheetGrabberVisible: true,
       },
@@ -982,7 +986,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: `${THREAD_LINKING_PREFIX}/pull-requests`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.55),
         sheetGrabberVisible: true,
       },
@@ -992,7 +996,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: `${THREAD_LINKING_PREFIX}/git/commit`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.8),
         sheetGrabberVisible: true,
       },
@@ -1002,7 +1006,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: `${THREAD_LINKING_PREFIX}/git/branches`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.55),
         sheetGrabberVisible: true,
       },
@@ -1011,7 +1015,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: GitConfirmSheet,
       linking: `${THREAD_LINKING_PREFIX}/git-confirm`,
       options: {
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: [0.55, 0.7],
         sheetGrabberVisible: true,
       },
@@ -1033,7 +1037,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
         ...(Platform.OS === "android"
           ? { presentation: "card" as const, headerShown: false }
           : {
-              ...HORIZONTAL_FORM_SHEET_OPTIONS,
+              ...ANDROID_FORM_SHEET_OPTIONS,
               sheetAllowedDetents: [0.55, 0.7],
               sheetGrabberVisible: true,
             }),
@@ -1046,7 +1050,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
         // Mount the iOS header immediately to avoid remounting the pairing form.
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
         title: "Pair a machine",
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: formSheetDetents(0.55),
         sheetGrabberVisible: true,
       },
@@ -1059,7 +1063,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
         // native header stack mounts without remounting the pairing form.
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
         title: "Pair a machine",
-        ...HORIZONTAL_FORM_SHEET_OPTIONS,
+        ...ANDROID_FORM_SHEET_OPTIONS,
         sheetAllowedDetents: [0.55, 0.7],
         sheetGrabberVisible: true,
       },

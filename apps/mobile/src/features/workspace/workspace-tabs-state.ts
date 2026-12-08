@@ -155,6 +155,51 @@ export function museDockBottomClearance(input: {
   return Math.max(input.bottomInset, 12) + (input.showsComposer ? 124 : 74) + 12;
 }
 
+/**
+ * Android docks the bottom navigation bar below the tab pane instead of overlaying iOS's
+ * floating Muse dock, so tab lists use the workspace bottom clearance instead of reserving
+ * 98–148dp of empty space.
+ */
+export function resolveWorkspaceTabBottomClearance(input: {
+  readonly platform: string;
+  readonly bottomInset: number;
+  readonly showsComposer: boolean;
+  readonly workspaceBottomClearance?: number | undefined;
+}): number {
+  if (input.platform === "android") {
+    return input.workspaceBottomClearance ?? Math.max(input.bottomInset, 16);
+  }
+  return museDockBottomClearance({
+    bottomInset: input.bottomInset,
+    showsComposer: input.showsComposer,
+  });
+}
+
+/**
+ * Target tab when pressing hardware Back from a non-home workspace tab on Android:
+ * prefers Bots when enabled, otherwise the first enabled tab, or null when already there.
+ */
+export function androidFallbackBackTab(
+  enabled: readonly WorkspaceTab[],
+  currentTab: WorkspaceTab,
+): WorkspaceTab | null {
+  const fallback = enabled.includes("bots") ? "bots" : enabled[0];
+  if (!fallback || currentTab === fallback) return null;
+  return fallback;
+}
+
+/**
+ * Resolves what Android hardware Back should do when a workspace tab has an inline search bar.
+ */
+export function androidInlineSearchBackAction(input: {
+  readonly platform: string;
+  readonly searchOpen: boolean;
+  readonly keyboardVisible: boolean;
+}): "dismiss-keyboard" | "close-search" | "ignore" {
+  if (input.platform !== "android" || !input.searchOpen) return "ignore";
+  return input.keyboardVisible ? "dismiss-keyboard" : "close-search";
+}
+
 export function workspaceSearchBottomClearance(input: {
   readonly bottomInset: number;
   readonly bottomBarInset?: number;

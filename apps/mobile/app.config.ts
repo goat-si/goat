@@ -367,7 +367,15 @@ const config: ExpoConfig = {
         recordAudioAndroid: false,
       },
     ],
-    ["expo-image-picker", { photosPermission: false, microphonePermission: false }],
+    [
+      "expo-image-picker",
+      {
+        photosPermission: false,
+        // Setting microphonePermission: false makes expo-image-picker emit
+        // tools:node="remove" for android.permission.RECORD_AUDIO, breaking voice input.
+        microphonePermission: "Allow GOAT 2 to use your microphone for voice input.",
+      },
+    ],
     [
       "expo-splash-screen",
       {
@@ -416,6 +424,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
+    "./plugins/withAndroidEdgeToEdgeTheme.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
     "./plugins/withAndroidPredictiveBackCompat.cjs",

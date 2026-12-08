@@ -5,12 +5,18 @@ import {
   settingsNavigationState,
   settingsOpenIn,
 } from "../settings/settings-navigation";
-import type { WorkspaceTab } from "./workspace-tabs-state";
+import {
+  androidFallbackBackTab,
+  resolveWorkspaceTabBottomClearance,
+  type WorkspaceTab,
+} from "./workspace-tabs-state";
+
+export { androidFallbackBackTab, resolveWorkspaceTabBottomClearance };
 
 /** Settings joins the two list tabs as a top-level Android destination. */
 export type AndroidWorkspaceNavigationTab = WorkspaceTab | "settings";
 
-const WORKSPACE_ROUTES = new Set(["Home", "Thread", "PullRequest"]);
+const WORKSPACE_ROUTES = new Set(["Home", "Thread", "PullRequest", "GoatBot"]);
 
 /** The Settings tab resets over Home alone so stale chat and PR history is dropped. */
 export function androidWorkspaceTabNavigationState(

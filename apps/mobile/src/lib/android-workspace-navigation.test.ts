@@ -6,6 +6,7 @@ import {
   type AndroidWorkspaceNavigationTab,
 } from "../features/workspace/android-workspace-tabs";
 import {
+  androidWorkspaceDestinationAnimation,
   linkedThreadStep,
   parentThreadIsBelow,
   resetAndroidWorkspace,
@@ -252,5 +253,13 @@ describe("Android Settings tab", () => {
       StackActions.push("SettingsUsageAccount"),
     );
     expect(selectedTab(account, "library")).toBe("library");
+  });
+
+  it("disables stack slide animation for split-view detail destinations including GoatBot", () => {
+    expect(androidWorkspaceDestinationAnimation("Thread", true)).toBe("none");
+    expect(androidWorkspaceDestinationAnimation("PullRequest", true)).toBe("none");
+    expect(androidWorkspaceDestinationAnimation("GoatBot", true)).toBe("none");
+    expect(androidWorkspaceDestinationAnimation("GoatBot", false)).toBeUndefined();
+    expect(androidWorkspaceDestinationAnimation("Settings", true)).toBeUndefined();
   });
 });
