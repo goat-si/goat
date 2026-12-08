@@ -77,6 +77,9 @@ On `goat2_refactor_v1_mirror_phase2`, base `e9b1e65843`, Linux (cc-05):
 - `packages/v1/contracts` `pnpm exec vp test run` -> 155 files, 1106 passed. `packages/v1/shared` -> 214 files passed
   (1 skipped), 2771 passed / 5 skipped. `packages/v1/client-runtime` -> 5092 passed.
 - `apps/web` `pnpm run typecheck` -> exit 0; `vite build` -> exit 0.
+- `apps/web` `pnpm exec vitest run --project unit` -> 793 files, 5436 passed, 1 failed, 1 skipped. The failure,
+  `src/host/remoteThreadOps.test.ts` "routes to the owner exactly the frames ..." (`memory_search` frame), fails the same
+  way on the base `e9b1e65843` (1 failed | 20 passed for that file), so it predates this change.
 - `pnpm --filter @goat/mobile typecheck` -> exit 0.
 - `apps/forge-helper` `pnpm run typecheck` -> exit 0; `pnpm run test` -> 211 passed, 278 passed / 1 skipped.
 - `node apps/forge-helper/scripts/check-v1.ts` -> the 3 vendored GitHub drifts Phase 1 recorded, nothing else.
