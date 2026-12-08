@@ -283,17 +283,42 @@ impl Actor {
                 #[cfg(test)]
                 Msg::InspectPreparation(f) => f(self),
                 Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
-                    // A run the host gave up on (its provider did not recover) is retried by sending
-                    // its messages again; otherwise only a failed workspace preparation is retried.
+                    // A run the host gave up on (its provider did not recover) or a usage-limited
+                    // run waiting for reset is retried by sending its messages again; otherwise
+                    // only a failed workspace preparation is retried.
+                    let usage_limited = self.usage_limited_retryable_run().filter(|run| {
+                        !skip_setup
+                            && expected_run_id
+                                .as_ref()
+                                .is_none_or(|expected| expected == run)
+                    });
                     let stalled = self.exhausted_run().filter(|run| {
                         !skip_setup
                             && expected_run_id
                                 .as_ref()
                                 .is_none_or(|expected| expected == run)
                     });
-                    let result = match stalled {
-                        Some(run_id) => self.retry_stalled_run(run_id).await,
-                        None => self.retry_preparation(skip_setup, expected_run_id),
+                    let result = match (usage_limited, stalled) {
+                        (Some(run_id), _) => self
+                            .retry_usage_limited_run(
+                                run_id,
+                                "retrying usage-limited run".to_owned(),
+                                None,
+                                false,
+                            )
+                            .await
+                            .and_then(|had_inputs| {
+                                if had_inputs {
+                                    Ok(())
+                                } else {
+                                    Err(Refusal::new(
+                                        Reason::NotAllowed,
+                                        "The stopped run has no message to send again; send a new message instead.",
+                                    ))
+                                }
+                            }),
+                        (None, Some(run_id)) => self.retry_stalled_run(run_id).await,
+                        (None, None) => self.retry_preparation(skip_setup, expected_run_id),
                     };
                     let _ = reply.send(result);
                 }
@@ -304,6 +329,14 @@ impl Actor {
                     let _ = reply.send(result);
                 }
                 Msg::ProviderWaitCheck => self.on_wait_check().await,
+                Msg::AutoResumeUsageLimited {
+                    request_id,
+                    reset_at,
+                    reply,
+                } => {
+                    let outcome = self.auto_resume_usage_limited(request_id, reset_at).await;
+                    let _ = reply.send(outcome);
+                }
                 Msg::IdleCheck(gen_) => {
                     if gen_ == self.idle_gen
                         && matches!(self.phase, Phase::Idle)

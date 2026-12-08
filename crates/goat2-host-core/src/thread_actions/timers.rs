@@ -390,47 +390,235 @@ pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
     }
 }
 
+/// One idle thread with an open `RequestKind::UsageLimit` request carrying a reset timestamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DueUsageLimit {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) request_id: goat2_contracts::RequestId,
+    pub(crate) reset_at: String,
+    pub(crate) due_ms: i64,
+}
+
+/// Tracks idle threads waiting on a `RequestKind::UsageLimit` reset time for
+/// `HostSettings.auto_resume_limited_threads`. Entries are retained while the setting is off (never
+/// dropped or spun on) so enabling the setting later immediately evaluates any due threads.
+#[derive(Default)]
+pub(crate) struct UsageLimitResumes {
+    entries: std::collections::HashMap<ThreadId, DueUsageLimit>,
+    seen: std::collections::HashMap<ThreadId, (u64, u64)>,
+    retry_at: std::collections::HashMap<ThreadId, (i64, u32)>,
+}
+
+impl UsageLimitResumes {
+    pub(crate) fn update(
+        &mut self,
+        card: &ThreadCard,
+        limit: Option<(goat2_contracts::RequestId, String)>,
+    ) {
+        let key = (card.card_seq, card.applied_seq);
+        if self.seen.get(&card.id).is_some_and(|seen| *seen >= key) {
+            return;
+        }
+        self.seen.insert(card.id.clone(), key);
+        self.retry_at.remove(&card.id);
+        if card.archived_at.is_none()
+            && card.active_run_id.is_none()
+            && let Some((request_id, reset_at)) = limit
+            && let Some(due_ms) = rules::parse_ms(&reset_at)
+        {
+            self.entries.insert(
+                card.id.clone(),
+                DueUsageLimit {
+                    thread_id: card.id.clone(),
+                    request_id,
+                    reset_at,
+                    due_ms,
+                },
+            );
+        } else {
+            self.entries.remove(&card.id);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &ThreadId, card_seq: u64) {
+        if self.seen.get(id).is_some_and(|(seen, _)| *seen > card_seq) {
+            return;
+        }
+        self.seen.insert(id.clone(), (card_seq, u64::MAX));
+        self.entries.remove(id);
+        self.retry_at.remove(id);
+    }
+
+    pub(crate) fn reseed<F>(&mut self, cards: Vec<ThreadCard>, mut lookup: F)
+    where
+        F: FnMut(&ThreadCard) -> Option<(goat2_contracts::RequestId, String)>,
+    {
+        let live: std::collections::HashSet<ThreadId> =
+            cards.iter().map(|card| card.id.clone()).collect();
+        self.entries.retain(|id, _| live.contains(id));
+        self.retry_at.retain(|id, _| live.contains(id));
+        for card in &cards {
+            let limit = lookup(card);
+            self.update(card, limit);
+        }
+    }
+
+    pub(crate) fn clear_retries(&mut self) {
+        self.retry_at.clear();
+    }
+
+    pub(crate) fn next_due(&self) -> Option<i64> {
+        self.entries
+            .values()
+            .map(|e| {
+                self.retry_at
+                    .get(&e.thread_id)
+                    .map_or(e.due_ms, |(at, _)| *at)
+                    .max(e.due_ms)
+            })
+            .min()
+    }
+
+    pub(crate) fn due(&self, now: i64) -> Vec<DueUsageLimit> {
+        self.entries
+            .values()
+            .filter(|e| {
+                e.due_ms <= now
+                    && self
+                        .retry_at
+                        .get(&e.thread_id)
+                        .is_none_or(|(at, _)| *at <= now)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn retry_later(&mut self, id: &ThreadId, now: i64) -> u32 {
+        let failures = self.retry_at.get(id).map_or(0, |(_, n)| *n) + 1;
+        let delay = (1_000_i64 << (failures - 1).min(6)).min(60_000);
+        self.retry_at.insert(id.clone(), (now + delay, failures));
+        failures
+    }
+
+    pub(crate) fn settled(&mut self, id: &ThreadId) {
+        self.entries.remove(id);
+        self.retry_at.remove(id);
+    }
+}
+
+fn usage_limit_for_card(
+    inner: &Inner,
+    card: &ThreadCard,
+) -> Option<(goat2_contracts::RequestId, String)> {
+    if card.archived_at.is_some() || card.active_run_id.is_some() || card.needs_you.is_none() {
+        return None;
+    }
+    let fold = inner.store.fold(&card.id)?;
+    let req = crate::core::actor::usage_limit::active_usage_limit_request(&fold.open_requests)?;
+    let reset_at = req.expires_at.clone()?;
+    Some((req.request_id.clone(), reset_at))
+}
+
+async fn dispatch_auto_resume(
+    host: &Host,
+    entry: &DueUsageLimit,
+) -> crate::core::actor::usage_limit::AutoResumeOutcome {
+    let Some(tx) = host.actor(&entry.thread_id) else {
+        return crate::core::actor::usage_limit::AutoResumeOutcome::Done;
+    };
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    if tx
+        .send(crate::core::actor::Msg::AutoResumeUsageLimited {
+            request_id: entry.request_id.clone(),
+            reset_at: entry.reset_at.clone(),
+            reply,
+        })
+        .is_err()
+    {
+        return crate::core::actor::usage_limit::AutoResumeOutcome::Retry;
+    }
+    rx.await
+        .unwrap_or(crate::core::actor::usage_limit::AutoResumeOutcome::Retry)
+}
+
 /// The longest single wait of the wake timer (see [wake_loop]).
 const WAKE_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 async fn wake_loop(host: Weak<Inner>) {
-    let (mut rx, seed) = {
+    let (mut rx, mut settings_rx, seed, initial_limits) = {
         let Some(inner) = host.upgrade() else { return };
         // Subscribe before reading the index: no change falls between the two.
-        (inner.cards_tx.subscribe(), inner.store.cards())
+        let cards_rx = inner.cards_tx.subscribe();
+        let settings_rx = inner.settings.watch();
+        let seed = inner.store.cards();
+        let limits: Vec<_> = seed
+            .iter()
+            .map(|card| usage_limit_for_card(&inner, card))
+            .collect();
+        (cards_rx, settings_rx, seed, limits)
     };
+    let mut auto_resume_enabled = settings_rx.borrow().auto_resume_limited_threads;
     let mut wakes = Wakes::default();
-    for card in seed {
+    let mut limit_resumes = UsageLimitResumes::default();
+    for (card, limit) in seed.into_iter().zip(initial_limits) {
+        limit_resumes.update(&card, limit);
         wakes.update(Arc::new(card));
     }
     loop {
         // Never one long sleep: tokio's clock stops while the Mac sleeps (CLOCK_UPTIME_RAW), so a
-        // snooze ending during a closed lid would wake that much late. Each wait is at most
-        // WAKE_RECHECK and the wall clock decides again.
-        let sleep = wakes.next_due().map(|due| {
+        // snooze or usage-limit reset ending during a closed lid would wake that much late. Each
+        // wait is at most WAKE_RECHECK and the wall clock decides again.
+        let next_due = match (
+            wakes.next_due(),
+            auto_resume_enabled
+                .then(|| limit_resumes.next_due())
+                .flatten(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let sleep = next_due.map(|due| {
             let wait = u64::try_from(due.saturating_sub(now_ms())).unwrap_or(0);
             tokio::time::sleep(std::time::Duration::from_millis(wait).min(WAKE_RECHECK))
         });
         tokio::select! {
             msg = rx.recv() => match msg {
-                Ok(crate::api::CardUpdate::Changed(card)) => wakes.update(card),
+                Ok(crate::api::CardUpdate::Changed(card)) => {
+                    let limit = host.upgrade().and_then(|inner| usage_limit_for_card(&inner, &card));
+                    limit_resumes.update(&card, limit);
+                    wakes.update(card);
+                }
                 Ok(crate::api::CardUpdate::Removed { thread_id, card_seq }) => {
-                    wakes.remove(&thread_id, card_seq)
+                    limit_resumes.remove(&thread_id, card_seq);
+                    wakes.remove(&thread_id, card_seq);
                 }
                 // Cards were missed (this receiver or the host's card relay fell behind): seed
                 // again from the store, dropping threads deleted in the gap.
                 Ok(crate::api::CardUpdate::Reset(_))
                 | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let Some(inner) = host.upgrade() else { return };
-                    wakes.reseed(inner.store.cards());
+                    let cards = inner.store.cards();
+                    limit_resumes.reseed(cards.clone(), |card| usage_limit_for_card(&inner, card));
+                    wakes.reseed(cards);
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+            changed = settings_rx.changed() => match changed {
+                Ok(()) => {
+                    let enabled = settings_rx.borrow_and_update().auto_resume_limited_threads;
+                    if !auto_resume_enabled && enabled {
+                        limit_resumes.clear_retries();
+                    }
+                    auto_resume_enabled = enabled;
+                }
+                Err(_) => return,
             },
             () = async { sleep.expect("guarded").await }, if sleep.is_some() => {
                 let Some(inner) = host.upgrade() else { return };
                 let host_ref = Host { inner };
                 let now = now_ms();
+                // Retire expired snoozes first so auto-resume sees the retired snooze state.
                 for card in wakes.due(now) {
                     match wake(&host_ref, &card) {
                         WakeResult::Retry => {
@@ -442,6 +630,31 @@ async fn wake_loop(host: Weak<Inner>) {
                         WakeResult::Done => wakes.settled(&card.id),
                         WakeResult::Raced => {
                             wakes.redecide(&card.id, host_ref.inner.store.card(&card.id));
+                        }
+                    }
+                }
+                if auto_resume_enabled {
+                    for entry in limit_resumes.due(now) {
+                        match dispatch_auto_resume(&host_ref, &entry).await {
+                            crate::core::actor::usage_limit::AutoResumeOutcome::Done => {
+                                limit_resumes.settled(&entry.thread_id);
+                            }
+                            crate::core::actor::usage_limit::AutoResumeOutcome::Skip => {
+                                // Condition may change later (e.g. a temporary hold or another
+                                // open request clears, or a newer card updates the tracker):
+                                // back off cleanly instead of dropping or busy-looping.
+                                limit_resumes.retry_later(&entry.thread_id, now);
+                            }
+                            crate::core::actor::usage_limit::AutoResumeOutcome::Retry => {
+                                let failures = limit_resumes.retry_later(&entry.thread_id, now);
+                                if failures == 1 || failures % 10 == 0 {
+                                    tracing::warn!(
+                                        thread = %entry.thread_id,
+                                        failures,
+                                        "usage-limit auto-resume failed; retrying"
+                                    );
+                                }
+                            }
                         }
                     }
                 }

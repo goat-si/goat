@@ -352,6 +352,21 @@ impl AccountUsage {
             status_detail: None,
         })
     }
+
+    /// Latest future `resets_at` across exhausted rate-limit windows at `now_ms`.
+    pub fn usage_limit_reset_at(&self, now_ms: i64) -> Option<String> {
+        let windows = self.merged.as_ref().map(windows)?;
+        windows
+            .into_iter()
+            .filter(|w| w.exhausted.unwrap_or(w.used_percent >= 100.0))
+            .filter_map(|w| {
+                let at = w.resets_at?;
+                let ms = goat2_engine_api::parse_rfc3339_ms(&at)?;
+                (ms > now_ms).then_some((ms, at))
+            })
+            .max_by_key(|(ms, _)| *ms)
+            .map(|(_, at)| at)
+    }
 }
 
 #[derive(Debug, Default)]

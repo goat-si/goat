@@ -414,6 +414,18 @@ impl HelperEventRedactor {
                 }
                 out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }
+            EngineEvent::UsageLimited {
+                turn_id,
+                mut message,
+                reset_at,
+            } => {
+                self.redaction.scrub_string_in_place(&mut message);
+                out.push(EngineEvent::UsageLimited {
+                    turn_id,
+                    message,
+                    reset_at,
+                });
+            }
             EngineEvent::Exited { mut reason } => {
                 self.flush_all_pending_deltas(&mut out);
                 self.redaction.scrub_string_in_place(&mut reason);
@@ -554,4 +566,31 @@ fn secret_prefix_holdback(text: &str, needles: &[(String, &'static str)]) -> usi
         }
     }
     hold
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_event_redacts_secrets_in_usage_limited() {
+        let secret = "super-secret-helper-token-1234";
+        let redaction = Arc::new(HelperRedaction::from_server_password(Some(secret), None));
+        let mut redactor = HelperEventRedactor::new(redaction);
+        let ev = EngineEvent::UsageLimited {
+            turn_id: Some("turn-1".into()),
+            message: format!("Usage limit reached for {secret}"),
+            reset_at: Some("2027-01-15T10:00:00.000Z".into()),
+        };
+        let out = redactor.apply(ev);
+        assert_eq!(out.len(), 1);
+        let EngineEvent::UsageLimited {
+            message, reset_at, ..
+        } = &out[0]
+        else {
+            panic!("expected UsageLimited");
+        };
+        assert!(!message.contains(secret), "{message}");
+        assert_eq!(reset_at.as_deref(), Some("2027-01-15T10:00:00.000Z"));
+    }
 }

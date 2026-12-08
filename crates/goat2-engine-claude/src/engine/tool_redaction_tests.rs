@@ -248,6 +248,8 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
         saw_text: false,
         auth_failure: false,
         usage_limit: false,
+        usage_limit_reset_at: None,
+        usage_limit_emitted: false,
         held_result: None,
         absorbed_result: false,
         prompt_uuid: None,
@@ -716,5 +718,86 @@ fn can_use_tool_full_access_auto_allows_goat_mcp_writes_but_still_denies_cua() {
     assert_eq!(
         frames[0]["response"]["response"]["message"],
         "Computer use is not attached to this thread."
+    );
+}
+
+#[test]
+fn rate_limit_and_api_retry_emit_usage_limited_and_redact_secrets() {
+    let secret = "goat-session-tok-999";
+    let (inner, mut rx) = test_inner_with_events(secret, &[]);
+    // Direct UsageLimited emission redacts session secrets.
+    inner.emit(EngineEvent::UsageLimited {
+        turn_id: Some("turn-redact".into()),
+        message: format!("Rate limited for {secret}"),
+        reset_at: Some("2027-01-15T10:00:00.000Z".into()),
+    });
+    let ev = rx.try_recv().expect("usage limited event");
+    let EngineEvent::UsageLimited {
+        message, reset_at, ..
+    } = ev
+    else {
+        panic!("expected UsageLimited, got {ev:?}");
+    };
+    assert!(!message.contains(secret), "{message}");
+    assert_eq!(reset_at.as_deref(), Some("2027-01-15T10:00:00.000Z"));
+
+    // Rejected rate_limit_event with an active turn emits UsageLimited with epoch resetsAt.
+    let mut turn = Turn {
+        id: "turn-rl-1".into(),
+        confirmed: true,
+        interrupted: false,
+        steered: false,
+        steers: HashMap::new(),
+        tools: HashMap::new(),
+        held_text: None,
+        blocks: HashMap::new(),
+        stream_message: None,
+        stream_usage: None,
+        last_usage: None,
+        auto_compact_window: None,
+        held_for_interrupt: None,
+        saw_text: false,
+        auth_failure: false,
+        usage_limit: false,
+        usage_limit_reset_at: None,
+        usage_limit_emitted: false,
+        held_result: None,
+        absorbed_result: false,
+        prompt_uuid: None,
+        prompt_started: true,
+        run_id: None,
+        started_reported: true,
+    };
+    {
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(turn);
+        inner.on_message(
+            &mut state,
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "rejected",
+                    "rateLimitType": "five_hour",
+                    "utilization": 1.0,
+                    "resetsAt": 1800000000
+                }
+            }),
+        );
+        turn = state.turn.take().unwrap();
+        assert!(turn.usage_limit);
+        assert!(turn.usage_limit_emitted);
+        assert!(turn.usage_limit_reset_at.is_some());
+    }
+    let events = drain_events(&mut rx);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EngineEvent::UsageLimited {
+                turn_id: Some(t),
+                reset_at: Some(r),
+                ..
+            } if t == "turn-rl-1" && r.ends_with('Z')
+        )),
+        "expected UsageLimited from rejected rate_limit_event: {events:?}"
     );
 }

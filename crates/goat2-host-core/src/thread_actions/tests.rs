@@ -937,6 +937,129 @@ fn the_wake_tracker_decides_again_after_a_lost_race_and_a_reseed_drops_deleted_t
     );
 }
 
+#[test]
+fn usage_limit_keeps_snooze_unless_real_asks_or_resends_are_open_and_allows_snooze_and_settle() {
+    let mut c = card();
+    c.status = ThreadStatus::NeedsYou;
+    c.needs_you = Some(NeedsYou {
+        kind: RequestKind::UsageLimit,
+        summary: "Usage limit reached.".into(),
+    });
+    c.open_asks = 0;
+    c.open_resends = None;
+    snoozed(&mut c, NOW + 60_000, NOW - 1_000);
+    assert!(
+        rules::is_snoozed(&c, &CardTimes::of(&c), NOW),
+        "a standalone usage_limit request must not wake its own snooze"
+    );
+    let mut with_ask = c.clone();
+    with_ask.open_asks = 1;
+    assert!(
+        !rules::is_snoozed(&with_ask, &CardTimes::of(&with_ask), NOW),
+        "an open ask alongside usage_limit wakes the snooze"
+    );
+    let mut with_resend = c.clone();
+    with_resend.open_resends = Some(1);
+    assert!(
+        !rules::is_snoozed(&with_resend, &CardTimes::of(&with_resend), NOW),
+        "an open resend alongside usage_limit wakes the snooze"
+    );
+
+    let mut f = Fold::default();
+    f.open_requests.push(RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        opened_at: Some(at(NOW - 500)),
+        request_id: RequestId::from("usage_limit:1:run_1"),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::UsageLimit,
+        summary: "Usage limit reached.".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: None,
+        expires_at: Some(at(NOW + 60_000)),
+        secret: None,
+        handoff: None,
+        code_cell_approval: None,
+    });
+    assert!(
+        decide(
+            &OrganizeOp::Snooze {
+                snoozed_until: at(NOW + 60_000)
+            },
+            &c,
+            &f,
+            &facts(),
+            NOW
+        )
+        .is_ok(),
+        "a thread with an open usage_limit request must be snoozable"
+    );
+    let settle_plan = decide(
+        &OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
+        &c,
+        &f,
+        &facts(),
+        NOW,
+    )
+    .expect("settling a usage-limited thread must withdraw the usage_limit request");
+    assert_eq!(
+        settle_plan.cancel_requests,
+        vec![RequestId::from("usage_limit:1:run_1")]
+    );
+}
+
+#[test]
+fn usage_limit_resume_tracker_schedules_backs_off_clears_and_reseeds() {
+    use super::timers::UsageLimitResumes;
+    let mut tracker = UsageLimitResumes::default();
+    let mut c = card().tap_seq(1, 1);
+    let req = RequestId::from("usage_limit:1:run_1");
+    tracker.update(&c, Some((req.clone(), at(NOW + 5_000))));
+    assert_eq!(tracker.next_due(), Some(NOW + 5_000));
+    assert!(tracker.due(NOW + 4_999).is_empty());
+    assert_eq!(tracker.due(NOW + 5_000).len(), 1);
+
+    // Active run or archived thread clears the entry.
+    let mut running = c.clone().tap_seq(2, 2);
+    running.active_run_id = Some(goat2_contracts::RunId::from("run_2"));
+    tracker.update(&running, Some((req.clone(), at(NOW + 5_000))));
+    assert_eq!(tracker.next_due(), None);
+
+    // Back to idle with newer seq re-registers and supports retry backoff + clear_retries.
+    c = c.tap_seq(3, 3);
+    tracker.update(&c, Some((req.clone(), at(NOW + 1_000))));
+    assert_eq!(tracker.retry_later(&c.id, NOW + 1_000), 1);
+    assert_eq!(tracker.next_due(), Some(NOW + 2_000));
+    assert!(tracker.due(NOW + 1_500).is_empty());
+    tracker.clear_retries();
+    assert_eq!(tracker.next_due(), Some(NOW + 1_000));
+    assert_eq!(tracker.due(NOW + 1_000).len(), 1);
+
+    // Older card seq never overwrites newer state; reseed drops deleted threads.
+    let stale = c.clone().tap_seq(2, 99);
+    tracker.update(&stale, None);
+    assert_eq!(tracker.next_due(), Some(NOW + 1_000));
+
+    let mut kept = card().tap_seq(1, 1);
+    kept.id = ThreadId::from("kept-ul");
+    let kept_req = RequestId::from("usage_limit:1:run_kept");
+    tracker.reseed(vec![kept.clone()], |card| {
+        (card.id == kept.id).then(|| (kept_req.clone(), at(NOW + 9_000)))
+    });
+    assert_eq!(tracker.next_due(), Some(NOW + 9_000));
+    tracker.settled(&kept.id);
+    assert_eq!(tracker.next_due(), None);
+}
+
 trait TapSeq {
     fn tap_seq(self, card_seq: u64, applied_seq: u64) -> Self;
 }

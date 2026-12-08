@@ -22,5 +22,28 @@ describe("cardSnoozed", () => {
     expect(cardSnoozed(base({ status: "failed", latestRunCompletedAt: at(-20) }), NOW)).toBe(true);
     expect(cardSnoozed(base({ status: "failed", latestRunCompletedAt: at(-5) }), NOW)).toBe(false);
     expect(cardSnoozed(base({ status: "failed", snoozedAt: null }), NOW)).toBe(false);
+    expect(
+      cardSnoozed(
+        base({ status: "needs_you", needsYou: { kind: "usage_limit" }, openAsks: 0 }),
+        NOW,
+      ),
+    ).toBe(true);
+    expect(
+      cardSnoozed(
+        base({ status: "needs_you", needsYou: { kind: "usage_limit" }, openAsks: 1 }),
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      cardSnoozed(
+        base({
+          status: "needs_you",
+          needsYou: { kind: "usage_limit" },
+          openAsks: 0,
+          openResends: 1,
+        } as SnoozeFields),
+        NOW,
+      ),
+    ).toBe(false);
   });
 });

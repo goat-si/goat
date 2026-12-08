@@ -128,15 +128,14 @@ impl Actor {
         };
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).
-        if self
-            .write_durable(vec![LogEvent::RunStarted(RunStarted {
-                run_id: run_id.clone(),
-                input_ids: input_ids.clone(),
-                generation: self.host.inner.opts.host_generation,
-                engine_ref,
-            })])
-            .is_err()
-        {
+        let mut start_events = self.withdraw_usage_limit_events("a new run started");
+        start_events.push(LogEvent::RunStarted(RunStarted {
+            run_id: run_id.clone(),
+            input_ids: input_ids.clone(),
+            generation: self.host.inner.opts.host_generation,
+            engine_ref,
+        }));
+        if self.write_durable(start_events).is_err() {
             self.phase = Phase::Idle;
             return;
         }
@@ -717,6 +716,7 @@ impl Actor {
                         .map(|(reason, stopped_by)| Box::new(InterruptedBy { reason, stopped_by })),
                     steers: RunSteers::default(),
                     digest_capture: Box::new(digest_capture),
+                    usage_limited: false,
                 });
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
@@ -921,6 +921,7 @@ impl Actor {
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     digest_capture: Box::default(),
+                    usage_limited: false,
                 });
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.

@@ -14,14 +14,16 @@ export interface SnoozeFields {
   readonly needsYou?: { readonly kind: string } | null | undefined;
   readonly needsYouAt?: string | null | undefined;
   readonly openAsks?: number | null | undefined;
+  readonly openResends?: number | null | undefined;
   readonly status: string;
   readonly latestRunCompletedAt?: string | null | undefined;
 }
 
 /**
  * True when a snooze is still in force at `now` (epoch ms), unless the thread raised its hand after
- * the snooze: any request other than one question asked before the snooze wakes it, as does a run
- * that failed after the snooze. Unknown timestamps keep the thread visible.
+ * the snooze: any request other than one question asked before the snooze (or a standalone usage
+ * limit with no open asks or resends) wakes it, as does a run that failed after the snooze.
+ * Unknown timestamps keep the thread visible.
  */
 export function cardSnoozed(card: SnoozeFields, now: number): boolean {
   const until = parseIsoMs(card.snoozedUntil);
@@ -29,9 +31,13 @@ export function cardSnoozed(card: SnoozeFields, now: number): boolean {
   const snoozedAt = parseIsoMs(card.snoozedAt);
   const needs = card.needsYou;
   if (needs) {
-    if (needs.kind !== "question") return false;
-    const opened = parseIsoMs(card.needsYouAt);
-    if (snoozedAt === null || opened === null || (card.openAsks ?? 0) > 1 || opened > snoozedAt) return false;
+    if (needs.kind === "usage_limit") {
+      if ((card.openAsks ?? 0) > 0 || (card.openResends ?? 0) > 0) return false;
+    } else {
+      if (needs.kind !== "question") return false;
+      const opened = parseIsoMs(card.needsYouAt);
+      if (snoozedAt === null || opened === null || (card.openAsks ?? 0) > 1 || opened > snoozedAt) return false;
+    }
   }
   if (card.status === "failed") {
     if (snoozedAt === null) return false;

@@ -489,9 +489,16 @@ impl Actor {
                         .cancel_requests
                         .iter()
                         .map(|request_id| {
+                            let is_usage_limit = fold.open_requests.iter().any(|r| {
+                                &r.request_id == request_id && r.kind == RequestKind::UsageLimit
+                            });
                             LogEvent::RequestResolved(RequestResolved {
                                 request_id: request_id.clone(),
-                                outcome: RequestOutcome::Cancel,
+                                outcome: if is_usage_limit {
+                                    RequestOutcome::Withdrawn
+                                } else {
+                                    RequestOutcome::Cancel
+                                },
                                 option_id: None,
                                 text: None,
                                 answers: None,
@@ -534,6 +541,19 @@ impl Actor {
         // so the engine is never told about a withdrawal.
         self.continuations
             .retain(|(input, _)| !plan.cancel_inputs.contains(input));
+        // Any explicit user organization affecting snooze/settlement revokes actor-owned snooze
+        // provenance so manual snoozes are never cleared as usage-limit snoozes.
+        if matches!(
+            op,
+            crate::thread_actions::OrganizeOp::Snooze { .. }
+                | crate::thread_actions::OrganizeOp::Unsnooze
+                | crate::thread_actions::OrganizeOp::Settle { .. }
+        ) {
+            self.usage_limit_snooze = None;
+            if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. }) {
+                self.usage_limit_snooze_attempted_until = None;
+            }
+        }
         // v1 detaches the provider sessions on `thread.settle` (Orchestrator.ts:2884-2888;
         // owner parity decision 2026-11-29): the engine stops now, not at the idle timeout. A
         // settle is admitted only on an idle thread with no engine request open.

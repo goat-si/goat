@@ -32,6 +32,8 @@ mod side_chat;
 mod stop_agents;
 #[path = "core_behaviour/tool_output.rs"]
 mod tool_output;
+#[path = "core_behaviour/usage_limit.rs"]
+mod usage_limit;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

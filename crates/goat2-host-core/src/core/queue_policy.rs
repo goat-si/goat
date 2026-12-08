@@ -37,11 +37,22 @@ pub(super) fn take_batch(pending: &[QueuedInput], bot: bool) -> Vec<QueuedInput>
     oldest_batch(pending)
 }
 
-/// The oldest input alone, or the contiguous collect run it starts.
+/// The oldest input alone, every retry input belonging to the head's failed run, or the
+/// contiguous collect run it starts.
 fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     let Some(head) = pending.first() else {
         return Vec::new();
     };
+    if let Some(origin_run) = super::actor::usage_limit::retry_origin_run_of_input(&head.input_id) {
+        return pending
+            .iter()
+            .filter(|q| {
+                super::actor::usage_limit::retry_origin_run_of_input(&q.input_id)
+                    == Some(origin_run)
+            })
+            .cloned()
+            .collect();
+    }
     if head.mode == InputMode::Collect {
         pending
             .iter()
@@ -436,6 +447,20 @@ mod tests {
                 input("second", InputMode::Collect, false)
             ])),
             ids(&[first])
+        );
+        // Usage-limit retry followups for the same originating run batch into one run without
+        // absorbing unrelated later messages (even if an unrelated message arrived between partial
+        // retry admissions across a crash).
+        let r1 = input("retry:run_1:in_1", InputMode::Followup, false);
+        let r2 = input("retry:run_1:in_2", InputMode::Followup, false);
+        let after = input("after", InputMode::Followup, false);
+        assert_eq!(
+            ids(&coding(&[r1.clone(), r2.clone(), after.clone()])),
+            ids(&[r1.clone(), r2.clone()])
+        );
+        assert_eq!(
+            ids(&coding(&[r1.clone(), after.clone(), r2.clone()])),
+            ids(&[r1, r2])
         );
     }
 
