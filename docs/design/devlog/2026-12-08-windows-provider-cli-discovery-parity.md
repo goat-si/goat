@@ -94,6 +94,13 @@ Observed on 2587bcafcae (macOS host):
   probe identity for an earlier script before a later exe, and asked that a refused script block
   every fallback. All fixed in 2587bcafcae except Codex's carried #4456 rule (see Decisions).
 
+Reported by the coordinator, real Windows x64 at 002686239e4: `goat2-engine-codex` did not compile
+(`std_finds_native` was renamed `std_native` in round 2 but one call kept the old name), and two
+`command_path` tests found the machine's own `%USERPROFILE%\.grok\bin\grok.exe` through the host
+PATH that std's folder list includes. Fixed after that: the Codex call; std's folders are now
+passed in (`use_installed_fallback`, `resolve_executable_in`), the host's in production and none
+in tests, so an installed CLI on the test machine no longer leaks in.
+
 NOT RUN: Windows compilation and tests of the `cfg(windows)` code (no Windows target on this
 host; the `#[cfg(windows)]` Codex tests and the ignored Store-app smoke); a real Windows install of
 each CLI; the packaged app end to end; full CI.

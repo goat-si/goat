@@ -241,7 +241,7 @@ fn default_uses_the_packaged_cli_only_when_path_cannot_supply_one() {
     let packaged = resources.join("codex.exe");
     let resolve = || {
         let mut options = options_with_path(&bin);
-        super::use_installed_fallback(&mut options, || None, || Some(package.clone()));
+        super::use_installed_fallback(&mut options, &[], || None, || Some(package.clone()));
         options.program
     };
     assert_eq!(resolve(), Path::new("codex"), "no CLI in the package");
@@ -250,11 +250,12 @@ fn default_uses_the_packaged_cli_only_when_path_cannot_supply_one() {
     std::fs::write(bin.join("codex.cmd"), b"@echo custom wrapper").unwrap();
     assert_eq!(resolve(), packaged, "a foreign script is never started");
     let mut options = options_with_path(&bin);
-    super::use_installed_fallback(&mut options, || None, || None);
+    super::use_installed_fallback(&mut options, &[], || None, || None);
     assert!(crate::probe::resolve_binary(&options.program, &options).is_none());
     std::fs::write(bin.join("codex.exe"), b"").unwrap();
     super::use_installed_fallback(
         &mut options,
+        &[],
         || panic!("PATH should win"),
         || panic!("PATH should win"),
     );
@@ -286,6 +287,7 @@ fn default_takes_the_standalone_install_before_the_desktop_package() {
         let mut options = options_with_path(&bin);
         super::use_installed_fallback(
             &mut options,
+            &[],
             || Some(standalone.clone()),
             || Some(package.clone()),
         );
@@ -304,6 +306,7 @@ fn default_takes_the_standalone_install_before_the_desktop_package() {
         options_with_path(Path::new(&format!("{};{}", bin.display(), later.display())));
     super::use_installed_fallback(
         &mut options,
+        &[],
         || Some(standalone.clone()),
         || Some(package.clone()),
     );

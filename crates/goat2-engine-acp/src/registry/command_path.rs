@@ -232,6 +232,20 @@ pub fn resolve_executable(
     platform: &str,
     environment: &Environment,
 ) -> Option<PathBuf> {
+    resolve_executable_in(command, platform, environment, &|| {
+        goat2_engine_api::windows_installs::host_std_folders()
+    })
+}
+
+/// [resolve_executable] with std's own Windows folders from `std_folders` (this host's
+/// [host_std_folders](goat2_engine_api::windows_installs::host_std_folders) in production, fixed
+/// ones in tests so a CLI installed on the machine running them does not leak in).
+fn resolve_executable_in(
+    command: &str,
+    platform: &str,
+    environment: &Environment,
+    std_folders: &dyn Fn() -> Vec<String>,
+) -> Option<PathBuf> {
     let found = search_path(command, platform, environment);
     if platform != "win32"
         || command.contains(['/', '\\'])
@@ -239,8 +253,7 @@ pub fn resolve_executable(
     {
         return found;
     }
-    let std_folders = goat2_engine_api::windows_installs::host_std_folders();
-    windows_launch_target(Path::new(command), environment, &std_folders).or(found)
+    windows_launch_target(Path::new(command), environment, &std_folders()).or(found)
 }
 
 /// [resolve_executable] without the Windows install fallback: a path as given, a bare name on PATH.
@@ -435,6 +448,12 @@ mod tests {
             .collect()
     }
 
+    /// [resolve_executable] with none of the host's own folders, so a CLI installed on the machine
+    /// running the tests (on its PATH, say) is not found.
+    fn resolve_in(command: &str, platform: &str, environment: &Environment) -> Option<PathBuf> {
+        resolve_executable_in(command, platform, environment, &Vec::new)
+    }
+
     #[test]
     fn merge_and_preferred_path() {
         assert_eq!(
@@ -543,12 +562,12 @@ mod tests {
         ] {
             let cli = local.join(install_path);
             std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
-            assert_eq!(resolve_executable(name, "win32", &environment), None);
+            assert_eq!(resolve_in(name, "win32", &environment), None);
             std::fs::write(&cli, b"").unwrap();
-            assert_eq!(resolve_executable(name, "win32", &environment), Some(cli));
+            assert_eq!(resolve_in(name, "win32", &environment), Some(cli));
             let preferred = bin.join(format!("{name}.exe"));
             std::fs::write(&preferred, b"").unwrap();
-            let found = resolve_executable(name, "win32", &environment).unwrap();
+            let found = resolve_in(name, "win32", &environment).unwrap();
             assert!(
                 found
                     .to_string_lossy()
@@ -557,7 +576,7 @@ mod tests {
         }
         let override_path = dir.path().join("custom").join("devin.exe");
         assert_eq!(
-            resolve_executable(override_path.to_str().unwrap(), "win32", &environment),
+            resolve_in(override_path.to_str().unwrap(), "win32", &environment),
             None
         );
     }
@@ -592,38 +611,35 @@ mod tests {
         for (name, installed) in [("devin", &devin_cli), ("grok", &grok)] {
             // A script where the installer puts its native CLI is never taken.
             place(&installed.with_extension("cmd"));
-            assert_eq!(resolve_executable(name, "win32", &environment), None);
+            assert_eq!(resolve_in(name, "win32", &environment), None);
             place(installed);
             assert_eq!(
-                resolve_executable(name, "win32", &environment).as_ref(),
+                resolve_in(name, "win32", &environment).as_ref(),
                 Some(installed)
             );
             assert_eq!(
-                resolve_executable(&name.to_uppercase(), "win32", &environment).as_ref(),
+                resolve_in(&name.to_uppercase(), "win32", &environment).as_ref(),
                 Some(installed)
             );
             // Off Windows the same files are not looked for.
-            assert_eq!(resolve_executable(name, "linux", &environment), None);
+            assert_eq!(resolve_in(name, "linux", &environment), None);
         }
         place(&desktop);
         assert_eq!(
-            resolve_executable("devin", "win32", &environment),
+            resolve_in("devin", "win32", &environment),
             Some(devin_cli.clone())
         );
         std::fs::remove_file(&devin_cli).unwrap();
-        assert_eq!(
-            resolve_executable("devin", "win32", &environment),
-            Some(desktop)
-        );
+        assert_eq!(resolve_in("devin", "win32", &environment), Some(desktop));
         // An explicit path is probed as given, never replaced by an install.
         let custom = dir.path().join("custom").join("grok.exe");
         assert_eq!(
-            resolve_executable(custom.to_str().unwrap(), "win32", &environment),
+            resolve_in(custom.to_str().unwrap(), "win32", &environment),
             None
         );
         // Any PATH hit keeps the launch, a script GOAT will not run included.
         place(&bin.join("grok.cmd"));
-        let found = resolve_executable("grok", "win32", &environment).unwrap();
+        let found = resolve_in("grok", "win32", &environment).unwrap();
         assert!(
             found
                 .to_string_lossy()
@@ -639,22 +655,22 @@ mod tests {
             format!("{};{}", bin.display(), later.display()),
         );
         assert_eq!(
-            resolve_executable("grok", "win32", &both),
+            resolve_in("grok", "win32", &both),
             Some(later.join("grok.exe"))
         );
         both.insert("PATHEXT".into(), ".CMD".into());
         assert_eq!(
-            resolve_executable("grok", "win32", &both),
+            resolve_in("grok", "win32", &both),
             Some(later.join("grok.exe"))
         );
         // A relative or empty root is not a profile folder.
         for root in ["Profile", ""] {
             let relative = env(&[("USERPROFILE", root), ("PATHEXT", ".EXE")]);
-            assert_eq!(resolve_executable("grok", "win32", &relative), None);
+            assert_eq!(resolve_in("grok", "win32", &relative), None);
         }
         // Only the listed names have installs.
         place(&profile.join(".grok").join("bin").join("agent.exe"));
-        assert_eq!(resolve_executable("agent", "win32", &environment), None);
+        assert_eq!(resolve_in("agent", "win32", &environment), None);
     }
 
     /// The launch takes the install only for a bare name PATH has nothing for, and it is the file
@@ -680,7 +696,7 @@ mod tests {
         assert_eq!(launch(&environment, &[]), Some(grok.clone()));
         assert_eq!(
             launch(&environment, &[]),
-            resolve_executable("grok", "win32", &environment)
+            resolve_in("grok", "win32", &environment)
         );
         for program in [
             "grok.exe".to_owned(),

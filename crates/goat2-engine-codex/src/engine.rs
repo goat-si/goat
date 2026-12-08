@@ -481,6 +481,7 @@ pub(crate) fn instance_options(
     if launch.is_none_or(|spec| spec.binary.is_none()) {
         crate::windows_program::use_installed_fallback(
             &mut out,
+            &goat2_engine_api::windows_installs::host_std_folders(),
             crate::windows_program::standalone_install,
             crate::windows_program::registered_desktop_root,
         );
