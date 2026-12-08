@@ -48,18 +48,18 @@ export function isMissingKeychainEntitlementError(error: unknown): boolean {
 let cachedIsIosSimulator: boolean | undefined;
 
 /**
- * Strictly `true` only on an iOS Simulator (`Platform.OS === "ios"` AND `Device.isDevice === false`).
- * Lazily imported so Node unit tests that never mock `react-native`/`expo-device` are unaffected
- * and physical iOS devices always return `false`.
+ * Strictly `true` only on an iOS Simulator (`Device.isDevice === false` on iOS or iPadOS).
+ * Lazily imported so Node unit tests that never mock `expo-device` are unaffected and physical
+ * iOS devices always return `false`. Reads expo-device only: a dynamic `import("react-native")`
+ * makes Metro read every react-native export, and the deprecated PushNotificationIOS getter throws
+ * (`new NativeEventEmitter()` without its native module), which killed the Release simulator app.
  */
 export async function isIosSimulatorAsync(): Promise<boolean> {
   if (cachedIsIosSimulator !== undefined) return cachedIsIosSimulator;
   try {
-    const [{ Platform }, Device] = await Promise.all([
-      import("react-native"),
-      import("expo-device"),
-    ]);
-    cachedIsIosSimulator = Platform.OS === "ios" && Device.isDevice === false;
+    const Device = await import("expo-device");
+    cachedIsIosSimulator =
+      Device.isDevice === false && (Device.osName === "iOS" || Device.osName === "iPadOS");
   } catch {
     cachedIsIosSimulator = false;
   }

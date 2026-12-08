@@ -65,6 +65,7 @@
   "settings.machines.onThisMac": "Auf dieser Maschine",
   "settings.machines.pairing": "Kopplung",
   "settings.machines.peerConnect": "Verbinden",
+  "settings.machines.peerConnectRetry": "Erneut versuchen",
   "settings.machines.peerConnected": "Verbunden",
   "settings.machines.peerConnecting": "Verbindung wird hergestellt…",
   "settings.machines.phoneNotificationsLine": "Sende Bot-Aktivität als Benachrichtigungen und Live Activities an dein Handy.",

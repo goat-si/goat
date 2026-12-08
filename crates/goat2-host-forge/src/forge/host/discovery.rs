@@ -6,7 +6,7 @@ use super::*;
 pub const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
 /// Default TTL for per-(repo, branch) open-PR discovery cache entries
 /// (v1 `PR_LOOKUP_CACHE_TTL`, `apps/server/src/git/gitManagerLimits.ts:6`).
-pub const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+pub const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 /// Upper bound on cached `(canonical_cwd, branch)` discovery entries.
 pub(super) const DISCOVERY_CACHE_CAPACITY: usize = 256;
 
@@ -67,6 +67,12 @@ impl ForgeHost {
     }
 
     pub fn invalidate_discovery_cache(&self, cwd: &Path, branch: Option<&str>) {
+        self.invalidate_discovery_cache_silent(cwd, branch);
+        let _ = self.discovery_invalidated.send(cwd.to_path_buf());
+    }
+
+    /// Clear the discovery cache without notifying the reactor already doing the read.
+    pub fn invalidate_discovery_cache_silent(&self, cwd: &Path, branch: Option<&str>) {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
         let next_epoch = cache
@@ -89,9 +95,44 @@ impl ForgeHost {
         }
     }
 
+    pub fn subscribe_discovery_invalidations(&self) -> broadcast::Receiver<PathBuf> {
+        self.discovery_invalidated.subscribe()
+    }
+
+    #[doc(hidden)]
+    pub fn discovery_invalidation_receivers(&self) -> usize {
+        self.discovery_invalidated.receiver_count()
+    }
+
+    /// Read local branch identity without contacting a forge.
+    pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
+        let head = self
+            .git
+            .stdout(
+                "read discovery head",
+                cwd,
+                &["rev-parse", "--verify", "HEAD"],
+            )
+            .await
+            .ok()?;
+        let upstream = self
+            .git
+            .stdout(
+                "read discovery upstream",
+                cwd,
+                &["rev-parse", "--verify", "@{upstream}"],
+            )
+            .await
+            .ok();
+        Some((
+            head.trim().to_owned(),
+            upstream.map(|value| value.trim().to_owned()),
+        ))
+    }
+
     /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.
     /// Concurrent callers for the same `(canonical_cwd, branch)` share one `gh pr list` invocation;
-    /// successful empty and non-empty answers are cached for `DISCOVERY_CACHE_TTL` (60 s) unless
+    /// successful empty and non-empty answers are cached for `DISCOVERY_CACHE_TTL` unless
     /// invalidated (push, branch change, explicit refresh), while errors are never cached so
     /// transient failures can retry.
     pub(super) async fn discover_open_prs_cached(

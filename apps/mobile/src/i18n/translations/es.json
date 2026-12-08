@@ -2547,5 +2547,7 @@
   "a38c25e7b8565f15": "Con supervisión",
   "cceea5cef0684b31": "Aceptar ediciones automáticamente",
   "fd064d8807f0aaa2": "Automático",
-  "1eed3d794eed6b65": "Acceso completo"
+  "1eed3d794eed6b65": "Acceso completo",
+  "ce2d6fc7e0cc101a": "Parece un equipo con GOAT 2. La dirección y el código son para hubs de GOAT 1. Para vincular GOAT 2, abre Ajustes › Máquinas › Vincular un dispositivo en el equipo y escanea su código QR o pega abajo su enlace de vinculación.",
+  "2e091fd9fa3a987f": "La dirección y el código vinculan un hub de GOAT 1. Un equipo con GOAT 2 se vincula con su código QR o su enlace de vinculación."
 }

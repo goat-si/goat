@@ -405,7 +405,9 @@ impl PenLinks {
     }
 
     /// `open_machine`: authorize `device_id`, record it in `conn_id`'s recently opened list, connect or
-    /// reuse its authenticated Pen 2 peer link, and wait (bounded) for it to transition to connected.
+    /// reuse its authenticated Pen 2 peer link, and wait (bounded) for it to transition to connected. Once
+    /// connected it reads the peer's host status when none is cached, and fails with
+    /// [MachineOpError::StatusUnavailable] when that read fails.
     pub async fn open_machine(
         self: &Arc<Self>,
         conn_id: u64,
@@ -439,8 +441,8 @@ impl PenLinks {
         // Already connected -> reuse the authenticated link immediately; fetch status if missing.
         if self.is_member_connected(&pen_node_id) {
             if self.cached_status(&pen_node_id).is_none() {
-                let _ = self
-                    .fetch_host_status_for_member(&pen_node_id, device_id)
+                return self
+                    .read_status_after_connect(&pen_node_id, device_id)
                     .await;
             }
             return Ok(());
@@ -458,11 +460,11 @@ impl PenLinks {
                 return Ok(());
             }
             if self.is_member_connected(&pen_node_id) {
-                let _ = self
-                    .fetch_host_status_for_member(&pen_node_id, device_id)
+                let read = self
+                    .read_status_after_connect(&pen_node_id, device_id)
                     .await;
                 self.notify_change();
-                return Ok(());
+                return read;
             }
             if self.alerts.claimed(&pen_node_id).is_some() {
                 return Err(MachineOpError::IdentityMismatch);
@@ -482,6 +484,26 @@ impl PenLinks {
                     return Err(MachineOpError::Unreachable);
                 }
             }
+        }
+    }
+
+    /// Read the host status of a peer whose link is up, so the caller of `open_machine` has a sample to show. A
+    /// failed read is reported unless an earlier status is cached (the machine still has something to show);
+    /// identity and version refusals keep their own errors.
+    async fn read_status_after_connect(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+    ) -> Result<(), MachineOpError> {
+        match self
+            .fetch_host_status_for_member(pen_node_id, device_id)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(PeerStatusError::IdentityMismatch) => Err(MachineOpError::IdentityMismatch),
+            Err(PeerStatusError::VersionMismatch) => Err(MachineOpError::VersionMismatch),
+            Err(_) if self.cached_status(pen_node_id).is_some() => Ok(()),
+            Err(_) => Err(MachineOpError::StatusUnavailable),
         }
     }
 

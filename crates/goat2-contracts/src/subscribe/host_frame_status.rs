@@ -317,6 +317,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 keybindings: bool,
+                /// This host keeps this machine's appearance settings for its local windows
+                /// (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
+                /// saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
+                /// true. Sent to local UI connections only; omitted when false, as a host before this field
+                /// sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                appearance_sync: bool,
                 /// This host accepts `measure_storage`. Omitted on older hosts.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

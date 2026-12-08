@@ -142,6 +142,17 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "String")]
             pub keybindings_config_path: Option<String>,
+            /// Result of `read_appearance` and `update_appearance`: this machine's appearance settings
+            /// (`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and
+            /// `machineColor` included. Absent-only; null is invalid.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ClientAppearanceSettings")]
+            pub appearance: Option<Box<crate::ClientAppearanceSettings>>,
             /// Result of `list_scheduled_tasks`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

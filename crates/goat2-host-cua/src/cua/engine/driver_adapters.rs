@@ -1,0 +1,451 @@
+//! Driver trait adapters bridging CuaAppEngine and CuaDriver to cua::desktop traits.
+
+use super::*;
+
+/// The driver as the observe path reads it.
+pub(super) struct ObserveVia<'a> {
+    pub(super) engine: &'a CuaAppEngine,
+    pub(super) driver: &'a CuaDriver,
+    pub(super) session: String,
+    pub(super) timed_out: std::sync::atomic::AtomicBool,
+    pub(super) settled: std::sync::atomic::AtomicU64,
+    pub(super) session_revived: std::sync::atomic::AtomicBool,
+    pub(super) session_dead_unrevived: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> ObserveVia<'a> {
+    pub(super) fn new(engine: &'a CuaAppEngine, driver: &'a CuaDriver, session: String) -> Self {
+        Self {
+            engine,
+            driver,
+            session,
+            timed_out: std::sync::atomic::AtomicBool::new(false),
+            settled: std::sync::atomic::AtomicU64::new(0),
+            session_revived: std::sync::atomic::AtomicBool::new(false),
+            session_dead_unrevived: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn note_reply(&self, envelope: &Value) -> bool {
+        match driver_envelope_wedge_kind(envelope) {
+            DriverWedgeKind::Immediate => {
+                self.timed_out
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            DriverWedgeKind::LockContended => {}
+            DriverWedgeKind::None => {
+                if envelope.get("status").and_then(Value::as_str) == Some("settled") {
+                    self.settled
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            }
+        }
+        self.engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, envelope)
+    }
+
+    pub(super) fn snapshot(&self) -> (bool, u64, bool, bool) {
+        (
+            self.timed_out.load(std::sync::atomic::Ordering::Acquire),
+            self.settled.load(std::sync::atomic::Ordering::Acquire),
+            self.session_revived
+                .load(std::sync::atomic::Ordering::Acquire),
+            self.session_dead_unrevived
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    pub(super) fn apply_stats(inner: &mut Inner, timed_out: bool, settled: u64) {
+        if timed_out {
+            inner.timeout_suspect = true;
+        }
+        if settled > 0 {
+            inner.answered_calls_in_generation =
+                inner.answered_calls_in_generation.saturating_add(settled);
+            inner.zero_rt_consecutive_crashes = 0;
+        }
+    }
+}
+
+#[async_trait]
+impl ObserveDriver for ObserveVia<'_> {
+    async fn read(
+        &self,
+        _bound: &mut BoundWindow,
+        args: Value,
+        deadline_ms: i64,
+    ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
+        let forwarded = with_cursor_session_for(args, &self.session);
+        let deadline = instant_of(deadline_ms);
+        let mut reply = self
+            .driver
+            .call_envelope("get_window_state", forwarded.clone(), deadline)
+            .await;
+        if self.note_reply(&reply.envelope) {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope("get_window_state", forwarded, deadline)
+                    .await;
+                if self.note_reply(&reply.envelope) {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(reply)
+    }
+    async fn list_windows(
+        &self,
+        pid: u64,
+        deadline_ms: i64,
+    ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
+        let deadline = instant_of(deadline_ms);
+        let mut reply = self
+            .driver
+            .call_envelope("list_windows", json!({"pid": pid}), deadline)
+            .await;
+        if self.note_reply(&reply.envelope) {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope("list_windows", json!({"pid": pid}), deadline)
+                    .await;
+                if self.note_reply(&reply.envelope) {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(reply)
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
+
+/// The driver as the launch path reads it.
+pub(super) struct LaunchVia<'a> {
+    pub(super) engine: &'a CuaAppEngine,
+    pub(super) driver: &'a CuaDriver,
+    pub(super) generation: u64,
+    pub(super) session: String,
+    pub(super) deadline: tokio::time::Instant,
+    pub(super) timed_out: std::sync::atomic::AtomicBool,
+    pub(super) session_revived: std::sync::atomic::AtomicBool,
+    pub(super) session_dead_unrevived: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl crate::cua::desktop::launch::LaunchDriver for LaunchVia<'_> {
+    async fn current_control(&self) -> Result<Option<String>, Box<ScreenRunError>> {
+        // GOAT 2 has one control per host driver; its generation names it.
+        Ok(Some(format!("driver:{}", self.generation)))
+    }
+    async fn request(
+        &self,
+        tool: &str,
+        args: Value,
+        _generation: Option<u64>,
+    ) -> Result<(EnvelopeReply, u64), Box<ScreenRunError>> {
+        let forwarded = if matches!(tool, "list_apps" | "list_windows" | "check_permissions") {
+            args
+        } else {
+            with_cursor_session_for(args, &self.session)
+        };
+        let mut reply = self
+            .driver
+            .call_envelope(tool, forwarded.clone(), self.deadline)
+            .await;
+        if driver_envelope_wedge_kind(&reply.envelope) == DriverWedgeKind::Immediate {
+            self.timed_out
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if !is_driver_connection_lost(&reply.envelope)
+            && is_session_dead_envelope(&reply.envelope)
+            && !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded)).possible_commit
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, self.deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope(tool, forwarded.clone(), self.deadline)
+                    .await;
+                if driver_envelope_wedge_kind(&reply.envelope) == DriverWedgeKind::Immediate {
+                    self.timed_out
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                if self
+                    .engine
+                    .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+                {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
+            return Err(Box::new(error));
+        }
+        Ok((reply, self.generation))
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
+
+/// The driver as `app.waitFor` reads it: acquires `engine.inner` only for each individual poll
+/// tick, releases `inner` across every sleep interval, and fails fast if `connection_generation`
+/// changes (driver recycled or restarted) or if the host pauses/stops/locks mid-wait.
+pub(super) struct UnlockedWaitVia<'a> {
+    pub(super) engine: &'a CuaAppEngine,
+    pub(super) thread: &'a ThreadId,
+    pub(super) target_pid: Option<u32>,
+    pub(super) initial_generation: u64,
+    pub(super) deadline: tokio::time::Instant,
+}
+
+#[async_trait]
+impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
+    async fn request(&self, tool: &str, args: Value) -> Result<Value, Box<ScreenRunError>> {
+        if self.engine.is_emergency_stopped() {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if self.engine.is_session_locked() {
+            return Err(Box::new(fail("screen_locked", "The screen is locked.")));
+        }
+        if self.engine.pause().is_paused() {
+            return Err(Box::new(fail(
+                "screen_paused",
+                "Paused, you used the screen.",
+            )));
+        }
+        if self
+            .engine
+            .live_control_state
+            .is_thread_or_pid_controlled(self.thread, self.target_pid)
+        {
+            return Err(Box::new(fail(
+                "user_in_control",
+                "The person is currently controlling this app from live view.",
+            )));
+        }
+        let session = host_cursor_session_for_generation(self.initial_generation);
+        let forwarded = if tool == "list_windows" {
+            args
+        } else {
+            with_cursor_session_for(args, &session)
+        };
+        let Ok(mut inner) = tokio::time::timeout_at(self.deadline, self.engine.inner.lock()).await
+        else {
+            return Err(Box::new(fail(
+                "deadline",
+                "waitFor timed out waiting for engine lock.",
+            )));
+        };
+        if self
+            .engine
+            .live_control_state
+            .is_thread_or_pid_controlled(self.thread, self.target_pid)
+        {
+            return Err(Box::new(fail(
+                "user_in_control",
+                "The person is currently controlling this app from live view.",
+            )));
+        }
+        if inner.generation != self.initial_generation || inner.timeout_suspect {
+            return Err(Box::new(fail(
+                "unavailable",
+                "The computer use driver connection recycled during waitFor; observe again.",
+            )));
+        }
+        let Some(driver) = inner.driver.as_ref() else {
+            return Err(Box::new(fail(
+                "unavailable",
+                "The computer use driver stopped during waitFor.",
+            )));
+        };
+        if driver.is_connection_lost() {
+            self.engine.handle_driver_drop_locked(&mut inner).await;
+            return Err(Box::new(fail(
+                "unavailable",
+                "The computer use driver connection was lost during waitFor.",
+            )));
+        }
+        let mut reply = driver
+            .call_envelope(tool, forwarded.clone(), self.deadline)
+            .await;
+        let mut person_stopped = self
+            .engine
+            .dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+        CuaAppEngine::record_driver_call_outcome(&mut inner, &reply.envelope);
+        if is_driver_connection_lost(&reply.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.engine.handle_driver_drop_locked(&mut inner).await;
+        } else if !person_stopped
+            && self
+                .engine
+                .recover_dead_session_locked(
+                    &mut inner,
+                    &reply.envelope,
+                    Some(self.thread),
+                    self.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver
+                .call_envelope(tool, forwarded.clone(), self.deadline)
+                .await;
+            person_stopped = self
+                .engine
+                .dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+            CuaAppEngine::record_driver_call_outcome(&mut inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.engine.handle_driver_drop_locked(&mut inner).await;
+            }
+        }
+        drop(inner);
+        if person_stopped {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
+            return Err(Box::new(error));
+        }
+        Ok(reply.envelope)
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
+
+/// The driver as bounded window-settle observation reads it.
+pub(super) struct SettleVia<'a> {
+    pub(super) engine: &'a CuaAppEngine,
+    pub(super) driver: &'a CuaDriver,
+}
+
+#[async_trait]
+impl SettleProbe for SettleVia<'_> {
+    async fn try_native_settle(
+        &self,
+        _pid: u64,
+        _window_id: u64,
+        _quiet_ms: u64,
+        _timeout_ms: u64,
+        _deadline_ms: i64,
+    ) -> Option<Result<Value, Box<ScreenRunError>>> {
+        None
+    }
+
+    async fn list_windows(&self, pid: u64, deadline_ms: i64) -> Result<Value, Box<ScreenRunError>> {
+        let args = json!({"pid": pid});
+        let reply = self
+            .driver
+            .call_envelope("list_windows", args.clone(), instant_of(deadline_ms))
+            .await;
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if let Some(error) = driver_error(&reply.envelope, Some("list_windows"), Some(&args)) {
+            return Err(Box::new(error));
+        }
+        Ok(driver_value(&reply.envelope)
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
