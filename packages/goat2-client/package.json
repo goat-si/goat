@@ -15,6 +15,10 @@
     "./testing/fleetCounters": {
       "types": "./src/testing/fleetCounterScenario.ts",
       "import": "./src/testing/fleetCounterScenario.ts"
+    },
+    "./testing/fleetLiveHeads": {
+      "types": "./src/testing/fleetLiveHeadsScenario.ts",
+      "import": "./src/testing/fleetLiveHeadsScenario.ts"
     }
   },
   "scripts": {

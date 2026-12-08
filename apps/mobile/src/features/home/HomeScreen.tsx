@@ -84,6 +84,7 @@ import {
 } from "../threads/thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "../threads/thread-list-v2-priority-header";
 import { ThreadListBotsFold } from "../threads/ThreadListBotsFold";
+import { ThreadListLiveHeads } from "../threads/ThreadListLiveHeads";
 import {
   ThreadListV2LaunchGroupRow,
   ThreadListV2LaunchMoreRow,
@@ -141,7 +142,7 @@ interface HomeScreenProps {
   readonly onOpenDecisions: () => void;
   readonly onOpenSettings: () => void;
   readonly onStartNewTask: () => void;
-  readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -729,14 +730,13 @@ export function HomeScreen(props: HomeScreenProps) {
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const paneVisible =
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
-  // Bots' running coding work, which can exist when no row is listed (a bot's child thread).
-  const botsFold = hasSearchQuery ? null : (
-    <ThreadListBotsFold
-      visible={paneVisible}
-      pane={primaryColumn ? "sidebar" : "screen"}
-      onSelectThread={onSelectThread}
-    />
-  );
+  // Bots' running coding work, which can exist when no row is listed (a bot's child thread), and other machines' live
+  // threads with no shell loaded here (#4502 live heads; they carry no project, so a project filter hides them).
+  const pane = primaryColumn ? "sidebar" : "screen";
+  const botsFold = hasSearchQuery ? null : (<>
+    {v2ScopedProjectGroup === null ? <ThreadListLiveHeads visible={paneVisible} pane={pane} threads={props.threads} selectedEnvironmentId={props.selectedEnvironmentId} onSelectThread={onSelectThread} /> : null}
+    <ThreadListBotsFold visible={paneVisible} pane={pane} onSelectThread={onSelectThread} />
+  </>);
   const projectOptions = useMemo(
     () => props.projectOptions ?? homeProjectFilterOptions(projectScopes, props.threads),
     [props.projectOptions, projectScopes, props.threads],
