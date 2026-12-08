@@ -3,13 +3,16 @@
 //! (`MESH_CAP_UI_REMOTE_ADD_PROJECT`, `PeerCapability::ControlThreads`). `browse_directory` reads this
 //! machine's folders as the local Add project does; `open_project_folder` and `create_project` run as this
 //! host's own project commands (their checks, receipts and `subscribe_projects` updates). Never bounces
-//! two hops: a frame that still names a machine is refused.
+//! two hops: a frame that still names a machine is refused. `subscribe_projects`
+//! (`MESH_CAP_UI_REMOTE_PROJECTS`) answers one snapshot of this host's projects, the list its own feed sends, with
+//! this host's secrets redacted from each project's folder and its scripts' names and commands.
 
-use goat2_contracts::{ClientFrame, CommandError, CommandValue};
+use goat2_contracts::{ClientFrame, CommandError, CommandValue, Project, ProjectText};
 use serde_json::Value;
 
 use crate::api::{Reason, WsHost, command_error};
 use crate::core::Host;
+use crate::ws::remote_settings::PeerSecretFilter;
 
 pub(crate) use goat2_host_peer::remote_projects::{
     clear_projects_machine, is_mutating_projects_frame, projects_machine,
@@ -21,7 +24,9 @@ pub(crate) async fn execute_peer_projects_frame(
     mut frame: Box<ClientFrame>,
     peer_node_id: &str,
 ) -> Result<Value, CommandError> {
-    if projects_machine(&frame).is_some() {
+    if projects_machine(&frame).is_some()
+        || goat2_host_peer::remote_projects::projects_feed_machine(&frame).is_some()
+    {
         return Err(command_error(
             Reason::InvalidRequest,
             "peer project frame must not carry machine",
@@ -39,6 +44,19 @@ pub(crate) async fn execute_peer_projects_frame(
         *client_request_id = peer_project_request_id(peer_node_id, client_request_id);
     }
     let value = match *frame {
+        ClientFrame::SubscribeProjects { .. } => {
+            let projects = host
+                .watch_projects()
+                .map_err(|why| command_error(Reason::NotAvailable, why))?
+                .borrow()
+                .clone();
+            let filter = PeerSecretFilter::new(host);
+            let projects: Vec<Project> = projects
+                .into_iter()
+                .map(|project| redact_project(&filter, project))
+                .collect();
+            return Ok(serde_json::json!({ "projects": projects }));
+        }
         ClientFrame::BrowseDirectory {
             partial_path, cwd, ..
         } => {
@@ -77,3 +95,27 @@ fn peer_project_request_id(peer_node_id: &str, request_id: &str) -> String {
     hash.update(request_id.as_bytes());
     format!("peer-project:{:x}", hash.finalize())
 }
+
+/// One project as another machine sees it: its folder and every script's name and command pass through this
+/// host's secret filter (a script line can carry a token); the project itself is always sent.
+fn redact_project(filter: &PeerSecretFilter<'_>, mut project: Project) -> Project {
+    let redact = |text: &ProjectText| -> ProjectText {
+        let redacted = filter.redact_str(text.as_str());
+        if redacted == text.as_str() {
+            return text.clone();
+        }
+        ProjectText::parse(&redacted).unwrap_or_else(|_| {
+            ProjectText::parse("[REDACTED]").expect("the redaction marker is a valid project text")
+        })
+    };
+    project.workspace_root = redact(&project.workspace_root);
+    for script in &mut project.scripts {
+        script.name = redact(&script.name);
+        script.command = redact(&script.command);
+    }
+    project
+}
+
+#[cfg(test)]
+#[path = "remote_projects_tests.rs"]
+mod tests;

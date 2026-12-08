@@ -1070,6 +1070,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactRenderOpen {
             machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
+        // Another machine's project list (ui_remote_panels.projects/1) and a remote thread's MCP app request
+        // (ui_thread_control.mcp_apps/1) are desktop-only: a phone reaches every machine itself (1-hop) and never
+        // pivots through a host to another.
+        ClientFrame::SubscribeProjects {
+            machine: Some(_), ..
+        }
+        | ClientFrame::McpAppRequest {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
         // Another machine's memory (Settings > Memory) is desktop-only: a phone reaches every machine
         // itself (1-hop) and never pivots through a host to another.
         ClientFrame::SubscribeMemory { machine: Some(_), .. }
@@ -1772,6 +1781,38 @@ mod tests {
             let frame: ClientFrame = serde_json::from_value(value).unwrap();
             assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
             assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
+        }
+    }
+
+    /// Another machine's project list and a remote thread's MCP app request are desktop-only: a phone reaches
+    /// every machine itself (1-hop) and never pivots through a host to another. Without `machine` both stay
+    /// what they were on the phone.
+    #[test]
+    fn a_paired_phone_never_reaches_another_machine_s_projects_or_app_views() {
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        let machine = json!({"nodeId": "mbp-hub", "name": "Hub"});
+        for local in [
+            json!({"type": "subscribe_projects", "subId": "p1"}),
+            json!({"type": "mcp_app_request", "reqId": "r", "clientRequestId": "c", "threadId": "t",
+                "itemId": "i", "request": {"op": "call_tool", "name": "n", "arguments": {}}}),
+        ] {
+            let local_frame: ClientFrame = serde_json::from_value(local.clone()).unwrap();
+            assert!(
+                phone_frame_allowed_for_scopes(&local_frame, &every_scope),
+                "{local}"
+            );
+            let mut remote = local;
+            remote["machine"] = machine.clone();
+            let remote_frame: ClientFrame = serde_json::from_value(remote.clone()).unwrap();
+            assert_eq!(
+                phone_frame_policy(&remote_frame),
+                PhoneFramePolicy::LocalUiOnly,
+                "{remote}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&remote_frame, &every_scope),
+                "{remote}"
+            );
         }
     }
 

@@ -327,10 +327,11 @@ closed_frame!(closed_create_attachment_upload_url, (String, String, Option<Threa
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
     attachment: crate::AttachmentUploadRequest
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment));
-closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody), {
+closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, item_id: ItemId,
-    request: crate::mcp_app::McpAppRequestBody
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.item_id, r.request));
+    request: crate::mcp_app::McpAppRequestBody,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.item_id, r.request, r.machine));
 
 pub(super) type ListRefsFields = (
     String,

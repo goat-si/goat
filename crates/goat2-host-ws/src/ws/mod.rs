@@ -1059,6 +1059,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let mut remote_panel_conn = Box::new(remote_panel::RemotePanelConn::default());
     // Machine-scoped remote settings and providers streams/RPCs.
     let mut remote_settings_conn = Box::new(remote_settings::RemoteSettingsConn::default());
+    let mut remote_projects_conn = remote_projects::RemoteProjectsConn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     struct AbortOnDrop(JoinHandle<()>);
@@ -1191,10 +1192,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
                             frame = next;
                         }
-                        // A person's Add project on another machine goes to that machine (lane RP).
-                        if matches!(frame, ClientFrame::BrowseDirectory { machine: Some(_), .. } | ClientFrame::OpenProjectFolder { machine: Some(_), .. } | ClientFrame::CreateProject { machine: Some(_), .. }) {
+                        // A person's Add project on another machine goes to that machine (lane RP), and another
+                        // machine's project list is read there (ui_remote_panels.projects/1), never answered here.
+                        if remote_projects::names_a_machine(&frame) {
                             let mut taken = Some(frame);
-                            let Some(next) = with_authority(&mut || remote_projects::handle_ui_frame(taken.take()?, &app.host, &tx)) else { continue };
+                            let Some(next) = with_authority(&mut || remote_projects::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_projects_conn, &mut subs)) else { continue };
                             frame = next;
                         }
                         // Several filesystem/process frames bypass core command dispatch below.
@@ -1624,7 +1626,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 let host=app.host.clone(); let tx=tx.clone();
                                 tokio::spawn(async move { let action=host.cancel_project_clone(&clone_id).await; let frame=if let Some(action)=action { HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_action:Some(action), ..Default::default() }) } else { HostFrame::command_err(req_id, goat2_contracts::CommandError { code:goat2_contracts::AgentSurfaceErrorCode::Unavailable, reason:"not_available".into(), message:"Project cloning is unavailable.".into(), retryable:false, details:None }) }; send(&tx,frame); });
                             }
-                            ClientFrame::SubscribeProjects { sub_id } => {
+                            ClientFrame::SubscribeProjects { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_projects() {
                                     Ok(rx) => {

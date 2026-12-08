@@ -37,7 +37,7 @@ pub(super) struct PeerSecretFilter<'a> {
 }
 
 impl<'a> PeerSecretFilter<'a> {
-    fn new(host: &'a Host) -> Self {
+    pub(super) fn new(host: &'a Host) -> Self {
         let (mut long_secrets, short_secrets): (Vec<_>, Vec<_>) = host
             .inner
             .providers
@@ -59,7 +59,7 @@ impl<'a> PeerSecretFilter<'a> {
             .any(|s| s == value || (!trimmed.is_empty() && s == trimmed))
     }
 
-    fn redact_str(&self, value: &str) -> String {
+    pub(super) fn redact_str(&self, value: &str) -> String {
         if self.is_short_exact(value) {
             return "[REDACTED]".to_owned();
         }

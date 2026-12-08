@@ -710,3 +710,55 @@ pub(super) async fn remote_secret_answer(
         .await
         .map_err(|refused| refused.error)
 }
+
+/// A person's MCP app request for a thread on another machine (`ui_thread_control.mcp_apps/1`): it goes to that
+/// machine before this host's dedupe cache, which keeps its own receipt under a peer-scoped key. Naming this machine
+/// is a local request; a machine this host cannot reach is refused (never answered for a local thread with the same
+/// id); a run never uses another machine's app views. Err(frame): not such a frame, or a local one.
+#[inline(never)]
+pub(super) async fn remote_mcp_app_request(
+    host: &Host,
+    mut frame: Command,
+    from_run: bool,
+) -> Result<CommandReply, Command> {
+    use goat2_host_peer::thread_commands::{ThreadCommandKind, thread_command_machine};
+    let Some((machine, ThreadCommandKind::McpApp)) = thread_command_machine(&frame) else {
+        return Err(frame);
+    };
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if local.as_deref() == Some(machine.node_id.as_str()) {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return Err(frame);
+    }
+    if from_run {
+        return Ok(Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot use the app views of another machine's threads",
+        )));
+    }
+    if crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_none() {
+        return Ok(Err(command_error(
+            Reason::NotAvailable,
+            "That machine is not connected to this one; connect it in Settings and try again",
+        )));
+    }
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Ok(Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        )));
+    }
+    Ok(Box::pin(remote_control_command(host, frame, false))
+        .await
+        .map_err(|refused| refused.error))
+}
+
+#[inline(never)]
+pub(super) fn box_remote_mcp_app_request<'a>(
+    host: &'a Host,
+    frame: Command,
+    from_run: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandReply, Command>> + Send + 'a>>
+{
+    Box::pin(remote_mcp_app_request(host, frame, from_run))
+}

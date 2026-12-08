@@ -840,6 +840,8 @@ macro_rules! client_frame_providers_bots {
             /// One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`
             /// with `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a
             /// refusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.
+            /// With `machine` the request goes to the thread's own machine over Pen 2
+            /// (`ui_thread_control.mcp_apps/1`); an older machine is refused with `remote_outdated`.
             #[serde(deserialize_with = "closed_mcp_app_request")]
             #[schemars(extend("additionalProperties" = false))]
             McpAppRequest {
@@ -852,6 +854,10 @@ macro_rules! client_frame_providers_bots {
                 thread_id: ThreadId,
                 item_id: ItemId,
                 request: crate::mcp_app::McpAppRequestBody,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             #[serde(deserialize_with = "closed_refresh_providers")]
             #[schemars(extend("additionalProperties" = false))]
