@@ -14,7 +14,7 @@ import { DEFAULT_UI } from "../../../../ui-state/uiState";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../../../diffPanelStore";
 import { useChangesScopeStore } from "../../state/review";
 import { installForgePort } from "../forge/forgePort";
-import { createTestForgePort } from "../forge/forgeUi.fixtures";
+import { createTestForgePort, PR_OPEN } from "../forge/forgeUi.fixtures";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useRightPanelStore } from "../../../rightPanelStore";
 
@@ -44,7 +44,7 @@ async function renderCard(options: { readonly behind?: number; readonly ahead?: 
   if (options.legacyWorktree) {
     // A worktree card from an older host without effectiveCwd: Git writes fail closed (host/threadCwd.ts).
     const thread = world.threads["t-billing"]!;
-    thread.card = { ...thread.card, effectiveCwd: undefined, workspace: { mode: "worktree", root: "/repo", worktreePath: "/wt/billing", branch: "feat/x", baseRef: "main", managed: true, preparation: null } } as typeof thread.card;
+    thread.card = { ...thread.card, pullRequests: [PR_OPEN], effectiveCwd: undefined, workspace: { mode: "worktree", root: "/repo", worktreePath: "/wt/billing", branch: "feat/x", baseRef: "main", managed: true, preparation: null } } as typeof thread.card;
   }
   const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "integration" });
   const reads: string[] = [];

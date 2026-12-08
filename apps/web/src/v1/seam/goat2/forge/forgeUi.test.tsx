@@ -261,7 +261,10 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(chip?.textContent).toContain("#7712");
     expect(chip?.textContent).toContain("Checks failing");
 
-    // Live pull_request_changed frame updates chip immediately.
+    const checksTrigger = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
+    await act(async () => { checksTrigger?.click(); });
+    await flush();
+    // Live pull_request_changed frames update the open checks popover.
     const passingDetail: PullRequestDetail = {
       ...PR_DETAIL,
       summary: { ...PR_OPEN, checksState: "passing" },
@@ -274,17 +277,6 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     await flush();
     expect(container.querySelector("[data-thread-pr-chip]")?.textContent).toContain("Checks passing");
 
-    const openBtn = container.querySelector<HTMLButtonElement>("[data-thread-pr-chip-open]");
-    await act(async () => {
-      openBtn?.click();
-    });
-    expect(opened.map((pr) => pr.number)).toEqual([7712]);
-
-    const checksTrigger = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
-    await act(async () => {
-      checksTrigger?.click();
-    });
-    await flush();
     expect(document.body.textContent).toContain("typecheck");
     expect(document.body.querySelector("[data-pr-merge-planned]")).toBeNull();
     expect(document.body.textContent).not.toContain("Slice 2");
@@ -292,6 +284,9 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(externalLink).not.toBeNull();
     expect(externalLink?.href).toBe(PR_OPEN.url);
     expect(externalLink?.textContent).toContain("Open on github.com");
+    const openBtn = container.querySelector<HTMLButtonElement>("[data-thread-pr-chip-open]");
+    await act(async () => { openBtn?.click(); });
+    expect(opened.map((pr) => pr.number)).toEqual([7712]);
   });
 
   it("renders Pull Requests right-panel tab and Detail tabs (Summary / Timeline / Code)", async () => {
@@ -761,6 +756,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       );
     });
     await flush();
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
     expect(subCalls).toEqual([{ cwd: "/repo-a", number: 7712 }]);
     expect(container.querySelector("[data-git-actions-control]")?.textContent).toContain("Commit");
 

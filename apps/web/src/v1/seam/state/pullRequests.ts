@@ -479,6 +479,7 @@ function stablePullRequestSubscriber(
 export function useSharedPullRequestSummary(
   environmentId: EnvironmentId | null,
   reference: unknown,
+  live = true,
 ): PullRequestSummary | null {
   const normalized = environmentId === null ? null : normalizePullRequestInput(reference);
   const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
@@ -493,7 +494,7 @@ export function useSharedPullRequestSummary(
           number: normalized.number,
         });
   return useSyncExternalStore(
-    stablePullRequestSubscriber(port, enabled, cwd, normalized),
+    stablePullRequestSubscriber(port, enabled && live, cwd, normalized),
     () => (key === null ? null : readObservedSummary(key)),
     () => null,
   );

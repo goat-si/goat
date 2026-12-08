@@ -13,7 +13,6 @@ import { threadPullRequestKeysEqual } from "@goat/client-runtime/thread-pull-req
 import type {
   EnvironmentId,
   PreviewSessionSnapshot,
-  ProjectId,
   PullRequestState,
 } from "@goat/contracts";
 import {
@@ -48,12 +47,7 @@ import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { faviconUrlForOrigin } from "~/lib/favicon";
 import { useDeviceState } from "~/state/device";
-import {
-  newestPullRequestSummary,
-  pullRequestEnvironment,
-  useSharedPullRequestSummary,
-} from "~/state/pullRequests";
-import { useEnvironmentQuery } from "~/state/query";
+import { useSharedPullRequestSummary } from "~/state/pullRequests";
 
 import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
 import { previewBridge } from "../../components/preview/previewBridge";
@@ -248,30 +242,15 @@ function PullRequestSurfaceIcon({
     capabilities?.threadPullRequests === true
       ? (resolvePullRequestTabLink(threads, resolvedEnvironmentId, host, surface)?.snapshot ?? null)
       : null;
-  const detail = useEnvironmentQuery(
-    resolvedEnvironmentId === null || capabilities?.pullRequests !== true || linkedSnapshot !== null
-      ? null
-      : pullRequestEnvironment.detail({
-          environmentId: resolvedEnvironmentId,
-          input: {
-            projectId: surface.projectId as ProjectId,
-            ...(capabilities?.threadPullRequests === true && surface.host !== undefined
-              ? { host: surface.host }
-              : {}),
-            repository: surface.repository,
-            number: surface.number,
-          },
-        }),
-  ).data;
   const reference = pullRequestTabReference(surface);
-  const sharedSummary = useSharedPullRequestSummary(resolvedEnvironmentId, reference);
-  const status = linkedSnapshot ?? newestPullRequestSummary(detail, sharedSummary) ?? seed ?? null;
+  const sharedSummary = useSharedPullRequestSummary(resolvedEnvironmentId, reference, false);
+  const status = linkedSnapshot ?? sharedSummary ?? seed ?? null;
   if (status === null) {
     return <PullRequestGlyph.pullRequest className="size-3 shrink-0 text-muted-foreground" />;
   }
   const presentation = resolvePullRequestState({
     state: status.state,
-    isDraft: status.isDraft ?? detail?.isDraft ?? seed?.isDraft ?? false,
+    isDraft: status.isDraft ?? seed?.isDraft ?? false,
   });
   return <presentation.Icon className={cn("size-3 shrink-0", presentation.toneClassName)} />;
 }

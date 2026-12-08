@@ -31,7 +31,6 @@ import {
   PullRequestChecksList,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
-import { isThreadPrDiscoveryHeld } from "./threadPrDiscoveryHold.ts";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
@@ -40,13 +39,7 @@ const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, W
   pending: "threadPr.checks.pendingLabel",
 };
 
-const DISCOVERY_INTERVAL_MS = 60_000;
-const lastDiscovery = new Map<string, number>();
 const subscribeNoHost = () => () => {};
-
-export function resetThreadPrDiscoveryForTest(): void {
-  lastDiscovery.clear();
-}
 
 const CHECKS_STATE_SHORT_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.worst.checksPassed",
@@ -100,23 +93,12 @@ export function V1ThreadPrChip({
 }: V1ThreadPrChipProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, version } = useForgePort(client);
-  const running = useSyncExternalStore(
+  const { port, enabled, listVersion } = useForgePort(client);
+  const card = useSyncExternalStore(
     client?.subscribe ?? subscribeNoHost,
-    () => {
-      const card = client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined;
-      return Boolean(card?.activeRunId) || card?.status === "running";
-    },
-    () => false,
+    () => client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined,
+    () => undefined,
   );
-  const [settledRevision, setSettledRevision] = useState(0);
-  const runRef = useRef({ threadId, running });
-  const discoveryRef = useRef({ scope: "", settledRevision: 0 });
-  const discoveryFlight = useRef<{
-    scope: string;
-    version: number;
-    promise: ReturnType<typeof port.getThreadPullRequest>;
-  } | null>(null);
   const currentScope = `${threadId}\u0000${cwd ?? ""}`;
   const workspaceBranch = explicitCurrentBranch ?? resolveThreadCurrentBranch(client, threadId);
   const [gitStatusBranch, setGitStatusBranch] = useState<{
@@ -135,12 +117,17 @@ export function V1ThreadPrChip({
   const [unlinking, setUnlinking] = useState(false);
   const linking = usePullRequestLinking(GOAT2_ENVIRONMENT_ID);
   const scopeRef = useRef(currentScope);
+  const cardPrRef = useRef(card?.pullRequests);
   const checksTriggerRef = useRef<HTMLButtonElement | null>(null);
   const switcherItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const scopeMatches = prEntry.scope === currentScope;
   const effectiveCurrentBranch =
     workspaceBranch ?? (gitStatusBranch.scope === currentScope ? gitStatusBranch.branch : null);
-  const rawPullRequests = scopeMatches ? prEntry.pullRequests : [];
+  const rawPullRequests = scopeMatches
+    ? !popoverOpen && card
+      ? (card.pullRequests ?? []).map((pr) => ({ ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "" }))
+      : prEntry.pullRequests
+    : [];
   const linkedPullRequests =
     rawPullRequests.length > 0
       ? resolveThreadPullRequests(
@@ -158,20 +145,6 @@ export function V1ThreadPrChip({
       ? linkedPullRequests.find((pr) => pullRequestKey(summaryToRef(pr)) === requestedKey)
       : undefined) ?? primarySummary;
   const activePopoverOpen = scopeMatches && popoverOpen;
-
-  // ratchet-allow react-effect-hooks -- refresh once after an observed run ends, respecting the per-thread throttle
-  useEffect(() => {
-    const previous = runRef.current;
-    runRef.current = { threadId, running };
-    if (!enabled || previous.threadId !== threadId || !previous.running || running) return;
-    const delay = Math.max(0, (lastDiscovery.get(threadId) ?? 0) + DISCOVERY_INTERVAL_MS - Date.now());
-    if (delay === 0) {
-      setSettledRevision((value) => value + 1);
-      return;
-    }
-    const timer = setTimeout(() => setSettledRevision((value) => value + 1), delay);
-    return () => clearTimeout(timer);
-  }, [threadId, running, enabled]);
 
   // ratchet-allow react-effect-hooks -- resets cross-thread PR state and fetches all linked PRs via thread_pull_request when forge is enabled
   useEffect(() => {
@@ -191,27 +164,24 @@ export function V1ThreadPrChip({
       setPopoverOpen(false);
       return;
     }
-    let cancelled = false;
-    const discovery = discoveryRef.current;
-    const shouldDiscover = discovery.scope !== currentScope || discovery.settledRevision !== settledRevision;
-    discoveryRef.current = { scope: currentScope, settledRevision };
-    const last = lastDiscovery.get(threadId);
-    const refresh =
-      shouldDiscover &&
-      !isThreadPrDiscoveryHeld(threadId) &&
-      (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
-    if (refresh) lastDiscovery.set(threadId, Date.now());
-    // A discovery started before a port change (a link or unlink, a PR update) may answer with the old list.
-    const flight = discoveryFlight.current;
-    const pending = flight?.scope === currentScope && flight.version === version ? flight.promise : null;
-    const request = pending ?? port.getThreadPullRequest({ threadId, ...(refresh ? { refresh: true } : {}) });
-    if (refresh && !pending) {
-      discoveryFlight.current = { scope: currentScope, version, promise: request };
-      void request.then(
-        () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
-        () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
-      );
+    if (card) {
+      if (cardPrRef.current !== card.pullRequests) {
+        cardPrRef.current = card.pullRequests;
+        setDetailsByKey({});
+      }
+      const pullRequests = (card.pullRequests ?? []).map((pr) => ({
+        ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "",
+      }));
+      setPrEntry({ scope: currentScope, pullRequests });
+      return;
     }
+    // A connected host may not have delivered the card yet. Wait for its card event.
+    if (client) {
+      setPrEntry({ scope: currentScope, pullRequests: [] });
+      return;
+    }
+    let cancelled = false;
+    const request = port.getThreadPullRequest({ threadId });
     void request
       .then((res) => {
         if (cancelled) return;
@@ -244,7 +214,7 @@ export function V1ThreadPrChip({
     return () => {
       cancelled = true;
     };
-  }, [enabled, threadId, cwd, currentScope, version, port, workspaceBranch, settledRevision]);
+  }, [enabled, threadId, cwd, currentScope, listVersion, port, workspaceBranch, card, client]);
 
   const inspectedHost = inspectedSummary?.host ?? null;
   const inspectedRepo = inspectedSummary?.repository ?? null;
@@ -252,7 +222,7 @@ export function V1ThreadPrChip({
 
   // ratchet-allow react-effect-hooks -- subscribes to live pull_request_changed frames for the active PR
   useEffect(() => {
-    if (!enabled || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) return;
+    if (!enabled || !activePopoverOpen || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) return;
     const reference = { host: inspectedHost, repository: inspectedRepo, number: inspectedNumber };
     const expectedKey = pullRequestKey(reference);
     return port.subscribePullRequest(
@@ -268,7 +238,7 @@ export function V1ThreadPrChip({
         setDetailsByKey((prev) => ({ ...prev, [incomingKey]: nextDetail }));
       },
     );
-  }, [enabled, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
+  }, [enabled, activePopoverOpen, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
 
   // ratchet-allow react-effect-hooks -- lazily loads PR checks via pull_request_get when popover opens or inspected PR switches
   useEffect(() => {
@@ -311,12 +281,13 @@ export function V1ThreadPrChip({
   if (!enabled || !primarySummary || !inspectedSummary) return null;
 
   const extraCount = linkedPullRequests.length - 1;
-  const worstStatus = deriveWorstPullRequestStatus(linkedPullRequests, detailsByKey);
+  const displayDetails = activePopoverOpen ? detailsByKey : {};
+  const worstStatus = deriveWorstPullRequestStatus(linkedPullRequests, displayDetails);
   const inspectedKey = pullRequestKey(summaryToRef(inspectedSummary));
-  const matchingDetail = detailsByKey[inspectedKey] ?? null;
+  const matchingDetail = displayDetails[inspectedKey] ?? null;
   const activeSummary = matchingDetail?.summary ?? inspectedSummary;
   const primaryKey = pullRequestKey(summaryToRef(primarySummary));
-  const primaryEffective = detailsByKey[primaryKey]?.summary ?? primarySummary;
+  const primaryEffective = displayDetails[primaryKey]?.summary ?? primarySummary;
   const primaryStateLabel = webT(prStateLabelKey(primaryEffective));
   const activeChecksState =
     (matchingDetail?.checks ? deriveChecksState(matchingDetail.checks) : null) ??
@@ -327,7 +298,7 @@ export function V1ThreadPrChip({
     : undefined;
   const activeChecksLabel = webT(activeChecksLabelKey ?? "threadPr.checks.heading");
   const primaryChecksState =
-    (detailsByKey[primaryKey]?.checks ? deriveChecksState(detailsByKey[primaryKey].checks) : null) ??
+    (displayDetails[primaryKey]?.checks ? deriveChecksState(displayDetails[primaryKey].checks) : null) ??
     primaryEffective.checksState ??
     null;
   const primaryChecksShortKey = primaryChecksState
@@ -376,7 +347,7 @@ export function V1ThreadPrChip({
     const pickedKey = pullRequestKey(summaryToRef(pr));
     setSelectedKeyEntry({ scope: currentScope, key: pickedKey });
     setPopoverOpen(false);
-    onOpenPullRequest(detailsByKey[pickedKey]?.summary ?? pr);
+    onOpenPullRequest(displayDetails[pickedKey]?.summary ?? pr);
   };
 
   // v1 ThreadPullRequestsPanel.tsx "Unlink from thread" (@916b5ccc1b2): unlink the PR the popover shows.
@@ -649,8 +620,8 @@ export function V1ThreadPrChip({
   if (layout === "rows") {
     return (
       <V1ThreadPrRows
-        pullRequests={linkedPullRequests.map((pr) => detailsByKey[pullRequestKey(summaryToRef(pr))]?.summary ?? pr)}
-        detailsByKey={detailsByKey}
+        pullRequests={linkedPullRequests.map((pr) => displayDetails[pullRequestKey(summaryToRef(pr))]?.summary ?? pr)}
+        detailsByKey={displayDetails}
         onOpenPullRequest={onOpenPullRequest}
         moreControl={popoverNode}
       />
