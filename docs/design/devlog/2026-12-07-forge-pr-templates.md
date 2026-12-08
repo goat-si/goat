@@ -159,3 +159,7 @@ Rebased onto `8b7c015b73` preserving issue and template capabilities. Formatting
 fake-host/port tests, 14 picker browser tests, workspace typecheck, ratchets, v1-lift,
 six contract generation tests, 44 round trips and the host-core/host test-target check
 passed. Clippy was held at load 18.18; the complete prior Rust gates passed on `3e5939bfeb`.
+On `8b7c015b73`, the host-core/host test-target check and all-target clippy passed. The
+full forge suite passed 436 tests and host wiring passed 72; contract generation passed six
+and round trips 44. Workspace typecheck, ratchets, v1-lift, formatting, 56 fake-host/port
+unit tests and 14 picker browser tests also passed.
