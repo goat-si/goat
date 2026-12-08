@@ -3368,6 +3368,152 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     id
 }
 
+struct CountedCardSource {
+    inner: goat2_host::remote_links::WsCardSource,
+    cursors: Arc<Mutex<Vec<Option<(goat2_contracts::Epoch, u64)>>>>,
+    resets: Arc<std::sync::atomic::AtomicUsize>,
+    caught_up: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct CountedCardConn {
+    inner: goat2_host::remote_links::WsConn,
+    resets: Arc<std::sync::atomic::AtomicUsize>,
+    caught_up: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl goat2_mesh::link::CardSource for CountedCardSource {
+    type Conn = CountedCardConn;
+    async fn open(
+        &mut self,
+        after: Option<(goat2_contracts::Epoch, u64)>,
+    ) -> Result<Self::Conn, goat2_mesh::link::LinkError> {
+        self.cursors.lock().unwrap().push(after.clone());
+        let inner = goat2_mesh::link::CardSource::open(&mut self.inner, after).await?;
+        Ok(CountedCardConn {
+            inner,
+            resets: self.resets.clone(),
+            caught_up: self.caught_up.clone(),
+        })
+    }
+}
+impl goat2_mesh::link::CardConn for CountedCardConn {
+    async fn next(&mut self) -> Option<goat2_mesh::link::SourceFrame> {
+        let frame = goat2_mesh::link::CardConn::next(&mut self.inner).await;
+        match &frame {
+            Some(goat2_mesh::link::SourceFrame::Reset(_)) => {
+                self.resets
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Some(goat2_mesh::link::SourceFrame::CaughtUp { .. }) => {
+                self.caught_up
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            _ => {}
+        }
+        frame
+    }
+}
+
+#[tokio::test]
+async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
+    use goat2_host::remote_links::{RemoteLinks, WsCardSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let owner = host_full("device-a", None, false).await;
+    let id = finished_thread(&owner).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let app = router(Arc::new(owner.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let hub_host = host_full("device-b", None, false).await;
+    let cache_path = hub_host._dir.path().join("remote_cards.sqlite");
+    let links = RemoteLinks::with_cache(&cache_path).unwrap();
+    let _ = hub_host.host.inner.remote_links.set(links.clone());
+    let machine = MachineRef {
+        node_id: "device-a".into(),
+        name: "Owner".into(),
+    };
+    links
+        .add(
+            machine.clone(),
+            WsCardSource::new(&url, "ui-token").unwrap(),
+            goat2_mesh::connect::DialRank::Direct,
+        )
+        .unwrap();
+    until("initial remote card", || {
+        let answer = links.hub().answer(None);
+        answer.machines.iter().any(|m| m.synced && m.changes.iter().any(|c| matches!(c, goat2_mesh::cards::CardChange::Changed(card) if card.id == id))).then_some(())
+    }).await;
+    assert!(links.detach("device-a"));
+    hub_host.host.shutdown().await;
+    drop(links);
+    let TestHost {
+        host,
+        fake,
+        _dir: hub_dir,
+    } = hub_host;
+    drop(host);
+    drop(fake);
+    let cache = goat2_thread_store::remote_card_cache::RemoteCardCache::open(&cache_path).unwrap();
+    let cursor = cache.load_machine_cursor("device-a").unwrap().unwrap();
+    drop(cache);
+
+    let mut opts = HostOptions::new(
+        hub_dir.path().to_path_buf(),
+        2,
+        "ui-token".into(),
+        "/tmp".into(),
+    );
+    opts.memory_sample = Duration::from_secs(3600);
+    let store = LaneAStore::open(hub_dir.path()).unwrap().0;
+    let restarted = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(hub_dir.path()).unwrap(),
+    )
+    .unwrap();
+    restarted.start(&[]).await.unwrap();
+    let links = RemoteLinks::with_cache(&cache_path).unwrap();
+    let _ = restarted.inner.remote_links.set(links.clone());
+    let answer = links.hub().answer(None);
+    assert!(
+        answer.machines[0]
+            .changes
+            .iter()
+            .any(|c| matches!(c, goat2_mesh::cards::CardChange::Changed(card) if card.id == id))
+    );
+    assert!(!answer.machines[0].reachable);
+    let cursors = Arc::new(Mutex::new(Vec::new()));
+    let resets = Arc::new(AtomicUsize::new(0));
+    let caught_up = Arc::new(AtomicUsize::new(0));
+    links
+        .add(
+            machine,
+            CountedCardSource {
+                inner: WsCardSource::new(&url, "ui-token").unwrap(),
+                cursors: cursors.clone(),
+                resets: resets.clone(),
+                caught_up: caught_up.clone(),
+            },
+            goat2_mesh::connect::DialRank::Direct,
+        )
+        .unwrap();
+    until("resumed catch-up", || {
+        (caught_up.load(Ordering::SeqCst) > 0).then_some(())
+    })
+    .await;
+    assert_eq!(
+        cursors.lock().unwrap()[0],
+        Some((
+            goat2_contracts::Epoch::new(cursor.remote_epoch),
+            cursor.remote_seq
+        ))
+    );
+    assert_eq!(resets.load(Ordering::SeqCst), 0);
+    restarted.shutdown().await;
+    owner.host.shutdown().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn s3_remote_merge_back_targets_owner_with_colliding_local_ids() {
     let mesh = Mesh::new().await;

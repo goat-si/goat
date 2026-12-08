@@ -87,6 +87,13 @@ fn mirror_only_emits_committed_source_frames_and_explicit_lifecycle() {
     feed.apply(|p| (p.changed(card("x", 5)), ()));
     feed.apply(|p| (p.changed(card("x", 9)), ()));
     feed.apply(|p| (p.removed(ThreadId::new("x"), 10), ()));
+    feed.apply(|p| {
+        p.reset(Epoch::new("announced"));
+        let changes = p.changed(card("rejected", 11));
+        (changes, ())
+    });
+    feed.apply(|p| (p.caught_up(Epoch::new("different"), 11), ()));
+    feed.apply(|p| (p.changed(card("rejected", 12)), ()));
     assert!(hub.detach("a"));
     hub.purge_mirror("a");
     let ops = sink.0.lock().unwrap();
