@@ -7,6 +7,71 @@ export interface AsyncKeyValueStore {
 const MISSING_KEYCHAIN_ENTITLEMENT_PATTERN =
   /(?:^|[^\d])-34018(?:$|[^\d])|errSecMissingEntitlement|required entitlement is not present/i;
 
+const NOTIFICATIONS_KEYCHAIN_ERROR_PREFIX =
+  "[expo-notifications] Error reading persisted server registration info:";
+
+const NOTIFICATIONS_KEYCHAIN_CODE_PATTERN = /ERR_NOTIFICATIONS_KEYCHAIN_ACCESS/i;
+
+function isNotificationsKeychainEntitlementError(value: unknown): boolean {
+  if (isMissingKeychainEntitlementError(value)) return true;
+  if (typeof value === "string") {
+    return NOTIFICATIONS_KEYCHAIN_CODE_PATTERN.test(value);
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as { readonly code?: unknown; readonly message?: unknown };
+    if (typeof record.code === "string" && NOTIFICATIONS_KEYCHAIN_CODE_PATTERN.test(record.code)) {
+      return true;
+    }
+    if (
+      typeof record.message === "string" &&
+      NOTIFICATIONS_KEYCHAIN_CODE_PATTERN.test(record.message)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Matches only `expo-notifications`'s import-time `getRegistrationInfoAsync()` failure caused by
+ * missing Keychain entitlements (`-34018`) on unsigned iOS Simulator builds.
+ */
+export function isSimulatorNotificationsKeychainErrorArgs(
+  args: ReadonlyArray<unknown>,
+): boolean {
+  const first = args[0];
+  if (typeof first !== "string" || !first.includes(NOTIFICATIONS_KEYCHAIN_ERROR_PREFIX)) {
+    return false;
+  }
+  if (isNotificationsKeychainEntitlementError(first)) return true;
+  return args.slice(1).some(isNotificationsKeychainEntitlementError);
+}
+
+/**
+ * Downgrades only the unsigned iOS Simulator `expo-notifications` Keychain `-34018` startup log
+ * from `console.error` to `console.warn` so Release Hermes simulator sessions do not emit a
+ * false `com.facebook.react.log` Error while every other error passes through unchanged.
+ */
+export function installSimulatorNotificationsConsoleFilter(
+  target: Pick<Console, "error" | "warn"> = console,
+): () => void {
+  const originalError = target.error;
+  const originalWarn = target.warn;
+  const wrappedError: Console["error"] = (...args) => {
+    if (isSimulatorNotificationsKeychainErrorArgs(args)) {
+      originalWarn.apply(target, args);
+      return;
+    }
+    originalError.apply(target, args);
+  };
+  target.error = wrappedError;
+  return () => {
+    if (target.error === wrappedError) {
+      target.error = originalError;
+    }
+  };
+}
+
 /**
  * Recognizes the iOS Simulator unsigned/unentitled Keychain failure (`errSecMissingEntitlement`,
  * OSStatus `-34018`). Real Keychain errors (locked device, user canceled, corruption, etc.) must

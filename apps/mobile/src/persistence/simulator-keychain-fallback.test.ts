@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  installSimulatorNotificationsConsoleFilter,
   isMissingKeychainEntitlementError,
+  isSimulatorNotificationsKeychainErrorArgs,
   withSimulatorKeychainFallback,
   type AsyncKeyValueStore,
 } from "./simulator-keychain-fallback";
@@ -98,5 +100,65 @@ describe("simulator keychain entitlement fallback (GMOB-01)", () => {
 
     await expect(store.getItem("memory-undo-queue")).rejects.toThrow(genericError);
     expect(isIosSimulator).not.toHaveBeenCalled();
+  });
+
+  it("downgrades only the unsigned iOS Simulator expo-notifications -34018 startup error to warn", () => {
+    const notificationsKeychainError = Object.assign(
+      new Error(
+        "Calling the 'getRegistrationInfoAsync' function has failed\n→ Caused by: Keychain access failed: A required entitlement is not present.",
+      ),
+      { code: "-34018" },
+    );
+
+    expect(
+      isSimulatorNotificationsKeychainErrorArgs([
+        "[expo-notifications] Error reading persisted server registration info: ",
+        notificationsKeychainError,
+      ]),
+    ).toBe(true);
+    expect(
+      isSimulatorNotificationsKeychainErrorArgs([
+        "[expo-notifications] Error reading persisted server registration info: ",
+        { code: "ERR_NOTIFICATIONS_KEYCHAIN_ACCESS", message: "Keychain failure" },
+      ]),
+    ).toBe(true);
+    expect(
+      isSimulatorNotificationsKeychainErrorArgs([
+        "[expo-notifications] Error reading persisted server registration info: ",
+        new Error("Unexpected SQLite corruption"),
+      ]),
+    ).toBe(false);
+    expect(
+      isSimulatorNotificationsKeychainErrorArgs([
+        "Unrelated error",
+        notificationsKeychainError,
+      ]),
+    ).toBe(false);
+
+    const originalError = vi.fn();
+    const originalWarn = vi.fn();
+    const fakeConsole = { error: originalError, warn: originalWarn };
+
+    const restore = installSimulatorNotificationsConsoleFilter(fakeConsole);
+
+    fakeConsole.error(
+      "[expo-notifications] Error reading persisted server registration info: ",
+      notificationsKeychainError,
+    );
+    expect(originalError).not.toHaveBeenCalled();
+    expect(originalWarn).toHaveBeenCalledTimes(1);
+
+    const realError = new Error("Real runtime failure");
+    fakeConsole.error("Unhandled render error", realError);
+    expect(originalError).toHaveBeenCalledTimes(1);
+    expect(originalError).toHaveBeenCalledWith("Unhandled render error", realError);
+    expect(originalWarn).toHaveBeenCalledTimes(1);
+
+    restore();
+    fakeConsole.error(
+      "[expo-notifications] Error reading persisted server registration info: ",
+      notificationsKeychainError,
+    );
+    expect(originalError).toHaveBeenCalledTimes(2);
   });
 });

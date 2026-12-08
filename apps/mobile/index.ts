@@ -1,5 +1,7 @@
 // Must stay first: the render counter wraps the DevTools hook before any React commit.
 import "./src/features/development/render-counter-entry";
+// Must precede App: downgrades expo-notifications's import-time Keychain -34018 error on unsigned iOS Simulator builds.
+import "./src/persistence/simulator-notifications-entry";
 import { registerRootComponent } from "expo";
 import * as Device from "expo-device";
 import "react-native-gesture-handler";
