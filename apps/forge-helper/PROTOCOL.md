@@ -151,6 +151,12 @@ remains unavailable until it has a credential-bound transport.
 All parameter and result objects below, including nested objects, are closed. A `?` field may be
 omitted but may not be null unless specifically declared nullable. The `fake` seed is valid only
 for driver `fake`; `settings` is accepted only for driver `v1` and is validated by that driver.
+The v1 `settings` may name `credentialContext`, an absolute folder: the host's data folder, from
+which it sends reads whose thread folder is not a checkout on that machine. A GitLab read whose
+`cwd` is exactly that folder is bound to its URL's host and project: glab runs in a private empty
+folder behind a git ceiling, only literal `projects/<project>/...` paths and project-bound GraphQL
+are allowed, and no checkout or remote is read. Writes from that folder are refused. Any other
+`cwd` must still be a checkout whose fetch remotes all match the requested project.
 The fake seed contains optional `pullRequests: PullRequestSummary[]` and
 `failures: ["transport", ...]`. It cannot contain credentials. A fake may return `unavailable`
 for status and detail. Existing credentialless fake `pr.get` requests continue to work.

@@ -364,6 +364,8 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
         Err(e) => return *e,
     };
     {
+        // Both link writes happen under pr_watch_lock: a watch start writes the same two stores
+        // and takes its writes back when it fails, so no link write may land between them.
         let _watch_lock = host.inner.pr_watch_lock.lock().await;
         if let Err(err) =
             host.forge()
@@ -376,22 +378,22 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
                 true,
             );
         }
-    }
-
-    let persisted = PersistedPrLink {
-        thread_id: card.id.clone(),
-        cwd,
-        summary: summary.clone(),
-        linked_at: crate::util::now_rfc3339(),
-    };
-    let write_res = tokio::task::spawn_blocking(move || save_pr_link(&data_dir, persisted)).await;
-    if let Err(err) = write_res.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string()))) {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "storage_failed",
-            format!("Failed to persist pull request link: {err}"),
-            true,
-        );
+        let persisted = PersistedPrLink {
+            thread_id: card.id.clone(),
+            cwd,
+            summary: summary.clone(),
+            linked_at: crate::util::now_rfc3339(),
+        };
+        let write_res =
+            tokio::task::spawn_blocking(move || save_pr_link(&data_dir, persisted)).await;
+        if let Err(err) = write_res.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string()))) {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to persist pull request link: {err}"),
+                true,
+            );
+        }
     }
 
     host.refresh_pr_card(&card.id);
@@ -712,6 +714,7 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
     }
     // A new link is committed by the watch registration itself, after the pull request was read
     // and found watchable, so a watch that fails to start leaves no link behind.
+    let expected = host.forge().thread_pr_link_entry(&card.id, &pr);
     let link = new_link.then(|| {
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),
@@ -722,6 +725,7 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         let data_dir = host.options().data_dir.clone();
         crate::core::pr_watch::NewLink {
             summary: summary.clone(),
+            expected,
             persist: Box::new(move || {
                 let thread_id = persisted.thread_id.clone();
                 let key = pr_identity_key(&persisted.summary);

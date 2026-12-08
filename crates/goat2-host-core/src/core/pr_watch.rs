@@ -691,6 +691,10 @@ pub(crate) async fn watching(
 /// watch that fails to start leaves no link behind.
 pub(crate) struct NewLink {
     pub summary: goat2_contracts::PullRequestSummary,
+    /// The thread's stored entry for this pull request (none, or an unlink tombstone) when the
+    /// watch decided to add the link. [register] adds it only if that entry is unchanged under its
+    /// commit lock, so a link or unlink made meanwhile is never overwritten.
+    pub expected: Option<crate::forge::host::LinkedPullRequest>,
     /// Writes the link to the MCP link file and returns how to take that write back; runs under
     /// `pr_watch_lock`.
     pub persist: Box<dyn FnOnce() -> std::io::Result<Undo> + Send>,
@@ -779,6 +783,24 @@ pub(crate) async fn register(
             "Thread {thread} is settled or archived and cannot watch pull requests."
         ));
     }
+    // Recheck the link decision under the commit lock: if someone linked the pull request
+    // meanwhile the watch keeps that link; if it was unlinked meanwhile the newer unlink wins.
+    let link = match link {
+        Some(link) => {
+            let current = host.forge().thread_pr_link_entry(&thread, &pr);
+            if current == link.expected {
+                Some(link)
+            } else if current.as_ref().is_some_and(|entry| !entry.dismissed) {
+                None
+            } else {
+                return Err(
+                    "Pull request was unlinked from this thread while the watch was starting; link it again before watching."
+                        .to_owned(),
+                );
+            }
+        }
+        None => None,
+    };
     // A new link clears an unlink tombstone, as pull_request.link does.
     if link.is_none()
         && host
