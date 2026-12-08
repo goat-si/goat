@@ -3577,4 +3577,94 @@ mod tests {
         assert_eq!(out["value"]["estopDev"]["stoppedDevices"], json!(1));
         assert_eq!(out["value"]["estopAll"]["stoppedDevices"], json!(2));
     }
+
+    #[test]
+    fn screen_phone_wait_press_key_and_release_hid_send_their_wire_methods_and_check_args() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let mut replies = String::new();
+        replies.push_str(&format!("{}\n", json!({"t":"reply","cellId":"c-pw","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}})));
+        for call_id in 2..=6 {
+            replies.push_str(&format!(
+                "{}\n",
+                json!({"t":"reply","cellId":"c-pw","callId":call_id,"result":{"v":{"ok":true}}})
+            ));
+        }
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-pw",
+            "code": r#"
+                const phone = await screen.phone('sim-1');
+                const bad = [];
+                for (const call of [
+                    () => phone.waitFor(''),
+                    () => phone.waitFor('ok', { timeoutMs: 0 }),
+                    () => phone.waitGone('ok', { timeoutMs: 60001 }),
+                    () => phone.waitGone('ok', { retries: 2 }),
+                    () => phone.waitStable({ stableMs: 10 }),
+                    () => phone.pressKey(''),
+                    () => phone.pressKey('enter', 'extra'),
+                    () => phone.releaseHid({ all: true }),
+                ]) {
+                    try { await call(); bad.push('accepted'); }
+                    catch (e) { bad.push(e.code + ':' + e.nothingSent); }
+                }
+                await phone.waitFor('Continue', { timeoutMs: 2000 });
+                await phone.waitGone('Loading');
+                await phone.waitStable({ stableMs: 100, timeoutMs: 1000 });
+                await phone.pressKey('enter');
+                await phone.releaseHid();
+                throw new Error(JSON.stringify({ bad, caps: phone.capabilities }));
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "failed", "{out}");
+        let methods: Vec<&str> = out["journal"]
+            .as_array()
+            .expect("journal")
+            .iter()
+            .filter_map(|entry| entry["method"].as_str())
+            .collect();
+        assert_eq!(
+            methods,
+            vec![
+                "phone_bind",
+                "phone_wait_for",
+                "phone_wait_gone",
+                "phone_wait_stable",
+                "phone_press_key",
+                "phone_release_hid"
+            ],
+            "{out}"
+        );
+        let text = out.to_string();
+        assert_eq!(text.matches("invalid_argument:true").count(), 8, "{out}");
+        assert!(!text.contains("accepted"), "{out}");
+        for cap in [
+            "pressKey",
+            "waitFor",
+            "waitGone",
+            "waitStable",
+            "releaseHid",
+        ] {
+            assert!(text.contains(cap), "capabilities lists {cap}: {out}");
+        }
+    }
 }

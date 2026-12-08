@@ -47,10 +47,15 @@ pub enum PhoneMethod {
     PhoneClaimControl,
     PhoneReleaseControl,
     PhoneEmergencyStop,
+    PhonePressKey,
+    PhoneWaitFor,
+    PhoneWaitGone,
+    PhoneWaitStable,
+    PhoneReleaseHid,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 12] = [
+    pub const ALL: [PhoneMethod; 17] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -63,6 +68,11 @@ impl PhoneMethod {
         PhoneMethod::PhoneClaimControl,
         PhoneMethod::PhoneReleaseControl,
         PhoneMethod::PhoneEmergencyStop,
+        PhoneMethod::PhonePressKey,
+        PhoneMethod::PhoneWaitFor,
+        PhoneMethod::PhoneWaitGone,
+        PhoneMethod::PhoneWaitStable,
+        PhoneMethod::PhoneReleaseHid,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -79,6 +89,11 @@ impl PhoneMethod {
             PhoneMethod::PhoneClaimControl => "phone_claim_control",
             PhoneMethod::PhoneReleaseControl => "phone_release_control",
             PhoneMethod::PhoneEmergencyStop => "phone_emergency_stop",
+            PhoneMethod::PhonePressKey => "phone_press_key",
+            PhoneMethod::PhoneWaitFor => "phone_wait_for",
+            PhoneMethod::PhoneWaitGone => "phone_wait_gone",
+            PhoneMethod::PhoneWaitStable => "phone_wait_stable",
+            PhoneMethod::PhoneReleaseHid => "phone_release_hid",
         }
     }
 
@@ -87,6 +102,8 @@ impl PhoneMethod {
     }
 
     /// Whether the method can mutate device or control-lock state.
+    /// Waits only observe, so they are not effecting; `phone_release_hid` drops the device's input
+    /// session, which counts as an effect (it is still allowed after a halt, like an emergency stop).
     pub fn is_effecting(self) -> bool {
         matches!(
             self,
@@ -99,6 +116,8 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneClaimControl
                 | PhoneMethod::PhoneReleaseControl
                 | PhoneMethod::PhoneEmergencyStop
+                | PhoneMethod::PhonePressKey
+                | PhoneMethod::PhoneReleaseHid
         )
     }
 }

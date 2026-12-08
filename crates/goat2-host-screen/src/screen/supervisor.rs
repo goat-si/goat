@@ -1515,9 +1515,12 @@ impl CellActions {
         use super::phone_port::PhoneMethod::*;
         match method {
             PhoneOpenApp => self.launch = true,
-            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhoneFillSecret => self.input = true,
+            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret => {
+                self.input = true
+            }
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
-            | PhoneEmergencyStop => {}
+            | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
+            | PhoneReleaseHid => {}
         }
         let verb = match method {
             PhoneBind => "phoneBind",
@@ -1532,6 +1535,11 @@ impl CellActions {
             PhoneClaimControl => "phoneClaimControl",
             PhoneReleaseControl => "phoneReleaseControl",
             PhoneEmergencyStop => "phoneEmergencyStop",
+            PhonePressKey => "phonePressKey",
+            PhoneWaitFor => "phoneWaitFor",
+            PhoneWaitGone => "phoneWaitGone",
+            PhoneWaitStable => "phoneWaitStable",
+            PhoneReleaseHid => "phoneReleaseHid",
         };
         self.push_step(verb);
     }

@@ -1807,6 +1807,14 @@ const __phoneQuery = (raw) => {
   return { deviceId: chosen && chosen.length > 0 ? chosen : 'auto' };
 };
 const __phoneEpochClearers = new Set();
+const __phoneWaitText = (name, text, opts) => {
+  if (typeof text !== 'string' || text.trim().length === 0 || text.trim().length > 256)
+    throw new ScreenError('invalid_argument', name + '(text, options?) requires nonempty text of at most 256 characters; nothing was sent.', true);
+  const checked = __only(name + ' options', opts, ['timeoutMs']);
+  if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
+    throw new ScreenError('invalid_argument', name + ' timeoutMs must be an integer from 1 to 60000; nothing was sent.', true);
+  return { text: text.trim(), ...(checked.timeoutMs !== undefined ? { timeoutMs: checked.timeoutMs } : {}) };
+};
 const __phone = (bound) => {
   const bindingKey = __bindingKeys.get(bound);
   if (bindingKey === undefined)
@@ -1900,7 +1908,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'openApp', 'fillSecret', 'claimControl', 'releaseControl', 'emergencyStop']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -1977,6 +1985,21 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
       return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
     },
+    pressKey: (key, ...extra) => {
+      if (extra.length > 0 || typeof key !== 'string' || key.trim().length === 0 || key.trim().length > 64)
+        throw new ScreenError('invalid_argument', 'phone.pressKey(key) takes one nonempty key name (for example "enter" or "delete"); nothing was sent.', true);
+      return phoneCall('phone_press_key', { key: key.trim() });
+    },
+    waitFor: (text, opts = {}) => phoneCall('phone_wait_for', __phoneWaitText('phone.waitFor', text, opts)),
+    waitGone: (text, opts = {}) => phoneCall('phone_wait_gone', __phoneWaitText('phone.waitGone', text, opts)),
+    waitStable: (opts = {}) => {
+      const checked = __only('phone waitStable options', opts, ['stableMs', 'timeoutMs']);
+      if (checked.stableMs !== undefined && (!Number.isInteger(checked.stableMs) || checked.stableMs < 50 || checked.stableMs > 10000))
+        throw new ScreenError('invalid_argument', 'phone.waitStable stableMs must be an integer from 50 to 10000; nothing was sent.', true);
+      if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
+        throw new ScreenError('invalid_argument', 'phone.waitStable timeoutMs must be an integer from 1 to 60000; nothing was sent.', true);
+      return phoneCall('phone_wait_stable', checked);
+    },
     fillSecret: (handle, mode = 'keypad') => {
       __secretRef(handle);
       if (mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
@@ -1996,6 +2019,11 @@ const __phone = (bound) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.releaseControl() takes no arguments; nothing was sent.', true);
       return phoneCall('phone_release_control', {});
+    },
+    releaseHid: (...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.releaseHid() takes no arguments; nothing was sent.', true);
+      return phoneCall('phone_release_hid', {});
     },
     emergencyStop: (...extra) => {
       if (extra.length > 1)
@@ -2261,7 +2289,8 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_fill_card', 'tab_fill_one_time_code', 'read_site_note', 'write_site_note',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
-    'phone_release_control', 'phone_emergency_stop',
+    'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
+    'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

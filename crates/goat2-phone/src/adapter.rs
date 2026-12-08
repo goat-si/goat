@@ -880,8 +880,34 @@ impl Goat2PhoneAdapter {
             };
         }
         let device_id = target.device_id.clone();
+        if let PhoneCommand::WaitFor { text, timeout_ms }
+        | PhoneCommand::WaitGone { text, timeout_ms } = &command
+        {
+            // Waits only observe; they run here for sidecar and in-process devices alike so both get
+            // the same polling, curtain and completeness rules (crate::wait).
+            let mode = if matches!(command, PhoneCommand::WaitFor { .. }) {
+                crate::wait::WaitMode::Appear
+            } else {
+                crate::wait::WaitMode::Gone
+            };
+            let curtain = Arc::clone(&self.privacy_curtain);
+            return crate::wait::wait_for_text(
+                command.method_name(),
+                text,
+                mode,
+                *timeout_ms,
+                || self.observe(target.clone()),
+                || curtain.snapshot(&device_id),
+            )
+            .await;
+        }
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
+        // Releasing the HID session is not an input (it stays allowed on a tainted session), but
+        // once it is dispatched its outcome is as uncertain as any input: classify transport
+        // failures and unknown effects honestly and taint, instead of reporting nothing sent.
+        let releases_hid = matches!(command, PhoneCommand::ReleaseHid);
+        let effect_bearing = is_mutating || releases_hid;
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
@@ -953,7 +979,7 @@ impl Goat2PhoneAdapter {
                     {
                         r.error_code = Some("no_active_snapshot".to_owned());
                     }
-                    if is_mutating && r.effect.is_tainting() {
+                    if effect_bearing && r.effect.is_tainting() {
                         self.mark_adapter_tainted(&device_id);
                     }
                     r
@@ -972,17 +998,22 @@ impl Goat2PhoneAdapter {
                             }),
                         }
                     } else {
-                        if is_mutating && matches!(err, PhoneError::Transport(_)) {
+                        if effect_bearing && matches!(err, PhoneError::Transport(_)) {
                             self.mark_adapter_tainted(&device_id);
                         }
-                        sidecar_error_receipt(method, &err, is_mutating)
+                        sidecar_error_receipt(method, &err, effect_bearing)
                     }
                 }
             }
         } else {
-            self.engine
+            let receipt = self
+                .engine
                 .execute_one_with_secret_provider(target, command, secret_override)
-                .await
+                .await;
+            if releases_hid && receipt.effect.is_tainting() {
+                self.mark_adapter_tainted(&device_id);
+            }
+            receipt
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
@@ -1003,6 +1034,13 @@ impl Goat2PhoneAdapter {
     ) -> BatchActionReceipt {
         let target = target.into();
         let has_mutating = request.steps.iter().any(PhoneCommand::is_mutating);
+        // A HID release is allowed on a tainted session (it is not input), but its lost or unknown
+        // outcome is as uncertain as input's: it counts for taint and error classification.
+        let has_effect = has_mutating
+            || request
+                .steps
+                .iter()
+                .any(|step| matches!(step, PhoneCommand::ReleaseHid));
         if has_mutating && self.is_adapter_tainted(&target.device_id) {
             return BatchActionReceipt {
                 completed_steps: 0,
@@ -1042,18 +1080,29 @@ impl Goat2PhoneAdapter {
                     }],
                 };
             }
+            if request.steps.iter().any(is_wait_step) {
+                // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
+                // order instead, each through act (which polls waits), with the engine's batch rules.
+                let mut batch =
+                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+                        self.act(target.clone(), step)
+                    })
+                    .await;
+                redact_batch_receipts(&mut batch);
+                return batch;
+            }
             let mut batch = match self.sidecar.batch(&target, &request).await {
                 Ok(r) => {
-                    if has_mutating && r.receipts.iter().any(|s| s.effect.is_tainting()) {
+                    if has_effect && r.receipts.iter().any(|s| s.effect.is_tainting()) {
                         self.mark_adapter_tainted(&target.device_id);
                     }
                     r
                 }
                 Err(err) => {
-                    if has_mutating && matches!(err, PhoneError::Transport(_)) {
+                    if has_effect && matches!(err, PhoneError::Transport(_)) {
                         self.mark_adapter_tainted(&target.device_id);
                     }
-                    let receipt = sidecar_error_receipt("phone.batch", &err, has_mutating);
+                    let receipt = sidecar_error_receipt("phone.batch", &err, has_effect);
                     let final_verdict = receipt.verdict;
                     BatchActionReceipt {
                         completed_steps: 0,
@@ -1420,4 +1469,12 @@ impl Goat2PhoneAdapter {
     pub fn command_engine(&self) -> &Arc<CommandEngine> {
         &self.engine
     }
+}
+
+/// Wait steps a batch must run through [`Goat2PhoneAdapter::act`] rather than in one sidecar call.
+fn is_wait_step(step: &PhoneCommand) -> bool {
+    matches!(
+        step,
+        PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. }
+    )
 }

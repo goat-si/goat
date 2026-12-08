@@ -61,7 +61,11 @@ impl CellState<'_> {
         };
         actions.lock().unwrap().note_phone(method);
         if method.is_effecting()
-            && method != screen::phone_port::PhoneMethod::PhoneEmergencyStop
+            && !matches!(
+                method,
+                screen::phone_port::PhoneMethod::PhoneEmergencyStop
+                    | screen::phone_port::PhoneMethod::PhoneReleaseHid
+            )
             && let Some(halted_id) = cell_halted_by
         {
             let response = not_run_response(*halted_id);
