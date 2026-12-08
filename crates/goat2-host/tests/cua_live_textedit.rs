@@ -20,7 +20,7 @@ use cua_driver_contract::{
     GetWindowStateInput, ListAppsInput, ListAppsOutput, ListWindowsInput, ListWindowsOutput,
     WindowStateOutput,
 };
-use goat2_host::cua::manifest::{AdmittedApp, capability_manifest};
+use goat2_host::cua::manifest::{ALLOWED_TOOLS, AdmittedApp, capability_manifest};
 use goat2_host::cua::{CuaDriver, CuaError, DriverLaunch, PermissionStatus, pin};
 use serde_json::{Value, json};
 
@@ -179,7 +179,13 @@ async fn textedit_types_and_saves_in_the_background_through_the_typed_adapter() 
     let state = tempfile::tempdir().unwrap();
     let launch = DriverLaunch::from_env(state.path().join("cua"))
         .expect("set GOAT2_CUA_DRIVER to the pinned cua-driver (scripts/fetch-cua-driver.sh)");
-    let manifest = capability_manifest(&[AdmittedApp::BundleId("com.apple.TextEdit".into())], None);
+    // This probe calls the driver's hotkey directly; GOAT itself sends chords with press_key, so
+    // its own manifest leaves hotkey out.
+    let tools: Vec<&str> = ALLOWED_TOOLS.iter().copied().chain(["hotkey"]).collect();
+    let manifest = capability_manifest(
+        &[AdmittedApp::BundleId("com.apple.TextEdit".into())],
+        Some(&tools),
+    );
     let driver = CuaDriver::start(&launch, &manifest)
         .await
         .expect("driver starts");
