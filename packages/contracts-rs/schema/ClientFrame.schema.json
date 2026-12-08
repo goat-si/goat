@@ -6915,6 +6915,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Security & System for another Pen-linked machine (only sent when\n`host_status.remoteSecrets`): that machine's secret vault answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6951,6 +6955,10 @@
             "string",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Security & System for another Pen-linked machine (only sent when\n`host_status.remoteSecrets`): that machine's secret vault answers."
         },
         "name": {
           "type": "string"
@@ -6992,6 +7000,10 @@
         "id": {
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Security & System for another Pen-linked machine (only sent when\n`host_status.remoteSecrets`): that machine's secret vault answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7024,6 +7036,10 @@
         },
         "id": {
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Security & System for another Pen-linked machine (only sent when\n`host_status.remoteSecrets`): that machine's secret vault answers."
         },
         "reqId": {
           "maxLength": 256,

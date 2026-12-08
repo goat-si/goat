@@ -2142,6 +2142,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_bots: bool,
+        /// This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with
+        /// `machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).
+        /// Clients send `machine` only when this is true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_secrets: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only

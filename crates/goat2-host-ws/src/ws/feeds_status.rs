@@ -331,6 +331,8 @@ pub(super) async fn host_status(
                         remote_memory: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).
                         remote_bots: true,
+                        // Settings > Security & System > Secrets for another machine (its vault).
+                        remote_secrets: true,
                         // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).

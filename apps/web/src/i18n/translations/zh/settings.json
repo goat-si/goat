@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "搜索设置",
   "settings.securitySystem.osPermissionsTitle": "系统权限",
   "settings.securitySystem.osPermissionsUnavailable": "系统权限检查仅在桌面应用中可用。",
+  "settings.securitySystem.remoteOsPermissions": "{machine} 的系统权限显示在「电脑操作」中。授予权限需要有人在 {machine} 的屏幕前，系统会在那里询问。",
+  "settings.securitySystem.remoteSecretsOn": "{machine} 上的密钥，只存储在那台机器上。你在这里输入的值只会发送到 {machine} 一次，之后不再显示。",
+  "settings.securitySystem.remoteThisApp": "此标签页描述的是这个窗口和这个应用。{machine} 的 GOAT 版本和更新在「设备集群」中。",
+  "settings.securitySystem.remoteUnavailable": "现在无法从这里打开 {machine} 上的密钥：{machine} 处于离线状态，或本机的 GOAT 2 需要更新。",
   "settings.subpage.backTo": "返回 {page}",
   "settings.topbar.breadcrumb": "设置 › {section}"
 }

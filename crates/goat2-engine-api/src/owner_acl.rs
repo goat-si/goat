@@ -127,12 +127,17 @@ impl Pinned {
     pub fn open(path: &Path, kind: Kind) -> std::io::Result<Pinned> {
         match Self::open_with(path, kind, PIN_ACCESS) {
             Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-                let mut pinned = Self::open_with(path, kind, DACL_ACCESS).map_err(|_| err)?;
-                pinned.owner_settable = false;
-                Ok(pinned)
+                Self::open_dacl_only(path, kind).map_err(|_| err)
             }
             other => other,
         }
+    }
+
+    /// The pin [Pinned::open] falls back to: the DACL may be set, the owner may not.
+    fn open_dacl_only(path: &Path, kind: Kind) -> std::io::Result<Pinned> {
+        let mut pinned = Self::open_with(path, kind, DACL_ACCESS)?;
+        pinned.owner_settable = false;
+        Ok(pinned)
     }
 
     /// Pin an existing `kind` that is only checked, never changed (a data dir, a folder that

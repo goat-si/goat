@@ -25,6 +25,20 @@ function sha256Hex(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
+type OfferInternals = Readonly<Record<string, unknown>> & { readonly version: string; readonly downgradeAuthorized: boolean };
+type DownloadedInternals = Readonly<Record<string, unknown>> & {
+  readonly info: { readonly version: string };
+  readonly downgradeAuthorized: boolean;
+};
+
+/** Reaches the adapter's private offer state so a test can prove the download/install guards on their own. */
+function internals(adapter: ReturnType<typeof createElectronUpdaterAdapter>): {
+  pendingOffer: OfferInternals | null;
+  lastDownloaded: DownloadedInternals | null;
+} {
+  return adapter as unknown as { pendingOffer: OfferInternals | null; lastDownloaded: DownloadedInternals | null };
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -183,31 +197,63 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
     const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
     const sigB64 = sign(null, payload, privateKey).toString("base64");
 
-    // 1. Strictly older version (0.9.9 < 1.0.0) with allowDowngrade=false is rejected.
+    // 1. Strictly older version (0.9.9 < 1.0.0) with allowDowngrade=false is never offered: the check reports
+    //    "not available" (a CDN can serve a cached older feed right after a newer build is installed) and keeps no offer.
     const downgradeAdapter = createElectronUpdaterAdapter({
       currentVersion: "1.0.0",
       cacheDir: join(dir, "downgrade"),
       feedBaseUrl: "https://updates.example.com/desktop",
       trustedPublicKeysPem: [pubPem],
       requireSignature: true,
-      fetch: async () =>
-        new Response(
-          JSON.stringify({
-            version: "0.9.9",
-            url: "https://updates.example.com/files/goat2-0.9.9.dmg",
-            sha256: hash,
-            signature: sigB64,
-            size: payload.byteLength,
-          }),
-          { status: 200 },
-        ),
+      fetch: async (input) =>
+        String(input).endsWith(".json")
+          ? new Response(
+              JSON.stringify({
+                version: "0.9.9",
+                url: "https://updates.example.com/files/goat2-0.9.9.dmg",
+                sha256: hash,
+                signature: sigB64,
+                size: payload.byteLength,
+              }),
+              { status: 200 },
+            )
+          : new Response(payload, { status: 200, headers: { "content-length": String(payload.byteLength) } }),
+      installUpdate: async () => {
+        throw new Error("a downgrade must never reach installUpdate");
+      },
     });
-    await assert.rejects(() => downgradeAdapter.checkForUpdates(), /invalid version/i);
+    const downgradeEvents: string[] = [];
+    downgradeAdapter.on("update-available", () => downgradeEvents.push("available"));
+    downgradeAdapter.on("update-not-available", () => downgradeEvents.push("not-available"));
+    downgradeAdapter.on("error", () => downgradeEvents.push("error"));
+    const olderResult = (await downgradeAdapter.checkForUpdates()) as { updateInfo?: { version?: string } };
+    assert.equal(olderResult.updateInfo?.version, "0.9.9");
+    assert.deepEqual(downgradeEvents, ["not-available"]);
+    assert.equal(internals(downgradeAdapter).pendingOffer, null);
     await assert.rejects(() => downgradeAdapter.downloadUpdate(), /No update offer/i);
 
     // 2. Explicit allowDowngrade=true still permits intentional downgrade (e.g. nightly -> latest).
     downgradeAdapter.allowDowngrade = true;
     await downgradeAdapter.checkForUpdates();
+    assert.deepEqual(downgradeEvents, ["not-available", "available"]);
+    const authorizedOffer = internals(downgradeAdapter).pendingOffer;
+    assert.ok(authorizedOffer !== null);
+    assert.equal(authorizedOffer.version, "0.9.9");
+    assert.equal(authorizedOffer.downgradeAuthorized, true);
+
+    // 2a. downloadUpdate() itself still refuses an older offer that was not authorized as a downgrade.
+    internals(downgradeAdapter).pendingOffer = { ...authorizedOffer, downgradeAuthorized: false };
+    await assert.rejects(() => downgradeAdapter.downloadUpdate(), /invalid version/i);
+
+    // 2b. quitAndInstall() itself still refuses an older download that was not authorized as a downgrade.
+    internals(downgradeAdapter).pendingOffer = authorizedOffer;
+    await downgradeAdapter.downloadUpdate();
+    const downloaded = internals(downgradeAdapter).lastDownloaded;
+    assert.ok(downloaded !== null);
+    assert.equal(downloaded.info.version, "0.9.9");
+    internals(downgradeAdapter).lastDownloaded = { ...downloaded, downgradeAuthorized: false };
+    await assert.rejects(() => downgradeAdapter.quitAndInstall(), /invalid version/i);
+    assert.equal(internals(downgradeAdapter).lastDownloaded, null);
 
     // 3. Equal version (1.0.0 === 1.0.0) never offers a download.
     const sameAdapter = createElectronUpdaterAdapter({

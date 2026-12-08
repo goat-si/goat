@@ -164,32 +164,33 @@ describe("fleet helpers", () => {
     expect(fleetMachineBusy(unknown)).toBe(false);
   });
 
-  // FLEET-P1-CLIENT-MONOTONIC-COUNTERS: the Plane ① counter fields of a summary reach work, and a frame that changes
-  // only the counter order still compares changed so subscribers republish it.
-  it("carries the summary's Plane ① counter fields into work and compares counter-only changes", () => {
-    const counted = (counterSeq: number) =>
-      fleetMachineOfSummary({
-        ...summary("m1", "online", { running: 0, waiting: 0 }),
-        completed: 3,
-        completedUnread: 1,
-        failed: 0,
-        total: 4,
-        storeEpoch: "e1",
-        counterSeq,
-      } as FleetMachineSummary);
-    expect(counted(5).work).toEqual({
+  // FLEET-WIRE-1 (#4495): the summary's ThreadCounters reach work.counters, and a frame that changes only the counter
+  // order still compares changed so subscribers republish it.
+  it("carries the summary's ThreadCounters into work.counters and compares counter-only changes", () => {
+    const tally = (storeEpoch: string, counterSeq: number) => ({
+      storeEpoch,
+      counterSeq,
       running: 0,
       attention: 0,
-      agents: [],
       completed: 3,
       completedUnread: 1,
       failed: 0,
       total: 4,
-      storeEpoch: "e1",
-      counterSeq: 5,
     });
-    expect(sameFleetMembers([counted(5)], [counted(5)])).toBe(true);
-    expect(sameFleetMembers([counted(5)], [counted(10)])).toBe(false);
+    const counted = (storeEpoch: string, counterSeq: number) =>
+      fleetMachineOfSummary(summary("m1", "online", { running: 0, waiting: 0, counters: tally(storeEpoch, counterSeq) }));
+    expect(counted("e1", 5).work).toEqual({ running: 0, attention: 0, agents: [], counters: tally("e1", 5) });
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e1", 5)])).toBe(true);
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e1", 10)])).toBe(false);
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e2", 5)])).toBe(false);
+    expect(sameFleetMembers([counted("e1", 5)], [fleetMachineOfSummary(summary("m1", "online", { running: 0, waiting: 0 }))])).toBe(false);
+  });
+
+  it("knows a summary's work from its counters alone and takes running and waiting from them", () => {
+    const counters = { storeEpoch: "e1", counterSeq: 3, running: 2, attention: 1, completed: 0, completedUnread: 0, failed: 0, total: 3 };
+    const work = fleetMachineOfSummary(summary("m1", "online", { counters })).work;
+    expect(work).toEqual({ running: 2, attention: 1, agents: [], counters });
+    expect(fleetMachineBusy(fleetMachineOfSummary(summary("m1", "online", { counters })))).toBe(true);
   });
 
   it("promotes busy machines past the eighth idle slot from fleet_summary and fleet_delta frames", () => {

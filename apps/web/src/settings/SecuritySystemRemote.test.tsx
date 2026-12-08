@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+// Settings > Security & System on another machine of the fleet: with host_status.remoteSecrets the Secrets tab manages that
+// machine's vault through its host (secret frames with machine); OS permissions point to Computer use there; an older home
+// host shows a notice for that machine and sends no secret frame for it.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ClientFrame, FleetSnapshot, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import { SecuritySystemSettingsMain } from "./SecuritySystemSettingsPage.tsx";
+import { SETTINGS_SECURITY_SYSTEM_PATH, type SecuritySystemTab } from "./SettingsMode.tsx";
+import { SettingsScopeProvider } from "./settingsScope.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+window.matchMedia ??= ((query: string) => ({
+  matches: false, media: query, onchange: null,
+  addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia;
+
+const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
+const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
+const FLEET: FleetSnapshot = {
+  machines: [
+    { status: { machine: MAC_A, state: "online", path: null, directRoute: null, lastSeenAt: null }, cached: false },
+    { status: { machine: MAC_B, state: "online", path: "direct", directRoute: null, lastSeenAt: "2026-12-08T00:00:00.000Z" }, cached: false },
+  ],
+};
+const flush = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); };
+
+function makeHost(remoteSecrets: boolean) {
+  const frameCbs = new Set<(frame: HostFrame) => void>();
+  const stateCbs = new Set<(state: ConnectionState) => void>();
+  const sent: ClientFrame[] = [];
+  const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
+  // Mac B's vault (metadata only).
+  const macB = [{ id: "sec_b1", name: "DEPLOY_KEY_ON_MAC_B", scope: { kind: "global" }, createdAt: "2026-12-08T00:00:00.000Z", source: "manual" }];
+  const reply = (reqId: string, value: Record<string, unknown>) =>
+    queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value } as unknown as HostFrame));
+  const transport: Transport = {
+    state: "open",
+    onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
+    onState(cb) { stateCbs.add(cb); return () => stateCbs.delete(cb); },
+    close() { for (const cb of stateCbs) cb("closed"); },
+    send(frame: ClientFrame) {
+      sent.push(frame);
+      const machine = (frame as { machine?: MachineRef }).machine;
+      const reqId = (frame as { reqId?: string }).reqId ?? "";
+      if (frame.type === "subscribe_host_status") {
+        queueMicrotask(() => emit({
+          type: "host_status", subId: frame.subId,
+          pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+          disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+          admission: { running: 0, waiting: 0, maxRuns: null },
+          remoteSettings: true, secrets: true,
+          ...(remoteSecrets ? { remoteSecrets: true } : {}),
+        } as unknown as HostFrame));
+        return;
+      }
+      if (frame.type === "subscribe_fleet") {
+        queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: FLEET }));
+        return;
+      }
+      if (machine?.nodeId !== MAC_B.nodeId) return;
+      if (frame.type === "list_secrets") reply(reqId, { secrets: macB });
+    },
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+  return { client, transport, sent };
+}
+
+const mounted: Array<() => Promise<void>> = [];
+afterEach(async () => { for (const end of mounted.splice(0)) await end(); });
+
+async function mount(client: HostClient, transport: Transport, tab: SecuritySystemTab = "secrets") {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(HostProvider, {
+      value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
+      children: createElement(SettingsScopeProvider, {
+        pathname: SETTINGS_SECURITY_SYSTEM_PATH, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
+        children: <SecuritySystemSettingsMain tab={tab} onOpenComputerUse={() => {}} />,
+      }),
+    } as never));
+    await flush();
+  });
+  await act(async () => { await flush(); });
+  mounted.push(async () => { await act(async () => { root.unmount(); }); container.remove(); client.close(); });
+  return container;
+}
+
+const forMacB = (sent: ClientFrame[]) => sent.filter((f) => (f as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId);
+
+const forMacB2 = (sent: ClientFrame[]) => sent.filter((f) => f.type.endsWith("_secret") || f.type === "list_secrets");
+
+describe("Settings > Security & System on another machine", () => {
+  it("opens Mac B's secrets from this window: the list comes from Mac B, never from this machine", async () => {
+    const { client, transport, sent } = makeHost(true);
+    const container = await mount(client, transport);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); await flush(); });
+    expect(container.querySelector("[data-secrets-remote-unavailable]")).toBeNull();
+    expect(container.querySelector("[data-secrets-remote-on]")?.textContent).toContain("Mac B");
+    expect(container.textContent).toContain("DEPLOY_KEY_ON_MAC_B");
+    const secretFrames = forMacB2(sent);
+    expect(secretFrames.length).toBeGreaterThan(0);
+    expect(secretFrames.every((f) => (f as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId)).toBe(true);
+  });
+
+  it("an older home host shows a notice for Mac B and sends no secret frame", async () => {
+    const { client, transport, sent } = makeHost(false);
+    const container = await mount(client, transport);
+    expect(container.querySelector("[data-secrets-remote-unavailable]")?.textContent).toContain("Mac B");
+    expect(forMacB2(sent)).toHaveLength(0);
+    const direct = await client.command({ type: "list_secrets", machine: MAC_B } as never);
+    expect(direct.ok).toBe(false);
+    expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it("points Mac B's OS permissions to Computer use there", async () => {
+    const { client, transport } = makeHost(true);
+    const os = await mount(client, transport, "os-permissions");
+    expect(os.querySelector("[data-os-permissions-remote]")?.textContent).toContain("Mac B");
+  });
+});

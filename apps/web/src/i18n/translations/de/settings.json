@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "Einstellungen durchsuchen",
   "settings.securitySystem.osPermissionsTitle": "Systemberechtigungen",
   "settings.securitySystem.osPermissionsUnavailable": "Prüfungen der Systemberechtigungen sind in der Desktop-App verfügbar.",
+  "settings.securitySystem.remoteOsPermissions": "Die OS-Berechtigungen von {machine} stehen unter Computersteuerung. Zum Erteilen braucht es eine Person am Bildschirm von {machine}, wo das System fragt.",
+  "settings.securitySystem.remoteSecretsOn": "Secrets auf {machine}, nur dort gespeichert. Ein Wert, den du hier eingibst, geht einmal an {machine} und wird nie wieder angezeigt.",
+  "settings.securitySystem.remoteThisApp": "Dieser Tab beschreibt dieses Fenster und diese App. Die GOAT-Version und Updates von {machine} findest du unter Geräteflotte.",
+  "settings.securitySystem.remoteUnavailable": "Secrets auf {machine} lassen sich gerade nicht von hier öffnen: {machine} ist offline, oder GOAT 2 auf diesem Gerät braucht ein Update.",
   "settings.subpage.backTo": "Zurück zu {page}",
   "settings.topbar.breadcrumb": "Einstellungen › {section}"
 }

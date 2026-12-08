@@ -342,6 +342,8 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::Memory
     } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
         RemoteMachineSurface::BotsChannels
+    } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
+        RemoteMachineSurface::Secrets
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
@@ -592,6 +594,8 @@ pub(super) enum RemoteMachineSurface {
     Memory,
     /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
     BotsChannels,
+    /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
+    Secrets,
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
@@ -618,6 +622,9 @@ impl RemoteMachineSurface {
             ),
             Self::BotsChannels => format!(
                 "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
+            ),
+            Self::Secrets => format!(
+                "{label} runs an older GOAT 2; update it to manage its secrets from this machine"
             ),
             Self::ComputerUse => format!(
                 "{label} runs an older GOAT 2; update it to see its computer use permissions from this machine"
@@ -652,6 +659,9 @@ impl RemoteMachineSurface {
             Self::Memory => client.supports_ui_remote_settings && client.supports_ui_remote_memory,
             Self::BotsChannels => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_bots
+            }
+            Self::Secrets => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_secrets
             }
             Self::McpEdit => {
                 client.supports_ui_remote_settings

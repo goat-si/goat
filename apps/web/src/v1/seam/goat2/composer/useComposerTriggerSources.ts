@@ -47,8 +47,8 @@ export {
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
-import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
-import type { ProviderSkillSourceKind } from "../../../packages/client-runtime/src/providerSkills.ts";
+import { resolveModelShortName } from "../../../../../../../packages/v1/client-runtime/src/modelShortName.ts";
+import type { ProviderSkillSourceKind } from "../../packages/client-runtime/src/providerSkills.ts";
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,

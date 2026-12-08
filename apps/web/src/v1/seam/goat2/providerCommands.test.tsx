@@ -8,7 +8,7 @@ import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { installProviderPort, type Goat2ProviderEntry } from "./providerPort.ts";
 import { useV1ProviderCommands } from "./surfaces.ts";
-import { resolveProviderSkillSourceKind } from "../../packages/client-runtime/src/providerSkills.ts";
+import { resolveProviderSkillSourceKind } from "../packages/client-runtime/src/providerSkills.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

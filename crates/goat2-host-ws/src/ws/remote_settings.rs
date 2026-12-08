@@ -229,6 +229,10 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemoryRemoveFile { .. }
             | ClientFrame::MemorySemanticAction { .. }
             | ClientFrame::MemoryEffectivePrompt { .. }
+            | ClientFrame::ListSecrets { .. }
+            | ClientFrame::CreateSecret { .. }
+            | ClientFrame::RotateSecret { .. }
+            | ClientFrame::RevokeSecret { .. }
             | ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
@@ -497,6 +501,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RestoreBot { req_id, .. }
                 | ClientFrame::DeleteBot { req_id, .. }
                 | ClientFrame::SlackChannel { req_id, .. }
+                | ClientFrame::ListSecrets { req_id, .. }
+                | ClientFrame::CreateSecret { req_id, .. }
+                | ClientFrame::RotateSecret { req_id, .. }
+                | ClientFrame::RevokeSecret { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

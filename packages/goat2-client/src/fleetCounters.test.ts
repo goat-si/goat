@@ -13,6 +13,8 @@ import {
   type MachineCounterEntry,
   type MachineThreadCounts,
 } from "./fleetCounters.ts";
+import { applyFleetSummaryFrame, createFleetSummaryState } from "./fleet.ts";
+import { COUNTER_SCENARIO, COUNTER_SCENARIO_PEER } from "./testing/fleetCounterScenario.ts";
 
 const entry = (counts: MachineThreadCounts, receivedAtMs = 0, offline = false): MachineCounterEntry => ({
   nodeId: "m1",
@@ -154,42 +156,61 @@ describe("machineCountsOfWork", () => {
     expect(machineCountsOfWork({ running: 2, attention: 1, agents: [] })).toEqual({ running: 2, attention: 1 });
   });
 
-  it("reads the Plane ① fields when the host sends them", () => {
-    const work = {
+  // #4495 wire shape (fixtures.gen.ts fleet_machine_work__with_counters): the counters ride nested in work.counters.
+  it("reads the host's ThreadCounters from work.counters", () => {
+    const work: FleetMachineWork = {
+      agents: [{ attention: 1, instanceId: "codex", running: 1 }],
+      attention: 1,
+      counters: {
+        attention: 1,
+        completed: 5,
+        completedUnread: 2,
+        counterSeq: 42,
+        failed: 1,
+        running: 1,
+        storeEpoch: "store-epoch-1",
+        total: 9,
+      },
       running: 1,
-      attention: 0,
-      agents: [],
-      completed: 6,
-      completedUnread: 2,
-      failed: 1,
-      total: 8,
-      storeEpoch: "e7",
-      counterSeq: 12,
-    } as FleetMachineWork;
+    };
     expect(machineCountsOfWork(work)).toEqual({
       running: 1,
-      attention: 0,
-      completed: 6,
+      attention: 1,
+      completed: 5,
       completedUnread: 2,
       failed: 1,
-      total: 8,
-      storeEpoch: "e7",
-      counterSeq: 12,
+      total: 9,
+      storeEpoch: "store-epoch-1",
+      counterSeq: 42,
     });
   });
 
-  it("leaves out malformed optional fields", () => {
-    const work = {
-      running: 1,
-      attention: 0,
+  it("takes running and attention from the counters when they differ from the top-level counts", () => {
+    const work: FleetMachineWork = {
+      running: 4,
+      attention: 3,
       agents: [],
-      completed: -1,
-      failed: 1.5,
-      total: "8",
-      storeEpoch: "",
-      counterSeq: Number.NaN,
-    } as unknown as FleetMachineWork;
+      counters: { storeEpoch: "e1", counterSeq: 2, running: 1, attention: 0, completed: 0, completedUnread: 0, failed: 0, total: 1 },
+    };
+    expect(machineCountsOfWork(work)).toMatchObject({ running: 1, attention: 0, counterSeq: 2 });
+  });
+
+  it("ignores flat counter fields no host sends", () => {
+    const work = { running: 1, attention: 0, agents: [], completed: 6, storeEpoch: "e7", counterSeq: 12 } as FleetMachineWork;
     expect(machineCountsOfWork(work)).toEqual({ running: 1, attention: 0 });
+  });
+
+  it("drops malformed counters whole and keeps the top-level counts", () => {
+    const malformed = (counters: Record<string, unknown>) =>
+      machineCountsOfWork({ running: 1, attention: 0, agents: [], counters } as unknown as FleetMachineWork);
+    const valid = { storeEpoch: "e1", counterSeq: 1, running: 0, attention: 0, completed: 0, completedUnread: 0, failed: 0, total: 0 };
+    expect(malformed({ ...valid, completed: -1 })).toEqual({ running: 1, attention: 0 });
+    expect(malformed({ ...valid, failed: 1.5 })).toEqual({ running: 1, attention: 0 });
+    expect(malformed({ ...valid, total: "8" })).toEqual({ running: 1, attention: 0 });
+    expect(malformed({ ...valid, storeEpoch: "" })).toEqual({ running: 1, attention: 0 });
+    expect(malformed({ ...valid, counterSeq: Number.NaN })).toEqual({ running: 1, attention: 0 });
+    const { running: _dropped, ...missing } = valid;
+    expect(malformed(missing)).toEqual({ running: 1, attention: 0 });
   });
 });
 
@@ -239,6 +260,26 @@ describe("createMachineCounterStore", () => {
     expect(store.apply("a", fresh)).toBe(fresh);
   });
 
+  // Review round 1 P2: a legacy or malformed frame in between must not erase the sequence the store already reached.
+  it("rejects a delayed lower counterSeq of the same epoch after a legacy update in between", () => {
+    const store = createMachineCounterStore();
+    const running = (counts: MachineThreadCounts) => store.apply("a", entry(counts)).counts.running;
+    expect(running({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 10 })).toBe(1);
+    expect(running({ running: 5, attention: 0 })).toBe(5);
+    expect(running({ running: 7, attention: 0, storeEpoch: "e1", counterSeq: 9 })).toBe(5);
+    expect(running({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 11 })).toBe(2);
+    expect(running({ running: 3, attention: 0, storeEpoch: "e2", counterSeq: 1 })).toBe(3);
+  });
+
+  it("forgets a deleted key's sequence", () => {
+    const store = createMachineCounterStore();
+    store.apply("a", entry({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 10 }));
+    store.delete("a");
+    store.apply("a", entry({ running: 0, attention: 0 }));
+    const lower = entry({ running: 4, attention: 0, storeEpoch: "e1", counterSeq: 3 });
+    expect(store.apply("a", lower)).toBe(lower);
+  });
+
   it("keeps following an epoch after a legacy update in between", () => {
     const store = createMachineCounterStore();
     const running = (counts: MachineThreadCounts) => store.apply("a", entry(counts)).counts.running;
@@ -250,6 +291,19 @@ describe("createMachineCounterStore", () => {
 });
 
 describe("orderFleetMachines", () => {
+  it("keeps the counter order through a frame with malformed counters", () => {
+    const store = createMachineCounterStore();
+    const frame = (counters: Record<string, unknown>, running: number) =>
+      [{ status: { machine: { nodeId: "a", name: "a" }, state: "online" }, work: { running, attention: 0, agents: [], counters } }] as unknown as FleetMachine[];
+    const tally = (counterSeq: number, running: number) => ({ storeEpoch: "e1", counterSeq, running, attention: 0, completed: 0, completedUnread: 0, failed: 0, total: 9 });
+    orderFleetMachines(store, frame(tally(10, 1), 1), 0);
+    orderFleetMachines(store, frame({ ...tally(11, 2), completed: -1 }, 2), 1);
+    const late = orderFleetMachines(store, frame(tally(9, 6), 6), 2);
+    expect(late[0]?.work?.running).toBe(2);
+    expect(late[0]?.work?.counters).toBeUndefined();
+  });
+
+
   const machine = (nodeId: string, work?: Record<string, unknown>) =>
     ({
       status: { machine: { nodeId, name: nodeId }, state: "online" },
@@ -258,11 +312,16 @@ describe("orderFleetMachines", () => {
 
   it("keeps accepted machines as they are and shows the held counts for an out-of-order one", () => {
     const store = createMachineCounterStore();
-    const first = [machine("a", { running: 0, attention: 0, storeEpoch: "e", counterSeq: 10 }), machine("b")];
+    const tally = (counterSeq: number, running: number, attention: number) => ({
+      running,
+      attention,
+      counters: { storeEpoch: "e", counterSeq, running, attention, completed: 2, completedUnread: 1, failed: 0, total: 5 },
+    });
+    const first = [machine("a", tally(10, 0, 0)), machine("b")];
     expect(orderFleetMachines(store, first, 0)).toBe(first);
-    const stale = [machine("a", { running: 1, attention: 1, storeEpoch: "e", counterSeq: 7 }), machine("b")];
+    const stale = [machine("a", tally(7, 1, 1)), machine("b")];
     const ordered = orderFleetMachines(store, stale, 1);
-    expect(ordered[0]?.work).toEqual({ running: 0, attention: 0, storeEpoch: "e", counterSeq: 10, agents: [] });
+    expect(ordered[0]?.work).toEqual({ ...tally(10, 0, 0), agents: [] });
     expect(ordered[1]).toBe(stale[1]);
   });
 
@@ -271,5 +330,19 @@ describe("orderFleetMachines", () => {
     orderFleetMachines(store, [machine("a", { running: 1, attention: 0 }), machine("b", { running: 1, attention: 0 })], 0);
     orderFleetMachines(store, [machine("a", { running: 1, attention: 0 })], 1);
     expect([...store.entries()].map(([key]) => key)).toEqual(["a"]);
+  });
+});
+
+// FLEET-WIRE-1: the shared #4495 wire scenario through the summary reducer and the counter order, as every client runs it.
+describe("the shared counter scenario", () => {
+  it("holds the expected counters after every frame", () => {
+    const state = createFleetSummaryState();
+    const store = createMachineCounterStore();
+    for (const [n, step] of COUNTER_SCENARIO.entries()) {
+      const machines = orderFleetMachines(store, applyFleetSummaryFrame(state, step.frame)!.machines, n);
+      const peer = machines.find(({ status }) => status.machine.nodeId === COUNTER_SCENARIO_PEER.nodeId);
+      expect(peer?.work?.counters, step.label).toEqual(step.expected);
+      expect(peer?.work && machineCountsOfWork(peer.work), step.label).toEqual(step.expected);
+    }
   });
 });

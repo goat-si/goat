@@ -238,6 +238,12 @@ remoteMemory?: boolean,
  */
 remoteBots?: boolean,
 /**
+ * This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with
+ * `machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).
+ * Clients send `machine` only when this is true.
+ */
+remoteSecrets?: boolean,
+/**
  * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
  * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
  * the named Pen peer. Clients send those frames with `machine` only

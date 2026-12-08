@@ -17,6 +17,7 @@ import {
 } from "./fleetInterest.ts";
 import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
+import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
 
 // P0-A (subscribe_fleet_summary work drop): driven by the compact summary feed, a machine past the eighth idle slot that
 // starts running is held "visible" on the very delta that reports it, and the published snapshot carries its counts.
@@ -300,3 +301,27 @@ it("republishes the fleet when a machine's counts change and not when only its r
   }
 });
 
+// FLEET-WIRE-1 (#4495): the compact summary feed's ThreadCounters reach the published snapshot as work.counters, in
+// counter order, one frame at a time and as a burst before anyone reads the snapshot.
+it("publishes each machine's ThreadCounters from the compact summary feed in (storeEpoch, counterSeq) order", () => {
+  const sink = { openMachine: () => {}, setMachineInterest: () => {} };
+  const peerCounters = (environmentId: string) =>
+    getMobileFleetSnapshots()
+      .find((snapshot) => snapshot.environmentId === environmentId)
+      ?.machines.find((machine) => machine.status.machine.nodeId === COUNTER_SCENARIO_PEER.nodeId)?.work?.counters;
+  const stepwise = new FleetInterestSession("env-counters", COUNTER_SCENARIO_LOCAL.nodeId, sink);
+  const burst = new FleetInterestSession("env-counters-burst", COUNTER_SCENARIO_LOCAL.nodeId, sink);
+  try {
+    const state = createFleetSummaryState();
+    for (const step of COUNTER_SCENARIO) {
+      stepwise.update(applyFleetSummaryFrame(state, step.frame)!.machines);
+      expect(peerCounters("env-counters"), step.label).toEqual(step.expected);
+    }
+    const burstState = createFleetSummaryState();
+    for (const step of COUNTER_SCENARIO) burst.update(applyFleetSummaryFrame(burstState, step.frame)!.machines);
+    expect(peerCounters("env-counters-burst")).toEqual(COUNTER_SCENARIO.at(-1)!.expected);
+  } finally {
+    stepwise.close();
+    burst.close();
+  }
+});

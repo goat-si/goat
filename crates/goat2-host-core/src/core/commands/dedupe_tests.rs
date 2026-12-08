@@ -3135,6 +3135,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 1. Initial list is empty.
     let listed_empty = host
         .command(Command::ListSecrets {
+            machine: None,
             req_id: "r-list-0".into(),
             client_request_id: "cid-list-0".into(),
         })
@@ -3148,6 +3149,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 2. Create secret returns metadata only; canary never appears in wire frame or dedupe cache.
     let created_val = host
         .command(Command::CreateSecret {
+            machine: None,
             req_id: "r-create-1".into(),
             client_request_id: "cid-create-1".into(),
             name: "OPENAI_API_KEY".into(),
@@ -3180,6 +3182,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 3. Duplicate create fails with already_exists and never echoes canary.
     let dup_err = host
         .command(Command::CreateSecret {
+            machine: None,
             req_id: "r-create-dup".into(),
             client_request_id: "cid-create-dup".into(),
             name: "openai_api_key".into(),
@@ -3199,6 +3202,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 4. List returns metadata only; zero canary leakage.
     let listed = host
         .command(Command::ListSecrets {
+            machine: None,
             req_id: "r-list-1".into(),
             client_request_id: "cid-list-1".into(),
         })
@@ -3212,6 +3216,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 5. Rotate updates rotatedAt and returns metadata only; zero canary leakage.
     let rotated = host
         .command(Command::RotateSecret {
+            machine: None,
             req_id: "r-rot-1".into(),
             client_request_id: "cid-rot-1".into(),
             id: entry.id.clone(),
@@ -3228,6 +3233,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 6. Error paths (invalid name, missing rotate id) never leak canary.
     let bad_name_err = host
         .command(Command::CreateSecret {
+            machine: None,
             req_id: "r-bad-name".into(),
             client_request_id: "cid-bad-name".into(),
             name: "../bad/name".into(),
@@ -3244,6 +3250,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
 
     let missing_err = host
         .command(Command::RotateSecret {
+            machine: None,
             req_id: "r-missing".into(),
             client_request_id: "cid-missing".into(),
             id: "sec_00000000000000000000000000000000".into(),
@@ -3258,6 +3265,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
     // 7. Revoke deletes secret and removes it from subsequent list.
     let revoked = host
         .command(Command::RevokeSecret {
+            machine: None,
             req_id: "r-rev-1".into(),
             client_request_id: "cid-rev-1".into(),
             id: entry.id.clone(),
@@ -3271,6 +3279,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
 
     let listed_after = host
         .command(Command::ListSecrets {
+            machine: None,
             req_id: "r-list-2".into(),
             client_request_id: "cid-list-2".into(),
         })

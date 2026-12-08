@@ -7,7 +7,7 @@
     "dev": "VITE_GOAT2_MODE=prototype vite",
     "build": "vite build",
     "build:hosted": "node scripts/build-hosted.mjs",
-    "typecheck": "tsc -p tsconfig.json && node --max-old-space-size=4096 node_modules/typescript/bin/tsc -p tsconfig.v1.json",
+    "typecheck": "tsc -p tsconfig.json && node --max-old-space-size=4096 scripts/tsc-v1.mjs tsconfig.v1.json",
     "test": "vitest run --project unit",
     "test:perf": "vitest run --project perf",
     "test:browser": "vitest run --project browser",
@@ -15,7 +15,7 @@
     "shots": "playwright test",
     "dev:host": "vite",
     "build:prototype": "VITE_GOAT2_MODE=prototype vite build --base=./",
-    "typecheck:v1-all": "tsc -p tsconfig.v1-all.json"
+    "typecheck:v1-all": "node --max-old-space-size=4096 scripts/tsc-v1.mjs tsconfig.v1-all.json"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

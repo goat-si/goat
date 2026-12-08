@@ -58,6 +58,7 @@ import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.t
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
+import { useHostCountedMachines } from "./sidebarStatusCounts.ts";
 import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
@@ -232,6 +233,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     findThread: (key) => shellByKey.get(key),
   });
   const scopedKeys = widensScope ? null : chosenKeys;
+  // FLEET-WIRE-1 (#4495): the status view's headers count a remote machine by its host's ThreadCounters, over the whole
+  // list only: a project scope narrows the rows and the host counts its whole machine.
+  const hostCountedMachines = useHostCountedMachines(effectiveGroupMode === "status" && scopedKeys === null ? hostClient : null);
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const threadSearch = useThreadSearch(SEARCH_ENVIRONMENT_IDS, isSearching ? search.query : "", scopedProjectIds ? { projectIds: scopedProjectIds } : undefined);
@@ -881,6 +885,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             keyOf={keyOf}
             sectionOf={(thread) => sectionByKey.get(keyOf(thread)) ?? "settled"}
             renderRow={renderRow}
+            hostCountedMachines={hostCountedMachines}
           />
         ) : effectiveGroupMode === "none" ? (
           <ThreadSidebarFlatView

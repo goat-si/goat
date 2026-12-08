@@ -451,7 +451,27 @@ machine?: MachineRef, } | { "type": "answer_secret_request", reqId: string, clie
  * machine only, over the direct peer link, before any cache (host status
  * `remoteSecretAnswers`). A host before it refuses the field.
  */
-machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp,
+machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string,
+/**
+ * Settings > Security & System for another Pen-linked machine (only sent when
+ * `host_status.remoteSecrets`): that machine's secret vault answers.
+ */
+machine?: MachineRef, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext,
+/**
+ * Settings > Security & System for another Pen-linked machine (only sent when
+ * `host_status.remoteSecrets`): that machine's secret vault answers.
+ */
+machine?: MachineRef, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext,
+/**
+ * Settings > Security & System for another Pen-linked machine (only sent when
+ * `host_status.remoteSecrets`): that machine's secret vault answers.
+ */
+machine?: MachineRef, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string,
+/**
+ * Settings > Security & System for another Pen-linked machine (only sent when
+ * `host_status.remoteSecrets`): that machine's secret vault answers.
+ */
+machine?: MachineRef, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

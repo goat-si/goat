@@ -53,3 +53,15 @@ Slice 6 (devlog `docs/design/devlog/2026-12-08-r3-client-s6.md`):
 - Thread live-stream & log-line sync (`src/threadSync.ts`): `appendStream`, `keepTail`, `isToolOutputKind`,
   `mergeLines`, `newestRunId`, `completedInNewestRun`, `hasCompletedItem`, `reopenedNative`,
   `outputPersisted`, `finishToolOutputMap`, `applyTextAppendUpdate`, and `threadCursorEquals`.
+
+Slice 8 (devlog `docs/design/devlog/2026-12-08-goat2-client-s8-ws-core.md`):
+
+- Retry ladders (`src/backoff.ts`): `backoffCeilingMs` (min(max, base * 2^n)), `fullJitterBackoffMs` and
+  `createReconnectBackoff` (policy, jitter, healthy-uptime reset). The web transport reconnects with it (500 ms to 8 s,
+  no jitter, reset on open and wake), the phone with Full Jitter 300 ms to 30 s; the web inbox resync, the phone's
+  thread subscription resync and its supervisor retry use the same ladder.
+- Inbound frames and the phone handshake (`src/handshake.ts`): `parseInboundFrame` (text, size cap, JSON object with a
+  type), `acceptPhoneHello` (decode plus protocol version gate) and `createPhoneHandshake` (hello first and once,
+  unknown types dropped). The phone wire and `readPhoneHello` use both; the web transport uses the parser.
+- Silence deadline (`src/silenceWatchdog.ts`): `createSilenceWatchdog` over `TimerPort`, a coalesced deadline that
+  frames only touch. The phone wire's 90 s host silence close and the web transport's wake probe use it.

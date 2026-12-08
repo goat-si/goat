@@ -17,7 +17,7 @@ import {
   isProviderSkillUserInvocable,
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
-} from "../../../packages/client-runtime/src/providerSkills.ts";
+} from "../../packages/client-runtime/src/providerSkills.ts";
 import {
   BUILTIN_SKILL_PROVIDER_DRIVERS,
   BUILTIN_SKILL_SCOPE,
