@@ -52,16 +52,19 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
 
 - Rail: destination `artifacts`, shown by default when `host_status.artifacts` is true; opens
   `mode: "artifacts"` (sidebar list grouped by machine and project, the viewer in the well).
-- Threads sidebar: a collapsible `Artifacts (N)` row under each project group that has artifacts
-  (this machine and other machines); a row opens the artifact in the right panel.
+- Threads sidebar (Projects view): a collapsible `Artifacts (N)` row under each project group with the
+  artifacts of its projects and of the threads it lists (any machine); a row opens the artifact in the
+  active thread's right panel, or in the Artifacts destination when no thread is open.
 - Right panel kind `artifact` (`artifact:<machine>:<artifactId>`): header with title and a `vN`
   picker, `Preview | Code | Diff` segment, `Restore as vN+1` on an older version.
 - Preview: `html` in `ArtifactFrame`; `markdown`, `mermaid`, `chart_json` with the chat renderers;
   `svg` as an image (no script runs); `code` as a code block. Diff: the chosen version against the
   one before it (or another picked version), line by line.
 - Save as artifact: one click on a live visual (`LiveVisualFrame`) and in `HtmlRenderDialog`. A live
-  visual is saved as a standalone HTML document (`artifact_create`, linked to its thread and project);
-  a file-backed page is promoted (`artifact_promote`).
+  visual is saved as a standalone HTML document (the live-visual shell with the fragment applied as a
+  final patch, plus the chart runtime when it uses one); an html.render page is read from its minted
+  URL. Both go through `artifact_create`, linked to the thread and its project on the machine that runs
+  the thread. `artifact_promote` serves clients that hold a workspace path.
 - Bot Library: an `Artifacts` tab listing the bot conversation's artifacts.
 - `ArtifactFrame.tsx` (new; `BrowserDocumentFrame.tsx` unchanged): opens a render per mount and per
   version, loads `renderUrl` in a `sandbox="allow-scripts"` iframe, answers the bootstrap hello only
@@ -76,7 +79,9 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
 | Acceptance | Test |
 |---|---|
 | socket commands local and forwarded, replay, restore, switch off, phone refused | `crates/goat2-host/tests/artifacts_ws.rs`, `remote_thread_view.rs` |
-| rail -> list -> open -> version switch -> restore -> save from a live visual | `apps/web/e2e/artifacts.spec.ts` (fake host scene `artifacts`) |
+| rail -> list -> open -> version switch -> restore -> save from a live visual | `apps/web/e2e/artifacts.spec.ts` (fake host scene `artifacts`; the dev server's demo render route sends the real route's frame headers) |
+| bridge: port only for the frame's own first document, handle and generation on every call | `apps/web/src/artifacts/ArtifactFrame.browser.test.ts` |
+| feed: paging, changes during a list, resync, another machine only with `remoteArtifacts` | `apps/web/src/host/artifacts.test.ts` |
 | shell `frame-ancestors 'none'`, frame loads with zero CSP violations, `https://evil.example` blocked | desktop CSP unit test, Playwright CSP check, P1-C host Chrome test |
 | switch on by default, `GOAT2_ARTIFACTS_STORE=0` off | `crates/goat2-host/tests/artifacts_store_switch.rs` |
 

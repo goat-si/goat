@@ -31,6 +31,44 @@ import type { Goat2SidebarCard } from "./cardShell.ts";
 import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
+import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
+import { artifactsScopeKey, type ArtifactsFeed } from "../../../../host/artifacts.ts";
+
+/** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
+function bucketArtifacts(
+  feed: ArtifactsFeed,
+  bucket: ProjectFolderBucket,
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
+): SidebarArtifactEntry[] {
+  const entries: SidebarArtifactEntry[] = [];
+  const projectIds = new Set(bucket.localProjectIds ?? []);
+  // The threads this group shows, by machine ("" for this machine): an artifact a listed thread made belongs here too.
+  const threadsByMachine = new Map<string, { readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly ids: Set<string> }>();
+  for (const thread of bucket.threads) {
+    const card = cardByKey.get(keyOf(thread));
+    if (!card) continue;
+    const nodeId = card.machine?.nodeId ?? "";
+    const entry = threadsByMachine.get(nodeId) ?? { machine: card.machine ?? null, ids: new Set<string>() };
+    entry.ids.add(card.id);
+    threadsByMachine.set(nodeId, entry);
+    // A local thread's project names the group's project even when it is not a registered project here.
+    if (!card.machine && card.projectId) projectIds.add(card.projectId);
+  }
+  const localThreads = threadsByMachine.get("")?.ids;
+  for (const artifact of feed.scopes[artifactsScopeKey(null)]?.artifacts ?? []) {
+    const byProject = artifact.projectId !== undefined && projectIds.has(artifact.projectId);
+    const byThread = artifact.threadId !== undefined && localThreads?.has(artifact.threadId) === true;
+    if (byProject || byThread) entries.push({ artifact, machine: null });
+  }
+  for (const { machine, ids } of threadsByMachine.values()) {
+    if (machine === null) continue;
+    for (const artifact of feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []) {
+      if (artifact.threadId !== undefined && ids.has(artifact.threadId)) entries.push({ artifact, machine });
+    }
+  }
+  return entries.sort((a, b) => b.artifact.createdAtMs - a.artifact.createdAtMs);
+}
 
 const COLLAPSED_PROJECTS_STORAGE_KEY = "goat2:sidebar:collapsed-projects";
 
@@ -94,6 +132,8 @@ interface ProjectFolderBucket {
   readonly primaryProjectId: string | null;
   readonly workspaceRoot: string | null;
   readonly threads: EnvironmentThreadShell[];
+  /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
+  readonly localProjectIds?: readonly string[];
 }
 
 export interface ThreadSidebarProjectsViewProps {
@@ -118,6 +158,9 @@ export interface ThreadSidebarProjectsViewProps {
   readonly onAddProject?: (() => void) | undefined;
   readonly onSetScopeKeys?: ((keys: ReadonlyArray<string>) => void) | undefined;
   readonly onError?: ((message: string) => void) | undefined;
+  /** GOAT Artifacts P1-D: the artifacts feed (null: the host has none) and the thread whose panel opens one. */
+  readonly artifactFeed?: ArtifactsFeed | null | undefined;
+  readonly activeThreadId?: string | null | undefined;
 }
 
 export function ThreadSidebarProjectsView({
@@ -142,6 +185,8 @@ export function ThreadSidebarProjectsView({
   onAddProject,
   onSetScopeKeys,
   onError,
+  artifactFeed = null,
+  activeThreadId = null,
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
@@ -278,6 +323,7 @@ export function ThreadSidebarProjectsView({
       primaryProjectId,
       workspaceRoot,
       threads: [],
+      localProjectIds: group.memberProjectRefs.filter((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID).map((ref) => String(ref.projectId)),
     });
     for (const ref of group.memberProjectRefs) {
       groupKeyByMemberRef.set(`${ref.environmentId}:${ref.projectId}`, group.projectKey);
@@ -585,6 +631,15 @@ export function ThreadSidebarProjectsView({
               <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">
                 {webT("sidebar.projects.noThreads")}
               </p>
+            ) : null}
+            {expanded && artifactFeed !== null ? (
+              <ul role="presentation" className="flex flex-col gap-px pl-2">
+                <SidebarProjectArtifacts
+                  groupKey={bucket.key}
+                  entries={bucketArtifacts(artifactFeed, bucket, cardByKey, keyOf)}
+                  activeThreadId={activeThreadId}
+                />
+              </ul>
             ) : null}
           </li>
         );

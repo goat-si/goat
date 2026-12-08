@@ -132,6 +132,9 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
     case "agents":
       panels.openAgents(ref, surface.selectedAgentKey);
       return true;
+    case "artifact":
+      panels.openArtifact(ref, { artifactId: surface.artifactId, machine: surface.machine, title: surface.title });
+      return true;
     default:
       panels.open(ref, surface.kind);
       return true;

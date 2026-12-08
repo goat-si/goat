@@ -20,6 +20,16 @@ import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { observeResize } from "~/lib/observeResize";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
+import { SaveAsArtifactButton } from "../../seam/components/chat/SaveAsArtifactButton";
+import { buildLiveVisualArtifactHtml } from "../../seam/components/chat/liveVisualArtifact";
+
+/** GOAT 2 (Artifacts P1-D): the page's own HTML for "Save as artifact" (a minted asset URL or a data: URL). */
+async function fetchHtmlRenderPage(src: string | undefined): Promise<string> {
+  if (!src) throw new Error("The page is not available.");
+  const response = await fetch(src, { credentials: "omit", cache: "no-store" });
+  if (!response.ok) throw new Error("The page could not be read.");
+  return response.text();
+}
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 
@@ -218,6 +228,14 @@ export function HtmlRenderDialog(props: {
                 >
                   <PlusIcon />
                 </Button>
+                <SaveAsArtifactButton
+                  threadRef={props.threadRef}
+                  title={props.htmlRender.title}
+                  size="icon-sm"
+                  load={() => (props.liveHtml !== undefined
+                    ? buildLiveVisualArtifactHtml(props.liveHtml.html, props.htmlRender.title, undefined)
+                    : fetchHtmlRenderPage(props.src))}
+                />
               </div>
             </div>
           </div>

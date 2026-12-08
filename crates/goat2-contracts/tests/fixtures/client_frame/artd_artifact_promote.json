@@ -1,0 +1,13 @@
+{
+  "type": "artifact_promote",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thread-1",
+  "path": "/workspace/page.html",
+  "title": "Page",
+  "kind": "html",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

@@ -1,0 +1,223 @@
+// GOAT Artifacts P1-D: one artifact, in the right panel or the Artifacts well (docs/design/artifacts-p1d.md section 3).
+// Header: title, owning machine, a vN picker and Preview | Code | Diff; an older version offers "Restore as vN+1",
+// which writes a new latest version with that text (history is never rewritten). The record comes from the live
+// feed, so a new version written anywhere (an agent, another window, another machine) shows up here.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ArtifactRecord } from "@goat2/contracts-rs";
+import type { HostClient } from "../host/client.ts";
+import { useWebT } from "../i18n/index.ts";
+import { ArtifactFrame } from "./ArtifactFrame.tsx";
+import { getArtifact, readArtifactText, restoreArtifactVersion, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
+import { ArtifactKindIcon } from "./ArtifactIcons.tsx";
+import "./artifacts.css";
+
+export type ArtifactViewerTab = "preview" | "code" | "diff";
+
+function newRequestKey(): string {
+  return "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
+}
+
+/** A Markdown fence long enough that no run of backticks inside the text can close it. */
+export function fenced(text: string, language: string): string {
+  let longest = 2;
+  for (const run of text.match(/\x60+/g) ?? []) longest = Math.max(longest, run.length);
+  const fence = "\x60".repeat(longest + 1);
+  return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
+}
+
+export function codeLanguage(kind: string): string {
+  switch (kind) {
+    case "html": return "html";
+    case "markdown": return "markdown";
+    case "svg": return "xml";
+    case "mermaid": return "mermaid-source";
+    case "chart_json": return "json";
+    default: return "";
+  }
+}
+
+/** What the Preview tab draws for a kind that is not a frame (P1-C: the shell draws every kind but html). */
+export function previewMarkdown(kind: string, text: string): string | null {
+  switch (kind) {
+    case "markdown": return text;
+    case "mermaid": return fenced(text, "mermaid");
+    case "chart_json": return fenced(text, "chart-json");
+    case "code": return fenced(text, "");
+    default: return null;
+  }
+}
+
+export function svgDataUrl(text: string): string {
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
+}
+
+export interface ArtifactViewerProps {
+  readonly client: HostClient;
+  readonly artifact: ArtifactRef;
+  /** The live record from the feed; null until it is known (the viewer reads it once itself). */
+  readonly record: ArtifactRecord | null;
+  /** The owning machine's name when it is another machine. */
+  readonly machineLabel: string | null;
+  readonly placement: "panel" | "well";
+  readonly actions?: ReactNode;
+  /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
+  readonly renderMarkdown: (text: string) => ReactNode;
+}
+
+type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string };
+
+function useVersionText(client: HostClient, artifact: ArtifactRef, version: number | null, wanted: boolean): TextState | null {
+  const [state, setState] = useState<TextState | null>(null);
+  const cache = useRef(new Map<string, string>());
+  const key = artifact.artifactId + "@" + (artifact.machine?.nodeId ?? "") + "#" + String(version);
+  // oxlint-disable-next-line goat/react-effect-budget -- Reads one version's text from the host (or another machine) when a tab needs it.
+  useEffect(() => {
+    if (!wanted || version === null) return;
+    const hit = cache.current.get(key);
+    if (hit !== undefined) { setState({ version, text: hit }); return; }
+    let cancelled = false;
+    void readArtifactText(client, artifact, version).then((answer) => {
+      if (cancelled) return;
+      if (answer.ok) { cache.current.set(key, answer.value.text); setState({ version, text: answer.value.text }); }
+      else setState({ version, error: answer.message });
+    });
+    return () => { cancelled = true; };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- key names the artifact, machine and version.
+  }, [client, key, wanted]);
+  return state && state.version === version ? state : null;
+}
+
+export function ArtifactViewer(props: ArtifactViewerProps) {
+  const { client, artifact, record } = props;
+  const webT = useWebT();
+  const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [tab, setTab] = useState<ArtifactViewerTab>("preview");
+  const [base, setBase] = useState<number | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
+  const machineKey = artifact.machine?.nodeId ?? "";
+  const liveVersion = record?.latestVersion ?? null;
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Reads the artifact's versions again whenever the live feed reports a new latest version.
+  useEffect(() => {
+    let cancelled = false;
+    void getArtifact(client, artifact).then((answer) => {
+      if (cancelled) return;
+      if (answer.ok) { setDetail(answer.value); setLoadError(null); }
+      else setLoadError(answer.message);
+    });
+    return () => { cancelled = true; };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the artifact is named by its id and machineKey.
+  }, [client, artifact.artifactId, machineKey, liveVersion]);
+
+  const current = record ?? detail?.artifact ?? null;
+  const latest = Math.max(current?.latestVersion ?? 0, detail?.artifact.latestVersion ?? 0);
+  const versions = detail?.versions ?? [];
+  const shown = selected !== null && versions.some((v) => v.version === selected) ? selected : latest > 0 ? latest : null;
+  const older = versions.filter((v) => shown !== null && v.version < shown).map((v) => v.version);
+  const diffBase = base !== null && base !== shown && versions.some((v) => v.version === base) ? base : (older[0] ?? null);
+  const kind = current?.kind ?? "code";
+  const framed = kind === "html";
+  const wantText = tab !== "preview" || !framed;
+  const text = useVersionText(client, artifact, shown, wantText);
+  const baseText = useVersionText(client, artifact, diffBase, tab === "diff");
+
+  if (!current) {
+    return (
+      <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}>
+        <div className="artifact-viewer-empty" role="status">{loadError ?? webT("artifacts.viewer.loading")}</div>
+      </div>
+    );
+  }
+
+  const restore = async () => {
+    if (shown === null || shown >= latest) return;
+    const at = String(shown) + ":" + String(latest);
+    if (restoreKey.current?.at !== at) restoreKey.current = { at, key: newRequestKey() };
+    setRestoring(true);
+    setNotice(null);
+    const answer = await restoreArtifactVersion(client, artifact, shown, latest, restoreKey.current.key);
+    setRestoring(false);
+    if (!answer.ok) {
+      setNotice(answer.reason === "version_conflict" ? webT("artifacts.viewer.restoreConflict") : answer.message);
+      return;
+    }
+    restoreKey.current = null;
+    setSelected(null);
+    setDetail((d) => (d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions.filter((v) => v.version !== answer.value.version.version)] } : d));
+    setNotice(webT("artifacts.viewer.restored", { from: shown, to: answer.value.version.version }));
+  };
+
+  let body: ReactNode;
+  if (shown === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
+  else if (tab === "preview" && framed) {
+    body = <ArtifactFrame client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} />;
+  } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
+  else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
+  else if (tab === "diff") {
+    body = diffBase === null
+      ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.noOlderVersion")}</div>
+      : !baseText ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>
+      : "error" in baseText ? <div className="artifact-viewer-empty" role="alert">{baseText.error}</div>
+      : <ArtifactDiffView oldText={baseText.text} newText={text.text} oldVersion={diffBase} newVersion={shown} />;
+  } else if (tab === "preview" && kind === "svg") {
+    body = <div className="artifact-viewer-scroll artifact-viewer-svg"><img alt={current.title} src={svgDataUrl(text.text)} /></div>;
+  } else {
+    const markdown = tab === "preview" ? previewMarkdown(kind, text.text) : null;
+    body = (
+      <div className="artifact-viewer-scroll" data-artifact-text="">
+        {props.renderMarkdown(markdown ?? fenced(text.text, codeLanguage(kind)))}
+      </div>
+    );
+  }
+
+  const tabs: readonly ArtifactViewerTab[] = ["preview", "code", "diff"];
+  return (
+    <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}>
+      <div className="artifact-viewer-header">
+        <div className="artifact-viewer-title-row">
+          <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
+          <h2 className="artifact-viewer-title" data-artifact-title="">{current.title}</h2>
+          {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
+          {props.actions}
+        </div>
+        <div className="artifact-viewer-controls">
+          <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
+            {tabs.map((t) => (
+              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment" onClick={() => setTab(t)}>
+                {webT(t === "preview" ? "artifacts.viewer.preview" : t === "code" ? "artifacts.viewer.code" : "artifacts.viewer.diff")}
+              </button>
+            ))}
+          </div>
+          <label className="artifact-version-picker">
+            <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
+            <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
+              {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
+                <option key={v} value={v}>{v === latest ? webT("artifacts.viewer.versionLatest", { version: v }) : webT("artifacts.viewer.version", { version: v })}</option>
+              ))}
+            </select>
+          </label>
+          {tab === "diff" && older.length > 0 ? (
+            <label className="artifact-version-picker">
+              <span className="artifact-sr-only">{webT("artifacts.viewer.compareAria")}</span>
+              <select data-artifact-diff-base="" value={diffBase ?? ""} onChange={(e) => setBase(Number(e.target.value))}>
+                {older.map((v) => <option key={v} value={v}>{webT("artifacts.viewer.compareWith", { version: v })}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {shown !== null && shown < latest ? (
+            <button type="button" className="artifact-restore" data-artifact-restore="" disabled={restoring} onClick={() => void restore()}>
+              {webT("artifacts.viewer.restoreAs", { version: latest + 1 })}
+            </button>
+          ) : null}
+        </div>
+        {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
+      </div>
+      <div className="artifact-viewer-body" data-artifact-body={tab}>{body}</div>
+    </div>
+  );
+}

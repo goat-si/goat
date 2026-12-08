@@ -97,6 +97,61 @@ function liveVisualShellHeadersPlugin(): Plugin {
   };
 }
 
+
+// GOAT Artifacts P1-D demo route (fakeArtifacts.ts, scene "artifacts"): serves a demo artifact's HTML with the frame
+// headers of goat2-host's /api/artifacts/render route (crates/goat2-host-assets artifact_render frame_headers), so the
+// e2e loads a frame under the same policy: the Visualize sandbox CSP plus frame-ancestors naming the shell origin.
+const ARTIFACT_FRAME_CSP = LIVE_VISUAL_SHELL_CSP.replace("; frame-ancestors 'self'", "");
+const ARTIFACT_FRAME_PERMISSIONS =
+  "accelerometer=(), autoplay=(), bluetooth=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), storage-access=(), usb=(), web-share=(), window-management=(), xr-spatial-tracking=()";
+
+function demoArtifactRenderPlugin(): Plugin {
+  const frames = new Map<string, { readonly html: string; readonly ancestor: string }>();
+  return {
+    name: "goat2-demo-artifact-render",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.pathname === "/__goat2-demo/artifact-render" && req.method === "POST") {
+          const chunks: Buffer[] = [];
+          req.on("data", (chunk: Buffer) => chunks.push(chunk));
+          req.on("end", () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { html?: unknown; ancestor?: unknown };
+              const ancestor = typeof body.ancestor === "string" && /^https?:\/\/[^/\s;]+$/.test(body.ancestor) ? body.ancestor : "'none'";
+              const token = createHash("sha256").update(String(frames.size) + ":" + String(body.html)).digest("hex").slice(0, 32);
+              frames.set(token, { html: typeof body.html === "string" ? body.html : "", ancestor });
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ token }));
+            } catch {
+              res.statusCode = 400;
+              res.end();
+            }
+          });
+          return;
+        }
+        const match = /^\/__goat2-demo\/artifact-render\/([0-9a-f]{32})\/index\.html$/.exec(url.pathname);
+        if (!match) return next();
+        const frame = frames.get(match[1] ?? "");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        if (!frame || (req.method !== "GET" && req.method !== "HEAD")) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Content-Security-Policy", ARTIFACT_FRAME_CSP + "; frame-ancestors " + frame.ancestor);
+        res.setHeader("Permissions-Policy", ARTIFACT_FRAME_PERMISSIONS);
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.end(req.method === "HEAD" ? undefined : frame.html);
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     v1Aliases(webRoot),
@@ -104,6 +159,7 @@ export default defineConfig({
     react({ compiler: true }),
     devCspInlineScriptHashesPlugin(),
     liveVisualShellHeadersPlugin(),
+    demoArtifactRenderPlugin(),
     thirdPartyLicenses(),
   ],
   worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
