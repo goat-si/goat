@@ -193,6 +193,16 @@ macro_rules! client_frame_providers_bots {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Security & System for another Pen-linked machine (only sent when
+                /// `host_status.remoteSecrets`): that machine's secret vault answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Create a host-managed secret in the owner-only local vault and return its metadata entry.
             /// Raw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.
@@ -212,6 +222,16 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional)]
                 description: Option<String>,
                 value: crate::secret::SecretPlaintext,
+                /// Settings > Security & System for another Pen-linked machine (only sent when
+                /// `host_status.remoteSecrets`): that machine's secret vault answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Rotate the stored value of an existing host-managed secret and return its updated metadata.
             /// Raw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.
@@ -224,6 +244,16 @@ macro_rules! client_frame_providers_bots {
                 client_request_id: String,
                 id: String,
                 value: crate::secret::SecretPlaintext,
+                /// Settings > Security & System for another Pen-linked machine (only sent when
+                /// `host_status.remoteSecrets`): that machine's secret vault answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Revoke and delete a host-managed secret by id.
             RevokeSecret {
@@ -234,6 +264,16 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 id: String,
+                /// Settings > Security & System for another Pen-linked machine (only sent when
+                /// `host_status.remoteSecrets`): that machine's secret vault answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Slack channel settings (Settings > Channels > Slack); served when `host_status.slackChannel`.
             /// A `configure` op carries write-only tokens: never log or persist this frame.

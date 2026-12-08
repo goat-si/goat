@@ -1,15 +1,70 @@
 // Settings › Security & System (System group): strict 720px single-column surface uniting
 // #secrets, #os-permissions (consolidated macOS/Windows/Linux permissions), #developer, and #about.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { ScopedClientProvider, useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
+import { machineScopedClient } from "../host/machineScopedClient.ts";
+import { useSettingsMachineScope } from "./settingsScope.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { MUTED, text } from "../providers/ui.tsx";
+import { Button, MUTED, text } from "../providers/ui.tsx";
 import { AboutSettingsMain } from "./AboutSettingsPage.tsx";
 import { DeveloperSettingsMain } from "./DeveloperSettingsPage.tsx";
 import { PermissionsSettingsMain, permissionsAvailable } from "./PermissionsPage.tsx";
 import { SecretsSettingsMain } from "./SecretsSettingsPage.tsx";
+import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import type { SecuritySystemTab } from "./SettingsMode.tsx";
 import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSegmentTabs } from "./SettingsPageShell.tsx";
 import { CARD_STYLE } from "./projects/styles.tsx";
+
+/** Secrets of another machine: these frames carry its machine (host_status remoteSecrets). */
+const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "create_secret", "rotate_secret", "revoke_secret"]);
+
+/** The scoped machine when it is another one; `openable` when this home host can open its secrets now. */
+function useRemoteScope(): { readonly machine: MachineRef | null; readonly label: string; readonly openable: boolean; readonly pending: boolean } | null {
+  const scopeCtx = useSettingsMachineScope();
+  const client = useOptionalHostClient();
+  const capable = useHostCapability(client, "remoteSecrets") === true;
+  // Until this host says whether it scopes Settings to machines, the default may still turn out to be another one.
+  const scoping = useHostCapability(client, "remoteSettings");
+  const scopingUnknown = client !== null && scoping === null;
+  const scope = scopeCtx?.scope;
+  // While the chosen machine resolves, nothing runs on this machine in its place; one that can't resolve shows a notice.
+  if (scope?.kind === "loading") return { machine: null, label: scope.label, openable: false, pending: true };
+  if (scope?.kind === "unavailable") return { machine: null, label: scope.label, openable: false, pending: false };
+  if (scopeCtx && scopingUnknown && scope?.kind === "environment" && scope.isLocal) {
+    return { machine: null, label: scope.label, openable: false, pending: true };
+  }
+  if (scope?.kind !== "environment" || scope.isLocal || !scope.remoteMachine) return null;
+  const machine = scope.remoteMachine;
+  return { machine, label: machine.name.trim() || machine.nodeId, openable: capable && scope.online, pending: false };
+}
+
+function RemoteNote({ children, data }: { readonly children: ReactNode; readonly data: string }) {
+  return (
+    <div style={{ boxSizing: "border-box", marginInline: "auto", maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH, padding: "16px 28px 0", width: "100%" }}>
+      <div {...{ [data]: "" }} role="status" style={{ ...CARD_STYLE, ...text(13, MUTED), display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start" }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Another machine's secrets vault, through a client whose secret commands go to that machine. */
+function RemoteSecrets({ machine, label }: { readonly machine: MachineRef; readonly label: string }) {
+  const webT = useWebT();
+  const base = useOptionalHostClient();
+  const [client] = useState(() => (base ? machineScopedClient(base, machine, SECRET_COMMAND_TYPES) : null));
+  if (!client) return null;
+  return (
+    <ScopedClientProvider client={client}>
+      <ForgetSecretValueOnFailure.Provider value={true}>
+        <RemoteNote data="data-secrets-remote-on">{webT("settings.securitySystem.remoteSecretsOn", { machine: label })}</RemoteNote>
+        <SecretsSettingsMain />
+      </ForgetSecretValueOnFailure.Provider>
+    </ScopedClientProvider>
+  );
+}
 
 export interface SecuritySystemSettingsMainProps {
   readonly tab?: SecuritySystemTab | undefined;
@@ -26,6 +81,10 @@ export function SecuritySystemSettingsMain({
   const [localTab, setLocalTab] = useState<SecuritySystemTab>(tab ?? "secrets");
   const activeTab: SecuritySystemTab = tab ?? localTab;
   const osPermissionsSupported = permissionsAvailable();
+  // Another machine: its secrets run there; its OS permissions show in Computer use; Developer and About stay this app's.
+  const scoped = useRemoteScope();
+  // A pending scope keeps the Secrets tab empty; the other tabs read as this machine's until it resolves.
+  const remote = scoped?.pending ? null : scoped;
 
   const handleSelectTab = (next: SecuritySystemTab) => {
     setLocalTab(next);
@@ -71,7 +130,12 @@ export function SecuritySystemSettingsMain({
 
       {activeTab === "os-permissions" ? (
         <div id="os-permissions" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-          {osPermissionsSupported ? (
+          {remote ? (
+            <RemoteNote data="data-os-permissions-remote">
+              <span>{webT("settings.securitySystem.remoteOsPermissions", { machine: remote.label })}</span>
+              {onOpenComputerUse ? <Button onClick={onOpenComputerUse}>{webT("settings.section.computerUse")}</Button> : null}
+            </RemoteNote>
+          ) : osPermissionsSupported ? (
             <PermissionsSettingsMain {...(onOpenComputerUse ? { onOpenComputerUse } : {})} />
           ) : (
             <div
@@ -91,15 +155,23 @@ export function SecuritySystemSettingsMain({
         </div>
       ) : activeTab === "developer" ? (
         <div id="developer" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+          {remote ? <RemoteNote data="data-this-app-note">{webT("settings.securitySystem.remoteThisApp", { machine: remote.label })}</RemoteNote> : null}
           <DeveloperSettingsMain />
         </div>
       ) : activeTab === "about" ? (
         <div id="about" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+          {remote ? <RemoteNote data="data-this-app-note">{webT("settings.securitySystem.remoteThisApp", { machine: remote.label })}</RemoteNote> : null}
           <AboutSettingsMain />
         </div>
       ) : (
         <div id="secrets" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-          <SecretsSettingsMain />
+          {scoped?.pending ? null : !remote ? (
+            <SecretsSettingsMain />
+          ) : remote.openable && remote.machine ? (
+            <RemoteSecrets key={remote.machine.nodeId} machine={remote.machine} label={remote.label} />
+          ) : (
+            <RemoteNote data="data-secrets-remote-unavailable">{webT("settings.securitySystem.remoteUnavailable", { machine: remote.label })}</RemoteNote>
+          )}
         </div>
       )}
     </div>

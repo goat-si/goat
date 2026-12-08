@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "설정 검색",
   "settings.securitySystem.osPermissionsTitle": "OS 권한",
   "settings.securitySystem.osPermissionsUnavailable": "OS 권한 확인은 데스크톱 앱에서 사용할 수 있습니다.",
+  "settings.securitySystem.remoteOsPermissions": "{machine}의 OS 권한은 컴퓨터 조작에 표시돼요. 권한을 주려면 시스템이 묻는 {machine}의 화면 앞에 사람이 있어야 해요.",
+  "settings.securitySystem.remoteSecretsOn": "{machine}의 시크릿이에요. 그 기기에만 저장돼요. 여기서 입력한 값은 {machine}에 한 번만 전달되고 다시는 표시되지 않아요.",
+  "settings.securitySystem.remoteThisApp": "이 탭은 이 창과 이 앱에 관한 내용이에요. {machine}의 GOAT 버전과 업데이트는 플릿에 있어요.",
+  "settings.securitySystem.remoteUnavailable": "지금은 여기서 {machine}의 시크릿을 열 수 없어요. {machine}이(가) 오프라인이거나 이 기기의 GOAT 2를 업데이트해야 해요.",
   "settings.subpage.backTo": "{page}(으)로 돌아가기",
   "settings.topbar.breadcrumb": "설정 › {section}"
 }

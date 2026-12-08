@@ -612,6 +612,8 @@ export class HostClient {
   private remoteDevices = false;
   /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
   private remoteMemory = false;
+  /** host_status.remoteSecrets: this host runs Settings > Security & System > Secrets on another machine (secret frames with machine). */
+  private remoteSecrets = false;
   private remoteArtifacts = false;
   /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
   private remoteBots = false;
@@ -826,6 +828,7 @@ export class HostClient {
       this.remoteComputerUse = caps?.remoteComputerUse === true;
       this.remoteDevices = caps?.remoteDevices === true;
       this.remoteMemory = caps?.remoteMemory === true;
+      this.remoteSecrets = caps?.remoteSecrets === true;
       this.remoteArtifacts = caps?.remoteArtifacts === true;
       this.remoteBots = caps?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
@@ -2230,6 +2233,10 @@ export class HostClient {
     if (body.type === "device_settings") {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteDevices ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (body.type === "list_secrets" || body.type === "create_secret" || body.type === "rotate_secret" || body.type === "revoke_secret") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteSecrets ? remoteSettingsOutdatedError(target) : null;
     }
     if (body.type.startsWith("memory_") && body.type !== "memory_turn_receipt") {
       const target = (body as { machine?: MachineRef }).machine;

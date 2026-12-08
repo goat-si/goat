@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useId, useState, type CSSProperties } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -18,6 +18,7 @@ import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
+import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import "./secrets/secrets.css";
 import {
   countSecretsByScope,
@@ -139,6 +140,8 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
 }
 
 export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
+  // Another machine's vault: this computer's OS passkeys are not part of it.
+  const remoteVault = useContext(ForgetSecretValueOnFailure);
   const locale = useWebLocale();
   const copy = getSecretsCopy(locale);
   const hostClient = useOptionalHostClient();
@@ -300,7 +303,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
         </section>
 
-        <PasskeysStatusRow />
+        {remoteVault ? null : <PasskeysStatusRow />}
 
         {statusNotice ? (
           <div

@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "Buscar ajustes",
   "settings.securitySystem.osPermissionsTitle": "Permisos del sistema",
   "settings.securitySystem.osPermissionsUnavailable": "Las comprobaciones de permisos del sistema están disponibles en la app de escritorio.",
+  "settings.securitySystem.remoteOsPermissions": "Los permisos del sistema de {machine} se muestran en Uso del ordenador. Para conceder uno hace falta una persona ante la pantalla de {machine}, donde el sistema lo pregunta.",
+  "settings.securitySystem.remoteSecretsOn": "Secretos de {machine}, guardados solo allí. Un valor que escribas aquí va a {machine} una vez y no se vuelve a mostrar.",
+  "settings.securitySystem.remoteThisApp": "Esta pestaña describe esta ventana y esta app. La versión de GOAT y las actualizaciones de {machine} están en Flota.",
+  "settings.securitySystem.remoteUnavailable": "Ahora no se pueden abrir desde aquí los secretos de {machine}: {machine} está sin conexión o GOAT 2 en este equipo necesita una actualización.",
   "settings.subpage.backTo": "Volver a {page}",
   "settings.topbar.breadcrumb": "Ajustes › {section}"
 }

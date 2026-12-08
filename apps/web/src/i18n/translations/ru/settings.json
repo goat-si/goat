@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "Поиск по настройкам",
   "settings.securitySystem.osPermissionsTitle": "Системные разрешения",
   "settings.securitySystem.osPermissionsUnavailable": "Проверка системных разрешений доступна в настольном приложении.",
+  "settings.securitySystem.remoteOsPermissions": "Системные разрешения {machine} показаны в разделе «Управление компьютером». Чтобы выдать разрешение, нужен человек у экрана {machine}, где система его запрашивает.",
+  "settings.securitySystem.remoteSecretsOn": "Секреты на {machine}, хранятся только там. Значение, введённое здесь, один раз уходит на {machine} и больше никогда не показывается.",
+  "settings.securitySystem.remoteThisApp": "Эта вкладка описывает это окно и это приложение. Версия GOAT и обновления {machine} — в разделе «Парк машин».",
+  "settings.securitySystem.remoteUnavailable": "Сейчас нельзя открыть отсюда секреты {machine}: {machine} не в сети, или GOAT 2 на этом компьютере нужно обновить.",
   "settings.subpage.backTo": "Назад к {page}",
   "settings.topbar.breadcrumb": "Настройки › {section}"
 }
