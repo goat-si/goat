@@ -25,7 +25,6 @@ Make `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-target
 - Linux `cargo clippy --workspace --all-targets --locked -- -D warnings` exited 0.
 - `cargo fmt --check` exited 0, `pnpm run check:ratchets` exited 0 and `node scripts/check-discipline.ts` reported 0 findings.
 - Linux `cargo test -p goat2-host-assets --lib`: 184 passed, 0 failed. `cargo test -p goat2-host-mesh --lib remote_update`: 16 passed, 0 failed.
-- Independent review (Codex gpt-6.1-terra, xhigh, read-only) of \`c04f588d4e..a86956715a\`: no findings, PASS.
+- Independent review (Codex gpt-6.1-terra, xhigh, read-only) of `c04f588d4e..a86956715a`: no findings, PASS.
 
 NOT RUN: Windows test execution (cross-lint only, no Windows runner on this machine); macOS Clippy (Unix gates used `cfg(unix)` and match the existing callers' gates).
-

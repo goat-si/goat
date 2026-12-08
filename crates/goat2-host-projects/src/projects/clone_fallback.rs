@@ -547,7 +547,7 @@ fn remove_staging_contents_fallback(
         } else {
             if em.permissions().readonly() {
                 let mut perms = em.permissions();
-                // Clears the Windows read-only attribute so remove_file can delete the entry.
+                // discipline-allow: suppression-reason clears the Windows read-only attribute so the entry can be deleted
                 #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = std::fs::set_permissions(&path, perms);
