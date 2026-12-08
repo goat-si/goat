@@ -888,7 +888,6 @@ mod usage_tests {
         let start = Instant::now();
         while host.current_providers().is_none() {
             assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            // discipline-allow: test-fixed-sleep bounded poll (5 s cap) for the host's first providers list; no fake child or deadline under test
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let providers = &host.inner.providers;
@@ -960,6 +959,7 @@ mod usage_tests {
         let start = Instant::now();
         while host.current_providers().is_none() {
             assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            // discipline-allow: test-fixed-sleep bounded poll (5 s cap) for the host's first providers list; no fake child or deadline under test
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let providers = &host.inner.providers;
