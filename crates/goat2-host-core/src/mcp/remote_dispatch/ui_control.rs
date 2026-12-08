@@ -252,6 +252,29 @@ pub(crate) async fn ui_thread_control(
             ),
         ));
     }
+    // Normalize empty contextRecords so older peers without `contextRecords` in their closed
+    // `send_input` allowlist are never sent an empty `"contextRecords": []` key.
+    if let goat2_contracts::ClientFrame::SendInput {
+        context_records, ..
+    } = &mut frame
+        && context_records.as_ref().is_some_and(Vec::is_empty)
+    {
+        *context_records = None;
+    }
+    let has_send_context_records = matches!(
+        &frame,
+        goat2_contracts::ClientFrame::SendInput {
+            context_records: Some(records),
+            ..
+        } if !records.is_empty()
+    );
+    let has_send_model_override = matches!(
+        &frame,
+        goat2_contracts::ClientFrame::SendInput {
+            model_override: Some(_),
+            ..
+        }
+    );
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     let is_artifact_read = matches!(frame, goat2_contracts::ClientFrame::ArtifactReadText { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
@@ -324,6 +347,14 @@ pub(crate) async fn ui_thread_control(
                 "The remote machine returned no result; retry with the same request key",
             )
         })?;
+        if let Some(outdated_err) = translate_send_input_bad_frame_if_outdated(
+            &error,
+            machine,
+            has_send_context_records,
+            has_send_model_override,
+        ) {
+            return Err(outdated_err);
+        }
         return Err(goat2_contracts::CommandError {
             code: error.code,
             reason: error.reason,
@@ -637,6 +668,41 @@ impl crate::assets::remote::RemoteAssetSession for PeerAssetSession {
     }
 }
 
+/// Peers before #4450 reject `send_input` carrying `contextRecords` or `modelOverride` during
+/// `PeerRpcRequest` deserialization with `InvalidRequest` / `"bad_frame"` (before anything runs on
+/// that machine). Surface an actionable `remote_outdated` error instead of an opaque frame refusal.
+fn translate_send_input_bad_frame_if_outdated(
+    error: &goat2_host_peer::rpc::PeerRpcError,
+    machine: &MachineRef,
+    has_context_records: bool,
+    has_model_override: bool,
+) -> Option<goat2_contracts::CommandError> {
+    if (!has_context_records && !has_model_override)
+        || error.code != ErrorCode::InvalidRequest
+        || error.reason != "bad_frame"
+    {
+        return None;
+    }
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let feature = match (has_context_records, has_model_override) {
+        (true, true) => "send context mentions and one-reply model overrides to its threads",
+        (true, false) => "send context mentions to its threads",
+        (false, true) => "send one-reply model overrides to its threads",
+        (false, false) => unreachable!(),
+    };
+    Some(goat2_contracts::CommandError {
+        code: ErrorCode::FailedPrecondition,
+        reason: "remote_outdated".into(),
+        message: format!("Update GOAT 2 on {label} to {feature}"),
+        retryable: false,
+        details: None,
+    })
+}
+
 #[cfg(test)]
 mod artifact_integrity_tests {
     use super::*;
@@ -655,5 +721,63 @@ mod artifact_integrity_tests {
         value.artifact_text.as_mut().unwrap().text = "tampered".into();
         assert!(!verify_artifact_text(&value));
         assert!(!verify_artifact_text(&Default::default()));
+    }
+}
+
+#[cfg(test)]
+mod send_input_outdated_tests {
+    use super::*;
+    use goat2_host_peer::rpc::PeerRpcError;
+
+    #[test]
+    fn translates_older_peer_bad_frame_for_context_records_and_model_override() {
+        let machine = MachineRef {
+            node_id: "cc-09".into(),
+            name: "cc-09".into(),
+        };
+        let bad_frame = PeerRpcError {
+            code: ErrorCode::InvalidRequest,
+            reason: "bad_frame".into(),
+            message: "Invalid peer RPC request".into(),
+            retryable: false,
+        };
+
+        let ctx_only =
+            translate_send_input_bad_frame_if_outdated(&bad_frame, &machine, true, false)
+                .expect("contextRecords bad_frame translates to remote_outdated");
+        assert_eq!(ctx_only.code, ErrorCode::FailedPrecondition);
+        assert_eq!(ctx_only.reason, "remote_outdated");
+        assert!(!ctx_only.retryable);
+        assert!(ctx_only.message.contains("Update GOAT 2 on cc-09"));
+        assert!(ctx_only.message.contains("context mentions"));
+
+        let ov_only = translate_send_input_bad_frame_if_outdated(&bad_frame, &machine, false, true)
+            .expect("modelOverride bad_frame translates to remote_outdated");
+        assert_eq!(ov_only.reason, "remote_outdated");
+        assert!(ov_only.message.contains("one-reply model overrides"));
+
+        let both = translate_send_input_bad_frame_if_outdated(&bad_frame, &machine, true, true)
+            .expect("both fields bad_frame translates to remote_outdated");
+        assert_eq!(both.reason, "remote_outdated");
+        assert!(both.message.contains("context mentions"));
+        assert!(both.message.contains("one-reply model overrides"));
+
+        // Plain send_input without either field keeps the raw peer error untouched.
+        assert!(
+            translate_send_input_bad_frame_if_outdated(&bad_frame, &machine, false, false)
+                .is_none()
+        );
+
+        // Non-bad_frame errors (e.g. validation invalid_request) are never rewritten.
+        let validation_err = PeerRpcError {
+            code: ErrorCode::InvalidRequest,
+            reason: "invalid_request".into(),
+            message: "contextRecords[0].mentionId must be non-empty".into(),
+            retryable: false,
+        };
+        assert!(
+            translate_send_input_bad_frame_if_outdated(&validation_err, &machine, true, true)
+                .is_none()
+        );
     }
 }

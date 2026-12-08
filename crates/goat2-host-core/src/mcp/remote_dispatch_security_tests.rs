@@ -835,3 +835,428 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn peer_rpc_send_input_with_context_records_and_model_override_round_trips_and_enforces_access()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = open_test_host(tmp.path()).await;
+    let access = build_access("worker-node", "full-peer");
+
+    let wire = json!({
+        "reqId": "req-send-4450",
+        "body": {
+            "op": "ui_thread_control",
+            "frame": {
+                "type": "send_input",
+                "reqId": "r-send-4450",
+                "clientRequestId": "cid-send-4450",
+                "threadId": "thr_missing_4450",
+                "text": "check context",
+                "mode": "followup",
+                "contextRecords": [
+                    {
+                        "kind": "thread",
+                        "mentionId": "m_1",
+                        "threadId": "thr_ctx",
+                        "title": "Mentioned thread",
+                        "machine": { "nodeId": "full-peer", "name": "Travel Mac" }
+                    }
+                ],
+                "modelOverride": {
+                    "selection": {
+                        "instanceId": "codex",
+                        "model": "gpt-6.1-terra"
+                    }
+                }
+            }
+        }
+    });
+    let req: PeerRpcRequest = serde_json::from_value(wire)
+        .expect("send_input with contextRecords + modelOverride must decode");
+
+    // Non-full peer (Worker) must still be denied fail-closed before command execution.
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "Worker Node".into(),
+    };
+    let denied = handle_peer_rpc_with_access(&host, &worker, req.clone(), Some(&access)).await;
+    assert!(!denied.ok, "worker must be denied ui_thread_control");
+    let denied_err = denied.error.expect("denied error");
+    assert_eq!(denied_err.code, ErrorCode::PermissionDenied);
+
+    // Full peer passes wire decode and access checks and reaches the host command handler
+    // (returning thread_not_found for the nonexistent thread, never bad_frame).
+    let full = Peer {
+        node_id: "full-peer".into(),
+        name: "Travel Mac".into(),
+    };
+    let resp = handle_peer_rpc_with_access(&host, &full, req, Some(&access)).await;
+    assert!(
+        resp.ok,
+        "full peer send_input must reach command handler (got outer RPC error: {resp:?})"
+    );
+    let reply: crate::api::CommandReply =
+        serde_json::from_value(resp.value.expect("value")).expect("decode CommandReply");
+    let cmd_err = reply.expect_err("nonexistent thread should return CommandError");
+    assert_eq!(cmd_err.reason, "thread_not_found");
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn ui_thread_control_forwards_send_input_with_context_records_and_model_override_end_to_end()
+{
+    use std::sync::Mutex;
+
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{
+        ComposerContextRecord, HostFrame, InputMode, MeshHello, ReplyModelOverride, ThreadKind,
+    };
+    use goat2_host_peer::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
+    use goat2_host_peer::rpc::{OpenedPeerStream, PeerDialer, RemoteDialError};
+    use tokio_tungstenite::tungstenite::Message;
+
+    const SENDER_ID: &str = "travel-mac";
+    const RECEIVER_ID: &str = "cc-09";
+
+    struct LoopbackUiControlDialer {
+        receiver: Host,
+        access: Arc<PeerAccess>,
+        caps: Vec<String>,
+        simulate_old_peer_bad_frame: bool,
+        seen_wire: Arc<Mutex<Vec<Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PeerDialer for LoopbackUiControlDialer {
+        fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+            (device_id == RECEIVER_ID).then(|| RECEIVER_ID.to_owned())
+        }
+        fn is_bound_peer(&self, node_id: &str) -> bool {
+            node_id == RECEIVER_ID
+        }
+        async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let receiver = self.receiver.clone();
+            let access = self.access.clone();
+            let caps = self.caps.clone();
+            let simulate_old = self.simulate_old_peer_bad_frame;
+            let seen_wire = self.seen_wire.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: caps,
+                        host_version: "test".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: RECEIVER_ID.into(),
+                        name: "cc-09".into(),
+                    },
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let raw: Value = serde_json::from_str(&text).unwrap();
+                    seen_wire.lock().unwrap().push(raw.clone());
+                    let resp = if simulate_old {
+                        PeerRpcResponse::err(
+                            raw["reqId"].as_str().unwrap_or_default().to_owned(),
+                            ErrorCode::InvalidRequest,
+                            "bad_frame",
+                            "Invalid peer RPC request",
+                            false,
+                        )
+                    } else {
+                        let req: PeerRpcRequest =
+                            serde_json::from_str(&text).expect("receiver PeerRpcRequest decode");
+                        let peer = Peer {
+                            node_id: SENDER_ID.into(),
+                            name: "Travel Mac".into(),
+                        };
+                        handle_peer_rpc_with_access(&receiver, &peer, req, Some(&access)).await
+                    };
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+                        .await;
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: crate::ws::peer::peer_io(Vec::new(), client),
+                peer_node_id: RECEIVER_ID.into(),
+                peer_name: "cc-09".into(),
+                expect_device: Some(RECEIVER_ID.into()),
+            })
+        }
+    }
+
+    let sender_dir = tempfile::tempdir().unwrap();
+    let receiver_dir = tempfile::tempdir().unwrap();
+    let sender = open_test_host(sender_dir.path()).await;
+    sender.set_machine(MachineRef {
+        node_id: SENDER_ID.into(),
+        name: "Travel Mac".into(),
+    });
+
+    // Receiver with bot_model_policy enabled so one-reply model overrides are accepted.
+    let (store, _) = LaneAStore::open(receiver_dir.path()).unwrap();
+    let mut receiver_opts = HostOptions::new(
+        receiver_dir.path().to_path_buf(),
+        1,
+        "t".into(),
+        receiver_dir.path().display().to_string(),
+    );
+    receiver_opts.bot_model_policy = Some(true);
+    let receiver = Host::open(
+        receiver_opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(receiver_dir.path()).unwrap(),
+    )
+    .unwrap();
+    receiver.set_machine(MachineRef {
+        node_id: RECEIVER_ID.into(),
+        name: "cc-09".into(),
+    });
+    receiver.start(&[]).await.unwrap();
+
+    // Create a real thread on the receiver host.
+    let started = receiver
+        .command(ClientFrame::StartThread {
+            req_id: "r-start".into(),
+            client_request_id: "cid-start".into(),
+            kind: ThreadKind::User,
+            title: Some("Remote thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            machine: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "fake".into(),
+                model: "fake-model".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            interaction_mode: None,
+            cwd: Some(receiver_dir.path().display().to_string()),
+            text: None,
+            attachments: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+            context_records: None,
+        })
+        .await
+        .expect("start thread on receiver");
+    let thread_id = started.thread_id.expect("receiver threadId");
+
+    let access = PeerAccess::new(RECEIVER_ID);
+    access.set_members(BTreeSet::from([
+        RECEIVER_ID.to_owned(),
+        SENDER_ID.to_owned(),
+    ]));
+    access.set_member_role(SENDER_ID, PeerRole::Peer);
+
+    let remote_machine = MachineRef {
+        node_id: RECEIVER_ID.into(),
+        name: "cc-09".into(),
+    };
+    let sample_context = vec![ComposerContextRecord::Thread {
+        mention_id: "m_1".into(),
+        thread_id: thread_id.as_str().to_owned(),
+        title: Some("Remote thread".into()),
+        machine: Some(remote_machine.clone()),
+    }];
+    let sample_override = Box::new(ReplyModelOverride {
+        selection: ModelSelection {
+            instance_id: "fake".into(),
+            model: "fake-model".into(),
+            options: None,
+        },
+        consent: None,
+    });
+
+    // 1a. Remote send_input with `contextRecords` succeeds end-to-end on the receiver thread.
+    let seen_wire = Arc::new(Mutex::new(Vec::new()));
+    sender.set_peer_dialer(Arc::new(LoopbackUiControlDialer {
+        receiver: receiver.clone(),
+        access: access.clone(),
+        caps: vec![
+            MESH_CAP_REMOTE_DISPATCH.to_owned(),
+            MESH_CAP_UI_THREAD_CONTROL.to_owned(),
+            goat2_contracts::BOT_MODEL_POLICY_CAPABILITY.to_owned(),
+        ],
+        simulate_old_peer_bad_frame: false,
+        seen_wire: seen_wire.clone(),
+    }));
+    let ctx_send_res = sender
+        .command(ClientFrame::SendInput {
+            req_id: "r-e2e-1a".into(),
+            client_request_id: "cid-e2e-1a".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(remote_machine.clone()),
+            text: "hello with context".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            context_records: Some(sample_context.clone()),
+            model_override: None,
+        })
+        .await;
+    assert!(
+        ctx_send_res.is_ok(),
+        "remote send_input with contextRecords must succeed end-to-end: {ctx_send_res:?}"
+    );
+    {
+        let captured = seen_wire.lock().unwrap();
+        assert_eq!(captured.len(), 1, "expected 1 wire RPC frame");
+        assert!(captured[0]["body"]["frame"].get("machine").is_none());
+        assert!(captured[0]["body"]["frame"].get("contextRecords").is_some());
+    }
+
+    // 1b. Peer advertises BOT_MODEL_POLICY_CAPABILITY: send_input with BOTH contextRecords and
+    //     modelOverride decodes on receiver and reaches the receiver's model-policy validator
+    //     (never bad_frame, never remote_outdated, never pre-send refusal).
+    seen_wire.lock().unwrap().clear();
+    let send_res = sender
+        .command(ClientFrame::SendInput {
+            req_id: "r-e2e-1b".into(),
+            client_request_id: "cid-e2e-1b".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(remote_machine.clone()),
+            text: "hello with context + override".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            context_records: Some(sample_context.clone()),
+            model_override: Some(sample_override.clone()),
+        })
+        .await;
+    if let Err(err) = &send_res {
+        assert_ne!(err.reason, "bad_frame", "unexpected bad_frame: {err:?}");
+        assert_ne!(
+            err.reason, "remote_outdated",
+            "unexpected remote_outdated: {err:?}"
+        );
+        assert!(
+            !err.message
+                .contains("does not run one-reply model overrides"),
+            "peer advertised bot_model_policy/1 so override must not be refused pre-send: {err:?}"
+        );
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.get("selection"))
+                .and_then(|s| s.get("model"))
+                .and_then(Value::as_str),
+            Some("fake-model"),
+            "expected receiver's ModelUnavailable policy evaluation, got: {err:?}"
+        );
+    }
+    let captured = seen_wire.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1, "expected 1 wire RPC frame");
+    assert!(captured[0]["body"]["frame"].get("machine").is_none());
+    assert!(captured[0]["body"]["frame"].get("contextRecords").is_some());
+    assert!(captured[0]["body"]["frame"].get("modelOverride").is_some());
+
+    // 2. Empty `contextRecords: Some(vec![])` is stripped before sending so older peers never see it.
+    seen_wire.lock().unwrap().clear();
+    let empty_ctx_res = sender
+        .command(ClientFrame::SendInput {
+            req_id: "r-e2e-2".into(),
+            client_request_id: "cid-e2e-2".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(remote_machine.clone()),
+            text: "hello with empty context".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            context_records: Some(Vec::new()),
+            model_override: None,
+        })
+        .await;
+    assert!(
+        empty_ctx_res.is_ok(),
+        "send_input with empty contextRecords failed: {empty_ctx_res:?}"
+    );
+    let captured = seen_wire.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0]["body"]["frame"].get("contextRecords").is_none(),
+        "empty contextRecords must be omitted from wire JSON: {}",
+        captured[0]
+    );
+
+    // 3. Peer WITHOUT BOT_MODEL_POLICY_CAPABILITY: modelOverride is refused fail-closed pre-send
+    //    with `not_available` and ZERO RPC frames are sent.
+    let seen_no_policy = Arc::new(Mutex::new(Vec::new()));
+    sender.set_peer_dialer(Arc::new(LoopbackUiControlDialer {
+        receiver: receiver.clone(),
+        access: access.clone(),
+        caps: vec![
+            MESH_CAP_REMOTE_DISPATCH.to_owned(),
+            MESH_CAP_UI_THREAD_CONTROL.to_owned(),
+        ],
+        simulate_old_peer_bad_frame: false,
+        seen_wire: seen_no_policy.clone(),
+    }));
+    let no_policy_err = sender
+        .command(ClientFrame::SendInput {
+            req_id: "r-e2e-3".into(),
+            client_request_id: "cid-e2e-3".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(remote_machine.clone()),
+            text: "override without peer support".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            context_records: None,
+            model_override: Some(sample_override),
+        })
+        .await
+        .expect_err("missing bot_model_policy/1 must refuse modelOverride pre-send");
+    assert_eq!(no_policy_err.reason, "not_available");
+    assert!(
+        seen_no_policy.lock().unwrap().is_empty(),
+        "must not send RPC frame when peer lacks bot_model_policy/1"
+    );
+
+    // 4. Pre-#4450 peer rejecting `contextRecords` with `InvalidRequest`/`bad_frame`: translated
+    //    into an actionable `remote_outdated` error.
+    let seen_old = Arc::new(Mutex::new(Vec::new()));
+    sender.set_peer_dialer(Arc::new(LoopbackUiControlDialer {
+        receiver: receiver.clone(),
+        access,
+        caps: vec![
+            MESH_CAP_REMOTE_DISPATCH.to_owned(),
+            MESH_CAP_UI_THREAD_CONTROL.to_owned(),
+        ],
+        simulate_old_peer_bad_frame: true,
+        seen_wire: seen_old,
+    }));
+    let outdated_err = sender
+        .command(ClientFrame::SendInput {
+            req_id: "r-e2e-4".into(),
+            client_request_id: "cid-e2e-4".into(),
+            thread_id,
+            machine: Some(remote_machine),
+            text: "context to pre-4450 peer".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            context_records: Some(sample_context),
+            model_override: None,
+        })
+        .await
+        .expect_err("pre-4450 bad_frame must fail with remote_outdated");
+    assert_eq!(outdated_err.code, ErrorCode::FailedPrecondition);
+    assert_eq!(outdated_err.reason, "remote_outdated");
+    assert!(!outdated_err.retryable);
+
+    sender.shutdown().await;
+    receiver.shutdown().await;
+}
