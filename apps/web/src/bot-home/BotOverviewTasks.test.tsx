@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -299,7 +299,11 @@ describe("BotOverviewTasks", () => {
     );
     expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
 
-    const appSource = readFileSync(path.resolve(import.meta.dirname, "../App.tsx"), "utf8");
+    // The app shell is App.tsx and the modules it re-exports from src/app/.
+    const appDir = path.resolve(import.meta.dirname, "../app");
+    const appSource = [path.resolve(import.meta.dirname, "../App.tsx"), ...readdirSync(appDir).filter((f) => f.endsWith(".tsx")).map((f) => path.join(appDir, f))]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     expect(appSource).not.toContain('<Planned id="routines"');
     expect(appSource).not.toContain("<P.RoutinesSection");
   });
