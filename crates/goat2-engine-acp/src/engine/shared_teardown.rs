@@ -133,9 +133,7 @@ impl Shared {
             }
             state.subagents.exited(&mut out);
             if let Some(mut turn) = open_turn {
-                if let Some(abort) = turn.prompt_abort.take() {
-                    abort.abort();
-                }
+                turn.abort_prompts();
                 if let Some(timer) = turn.idle_timer.take() {
                     timer.abort();
                 }
@@ -154,17 +152,17 @@ impl Shared {
                 turn.projector
                     .end_background_tasks_with(BackgroundStatus::Failed, &mut out);
                 turn.projector.finish(status, &mut out);
+                let outcome = if turn.interrupted {
+                    TurnOutcome::Interrupted
+                } else {
+                    TurnOutcome::Failed {
+                        reason: format!("agent exited: {reason}"),
+                    }
+                };
+                let turn_id = turn.turn_id.clone();
+                shared_settle::emit_remaining_steers(&turn_id, &mut turn, &outcome, &mut out);
                 let _ = turn.settled_tx.send(true);
-                out.push(EngineEvent::TurnFinished {
-                    turn_id: turn.turn_id.clone(),
-                    outcome: if turn.interrupted {
-                        TurnOutcome::Interrupted
-                    } else {
-                        TurnOutcome::Failed {
-                            reason: format!("agent exited: {reason}"),
-                        }
-                    },
-                });
+                out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }
             self.cancel_pending(state, &mut out);
         }

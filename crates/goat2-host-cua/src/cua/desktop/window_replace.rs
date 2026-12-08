@@ -4,10 +4,16 @@
 //! Invariants:
 //! - Mutations (`click`, `type`, `setValue`, `menu`, `press`, `drag`) NEVER call this module to
 //!   retarget; they stay 100% fail-closed.
-//! - Read-only `observe()` on an implicit app bind (`!bound.explicit_window_id`) may safely rebind
-//!   ONLY when the bound window is absent or off-screen (`!is_on_screen`) and the same PID has
-//!   exactly ONE unambiguous live on-screen replacement window (`layer == 0`, `width > 1`,
-//!   `height > 1`).
+//! - `resolve_ghost_window` NEVER rebinds or evicts a handle while `bound.window_id` is still
+//!   listed `is_on_screen: true`; rebind/eviction requires an authoritative closure signal
+//!   (`!is_on_screen` or absent from `list_windows`).
+//! - When `observe()` receives `ax_window_unresolved` while `bound.window_id` is transiently
+//!   `is_on_screen: true` (AppKit's ~500ms `orderOut:` fade window), `should_poll_fading_ghost`
+//!   guides a short bounded re-poll of `list_windows` (`GHOST_FADE_POLL_STEPS_MS`) so genuine
+//!   closing animations reach authoritative closure without ever rebinding a still-live window.
+//! - Read-only `observe()` on an implicit app bind (`!bound.explicit_window_id`) safely rebinds
+//!   ONLY after authoritative closure when the same PID has exactly ONE unambiguous live on-screen
+//!   replacement window (`layer == 0`, `width > 1`, `height > 1`).
 //! - Explicit `windowId` binds or ambiguous multi-window replacements ALWAYS fail closed with
 //!   `window_gone` and structured `candidateWindows`.
 
@@ -82,8 +88,9 @@ pub enum GhostWindowResolution {
     /// Bound window is still on-screen and did not report `ax_window_unresolved` (e.g. a live
     /// canvas/WebGL window with an empty AX tree). Keep existing behavior.
     NotGhost,
-    /// Implicit handle (`!explicit_window_id`), bound window is absent/`!is_on_screen`, and the
-    /// same PID has exactly one unambiguous live on-screen replacement window.
+    /// Implicit handle (`!explicit_window_id`), bound window is absent/`!is_on_screen` (or fading
+    /// out with `ax_window_unresolved` + fade evidence), and the same PID has exactly one
+    /// unambiguous live on-screen replacement window.
     Rebind {
         replacement: WindowEntry,
         windows: Vec<WindowEntry>,
@@ -120,8 +127,47 @@ pub fn live_replacement_candidates(
     if main_only.is_empty() { all } else { main_only }
 }
 
+/// Bounded backoff steps (600ms total) used by read-only `observe()` to re-poll `list_windows`
+/// when `ax_window_unresolved` arrives while the bound window is still transiently `is_on_screen`
+/// during AppKit's ~500ms `orderOut:` fade animation.
+pub const GHOST_FADE_POLL_STEPS_MS: &[i64] = &[150, 200, 250];
+
+/// True when read-only `observe()` should briefly re-poll `list_windows` to wait for an
+/// authoritative closure signal (`!is_on_screen` or absent) during AppKit's ~500ms `orderOut:`
+/// fade window, while avoiding any sleep on lone non-AX canvas windows.
+pub fn should_poll_fading_ghost(
+    bound: &BoundWindow,
+    state: &Map<String, Value>,
+    windows: Option<&[WindowEntry]>,
+) -> bool {
+    if !is_ax_window_unresolved(state) {
+        return false;
+    }
+    let Some(list) = windows else {
+        return false;
+    };
+    let Some(current) = list.iter().find(|w| w.window_id == bound.window_id) else {
+        return false;
+    };
+    if !current.is_on_screen {
+        return false;
+    }
+    let previously_had_ax = bound.last_tree.is_some()
+        || bound.full_observation_id.is_some()
+        || bound
+            .elements_by_token
+            .as_ref()
+            .is_some_and(|elems| !elems.is_empty());
+    let is_transient_panel = current.panel_candidate || current.sheet || current.goto_sheet;
+    let has_sibling = !live_replacement_candidates(bound.pid, bound.window_id, list).is_empty();
+    previously_had_ax || is_transient_panel || has_sibling
+}
+
 /// Resolves whether a ghost/empty read state should stay as-is, safely rebind (read-only implicit
 /// single replacement), or fail closed with `window_gone`.
+///
+/// Always returns [GhostWindowResolution::NotGhost] while `bound.window_id` is still reported
+/// `is_on_screen: true`; rebind and eviction require an authoritative closure signal.
 pub fn resolve_ghost_window(
     bound: &BoundWindow,
     _state: &Map<String, Value>,
@@ -131,8 +177,9 @@ pub fn resolve_ghost_window(
     let Some(list) = windows else {
         return GhostWindowResolution::NotGhost;
     };
-    let current = list.iter().find(|w| w.window_id == bound.window_id);
-    let current_on_screen = current.is_some_and(|w| w.is_on_screen);
+    let current_on_screen = list
+        .iter()
+        .any(|w| w.window_id == bound.window_id && w.is_on_screen);
     if current_on_screen {
         return GhostWindowResolution::NotGhost;
     }
@@ -205,7 +252,7 @@ mod tests {
             resolve_ghost_window(&bound, &empty_state, Some(&windows), true),
             GhostWindowResolution::NotGhost
         ));
-        // Even with ax_window_unresolved, a live on-screen window or transient list_windows None must not be evicted.
+        // A single live on-screen non-AX window (no sibling replacement) or transient list_windows None must not be evicted.
         let unresolved = json!({
             "degraded": true,
             "degraded_reason": "ax_window_unresolved: non-ax",
@@ -215,13 +262,96 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
+        // Live on-screen non-AX window (no prior AX, not a panel/sheet, sibling already existed at
+        // bind time) must NEVER silently rebind to its sibling or fail closed as WindowGone.
+        let mut live_non_ax_implicit = sample_bound(false);
+        live_non_ax_implicit.bound_windows = Some(windows.clone());
         assert!(matches!(
-            resolve_ghost_window(&bound, &unresolved, Some(&windows), true),
+            resolve_ghost_window(&live_non_ax_implicit, &unresolved, Some(&windows), true),
+            GhostWindowResolution::NotGhost
+        ));
+        let mut live_non_ax_explicit = sample_bound(true);
+        live_non_ax_explicit.bound_windows = Some(windows.clone());
+        assert!(matches!(
+            resolve_ghost_window(&live_non_ax_explicit, &unresolved, Some(&windows), true),
+            GhostWindowResolution::NotGhost
+        ));
+        let single_window = vec![win(7, "Canvas", true)];
+        assert!(matches!(
+            resolve_ghost_window(&bound, &unresolved, Some(&single_window), true),
             GhostWindowResolution::NotGhost
         ));
         assert!(matches!(
             resolve_ghost_window(&bound, &unresolved, None, true),
             GhostWindowResolution::NotGhost
+        ));
+    }
+
+    #[test]
+    fn on_screen_window_never_rebinds_or_evicts_without_authoritative_closure() {
+        let unresolved = json!({
+            "degraded": true,
+            "degraded_reason": "ax_window_unresolved: orderOut fade",
+            "tree_markdown": "",
+            "elements": []
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        // Even with prior AX observation, a transient panel flag, and a single sibling,
+        // `resolve_ghost_window` stays NotGhost while window 7 is still reported is_on_screen: true.
+        let mut implicit_prior_ax = sample_bound(false);
+        implicit_prior_ax.full_observation_id = Some("obs_1".into());
+        let mut panel_win = win(7, "Open", true);
+        panel_win.panel_candidate = true;
+        let on_screen_windows = vec![panel_win, win(99, "Untitled", true)];
+        assert!(should_poll_fading_ghost(
+            &implicit_prior_ax,
+            &unresolved,
+            Some(&on_screen_windows),
+        ));
+        assert!(matches!(
+            resolve_ghost_window(
+                &implicit_prior_ax,
+                &unresolved,
+                Some(&on_screen_windows),
+                true
+            ),
+            GhostWindowResolution::NotGhost
+        ));
+        let mut explicit_prior_ax = sample_bound(true);
+        explicit_prior_ax.full_observation_id = Some("obs_1".into());
+        assert!(matches!(
+            resolve_ghost_window(
+                &explicit_prior_ax,
+                &unresolved,
+                Some(&on_screen_windows),
+                true
+            ),
+            GhostWindowResolution::NotGhost
+        ));
+        // Once authoritative closure arrives (!is_on_screen or absent), polling stops and
+        // implicit single replacement rebinds while explicit/ambiguous fail closed.
+        let closed_windows = vec![win(7, "Open", false), win(99, "Untitled", true)];
+        assert!(!should_poll_fading_ghost(
+            &implicit_prior_ax,
+            &unresolved,
+            Some(&closed_windows),
+        ));
+        assert!(matches!(
+            resolve_ghost_window(&implicit_prior_ax, &unresolved, Some(&closed_windows), true),
+            GhostWindowResolution::Rebind { ref replacement, .. } if replacement.window_id == 99
+        ));
+        assert!(matches!(
+            resolve_ghost_window(&explicit_prior_ax, &unresolved, Some(&closed_windows), true),
+            GhostWindowResolution::WindowGone { ref candidates } if candidates.len() == 1 && candidates[0].window_id == 99
+        ));
+        // Lone non-AX canvas window with no prior AX, no panel flag, and no sibling does not poll.
+        let single_canvas = vec![win(7, "Canvas", true)];
+        assert!(!should_poll_fading_ghost(
+            &sample_bound(false),
+            &unresolved,
+            Some(&single_canvas),
         ));
     }
 

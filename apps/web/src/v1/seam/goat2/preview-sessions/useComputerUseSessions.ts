@@ -179,6 +179,87 @@ export function createActiveProjection() {
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
 
+/** Replaces `replacedKey` with `nextKey` at its existing Map slot so card upgrades never flip PiP order (UI-BR-2). */
+function setCardPreservingOrder(
+  map: Map<string, PreviewCard>,
+  replacedKey: string | undefined,
+  nextKey: string,
+  value: PreviewCard,
+): void {
+  if (replacedKey !== undefined && replacedKey !== nextKey && map.has(replacedKey) && !map.has(nextKey)) {
+    const entries = [...map.entries()];
+    map.clear();
+    for (const [k, v] of entries) {
+      if (k === replacedKey) map.set(nextKey, value);
+      else map.set(k, v);
+    }
+    return;
+  }
+  if (replacedKey !== undefined && replacedKey !== nextKey) {
+    map.delete(replacedKey);
+  }
+  map.set(nextKey, value);
+}
+
+function stableCardOrderKey(card: PreviewCard): string {
+  if (card.kind === "browser") {
+    if (card.tabId) return `browser-tab:${card.threadId ?? ""}:${card.tabId}`;
+    return `browser-domain:${card.threadId ?? ""}:${normalizeBrowserDomain(card.target) ?? card.target}`;
+  }
+  if (card.kind === "desktop") {
+    return `desktop:${card.threadId ?? ""}:${card.bundleId ?? card.target}`;
+  }
+  return `card:${card.id}`;
+}
+
+/**
+ * Pure first-seen line index per card identity across the active run's `screen_run` history
+ * (including lines older than `RECENT_MS`), so a live browser tab whose earlier `screen_run` cell
+ * aged out past `RECENT_MS` keeps its original PiP slot without mutating React refs during render.
+ */
+function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
+  const firstSeen = new Map<string, number>();
+  let seq = 0;
+  for (const card of Object.values(state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+    const view = state.threads[card.id];
+    if (!view) continue;
+    for (const line of view.lines) {
+      if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
+      const item = line.item;
+      if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+      const targets = item.outputMeta?.screenRun?.targets ?? [];
+      for (const target of targets) {
+        if ((target.kind !== "app" && target.kind !== "tab") || !target.label) continue;
+        const pos = seq++;
+        if (target.kind === "tab") {
+          const normTab = target.tabId ? (extractRuntimeTabId(target.tabId) ?? target.tabId) : undefined;
+          const domainKey = `browser-domain:${card.id}:${normalizeBrowserDomain(target.label) ?? target.label}`;
+          if (normTab) {
+            const tabKey = `browser-tab:${card.id}:${normTab}`;
+            if (!firstSeen.has(tabKey)) {
+              const inherited = firstSeen.get(domainKey);
+              firstSeen.set(tabKey, inherited ?? pos);
+            }
+          }
+          if (!firstSeen.has(domainKey)) firstSeen.set(domainKey, pos);
+        } else {
+          const labelKey = `desktop:${card.id}:${target.label}`;
+          if (target.bundleId) {
+            const bundleKey = `desktop:${card.id}:${target.bundleId}`;
+            if (!firstSeen.has(bundleKey)) {
+              const inherited = firstSeen.get(labelKey);
+              firstSeen.set(bundleKey, inherited ?? pos);
+            }
+          }
+          if (!firstSeen.has(labelKey)) firstSeen.set(labelKey, pos);
+        }
+      }
+    }
+  }
+  return firstSeen;
+}
+
 /** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
@@ -207,13 +288,14 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ? (extractRuntimeTabId(rawTabId) ?? rawTabId)
           : undefined;
       let mergedPrevious: PreviewCard | undefined;
+      let replacedId: string | undefined;
       if (target.kind === "app") {
         const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, ""]);
         if (resolvedBundleId) {
           const withoutBundle = result.get(labelOnlyId);
           if (withoutBundle && !withoutBundle.bundleId) {
             mergedPrevious = withoutBundle;
-            result.delete(labelOnlyId);
+            replacedId = labelOnlyId;
           }
         } else {
           const existingWithBundle = [...result.values()].find(
@@ -243,7 +325,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           );
           if (domainOnlyMatches.length === 1 && domainOnlyMatches[0]) {
             mergedPrevious = domainOnlyMatches[0];
-            result.delete(domainOnlyMatches[0].id);
+            replacedId = domainOnlyMatches[0].id;
           }
         } else if (normalizedDomain !== null) {
           const existingWithTabId = [...result.values()].filter(
@@ -282,7 +364,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         target.kind === "app"
           ? true
           : effectiveStatus !== "stopped" || (Boolean(finalTabId) && !isPopupTab);
-      result.set(id, {
+      setCardPreservingOrder(result, replacedId, id, {
         id,
         threadId: card.id,
         target: target.label,
@@ -303,12 +385,43 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const age = now - Date.parse(item.completedAt ?? line.at);
       const targetList = item.outputMeta?.screenRun?.targets ?? [];
-      // A cell containing several targets does not say which target an image shows.
-      const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
-      for (const target of targetList) {
+      const cellImages = images.get(item.id)?.images ?? [];
+      const normalizedTabIds = targetList.map((t) =>
+        t.kind === "tab" && t.tabId ? (extractRuntimeTabId(t.tabId) ?? t.tabId) : undefined,
+      );
+      const popupIndices = normalizedTabIds.reduce<number[]>((acc, tid, idx) => {
+        if (tid?.includes(":popup:")) acc.push(idx);
+        return acc;
+      }, []);
+      const singlePopupIndex = popupIndices.length === 1 ? popupIndices[0] : undefined;
+      const singlePopupTabId = singlePopupIndex !== undefined ? normalizedTabIds[singlePopupIndex] : undefined;
+      const singlePopupParentId =
+        singlePopupTabId !== undefined
+          ? singlePopupTabId.slice(0, singlePopupTabId.indexOf(":popup:"))
+          : undefined;
+      const isOpenerAndSinglePopupCell =
+        singlePopupIndex !== undefined &&
+        singlePopupParentId !== undefined &&
+        targetList.every(
+          (t, idx) =>
+            idx === singlePopupIndex ||
+            (t.kind === "tab" &&
+              (normalizedTabIds[idx] === singlePopupParentId || normalizedTabIds[idx] === undefined)),
+        );
+      for (let idx = 0; idx < targetList.length; idx += 1) {
+        const target = targetList[idx];
+        if (!target) continue;
+        let image: ScreenCellImageRef | undefined;
+        if (cellImages.length > 0) {
+          if (targetList.length === 1) {
+            image = cellImages.at(-1);
+          } else if (isOpenerAndSinglePopupCell && idx === singlePopupIndex) {
+            image = cellImages.at(-1);
+          }
+        }
         if (image) {
           if (target.kind === "tab" && target.tabId) {
-            const normTab = extractRuntimeTabId(target.tabId) ?? target.tabId;
+            const normTab = normalizedTabIds[idx] ?? target.tabId;
             latestImages.set(JSON.stringify(["tab-id", normTab]), image);
           }
           latestImages.set(JSON.stringify([target.kind, target.bundleId ?? target.label]), image);
@@ -536,6 +649,8 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       eligibleSessions.push({ session, thread, target, domain: normalizeBrowserDomain(session.url ?? target) });
     }
     for (const { session, thread, target, domain } of eligibleSessions) {
+      const normalizedSessionTabId = extractRuntimeTabId(session.tabId) ?? session.tabId;
+      const normalizedSessionRuntimeTabId = extractRuntimeTabId(session.runtimeTabId) ?? session.runtimeTabId;
       const sameDomainCount =
         domain === null
           ? 0
@@ -544,7 +659,10 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
         (card) =>
           card.threadId === session.threadId &&
           card.kind === "browser" &&
-          (card.tabId === session.tabId || card.tabId === session.runtimeTabId),
+          (card.tabId === session.tabId ||
+            card.tabId === session.runtimeTabId ||
+            card.tabId === normalizedSessionTabId ||
+            card.tabId === normalizedSessionRuntimeTabId),
       );
       const existingByUniqueDomain =
         !existingByTabId && domain !== null && sameDomainCount === 1
@@ -562,7 +680,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
         cards[index] = {
           ...existing,
           target: session.url ? target : existing.target,
-          tabId: session.tabId,
+          tabId: normalizedSessionTabId,
           status: existing.status === "waiting" ? "waiting" : "working",
           keepLive: true,
         };
@@ -574,7 +692,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           thread: thread.title,
           status: "working",
           kind: "browser",
-          tabId: session.tabId,
+          tabId: normalizedSessionTabId,
         });
       }
       // Suppress redundant domain-only screen_run browser cards matching an unambiguous live tab,
@@ -595,6 +713,32 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
         ) {
           cards.splice(i, 1);
         }
+      }
+    }
+    // UI-BR-1: bind open :popup:<n> cards whose opener tab has a live browser session so they keep
+    // their scoped live preview / imageRef instead of stalling on a blank grey globe until closed.
+    const liveOpenerTabsByThread = new Map<string, Set<string>>();
+    for (const { session } of eligibleSessions) {
+      let openTabs = liveOpenerTabsByThread.get(session.threadId);
+      if (!openTabs) {
+        openTabs = new Set<string>();
+        liveOpenerTabsByThread.set(session.threadId, openTabs);
+      }
+      openTabs.add(session.tabId);
+      const normTab = extractRuntimeTabId(session.tabId);
+      if (normTab) openTabs.add(normTab);
+      const normRuntime = extractRuntimeTabId(session.runtimeTabId);
+      if (normRuntime) openTabs.add(normRuntime);
+    }
+    for (let i = 0; i < cards.length; i += 1) {
+      const candidate = cards[i];
+      if (!candidate || candidate.kind !== "browser" || !candidate.threadId || !candidate.tabId) continue;
+      const popupIndex = candidate.tabId.indexOf(":popup:");
+      if (popupIndex <= 0 || candidate.keepLive === true) continue;
+      if (isClosedBrowserTabCard(candidate.threadId, candidate.tabId)) continue;
+      const parentTabId = candidate.tabId.slice(0, popupIndex);
+      if (liveOpenerTabsByThread.get(candidate.threadId)?.has(parentTabId)) {
+        cards[i] = { ...candidate, keepLive: true };
       }
     }
     // Suppress ghost completed browser cards without a tabId when this thread already has
@@ -621,6 +765,33 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           cards.splice(i, 1);
         }
       }
+    }
+    // UI-BR-2: preserve stable PiP card ordering purely from earliest run line appearance and
+    // live browser session open order (no render-phase ref mutation).
+    const firstSeenLine = buildFirstSeenLineIndices(active.state);
+    const sessionOrder = new Map<string, number>();
+    for (let i = 0; i < eligibleSessions.length; i += 1) {
+      const entry = eligibleSessions[i];
+      if (!entry) continue;
+      const normTabId = extractRuntimeTabId(entry.session.tabId) ?? entry.session.tabId;
+      sessionOrder.set(`browser-tab:${entry.session.threadId}:${normTabId}`, i);
+    }
+    const indexed = cards.map((card, originalIndex) => {
+      const key = stableCardOrderKey(card);
+      return {
+        card,
+        originalIndex,
+        lineRank: firstSeenLine.get(key) ?? Number.POSITIVE_INFINITY,
+        sessionRank: sessionOrder.get(key) ?? Number.POSITIVE_INFINITY,
+      };
+    });
+    indexed.sort(
+      (a, b) =>
+        a.lineRank - b.lineRank || a.sessionRank - b.sessionRank || a.originalIndex - b.originalIndex,
+    );
+    for (let i = 0; i < indexed.length; i += 1) {
+      const entry = indexed[i];
+      if (entry) cards[i] = entry.card;
     }
   }
   const desktopActive = !stopped && desktopControl;

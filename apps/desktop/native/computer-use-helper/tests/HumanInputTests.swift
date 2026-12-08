@@ -71,6 +71,32 @@ struct HumanInputTests {
     check("EscapeTap.escapeKeyCode matches macOS kVK_Escape (53)", EscapeTap.escapeKeyCode == 53)
     check("physical Esc stops an active session", EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: true))
     check("driver Esc does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: PointerTap.driverEventUserData, active: true))
+    // NEW-P1-ESC: synthetic Escape posted by GOAT's own cua-driver PID without GOATCUA1 userData must NOT trip Emergency Stop,
+    // while physical human Esc (sourcePid == 0) and Esc from any unrelated process MUST still stop immediately.
+    let isDriverPid: (Int64) -> Bool = { $0 == 4242 }
+    check(
+      "driver-PID synthetic Esc without GOATCUA1 userData does not stop",
+      !EscapeTap.shouldStop(
+        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 4242, isDriverPid: isDriverPid,
+        active: true))
+    check(
+      "physical Esc (sourcePid 0) still stops even when driver PID filter is active",
+      EscapeTap.shouldStop(
+        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 0, isDriverPid: isDriverPid,
+        active: true))
+    check(
+      "Esc from an unrelated process PID still stops",
+      EscapeTap.shouldStop(
+        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 9999, isDriverPid: isDriverPid,
+        active: true))
+    check(
+      "driver-PID synthetic pointer event without GOATCUA1 userData is also skipped",
+      PointerTap.report(
+        .mouseMoved, userData: 0, sourcePid: 4242, isDriverPid: isDriverPid, at: 0.4) == nil
+        && PointerTap.report(
+          .mouseMoved, userData: 0, sourcePid: 0, isDriverPid: isDriverPid, at: 0.4) == 0.4
+        && PointerTap.report(
+          .mouseMoved, userData: 0, sourcePid: 9999, isDriverPid: isDriverPid, at: 0.4) == 0.4)
     check("other keys do not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 0, userData: 0, active: true))
     check("Esc without an active session does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: false))
     check("Esc key up does not stop", !EscapeTap.shouldStop(type: .keyUp, keyCode: 53, userData: 0, active: true))

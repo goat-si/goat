@@ -669,7 +669,12 @@ final class OverlayChannel: SessionOverlay {
   }
 
   /// Call on the main thread. native names the session whose work a pausing hide interrupts.
-  init(channel: Int32, closesChannel: Bool, native: @escaping () -> McpNativeSession?) {
+  init(
+    channel: Int32,
+    closesChannel: Bool,
+    isDriverPid: @escaping (Int64) -> Bool = { _ in false },
+    native: @escaping () -> McpNativeSession?
+  ) {
     self.channel = channel
     self.closesChannel = closesChannel
     overlay = AgentOverlay()
@@ -684,7 +689,7 @@ final class OverlayChannel: SessionOverlay {
       }
     }, isActive: { [weak self] in
       self.map { !$0.isEnded } ?? false
-    }, onEscape: { [weak self] in
+    }, isDriverPid: isDriverPid, onEscape: { [weak self] in
       self?.write { "{\"personStop\":\"person_esc\"}\n" }
     })
     self.input = input
@@ -764,7 +769,7 @@ final class OverlayChannel: SessionOverlay {
 /// fd 3 when the flag is absent), and never returns then: AppKit needs the main run loop, which
 /// also serves the main dispatch queue. Returns when there is no channel, so the caller keeps
 /// its plain dispatchMain().
-func runOverlayIfConnected(native: McpNativeSession) {
+func runOverlayIfConnected(native: McpNativeSession, driverPid: pid_t = 0) {
   let arguments = Array(CommandLine.arguments.dropFirst())
   guard let channel = OverlayChannelFd.resolve(arguments: arguments) else { return }
   var info = stat()
@@ -778,6 +783,13 @@ func runOverlayIfConnected(native: McpNativeSession) {
   // ordering and drawing never run against an uninitialized NSApplication singleton.
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  retained.append(OverlayChannel(channel: channel, closesChannel: false, native: { native }))
+  let expectedDriverPid = Int64(driverPid)
+  retained.append(
+    OverlayChannel(
+      channel: channel,
+      closesChannel: false,
+      isDriverPid: { expectedDriverPid > 0 && $0 == expectedDriverPid },
+      native: { native }
+    ))
   app.run()
 }

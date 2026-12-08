@@ -16,13 +16,25 @@ enum PointerTap {
     .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
   ]
 
-  static func isDriverOwned(userData: Int64) -> Bool {
-    userData == driverEventUserData
+  static func isDriverOwned(
+    userData: Int64,
+    sourcePid: Int64 = 0,
+    isDriverPid: (Int64) -> Bool = { _ in false }
+  ) -> Bool {
+    userData == driverEventUserData || (sourcePid > 0 && isDriverPid(sourcePid))
   }
 
   /// The time to report for a tapped event of `type` that arrived at `at`, or nil.
-  static func report(_ type: CGEventType, userData: Int64 = 0, at: Double) -> Double? {
-    guard !isDriverOwned(userData: userData) else { return nil }
+  static func report(
+    _ type: CGEventType,
+    userData: Int64 = 0,
+    sourcePid: Int64 = 0,
+    isDriverPid: (Int64) -> Bool = { _ in false },
+    at: Double
+  ) -> Double? {
+    guard !isDriverOwned(userData: userData, sourcePid: sourcePid, isDriverPid: isDriverPid) else {
+      return nil
+    }
     return types.contains(type) ? at : nil
   }
 }
@@ -32,9 +44,17 @@ enum PointerTap {
 enum EscapeTap {
   static let escapeKeyCode: Int64 = 53
 
-  static func shouldStop(type: CGEventType, keyCode: Int64, userData: Int64, active: Bool) -> Bool {
+  static func shouldStop(
+    type: CGEventType,
+    keyCode: Int64,
+    userData: Int64,
+    sourcePid: Int64 = 0,
+    isDriverPid: (Int64) -> Bool = { _ in false },
+    active: Bool
+  ) -> Bool {
     active && type == .keyDown && keyCode == escapeKeyCode
-      && !PointerTap.isDriverOwned(userData: userData)
+      && !PointerTap.isDriverOwned(
+        userData: userData, sourcePid: sourcePid, isDriverPid: isDriverPid)
   }
 }
 
@@ -83,6 +103,7 @@ final class InputActivity {
   private let report: (String, Double) -> Void
   private let onEscape: () -> Void
   private let isActive: () -> Bool
+  private let isDriverPid: (Int64) -> Bool
   private(set) var escapeAvailable = false
   private let queue = DispatchQueue(label: "si.goat.goat2.computer-use.input")
   private let escapeQueue = DispatchQueue(
@@ -98,10 +119,12 @@ final class InputActivity {
   init(
     report: @escaping (_ source: String, _ at: Double) -> Void,
     isActive: @escaping () -> Bool = { false },
+    isDriverPid: @escaping (Int64) -> Bool = { _ in false },
     onEscape: @escaping () -> Void = {}
   ) {
     self.report = report
     self.isActive = isActive
+    self.isDriverPid = isDriverPid
     self.onEscape = onEscape
   }
 
@@ -156,12 +179,13 @@ final class InputActivity {
         tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
         eventsOfInterest: mask,
         callback: { _, type, event, info in
-          // Read only the driver tag and, on keyDown, the key code used to detect physical Esc.
+          // Read only the driver tag, posting PID, and on keyDown the key code used to detect physical Esc.
           if let info {
             let userData = event.getIntegerValueField(.eventSourceUserData)
+            let sourcePid = event.getIntegerValueField(.eventSourceUnixProcessID)
             let keyCode = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : -1
             Unmanaged<InputActivity>.fromOpaque(info).takeUnretainedValue()
-              .received(type, userData: userData, keyCode: keyCode)
+              .received(type, userData: userData, sourcePid: sourcePid, keyCode: keyCode)
           }
           return Unmanaged.passUnretained(event)
         },
@@ -195,7 +219,9 @@ final class InputActivity {
   }
 
   /// On the tap's thread, as each event arrives.
-  private func received(_ type: CGEventType, userData: Int64 = 0, keyCode: Int64 = -1) {
+  private func received(
+    _ type: CGEventType, userData: Int64 = 0, sourcePid: Int64 = 0, keyCode: Int64 = -1
+  ) {
     // The system turns off a tap it judges slow or during secure input; listening goes on.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
       let currentTap: CFMachPort? = queue.sync { self.tap }
@@ -204,7 +230,10 @@ final class InputActivity {
     }
     guard !isStopped else { return }
     // Physical Esc bypasses pointer queueing so emergency stop fires immediately.
-    if EscapeTap.shouldStop(type: type, keyCode: keyCode, userData: userData, active: isActive()) {
+    if EscapeTap.shouldStop(
+      type: type, keyCode: keyCode, userData: userData, sourcePid: sourcePid,
+      isDriverPid: isDriverPid, active: isActive())
+    {
       escapeQueue.async { [self] in
         guard !isStopped else { return }
         onEscape()
@@ -214,7 +243,11 @@ final class InputActivity {
     let at = Self.now()
     queue.async { [self] in
       guard !isStopped else { return }
-      if let at = PointerTap.report(type, userData: userData, at: at) { report("pointer", at) }
+      if let at = PointerTap.report(
+        type, userData: userData, sourcePid: sourcePid, isDriverPid: isDriverPid, at: at)
+      {
+        report("pointer", at)
+      }
     }
   }
 
