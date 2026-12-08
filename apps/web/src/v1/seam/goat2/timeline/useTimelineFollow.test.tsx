@@ -99,6 +99,7 @@ function mountHook(initialProps: HarnessProps) {
   const listRef: RefObject<LegendListRef | null> = {
     current: {
       scrollToEnd: scrollToEndMock,
+      getScrollableNode: () => null,
     } as unknown as LegendListRef,
   };
   let latest!: UseTimelineFollowResult;
@@ -256,6 +257,9 @@ describe("useTimelineFollow", () => {
       onFollowReleased.mockClear();
       act(() => hook.current.scrollToEnd());
       expect(hook.current.liveFollowEnabled).toBe(true);
+      // Scroll to end moved the node to its end; the reader leaves the end band again.
+      expect(scroller.node.scrollTop).toBe(1200);
+      scroller.setMetrics({ scrollTop: 1159 });
     }
   });
 
@@ -296,6 +300,7 @@ describe("useTimelineFollow", () => {
     onFollowReleased.mockClear();
     act(() => hook.current.scrollToEnd());
     expect(hook.current.liveFollowEnabled).toBe(true);
+    scroller.setMetrics({ scrollTop: 1159 });
     act(() => {
       scroller.node.dispatchEvent(new MouseEvent("pointerdown", { clientX: 400, bubbles: true }));
     });
@@ -374,27 +379,35 @@ describe("useTimelineFollow", () => {
     receivedNavigations.length = 0;
     onFollowReleased.mockClear();
 
-    // Default motion -> animated: true.
+    // Default motion -> a smooth native scroll of the node to its end, never LegendList's scrollToEnd (its open
+    // scroll session is what jumped to the top when rows left the list; threadSwitchScroll.browser.test.tsx).
+    const nativeScrollTo = vi.fn();
+    scroller.node.scrollTo = nativeScrollTo as unknown as HTMLElement["scrollTo"];
     act(() => hook.current.scrollToEnd());
     expect(hook.current.liveFollowEnabled).toBe(true);
     expect(hook.current.isAtEnd).toBe(true);
-    expect(hook.scrollToEndMock).toHaveBeenLastCalledWith({ animated: true });
+    expect(nativeScrollTo).toHaveBeenLastCalledWith({ top: 1200, behavior: "smooth" });
+    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
     expect(receivedNavigations).toEqual([{ source: "command", releasesFollow: false }]);
     expect(onFollowReleased).not.toHaveBeenCalled();
 
-    // Reduced motion -> animated: false.
+    // Reduced motion -> the node jumps to its end.
     installReducedMotionMock(true);
+    scroller.setMetrics({ scrollTop: 400 });
     act(() => {
       viewport.navigate({ releasesFollow: true });
     });
     expect(hook.current.liveFollowEnabled).toBe(false);
     receivedNavigations.length = 0;
     onFollowReleased.mockClear();
+    nativeScrollTo.mockClear();
 
     act(() => hook.current.scrollToEnd());
     expect(hook.current.liveFollowEnabled).toBe(true);
     expect(hook.current.isAtEnd).toBe(true);
-    expect(hook.scrollToEndMock).toHaveBeenLastCalledWith({ animated: false });
+    expect(scroller.node.scrollTop).toBe(1200);
+    expect(nativeScrollTo).not.toHaveBeenCalled();
+    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
     expect(receivedNavigations).toEqual([{ source: "command", releasesFollow: false }]);
     expect(onFollowReleased).not.toHaveBeenCalled();
   });
@@ -510,7 +523,7 @@ describe("useTimelineFollow", () => {
     act(() => hook.current.scrollToEnd());
     expect(hook.current.liveFollowEnabled).toBe(true);
     expect(receivedNavigations).toEqual([]);
-    expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
+    expect(hook.scrollToEndMock).not.toHaveBeenCalled();
   });
 
   it("debounces showScrollToEnd by 150ms and cancels cleanly when returning to end, switching threads, or unmounting", () => {

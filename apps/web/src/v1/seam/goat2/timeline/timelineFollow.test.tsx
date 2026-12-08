@@ -347,7 +347,8 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
 
       act(() => button!.click());
       expect(latestProps?.liveFollowEnabled).toBe(true);
-      expect(scrollToEndMock).toHaveBeenCalledTimes(1);
+      expect(scroller.node.scrollTop).toBe(1200);
+      expect(scrollToEndMock).not.toHaveBeenCalled();
       expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
     } finally {
       vi.useRealTimers();
