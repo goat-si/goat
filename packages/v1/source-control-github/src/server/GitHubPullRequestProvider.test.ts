@@ -15,6 +15,9 @@ import { gitHubViewerPermissions, loginAvatarUrl, make } from "./GitHubPullReque
 import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
 
 const coreFields = {
+  // GOAT 2 (forge helper adaptation): the core read says whether its label page is complete and GitHub's merge state.
+  labelsComplete: true,
+  mergeStateStatus: "CLEAN",
   maintainerCanModify: true,
   canEditMaintainerEdits: false,
   reviewRequestTeams: [],
@@ -37,6 +40,7 @@ it.effect("maps credential verification failures without relabeling operation fa
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           revalidateChecks: (_input, read) => read,
           withVerifiedCredential: (_input, use) =>
             verificationFails
@@ -81,6 +85,7 @@ it.effect.each([
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.fail(
@@ -112,6 +117,7 @@ it.effect("advertises standalone branch deletion for source repository writers",
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           runPullRequestAction: (input) =>
             Effect.sync(() => {
               action = input.action;
@@ -280,6 +286,7 @@ describe("gitHubViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.succeed({
@@ -374,6 +381,7 @@ describe("gitHubViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.succeed({
@@ -506,6 +514,7 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
   }).pipe(
     Effect.provide(
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        invalidateRestReads: () => undefined,
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
@@ -554,6 +563,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
   }).pipe(
     Effect.provide(
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        invalidateRestReads: () => undefined,
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () => Effect.succeed(openDetail),
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
@@ -596,6 +606,7 @@ describe("getViewerPermissions", () => {
     onDetail: (allowReserve: boolean) => void = () => {},
   ) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      invalidateRestReads: () => undefined,
       revalidateChecks: (_input, read) => read,
       getPullRequestDetail: () =>
         SourceControlRateLimit.Interactive.pipe(
@@ -641,6 +652,7 @@ describe("getViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.fail(
@@ -702,6 +714,7 @@ describe("getChangeRequestActivity dismissed reviews", () => {
   };
   const layerFor = (body: string) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      invalidateRestReads: () => undefined,
       revalidateChecks: (_input, read) => read,
       getPullRequestActivity: () =>
         Effect.succeed({
@@ -734,6 +747,7 @@ describe("getChangeRequestActivity dismissed reviews", () => {
   );
   const failingThreadRead = (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      invalidateRestReads: () => undefined,
       getPullRequestActivity: () =>
         Effect.succeed({ author: null, comments: [], commits: [], truncated: false }),
       listReviewThreadComments: () => Effect.fail(error),
@@ -791,6 +805,7 @@ describe("getChangeRequestActivity dismissed reviews", () => {
         Effect.map((activity) => expect(activity.commentsTruncated).toBe(expected)),
         Effect.provide(
           Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+            invalidateRestReads: () => undefined,
             getPullRequestActivity: () =>
               Effect.succeed({
                 author: null,
@@ -858,6 +873,7 @@ describe("listChangeRequestsAcross", () => {
     make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          invalidateRestReads: () => undefined,
           searchPullRequests: (search: Search) => {
             if (search.state !== "all") return Effect.succeed(input.pages.shift()!);
             const repository = search.repositories[0]!;

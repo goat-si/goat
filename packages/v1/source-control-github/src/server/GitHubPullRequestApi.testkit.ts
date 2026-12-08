@@ -207,7 +207,11 @@ export function threadComments(
   return {
     totalCount,
     pageInfo: { hasNextPage: endCursor !== null, endCursor },
+    // GOAT 2 (forge helper adaptation): review thread comments carry their diff hunk and original line range.
     nodes: ids.map((id) => ({
+      diffHunk: "",
+      originalStartLine: null,
+      originalLine: null,
       id,
       author,
       body: id,
@@ -339,7 +343,12 @@ export function searchItem(number: number, repository: string, updatedAt: string
     updatedAt,
     repository: { nameWithOwner: repository },
     reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "hubot" } }] },
-    labels: { nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }] },
+    // GOAT 2 (forge helper adaptation): the label page says whether it holds every label.
+    labels: {
+      totalCount: 1,
+      pageInfo: { hasNextPage: false },
+      nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }],
+    },
   };
 }
 

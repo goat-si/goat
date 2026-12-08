@@ -75,11 +75,18 @@ const remark = ({ author, reactionGroups: groups, ...raw }: Json) => ({
   author: actor(author),
   reactionGroups: reactionGroups(groups),
 });
+// GOAT 2 (forge helper adaptation, scripts/v1-lift.d/forge_helper.txt): review thread comments also carry their diff
+// hunk and original line range; a fixture that names none has an empty hunk and no original lines.
 const threadCommentsOf = ({ nodes, ...connection }: Json) => ({
   totalCount: (nodes ?? []).length,
   pageInfo: LAST_PAGE,
   ...connection,
-  nodes: (nodes ?? []).map(remark),
+  nodes: (nodes ?? []).map((node: Json) => ({
+    diffHunk: "",
+    originalStartLine: null,
+    originalLine: null,
+    ...remark(node),
+  })),
 });
 const requestedReviewer = (raw: Json | null) =>
   raw === null

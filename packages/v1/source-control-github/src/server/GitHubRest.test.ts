@@ -444,7 +444,9 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer), Effect.withTracer(tracer));
   });
 
-  it.effect("lets an interactive request through a pause a background read recorded", () => {
+  // GOAT 2 (forge helper WP2-08, RL-A): a pause is host-owned and scoped to the credential and its quota bucket; an
+  // interactive request may spend the quota reserve but never runs through a recorded pause (GOAT 1 let it through).
+  it.effect("holds an interactive request in a pause a background read recorded", () => {
     const reset = Math.floor(NOW / 1000) + 600;
     let call = 0;
     const { layer, requests } = harness(() =>
@@ -471,9 +473,9 @@ describe("GitHubRest", () => {
           method: "PUT",
           path: "repos/acme/web/pulls/7/merge",
         })
-        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
-      expect(merged.status).toBe(200);
-      expect(requests).toHaveLength(2);
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.flip);
+      expect(merged._tag).toBe("SourceControlRateLimitPausedError");
+      expect(requests).toHaveLength(1);
     }).pipe(Effect.provide(layer));
   });
 
