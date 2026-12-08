@@ -85,7 +85,7 @@ pub(crate) use goat2_host_speech as speech;
 pub(crate) use goat2_host_store as store;
 
 pub(crate) mod worktree {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) use goat2_host_worktree::*;
 
     pub(crate) mod wiring {

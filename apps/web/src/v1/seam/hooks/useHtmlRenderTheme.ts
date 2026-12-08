@@ -16,7 +16,7 @@ import {
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeColors,
-} from "../../packages/shared/src/themePalettes.ts";
+} from "@goat/shared/themePalettes";
 import { useTheme } from "../../hooks/useTheme";
 import { useAppearancePaletteState } from "../goat2/appearanceHostSync.ts";
 import {

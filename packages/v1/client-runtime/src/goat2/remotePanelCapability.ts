@@ -14,3 +14,21 @@ export function remotePanelCapability(environmentId: string | null): boolean {
 export function subscribeRemotePanelCapability(listener: () => void): () => void {
   return flags.subscribe(listener);
 }
+
+/**
+ * host_status.remoteSideChatFork of each paired GOAT 2 session: that host forks a thread of another machine there
+ * (fork_thread with the thread's machine). False before a status and for a host before the flag.
+ */
+const sideChatForkFlags = createOwnedFlags<boolean>({ notifyClaim: "changed" });
+export function setRemoteSideChatForkCapability(environmentId: string, owner: object, supported: boolean): void {
+  sideChatForkFlags.claim(environmentId, owner, supported);
+}
+export function clearRemoteSideChatForkCapability(environmentId: string, owner: object): void {
+  sideChatForkFlags.release(environmentId, owner);
+}
+export function remoteSideChatForkCapability(environmentId: string | null): boolean {
+  return environmentId !== null && sideChatForkFlags.read(environmentId) === true;
+}
+export function subscribeRemoteSideChatForkCapability(listener: () => void): () => void {
+  return sideChatForkFlags.subscribe(listener);
+}

@@ -1,7 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { ServerSettings } from "../../../web/src/v1/packages/contracts/src/settings.ts";
+import type { ServerSettings } from "../../../../packages/v1/contracts/src/settings.ts";
 
 // Adapted from v1 apps/server/src/sourceControl/sourceControlHostSecrets.ts:1-135 at 25cd07b7.
 // Values come exclusively from the admitted snapshot, never from settings or the environment.

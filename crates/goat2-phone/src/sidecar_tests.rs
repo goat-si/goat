@@ -15,10 +15,13 @@ use crate::provision::{
     TargetPlatform, VERIFIED_MANIFEST_FILE, cache_dir_for, is_packaged_host,
     provision_sidecar_with_ops, sha256_file_sync, validate_archive_entry_path, validate_https_url,
 };
+#[cfg(unix)]
 use crate::{
-    ActionEffect, BatchActionRequest, CommandReceipt, CommandTarget, CommandVerdict,
-    DeviceDescriptor, Goat2PhoneAdapter, LiveInputEvent, Orientation, PhoneCommand, PhoneError,
-    Platform, SnapshotId,
+    ActionEffect, CommandReceipt, DeviceDescriptor, LiveInputEvent, Orientation, PhoneError,
+    Platform,
+};
+use crate::{
+    BatchActionRequest, CommandTarget, CommandVerdict, Goat2PhoneAdapter, PhoneCommand, SnapshotId,
 };
 
 struct CountingMockOps {
@@ -56,14 +59,14 @@ impl ProvisionOps for CountingMockOps {
 }
 
 #[test]
-fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_5() {
-    // The published v0.1.0-alpha.5 binary prints exactly this line for `--version`; provisioning
+fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_6() {
+    // The published v0.1.0-alpha.6 binary prints exactly this line for `--version`; provisioning
     // compares against it, so a suffixed SIDECAR_VERSION would reject every real binary.
     assert_eq!(
         format!("agent-iphone {SIDECAR_VERSION}"),
         "agent-iphone 0.1.0"
     );
-    assert_eq!(pin::RELEASE_TAG, "v0.1.0-alpha.5");
+    assert_eq!(pin::RELEASE_TAG, "v0.1.0-alpha.6");
     assert_eq!(RELEASES_REPO, "goat-si/agent-iphone-releases");
     assert_eq!(
         RELEASE_DOWNLOAD_BASE_URL,
@@ -78,38 +81,38 @@ fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_5() {
     let expected = [
         (
             DARWIN_ARM64,
-            "agent-iphone-v0.1.0-alpha.5-darwin-arm64.tar.gz",
-            "92910d6d920466809ebd73c9c1f1587f1de2d8c9a63dd5f8271b56f7572a1912",
+            "agent-iphone-v0.1.0-alpha.6-darwin-arm64.tar.gz",
+            "5d61a8e7c8073d9d2969c7b3af24b7047fc258bee7439bd1d8e1cf9047477898",
         ),
         (
             LINUX_ARM64,
-            "agent-iphone-v0.1.0-alpha.5-linux-arm64.tar.gz",
-            "1cd54eae2966d2780137adfeb2f0692ea6c66411699f6fe8bac801fc05b7e4bb",
+            "agent-iphone-v0.1.0-alpha.6-linux-arm64.tar.gz",
+            "e8314ca9ecea709132580c31c295e1cda21fbc765b0a19bc647ae1ec1dd6dc7e",
         ),
         (
             LINUX_X86_64,
-            "agent-iphone-v0.1.0-alpha.5-linux-x86_64.tar.gz",
-            "5a80ab0021a6619ea8aca0f138c12192139ab81cf68b76f92ddcf25dbd8004e0",
+            "agent-iphone-v0.1.0-alpha.6-linux-x86_64.tar.gz",
+            "59c899de131cdc66b573cd52167c74ba702349e229a3cc68933fb888242a1526",
         ),
         (
             WINDOWS_ARM64,
-            "agent-iphone-v0.1.0-alpha.5-windows-arm64.zip",
-            "dadbb2ab0607c010d215e0eaf50be86a830179f360e3fb50875f2f66e09d2b0d",
+            "agent-iphone-v0.1.0-alpha.6-windows-arm64.zip",
+            "5bc1daf0187704fa360238bf564ce4dab129e522ada389fcd9481d1d9a747559",
         ),
         (
             WINDOWS_X86_64,
-            "agent-iphone-v0.1.0-alpha.5-windows-x86_64.zip",
-            "5418762c0e1238beba2b7bac23cfd6c451edb3422c0d71226e29c821fa28c870",
+            "agent-iphone-v0.1.0-alpha.6-windows-x86_64.zip",
+            "0276f883ca848ed04cb0a97d9a77a6328780b46922b56e1c931ded137532b97c",
         ),
         (
             pin::ANDROID_DEX,
             "classes.dex",
-            "b8d2fd2a5d63c8b27aa074a6f286ca9d14dd79f5f677fd2900a3b34c8213c5b1",
+            "0c513d3401260aa97576b06c0fad4a7ce4a9abdf6dc1570bcba8a92c528c9bee",
         ),
     ];
     for (archive, expected_name, expected_sha) in expected {
         assert_eq!(archive.name, expected_name);
-        let sha = archive.sha256.expect("v0.1.0-alpha.5 asset must be pinned");
+        let sha = archive.sha256.expect("v0.1.0-alpha.6 asset must be pinned");
         assert_eq!(sha, expected_sha);
         assert_eq!(sha.len(), 64);
         assert!(
@@ -120,7 +123,7 @@ fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_5() {
         assert_eq!(
             url,
             format!(
-                "https://github.com/goat-si/agent-iphone-releases/releases/download/v0.1.0-alpha.5/{expected_name}"
+                "https://github.com/goat-si/agent-iphone-releases/releases/download/v0.1.0-alpha.6/{expected_name}"
             )
         );
         validate_https_url(&url).unwrap();
@@ -561,6 +564,7 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
 
 /// What the fake daemon's `observe` receipt reports. `None` flags are omitted from the detail.
 #[derive(Clone, Copy)]
+#[cfg(unix)]
 struct FakeObserve {
     locked: Option<bool>,
     secure: Option<bool>,
@@ -573,6 +577,7 @@ struct FakeObserve {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(unix)]
 enum MalformedElements {
     /// `elements` is a single secure element object instead of an array.
     SecureObject,
@@ -582,6 +587,7 @@ enum MalformedElements {
     BadEntry,
 }
 
+#[cfg(unix)]
 const CLEAN_OBSERVE: FakeObserve = FakeObserve {
     locked: Some(false),
     secure: Some(false),
@@ -687,6 +693,7 @@ async fn spawn_fake_observe_daemon(
     })
 }
 
+#[cfg(unix)]
 const FAKE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
 
 #[cfg(unix)]
@@ -1263,4 +1270,388 @@ while True:
     assert!(estop.privacy_curtain_active);
 
     adapter.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sim11_and10_sidecar_describe_syncs_orientation_os_version_and_android_emulator_caps() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("sim11-and10.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "observe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_and_0001",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": "emulator-5554",
+                            "snapshotId": "snap_and_0001",
+                            "platform": "android_emulator",
+                            "orientation": "landscape_left",
+                            "osVersion": "15.0 (API 35)",
+                            "foregroundBundle": "com.android.settings",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "elements": [],
+                        }
+                    }
+                }),
+                "status" | "describe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "devices": [{
+                            "deviceId": "emulator-5554",
+                            "hostId": "local",
+                            "platform": "android_emulator",
+                            "name": "goat-dev",
+                            "osVersion": "android",
+                            "transport": "adb_smart_socket",
+                            "locked": false,
+                            "orientation": "portrait",
+                            "scaleFactor": 2.625,
+                        }],
+                        "driverCapabilities": [{
+                            "platform": "physical_android",
+                            "supportsAxTree": true,
+                            "supportsHevcStream": true,
+                            "supportsHidInput": true,
+                            "supportsLockState": true,
+                            "supportsZeroTouchSecret": true,
+                            "implemented": true,
+                        }],
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let obs = adapter.observe("emulator-5554").await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+
+    let summary = adapter.describe_summary(Some("emulator-5554")).await;
+    assert_eq!(
+        summary["devices"][0]["orientation"],
+        json!("landscape_left"),
+        "describe_summary must sync latest observed orientation (SIM-11): {summary}"
+    );
+    assert_eq!(
+        summary["devices"][0]["osVersion"],
+        json!("15.0 (API 35)"),
+        "describe_summary must surface reported osVersion instead of placeholder 'android' (AND-10): {summary}"
+    );
+    let caps = summary["driverCapabilities"].as_array().unwrap();
+    assert!(
+        caps.iter()
+            .any(|c| c["platform"] == json!("android_emulator")),
+        "driverCapabilities must include android_emulator (AND-10): {summary}"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sim01_sidecar_tap_fills_cached_snapshot_and_maps_unobserved_ref_to_stale_snapshot() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("sim01-snap.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let seen_act_params: std::sync::Arc<std::sync::Mutex<Vec<Value>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_srv = std::sync::Arc::clone(&seen_act_params);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let params = req["params"].clone();
+            let resp = match method {
+                "observe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_sim_0007",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": "sim-ios-01",
+                            "snapshotId": "snap_sim_0007",
+                            "platform": "ios_simulator",
+                            "orientation": "portrait",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "elements": [],
+                        }
+                    }
+                }),
+                "act" => {
+                    seen_srv.lock().unwrap().push(params.clone());
+                    let snap = params["command"].get("snapshotId").and_then(Value::as_str);
+                    if snap.is_none() {
+                        // Simulate a sidecar returning invalid_argument or no_active_snapshot when no observe happened.
+                        json!({
+                            "id": id,
+                            "ok": false,
+                            "error": { "code": "no_active_snapshot", "message": "observe first" }
+                        })
+                    } else {
+                        json!({
+                            "id": id,
+                            "ok": true,
+                            "result": {
+                                "verdict": "confirmed",
+                                "effect": "done",
+                                "snapshotId": snap,
+                                "errorCode": null,
+                                "nothingSent": false,
+                                "detail": {
+                                    "method": "phone.tap",
+                                    "refId": params["command"]["refId"],
+                                    "snapshotId": snap,
+                                }
+                            }
+                        })
+                    }
+                }
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+
+    // 1. Before any observe(), tapping '@e6' must return Refused with stale_snapshot/no_active_snapshot
+    //    (NOT unverifiable/transport_error and NOT tainting the session!).
+    let before = adapter
+        .act(
+            CommandTarget::with_epoch("sim-ios-01", 2),
+            PhoneCommand::Tap {
+                ref_id: "@e6".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(before.verdict, CommandVerdict::Refused, "{before:?}");
+    assert!(before.nothing_sent, "{before:?}");
+    assert!(
+        matches!(
+            before.error_code.as_deref(),
+            Some("stale_snapshot" | "no_active_snapshot")
+        ),
+        "expected stale_snapshot or no_active_snapshot, got: {before:?}"
+    );
+    assert!(
+        !adapter.is_tainted("sim-ios-01").await.unwrap(),
+        "no_active_snapshot must not taint the session"
+    );
+
+    // 2. After observe(), tapping '@e6' without an explicit snapshot_id must automatically
+    //    forward the latest observed snapshotId ('snap_sim_0007') to the sidecar.
+    let obs = adapter.observe("sim-ios-01").await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    let after = adapter
+        .act(
+            CommandTarget::with_epoch("sim-ios-01", 2),
+            PhoneCommand::Tap {
+                ref_id: "@e6".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(after.verdict, CommandVerdict::Confirmed, "{after:?}");
+    let acts = seen_act_params.lock().unwrap();
+    let last_act = acts.last().expect("act sent");
+    assert_eq!(
+        last_act["command"]["snapshotId"],
+        json!("snap_sim_0007"),
+        "adapter must forward latest cached snapshotId to sidecar: {last_act}"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sim13_sidecar_emergency_stop_device_pauses_only_target_without_global_estop() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("sim13-sidecar.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let calls: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_srv = std::sync::Arc::clone(&calls);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            calls_srv
+                .lock()
+                .unwrap()
+                .push((method.clone(), params.clone()));
+            let resp = match method.as_str() {
+                "control" if params["action"] == "pause" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "deviceId": params["deviceId"], "controlEpoch": 9 }
+                }),
+                "control" if params["action"] == "resume" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "deviceId": params["deviceId"], "controlEpoch": 10 }
+                }),
+                "list_devices" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [
+                        {
+                            "deviceId": "sim-ios-01",
+                            "hostId": "local",
+                            "platform": "ios_simulator",
+                            "name": "iPhone 17e",
+                            "osVersion": "iOS 27.0",
+                            "transport": "simctl",
+                            "locked": false,
+                            "orientation": "portrait",
+                            "scaleFactor": 3.0
+                        },
+                        {
+                            "deviceId": "usb-iphone-02",
+                            "hostId": "local",
+                            "platform": "physical_ios",
+                            "name": "iPhone USB",
+                            "osVersion": "iOS 27.0",
+                            "transport": "usb",
+                            "locked": false,
+                            "orientation": "portrait",
+                            "scaleFactor": 3.0
+                        }
+                    ]
+                }),
+                "emergency_stop_all" | "estop" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "stoppedDevices": 2,
+                        "elapsedMs": 1,
+                        "privacyCurtainActive": true,
+                        "errors": []
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    assert_eq!(adapter.list_devices().await.len(), 2);
+
+    let report = adapter.emergency_stop_device("sim-ios-01").await;
+    assert_eq!(report.stopped_devices, 1);
+    assert!(report.privacy_curtain_active);
+    assert!(!adapter.privacy_curtain().is_global_curtain());
+    assert!(adapter.privacy_curtain().is_active("sim-ios-01"));
+    assert!(!adapter.privacy_curtain().is_active("usb-iphone-02"));
+
+    {
+        let recorded = calls.lock().unwrap();
+        assert!(
+            !recorded
+                .iter()
+                .any(|(m, _)| m == "estop" || m == "emergency_stop_all"),
+            "device-scoped emergencyStop must never invoke global estop on sidecar: {recorded:?}"
+        );
+        assert!(
+            recorded.iter().any(|(m, p)| {
+                m == "control" && p["action"] == "pause" && p["deviceId"] == "sim-ios-01"
+            }),
+            "must pause only sim-ios-01 on sidecar: {recorded:?}"
+        );
+    }
+
+    adapter.resume("sim-ios-01").await.unwrap();
+    assert!(!adapter.privacy_curtain().is_active("sim-ios-01"));
+
+    // R1-P1 #1: Global emergency_stop_all() followed by sidecar resume("sim-ios-01") must demote
+    // global_curtain so sim-ios-01 is unblocked while usb-iphone-02 stays curtained.
+    let all = adapter.emergency_stop_all().await;
+    assert_eq!(all.stopped_devices, 2);
+    assert!(adapter.privacy_curtain().is_global_curtain());
+    adapter.resume("sim-ios-01").await.unwrap();
+    assert!(!adapter.privacy_curtain().is_global_curtain());
+    assert!(!adapter.privacy_curtain().is_active("sim-ios-01"));
+    assert!(adapter.privacy_curtain().is_active("usb-iphone-02"));
+
+    server.abort();
 }

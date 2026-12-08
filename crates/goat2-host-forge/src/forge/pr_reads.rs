@@ -78,6 +78,111 @@ impl ForgeHost {
             _ => Err(ForgeHostError::Failed("invalid issue response".into())),
         }
     }
+    pub async fn issue_comments(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        page: u16,
+    ) -> Result<goat2_contracts::IssueCommentPage, ForgeHostError> {
+        if page > 15000 {
+            return Err(ForgeHostError::InvalidRequest(
+                "invalid issue comment page".into(),
+            ));
+        }
+        match self
+            .pr_read(cwd, reference.clone(), PrReadParams::IssueComments { page })
+            .await?
+        {
+            ForgeRead::IssueComments(value)
+                if super::issue_validation::valid_comments(&value, &reference, page) =>
+            {
+                Ok(*value)
+            }
+            _ => Err(ForgeHostError::Failed(
+                "invalid issue comments response".into(),
+            )),
+        }
+    }
+    pub async fn issue_search(
+        &self,
+        cwd: PathBuf,
+        input: goat2_contracts::IssueSearchInput,
+    ) -> Result<goat2_contracts::IssueSearchPage, ForgeHostError> {
+        if !cwd.is_absolute()
+            || !(1..=34).contains(&input.page)
+            || input.offset.is_some_and(|offset| offset > 29)
+            || input.query.encode_utf16().count() > 256
+            || input.query.chars().any(char::is_control)
+            || input.labels.len() > 10
+            || input.labels.iter().any(|s| {
+                s.is_empty() || s.encode_utf16().count() > 100 || s.chars().any(char::is_control)
+            })
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "invalid issue search".into(),
+            ));
+        }
+        let remote = self
+            .git
+            .stdout(
+                "resolve origin",
+                &cwd,
+                &["config", "--local", "--get", "remote.origin.url"],
+            )
+            .await
+            .map_err(|_| ForgeHostError::InvalidRequest("repository origin unavailable".into()))?;
+        let (host, repository) = parse_origin(&remote).ok_or_else(|| {
+            ForgeHostError::InvalidRequest("repository origin unavailable".into())
+        })?;
+        // The flight machinery keys reads by a positive number; issue search is repository-scoped,
+        // so a fixed sentinel is used only for its internal cache/admission key.
+        let reference = goat2_contracts::PullRequestRef {
+            host,
+            repository,
+            number: std::num::NonZeroU32::MIN,
+        };
+        match self
+            .pr_read(
+                cwd,
+                reference.clone(),
+                PrReadParams::IssueSearch {
+                    input: input.clone(),
+                },
+            )
+            .await?
+        {
+            ForgeRead::IssueSearch(value)
+                if value.items.len() <= 30
+                    && serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 901_000)
+                    && value.has_more == value.next_page.is_some()
+                    && match (value.next_page, value.next_offset) {
+                        (None, None) => true,
+                        (Some(page), Some(offset)) => {
+                            page == input.page
+                                && usize::from(offset)
+                                    == usize::from(input.offset.unwrap_or(0)) + value.items.len()
+                                && offset <= 29
+                        }
+                        (Some(page), None) => page == input.page + 1 && page <= 34,
+                        _ => false,
+                    }
+                    && value.items.iter().all(|item| {
+                        let target = goat2_contracts::PullRequestRef {
+                            host: reference.host.clone(),
+                            repository: reference.repository.clone(),
+                            number: item.number,
+                        };
+                        item.state == input.state
+                            && super::issue_validation::valid_issue_list_item(item, &target)
+                    }) =>
+            {
+                Ok(*value)
+            }
+            _ => Err(ForgeHostError::Failed(
+                "invalid issue search response".into(),
+            )),
+        }
+    }
     pub async fn pull_request_viewed_files(
         &self,
         cwd: PathBuf,

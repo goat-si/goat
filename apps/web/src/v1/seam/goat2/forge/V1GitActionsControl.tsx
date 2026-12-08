@@ -4,6 +4,9 @@ import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
 import { PrBasePicker } from "./PrBasePicker";
+import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
+import { useMachinePrTemplates } from "./useMachinePrTemplates";
+import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
@@ -75,7 +78,6 @@ import {
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
-  type PendingDefaultBranchAction,
   getGitMenuActionDisabledReason,
   type GitActionMenuItem,
   type GitDialogAction,
@@ -152,7 +154,10 @@ function LocalGitActionsControl({
   const draftWriteReason = t("forge.draftWriteReason");
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const scopeMachine = client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined;
-  const isRemoteScope = Boolean(resolveScopeMachineNodeId(client, resolvedThreadId).machineNodeId);
+  const remoteNodeId = resolveScopeMachineNodeId(client, resolvedThreadId).machineNodeId;
+  const isRemoteScope = Boolean(remoteNodeId);
+  const remoteTemplates = useMachinePrTemplates(client, remoteNodeId);
+  const canUseTemplates = isRemoteScope ? remoteTemplates : port.supportsPrTemplates?.() === true;
   const remoteMachineName = scopeMachine ? scopeMachine.name.trim() || scopeMachine.nodeId : null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
@@ -180,6 +185,8 @@ function LocalGitActionsControl({
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
   const [prBaseBranch, setPrBaseBranch] = useState("");
+  const [prTemplate, setPrTemplate] = useState<PrTemplateChoice | null>(null);
+  const [prBodyEdited, setPrBodyEdited] = useState(false);
   const [isDraftPr, setIsDraftPr] = useState(false);
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
   const [isEditingFiles, setIsEditingFiles] = useState(false);
@@ -210,6 +217,8 @@ function LocalGitActionsControl({
       setPrTitle("");
       setPrBody("");
       setPrBaseBranch("");
+      setPrTemplate(null);
+      setPrBodyEdited(false);
       setIsDraftPr(false);
       setExcludedFiles(new Set());
       setIsEditingFiles(false);
@@ -394,21 +403,13 @@ function LocalGitActionsControl({
     setPrTitle("");
     setPrBody("");
     setPrBaseBranch("");
+    setPrTemplate(null);
+    setPrBodyEdited(false);
     setIsDraftPr(false);
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
   };
-  async function executeGitAction(input: {
-    readonly action: GitStackedAction;
-    readonly commitMessage?: string;
-    readonly featureBranch?: boolean;
-    readonly filePaths?: ReadonlyArray<string>;
-    readonly prDraft?: boolean;
-    readonly prTitle?: string;
-    readonly prBody?: string;
-    readonly prBaseBranch?: string;
-    readonly skipDefaultBranchPrompt?: boolean;
-  }) {
+  async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     const actionBranch = gitStatus?.refName ?? null;
     const includesCommit =
@@ -429,6 +430,7 @@ function LocalGitActionsControl({
         ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
         ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
         ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
+        ...(input.prTemplatePath !== undefined ? { prTemplatePath: input.prTemplatePath } : {}),
       });
       return;
     }
@@ -449,8 +451,9 @@ function LocalGitActionsControl({
           ...(input.filePaths ? { filePaths: [...input.filePaths] } : {}),
           ...(input.prDraft ? { prDraft: true } : {}),
           ...(input.prTitle?.trim() ? { prTitle: input.prTitle.trim() } : {}),
-          ...(input.prBody?.trim() ? { prBody: input.prBody.trim() } : {}),
+          ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
           ...(input.prBaseBranch && !isRemoteScope && port.supportsPrBaseSelection?.() ? { prBaseBranch: input.prBaseBranch } : {}),
+          ...(input.prTemplatePath && canUseTemplates ? { prTemplatePath: input.prTemplatePath } : {}),
         },
         {
           onProgress: (event) => {
@@ -494,7 +497,7 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      const canChoosePr = !isRemoteScope && port.supportsPrBaseSelection?.() === true;
+      const canChoosePr = (!isRemoteScope && port.supportsPrBaseSelection?.() === true) || canUseTemplates;
       if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
       if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
         setDialogCommitAction(quickAction.action);
@@ -510,46 +513,25 @@ function LocalGitActionsControl({
     setActiveDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
-    if (activeDialog === "commit") {
-      if (!gitTextGeneration && !commitMessage.trim()) return;
-      if (!gitTextGeneration && dialogCommitAction === "commit_push_pr" && !prTitle.trim()) return;
-      const filePaths = !allSelected ? selectedFiles.map((file) => file.path) : undefined;
-      const message = commitMessage;
-      const title = prTitle;
-      const base = prBaseBranch;
-      const action = dialogCommitAction;
-      resetDialogState();
-      void executeGitAction({
-        action,
-        ...(message.trim() ? { commitMessage: message } : {}),
-        ...(action === "commit_push_pr" && title.trim() ? { prTitle: title } : {}),
-        ...(action === "commit_push_pr" && base ? { prBaseBranch: base } : {}),
-        ...(featureBranch ? { featureBranch: true } : {}),
-        ...(filePaths ? { filePaths } : {}),
-      });
-      return;
-    }
-    if (activeDialog === "push") {
-      resetDialogState();
-      void executeGitAction({ action: "push" });
-      return;
-    }
-    if (activeDialog === "create_pr") {
-      if (!gitTextGeneration && !prTitle.trim()) return;
-      const prDraft = isDraftPr;
-      const title = prTitle;
-      const body = prBody;
-      const base = prBaseBranch;
-      resetDialogState();
-      void executeGitAction({
-        action: "create_pr",
-        ...(prDraft ? { prDraft: true } : {}),
-        ...(title.trim() ? { prTitle: title } : {}),
-        ...(body.trim() ? { prBody: body } : {}),
-        ...(base ? { prBaseBranch: base } : {}),
-      });
-    }
+    const submission = buildGitDialogSubmission({
+      dialog: activeDialog, commitAction: dialogCommitAction, generation: gitTextGeneration,
+      message: commitMessage, title: prTitle, body: prBody, bodyEdited: prBodyEdited,
+      base: prBaseBranch, template: canUseTemplates ? prTemplate : null,
+      draft: isDraftPr, featureBranch, filePaths: !allSelected ? selectedFiles.map((file) => file.path) : undefined,
+    });
+    if (!submission) return;
+    resetDialogState();
+    void executeGitAction(submission);
   }
+  const changeBase = (base: string) => {
+    setPrBaseBranch(base);
+    setPrTemplate(null);
+    if (!prBodyEdited) setPrBody("");
+  };
+  const changeTemplate = (choice: PrTemplateChoice | null) => {
+    setPrTemplate(choice);
+    if (!prBodyEdited) setPrBody(choice?.body ?? "");
+  };
   const defaultBranchCopy = visiblePendingDefaultBranch
     ? resolveDefaultBranchActionDialogCopy({
         action: visiblePendingDefaultBranch.action,
@@ -907,19 +889,22 @@ function LocalGitActionsControl({
             {activeDialog === "commit" ? (
               <>
                 <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
-                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={setPrBaseBranch} /> : null}
+                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {dialogCommitAction === "commit_push_pr" && gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
+                {dialogCommitAction === "commit_push_pr" && prTemplate ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
               </>
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
-                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={setPrBaseBranch} /> : null}
+                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
                   <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{t("settings.secrets.descriptionLabel")}</p>
-                  <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder={t("forge.summarizeChanges")} size="sm" />
+                  <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox

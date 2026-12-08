@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
-import { VcsProcessSpawnError } from "../../../web/src/v1/packages/contracts/src/vcs.ts";
+import { VcsProcessSpawnError } from "../../../../packages/v1/contracts/src/vcs.ts";
 import { driver } from "../../v1/packages/source-control-gitlab/src/server/driver.ts";
 import { GitLabBoundExecution } from "../../v1/packages/source-control-gitlab/src/server/GitLabCli.ts";
 import * as SourceControlHost from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";

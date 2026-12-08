@@ -16,6 +16,8 @@ import type { Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { threadLinkMarkdown } from "../../goat2/sidebar/threadMenu.ts";
 import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,6 +102,23 @@ async function answer(emit: (frame: HostFrame) => void, reqId: string, threadLoc
 }
 
 describe("goat-thread links to a thread on another machine", () => {
+  // A remote row's Copy > Thread (threadLinkMarkdown) pasted anywhere: the scoped link names its machine and its id is
+  // decoded once, so an id holding a percent escape opens as written (review round 1 P2).
+  it("opens a copied scoped link on its machine with its id as written, card or not", () => {
+    const markdown = threadLinkMarkdown({ id: "x%2Fy", title: "Escaped id", machine: STUDIO });
+    const token = parseThreadLinkHref(/\]\((.+)\)$/.exec(markdown)?.[1] ?? "");
+    expect(token).not.toBeNull();
+    const unheld = renderLink([], token!);
+    act(() => unheld.button().click());
+    expect(locates(unheld.sent)).toHaveLength(0);
+    expect(unheld.navigated).toEqual(["/peer-b/" + encodeURIComponent("x%2Fy")]);
+    cleanup?.();
+    const held = renderLink([card("x%2Fy", "Escaped id on the studio", { machine: STUDIO }), card("x/y", "Other id", { machine: STUDIO })], token!);
+    expect(held.button().textContent).toBe("Escaped id on the studio");
+    act(() => held.button().click());
+    expect(held.navigated).toEqual(["/peer-b/" + encodeURIComponent("x%2Fy")]);
+  });
+
   it("opens a held depth-2 card on its own machine, never this machine's route", () => {
     const lane = card("t-lane", "Lane on the studio", { machine: STUDIO });
     const review = card("t-review", "Review round 1", { machine: STUDIO, parent: { threadId: "t-lane", byItemId: "call-1" } as never });
@@ -143,10 +162,28 @@ describe("goat-thread links to a thread on another machine", () => {
     expect(navigated).toEqual(["/peer-c/t-x"]);
   });
 
-  it("inside a thread on another machine, an id stays on that machine even when a same-id card is held here", () => {
-    const { button, navigated } = renderLink([card("t-child", "A local thread with the same id")], "t-child", "peer-b");
+  it("inside a thread on another machine, a card that machine holds wins over this machine's card with that id", () => {
+    const { button, navigated, sent } = renderLink([card("t-child", "Here"), card("t-child", "On the studio", { machine: STUDIO })], "t-child", "peer-b");
     act(() => button().click());
+    expect(locates(sent)).toHaveLength(0);
     expect(navigated).toEqual(["/peer-b/t-child"]);
+  });
+
+  it("inside a thread on another machine, a card only this machine holds opens here", () => {
+    const { button, navigated, sent } = renderLink([card("t-child", "A local thread")], "t-child", "peer-b");
+    act(() => button().click());
+    expect(locates(sent)).toHaveLength(0);
+    expect(navigated).toEqual(["/goat2-local/t-child"]);
+  });
+
+  // The host's locate_thread answers "local" whenever this machine holds the id, so it cannot settle this one.
+  it("inside a thread on machine A, an id this machine and B both hold opens neither and asks nobody", () => {
+    const toasts = vi.spyOn(toastManager, "add");
+    const { button, navigated, sent } = renderLink([card("t-child", "Here"), card("t-child", "On the studio", { machine: STUDIO })], "t-child", "peer-a");
+    act(() => button().click());
+    expect(navigated).toEqual([]);
+    expect(locates(sent)).toHaveLength(0);
+    expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ title: "More than one machine has a thread with this id" });
   });
 
   it("tries the written and the decoded id on this machine before any other machine", () => {
@@ -155,10 +192,68 @@ describe("goat-thread links to a thread on another machine", () => {
     expect(navigated).toEqual(["/goat2-local/x%2Fy"]);
   });
 
-  it("inside a thread on another machine, an unknown id opens on that machine without asking", () => {
-    const { button, navigated, sent } = renderLink([card("t-lane", "Lane", { machine: STUDIO })], "t-child", "peer-b");
+  // Audit P1-2 (AUDIT-SAME-PEN-UNIFIED-UX): from machine C, a thread on machine A links a child that machine B runs
+  // (A's agent repeats the bare id peer_launch returned). It opened A:<child> and waited forever in RemoteThreadPending.
+  it("inside a thread on machine A, a bare link to a child whose card machine B holds opens on B at once", () => {
+    const MACHINE_A = { nodeId: "peer-a", name: "Machine A" };
+    const { button, navigated, sent } = renderLink(
+      [card("t-lane", "Lane on A", { machine: MACHINE_A }), card("t-child", "Child on B", { machine: STUDIO })],
+      "t-child",
+      "peer-a",
+    );
+    expect(button().textContent).toBe("Child on B");
     act(() => button().click());
     expect(locates(sent)).toHaveLength(0);
     expect(navigated).toEqual(["/peer-b/t-child"]);
+  });
+
+  it("inside a thread on machine A, two other machines holding the id open neither", () => {
+    const toasts = vi.spyOn(toastManager, "add");
+    const { button, navigated, sent } = renderLink(
+      [card("t-child", "On studio", { machine: STUDIO }), card("t-child", "On mini", { machine: MINI })],
+      "t-child",
+      "peer-a",
+    );
+    act(() => button().click());
+    expect(navigated).toEqual([]);
+    expect(locates(sent)).toHaveLength(0);
+    expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ title: "More than one machine has a thread with this id" });
+  });
+
+  it("inside a thread on machine A, an id no card here names is looked up, never opened on A blindly", async () => {
+    const { button, navigated, sent, emit } = renderLink([card("t-lane", "Lane on A", { machine: { nodeId: "peer-a", name: "Machine A" } })], "t-child", "peer-a");
+    act(() => button().click());
+    expect(navigated).toEqual([]);
+    const asked = locates(sent);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.threadId).toBe("t-child");
+    await answer(emit, asked[0]!.reqId, { threadId: "t-child", outcome: "remote", machine: STUDIO });
+    expect(navigated).toEqual(["/peer-b/t-child"]);
+  });
+
+  it("inside a thread on machine A, a host without locate_thread opens the id on A", async () => {
+    const { button, navigated, sent, emit } = renderLink([], "t-child", "peer-a");
+    act(() => button().click());
+    const asked = locates(sent);
+    expect(asked).toHaveLength(1);
+    await act(async () => {
+      emit({ type: "command_result", reqId: asked[0]!.reqId, ok: false, error: { code: "unavailable", reason: "unsupported", message: "Unsupported command on this host.", retryable: false } } as never);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(navigated).toEqual(["/peer-a/t-child"]);
+  });
+
+  it("inside a thread on machine A, a lookup that fails for another reason says so and opens nothing", async () => {
+    const toasts = vi.spyOn(toastManager, "add");
+    const { button, navigated, sent, emit } = renderLink([], "t-child", "peer-a");
+    act(() => button().click());
+    await act(async () => {
+      emit({ type: "command_result", reqId: locates(sent)[0]!.reqId, ok: false, error: { code: "unavailable", reason: "peer_timeout", message: "No answer in time.", retryable: true } } as never);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(navigated).toEqual([]);
+    expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ type: "error", title: "Can't look up this thread right now", description: "No answer in time." });
   });
 });

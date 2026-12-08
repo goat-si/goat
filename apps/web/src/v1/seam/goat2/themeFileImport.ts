@@ -5,7 +5,7 @@
 import type {
   ThemeAppearance,
   ThemeDefinition,
-} from "../../packages/shared/src/themePalettes";
+} from "@goat/shared/themePalettes";
 import { pairVsCodeThemes, resolveThemeLabelCollisions } from "../../vscodeThemeImport.ts";
 import { themeColorToHex, themeIdFromName } from "../themePalette.ts";
 import {

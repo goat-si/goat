@@ -16,7 +16,7 @@ import {
   type ThemeAppearance,
   type ThemeColors,
   type ThemeDefinition,
-} from "../../packages/shared/src/themePalettes";
+} from "@goat/shared/themePalettes";
 import {
   DEFAULT_THEME_PALETTE_ID,
   MIN_IMPORT_CONTRAST,

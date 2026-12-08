@@ -1,0 +1,6 @@
+{
+  "type": "list_bots",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+}

@@ -7,7 +7,7 @@ import {
   VcsProcessExitError, VcsProcessSpawnError, VcsProcessTimeoutError,
   VcsProcessOutputLimitError, VcsProcessOutputReadError, VcsProcessStdinWriteError,
   VcsProcessMissingExitCodeError,
-} from "../../../web/src/v1/packages/contracts/src/vcs.ts";
+} from "../../../../packages/v1/contracts/src/vcs.ts";
 import type { SourceControlProcessInput, SourceControlProcessOutput } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import type { ChildProcessSpawner } from "effect/process";
 

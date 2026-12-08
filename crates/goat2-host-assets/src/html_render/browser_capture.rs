@@ -9,24 +9,38 @@
 //! fds 3 (Chrome reads) and 4 (Chrome writes), which std cannot place without a hook, so
 //! [spawn_browser] does it with `posix_spawn_file_actions_adddup2`.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::path::Path;
+#[cfg(any(unix, test))]
+use std::{collections::HashMap, time::Duration};
 
+#[cfg(any(unix, test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
+#[cfg(any(unix, test))]
 use serde_json::{Value, json};
+#[cfg(unix)]
+use tokio::io::AsyncReadExt;
+#[cfg(any(unix, test))]
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
 use super::preview::Appearance;
 
+#[cfg(any(unix, test))]
 const PAGE_ORIGIN: &str = "http://t3-page.localhost";
+#[cfg(any(unix, test))]
 const PAGE_URL: &str = "http://t3-page.localhost/page.html";
+#[cfg(any(unix, test))]
 const SETTLE: &str = "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
+#[cfg(any(unix, test))]
 const MEASURE: &str = "(() => { const root = document.documentElement; return root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height; })()";
+#[cfg(any(unix, test))]
 const MAX_CONSOLE_MESSAGES: usize = 20;
+#[cfg(any(unix, test))]
 const MAX_CONSOLE_TEXT_UNITS: usize = 500;
+#[cfg(any(unix, test))]
 const MAX_CAPTURE_HEIGHT: u32 = 4000;
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +56,7 @@ impl BrowserCaptureError {
     }
 }
 
+#[cfg(any(unix, test))]
 fn diagnose_stderr(stderr: &[u8], root: bool) -> Option<BrowserCaptureError> {
     let text = String::from_utf8_lossy(stderr);
     if text.contains("Running as root without --no-sandbox")
@@ -723,10 +738,14 @@ pub async fn capture_html_screenshot(
     ))
 }
 
+#[cfg(any(unix, test))]
 const MAX_CDP_MESSAGE: usize = 64 * 1024 * 1024;
+#[cfg(any(unix, test))]
 type Reader = BufReader<Box<dyn AsyncRead + Unpin + Send>>;
+#[cfg(any(unix, test))]
 type Writer = Box<dyn AsyncWrite + Unpin + Send>;
 
+#[cfg(any(unix, test))]
 struct Cdp {
     reader: Reader,
     writer: Writer,
@@ -763,6 +782,7 @@ async fn capture_with_deadline(
     result
 }
 
+#[cfg(any(unix, test))]
 impl Cdp {
     fn new(
         reader: impl AsyncRead + Unpin + Send + 'static,
@@ -783,6 +803,7 @@ impl Cdp {
         }
     }
 
+    #[cfg(unix)]
     fn reset(&mut self, html: &str) {
         self.html = html.to_owned();
         self.session.clear();
@@ -1046,6 +1067,7 @@ impl Cdp {
     }
 }
 
+#[cfg(any(unix, test))]
 fn required_str<'a>(value: &'a Value, key: &str) -> Result<&'a str, BrowserCaptureError> {
     value
         .get(key)
@@ -1054,6 +1076,7 @@ fn required_str<'a>(value: &'a Value, key: &str) -> Result<&'a str, BrowserCaptu
         .ok_or_else(|| BrowserCaptureError(format!("invalid browser response: {key}")))
 }
 
+#[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]
 enum RequestAction {
     Fulfill,
@@ -1061,6 +1084,7 @@ enum RequestAction {
     Deny,
 }
 
+#[cfg(any(unix, test))]
 fn request_action(
     url: &str,
     resource: Option<&str>,
@@ -1085,6 +1109,7 @@ fn request_action(
     }
 }
 
+#[cfg(any(unix, test))]
 fn clip_text(text: &str) -> String {
     let mut units = 0;
     let mut end = 0;
@@ -1098,6 +1123,7 @@ fn clip_text(text: &str) -> String {
     text.to_owned()
 }
 
+#[cfg(any(unix, test))]
 fn console_message(method: &str, params: &Value) -> Option<ConsoleMessage> {
     let (level, text) = match method {
         "Runtime.consoleAPICalled" => {

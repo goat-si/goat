@@ -1,0 +1,21 @@
+{
+  "running": 1,
+  "attention": 1,
+  "agents": [
+    {
+      "instanceId": "codex",
+      "running": 1,
+      "attention": 1
+    }
+  ],
+  "counters": {
+    "storeEpoch": "store-epoch-1",
+    "counterSeq": 42,
+    "running": 1,
+    "attention": 1,
+    "completed": 5,
+    "completedUnread": 2,
+    "failed": 1,
+    "total": 9
+  }
+}

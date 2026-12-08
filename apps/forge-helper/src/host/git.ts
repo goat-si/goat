@@ -4,8 +4,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
-import { GitCommandError, type GitCommandFailureReason } from "../../../web/src/v1/packages/contracts/src/git.ts";
-import { VcsProcessExitError } from "../../../web/src/v1/packages/contracts/src/vcs.ts";
+import { GitCommandError, type GitCommandFailureReason } from "../../../../packages/v1/contracts/src/git.ts";
+import { VcsProcessExitError } from "../../../../packages/v1/contracts/src/vcs.ts";
 import type { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import type { makeProcess } from "./process.ts";
 

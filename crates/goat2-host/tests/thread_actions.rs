@@ -4025,6 +4025,7 @@ async fn purge_and_expiry_fail_closed_when_ancestor_dir_is_inaccessible() {
     t.host.shutdown().await;
 }
 
+#[cfg(unix)]
 fn chrono_future_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let now = SystemTime::now()

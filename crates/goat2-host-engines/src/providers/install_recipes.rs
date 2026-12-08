@@ -390,6 +390,7 @@ impl RecipeInstalls {
         // when the install ends however it ends; the script gets it as its first argument.
         let work = std::env::temp_dir().join(format!("goat2-install-{operation_id}"));
         {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {

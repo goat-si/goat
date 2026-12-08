@@ -498,6 +498,7 @@ async fn scan(
             insertions: total_ins,
             deletions: total_del,
         },
+        pr_templates: None,
         branch_changes: None,
         pr: None,
     };

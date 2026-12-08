@@ -16,6 +16,7 @@ use base64::Engine as _;
 use goat2_host_peer::rpc::{
     ARTIFACT_CHUNK_BYTES, ArtifactBytes, ArtifactOpened, ArtifactPutProgress, ArtifactPutStarted,
 };
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 

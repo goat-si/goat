@@ -16,7 +16,6 @@ export {
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
   cardRevision,
-  cardSnoozed,
   cardsSettled,
   changedCardKeys,
   createPersistThrottle,
@@ -34,8 +33,8 @@ export {
   type LauncherRef,
   type LocalLauncherIds,
   type PersistThrottle,
-  type SnoozeFields,
 } from "./cardSync.ts";
+export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export {
   createClientWatch,
   createOwnedFlags,
@@ -83,6 +82,52 @@ export {
   type FleetSummaryTransition,
 } from "./fleet.ts";
 export {
+  LIVE_HEADS_STALE_AFTER_MS,
+  applyLiveHeadsFrame,
+  createLiveHeadsState,
+  liveHeadsCounts,
+  liveHeadsFreshness,
+  liveHeadsNeedPull,
+  selectLiveHeadRows,
+  type LiveHead,
+  type LiveHeadDelta,
+  type LiveHeadDigest,
+  type LiveHeadPoke,
+  type LiveHeadRow,
+  type LiveHeadRowsOptions,
+  type LiveHeadStatus,
+  type LiveHeadsFrame,
+  type LiveHeadsOutcome,
+  type LiveHeadsState,
+  type MachineLiveHeads,
+} from "./liveHeads.ts";
+export {
+  COUNTER_LIVE_MS,
+  COUNTER_RECENT_MS,
+  RETIRED_EPOCHS_KEPT,
+  aggregateFleetCounts,
+  applyMachineCounterUpdate,
+  counterFreshness,
+  createMachineCounterStore,
+  hostCountedRemoteMachines,
+  isCurrentCounterUpdate,
+  machineCounterFields,
+  machineCountsOfWork,
+  orderFleetMachines,
+  resolveAuthoritativeMachineCounts,
+  sameThreadCounters,
+  threadCountersOf,
+  threadCountersOfCounts,
+  type CounterFreshness,
+  type FleetCounterAggregate,
+  type MachineCounterEntry,
+  type MachineCounterFields,
+  type MachineCounterStore,
+  type MachineCountsSource,
+  type MachineThreadCounts,
+  type ResolvedMachineCounts,
+} from "./fleetCounters.ts";
+export {
   MachineInterestCoordinator,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,
@@ -110,6 +155,25 @@ export {
 export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
+  droppedProviderFieldsWarning,
+  formatProviderInstanceIdForLog,
+  isProviderRecord,
+  providerSchemaErrorField,
+  sanitizeNullableString,
+  sanitizeOptionalString,
+  sanitizeProviderAuthFields,
+  sanitizeProviderCli,
+  sanitizeProviderList,
+  sanitizeProviderModel,
+  sanitizeProviderOptionDescriptor,
+  sanitizeProviderSetup,
+  sanitizeProviderSkill,
+  sanitizeProviderSlashCommand,
+  sanitizeProviderWorkspaceSnapshot,
+  trimNonEmpty,
+  type DroppedProviderFields,
+} from "./providerSanitize.ts";
+export {
   applyQueueFoldLine,
   createQueueReplay,
   emptyFold,
@@ -129,6 +193,14 @@ export {
   type QueueInputFactory,
   type QueueTracker,
 } from "./queueTracker.ts";
+export {
+  REMOTE_HOST_CAPABILITY_FLAGS,
+  extractRemoteHostCapabilities,
+  type HostStatusFrame,
+  type RemoteHostCapabilities,
+  type RemoteHostCapabilityFlag,
+} from "./remoteCaps.ts";
+export { safeHttpUrl } from "./safeHttpUrl.ts";
 export {
   createSilenceWatchdog,
   type SilenceWatchdog,
@@ -184,6 +256,26 @@ export {
   type ToolOutput,
   type ToolOutputKind,
 } from "./threadSync.ts";
+export {
+  LOCAL_HOST_ENVIRONMENT_ID,
+  REMOTE_MACHINE_ID_PREFIX,
+  THREAD_LINK_AMBIGUOUS,
+  decodeRemoteMachineThreadId,
+  encodeRemoteMachineThreadId,
+  findThreadCard,
+  keyMachine,
+  machineForNode,
+  matchesThreadParent,
+  resolveLauncherOwnerKey,
+  resolveLauncherOwnerNode,
+  resolveParentScope,
+  resolveThreadLinkKey,
+  resolveThreadOpenKey,
+  scopeRemoteTurnItem,
+  threadKey,
+  threadKeyNodeId,
+  threadKeyParts,
+} from "./threadIdentity.ts";
 export { utf8ByteLength } from "./utf8.ts";
 export {
   CLIENT_FRAME_MAX_BYTES,

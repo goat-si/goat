@@ -163,6 +163,7 @@ async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
     assert_eq!(value["value"]["imageRef"], "shot-1");
     assert_eq!(images.len(), 1);
     assert_eq!(images[0], image("shot-1"));
+    assert!(value.get("screenshotHint").is_none(), "{value}");
     let serialized = serde_json::to_string(&returned).unwrap();
     assert!(!serialized.contains("images"), "{serialized}");
     assert!(!serialized.contains("PNG"), "image bytes never serialize");
@@ -175,6 +176,12 @@ async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
     assert!(
         images.is_empty(),
         "an image the cell did not return is dropped"
+    );
+    assert!(
+        value["screenshotHint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("imageRef")),
+        "unreturned screenshot must include actionable screenshotHint: {value}"
     );
 }
 

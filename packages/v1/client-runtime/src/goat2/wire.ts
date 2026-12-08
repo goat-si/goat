@@ -19,9 +19,11 @@ import {
   createSilenceWatchdog,
   exceedsClientFrameLimit,
   exceedsHostFrameLimit,
+  extractRemoteHostCapabilities,
   parseInboundFrame,
   type InboundFrameRejection,
   type PhoneHandshakeStep,
+  type RemoteHostCapabilities,
 } from "@goat2/client";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import type { ClientFrame, HostFrame, DecodedPhoneHello as PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
@@ -87,25 +89,13 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const statusWaiters = new Set<() => void>();
   const handshake = createPhoneHandshake(PHONE_WIRE_PROTOCOL_VERSION);
   let latestComputerUseState: ComputerUseStateFrame | undefined;
-  let remoteMarkReadSupported: boolean | null = null;
+  /** The host_status remote* flags (@goat2/client extractRemoteHostCapabilities): which frames naming another machine
+   * the paired host forwards there. null before a host status and after close. */
+  let remoteCaps: RemoteHostCapabilities | null = null;
   let pullRequestMethods = new Set<string>();
   let receivedHostStatus = false;
-  /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
-  let remoteThreadCommandsSupported: boolean | null = null;
-  /** Host status remoteThreadWorkspace: the paired host forwards workspace operations. */
-  let remoteThreadWorkspaceSupported: boolean | null = null;
-  let remoteMergeAndReceiptsSupported: boolean | null = null;
-  let remoteRemoveWorktreeSupported: boolean | null = null;
-  let remoteDeleteArchiveSupported: boolean | null = null;
-  let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
   let vcsLiveStatusSupported: boolean | null = null;
-  /** Host status remoteSecretAnswers: the paired host carries a remote thread's secret answer to its machine. */
-  let remoteSecretAnswersSupported: boolean | null = null;
-  /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
-  let remoteAssetsSupported: boolean | null = null;
-  let remoteSkillsSupported: boolean | null = null;
-  let remotePreviewSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
   let botModelPolicySupported: boolean | null = null;
   /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
@@ -128,22 +118,12 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return;
     watchdog.stop();
     closedError = error;
-    remoteMarkReadSupported = null;
+    remoteCaps = null;
     pullRequestMethods.clear();
     for (const waiter of statusWaiters) waiter();
     statusWaiters.clear();
-    remoteThreadCommandsSupported = null;
-    remoteThreadWorkspaceSupported = null;
-    remoteMergeAndReceiptsSupported = null;
-    remoteRemoveWorktreeSupported = null;
-    remoteDeleteArchiveSupported = null;
-    remotePanelsSupported = null;
     softDeleteReceipts = null;
     vcsLiveStatusSupported = null;
-    remoteSecretAnswersSupported = null;
-    remoteAssetsSupported = null;
-    remoteSkillsSupported = null;
-    remotePreviewSupported = null;
     botModelPolicySupported = null;
     slackChannelSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
@@ -182,23 +162,13 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (step.kind === "unknown") return;
     const frame = parsed.frame as unknown as HostFrame;
     if (frame.type === "host_status") {
-      remoteMarkReadSupported = frame.remoteMarkRead === true;
+      remoteCaps = extractRemoteHostCapabilities(frame);
       pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
       receivedHostStatus = true;
       for (const waiter of statusWaiters) waiter();
       statusWaiters.clear();
-      remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
-      remoteThreadWorkspaceSupported = frame.remoteThreadWorkspace === true;
-      remoteMergeAndReceiptsSupported = frame.remoteMergeAndReceipts === true;
-      remoteRemoveWorktreeSupported = frame.remoteRemoveWorktree === true;
-      remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
-      remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
       vcsLiveStatusSupported = frame.vcsLiveStatus === true;
-      remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
-      remoteAssetsSupported = frame.remoteAssets === true;
-      remoteSkillsSupported = frame.remoteSkills === true;
-      remotePreviewSupported = frame.remotePreview === true;
       botModelPolicySupported = hostStatusBotModelPolicy(frame);
       slackChannelSupported = frame.slackChannel === true;
     }
@@ -466,7 +436,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => remoteCaps?.remoteAssets ?? null, remoteSkills: () => remoteCaps?.remoteSkills ?? null, remotePreview: () => remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => remoteCaps?.remotePanels ?? null, remoteCapabilities: () => remoteCaps, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -502,6 +472,15 @@ const REMOTE_PANEL_TYPES = new Set([
   "pull_request_get", "thread_pull_request", "subscribe_pull_request",
 ]);
 
+/**
+ * What the wire's latest host status says about each forwarded remote op: every remote* flag
+ * (@goat2/client extractRemoteHostCapabilities), the same set the web client passes to remoteThreadOp. Undefined before
+ * a status, after close, or without a wire (every gated op then reads as unsupported).
+ */
+export function remoteHostCapabilities(wire?: object): RemoteHostCapabilities | undefined {
+  return (wire as { readonly remoteCapabilities?: () => RemoteHostCapabilities | null } | undefined)?.remoteCapabilities?.() ?? undefined;
+}
+
 export function scopeRemoteThreadCommand<T extends { readonly type: string }>(body: T, wire?: object): T | Goat2CommandError {
   const address = body as { readonly threadId?: string; readonly targetThreadId?: string; readonly machine?: MachineRef };
   if (typeof address.threadId !== "string") return body;
@@ -525,8 +504,7 @@ export function scopeRemoteThreadCommand<T extends { readonly type: string }>(bo
   if (REMOTE_PANEL_TYPES.has(body.type) && (wire as { remotePanels?: () => boolean | null } | undefined)?.remotePanels?.() !== true) {
     return new Goat2CommandError({ code: "failed_precondition", reason: "remote_unsupported", message: `Update GOAT 2 on the paired host to use panels on ${target.machine?.name ?? "the remote machine"}.` });
   }
-  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteRemoveWorktree?: () => boolean | null; readonly remoteMergeAndReceipts?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null; readonly remotePreview?: () => boolean | null } | undefined;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteRemoveWorktree: flags?.remoteRemoveWorktree?.() ?? null, remoteMergeAndReceipts: flags?.remoteMergeAndReceipts?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null, remotePreview: flags?.remotePreview?.() ?? null });
+  const op = remoteThreadOp(body.type, remoteHostCapabilities(wire));
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as T;

@@ -478,6 +478,7 @@ pub mod anchored {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
 
     #[test]
@@ -488,30 +489,32 @@ mod tests {
             assert!(!is_plain_name(bad), "{bad:?}");
         }
         assert!(is_plain_name("shot 1.png"));
-        let root = Path::new("/w/s");
-        let canonical = Path::new("/private/w/s");
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        let root = format!("{drive}/w/s");
+        let canonical = format!("{drive}/private/w/s");
+        let parts = |path: &str| image_parts_below(Path::new(&root), Path::new(&canonical), path);
         assert_eq!(
-            image_parts_below(root, canonical, "/w/s/a/b.png"),
+            parts(&format!("{root}/a/b.png")),
             Some(vec!["a".to_owned(), "b.png".to_owned()])
         );
         assert_eq!(
-            image_parts_below(root, canonical, "img/b.JPG"),
+            parts("img/b.JPG"),
             Some(vec!["img".to_owned(), "b.JPG".to_owned()])
         );
         assert_eq!(
-            image_parts_below(root, canonical, "/private/w/s/b.gif"),
+            parts(&format!("{canonical}/b.gif")),
             Some(vec!["b.gif".to_owned()])
         );
         for bad in [
-            "/w/other/b.png",
-            "/w/s/../s/b.png",
-            "../b.png",
-            "/w/s/b.txt",
-            "/w/s/.git/b.png",
-            "/w/s/.png",
-            "/w/s",
+            format!("{drive}/w/other/b.png"),
+            format!("{root}/../s/b.png"),
+            "../b.png".to_owned(),
+            format!("{root}/b.txt"),
+            format!("{root}/.git/b.png"),
+            format!("{root}/.png"),
+            root.clone(),
         ] {
-            assert_eq!(image_parts_below(root, canonical, bad), None, "{bad}");
+            assert_eq!(parts(&bad), None, "{bad}");
         }
     }
 

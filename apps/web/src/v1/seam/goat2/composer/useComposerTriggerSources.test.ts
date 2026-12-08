@@ -6,7 +6,7 @@ import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/c
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
-} from "../../../packages/contracts/src/server.ts";
+} from "../../../../../../../packages/v1/contracts/src/server.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import {
   __resetComposerStatusSheetForTests,

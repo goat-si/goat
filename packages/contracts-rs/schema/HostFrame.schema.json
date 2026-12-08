@@ -2570,6 +2570,13 @@
             "null"
           ]
         },
+        "bots": {
+          "description": "`list_bots`: that machine's bots, archived ones included.",
+          "items": {
+            "$ref": "#/$defs/BotProfile"
+          },
+          "type": "array"
+        },
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
@@ -2729,6 +2736,12 @@
         },
         "issue": {
           "$ref": "#/$defs/IssueDetail"
+        },
+        "issueComments": {
+          "$ref": "#/$defs/IssueCommentPage"
+        },
+        "issueSearch": {
+          "$ref": "#/$defs/IssueSearchPage"
         },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
@@ -5837,6 +5850,10 @@
         "cached": {
           "type": "boolean"
         },
+        "counters": {
+          "$ref": "#/$defs/ThreadCounters",
+          "description": "The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them."
+        },
         "lastSeenAt": {
           "type": [
             "string",
@@ -5921,7 +5938,7 @@
       "type": "object"
     },
     "FleetMachineWork": {
-      "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
+      "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.\n`counters` (P1, absent from older hosts) is the host's authoritative per-thread tally ([ThreadCounters]).",
       "properties": {
         "agents": {
           "items": {
@@ -5935,6 +5952,9 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "counters": {
+          "$ref": "#/$defs/ThreadCounters"
         },
         "running": {
           "format": "uint32",
@@ -7340,6 +7360,18 @@
               "type": "null"
             }
           ]
+        },
+        "prTemplates": {
+          "description": "On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
         },
         "publishPending": {
           "$ref": "#/$defs/PendingRepositoryPublish"
@@ -8937,6 +8969,78 @@
       ],
       "type": "object"
     },
+    "IssueComment": {
+      "additionalProperties": false,
+      "description": "One bounded, repository-scoped issue comment.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "createdAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "body",
+        "createdAt",
+        "author"
+      ],
+      "type": "object"
+    },
+    "IssueCommentPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasOlder": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueComment"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "page": {
+          "description": "Actual server page; required for a request for the current last page (`page: 0`).",
+          "format": "uint16",
+          "maximum": 15000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "hasOlder"
+      ],
+      "type": "object"
+    },
     "IssueDetail": {
       "additionalProperties": false,
       "description": "Bounded issue detail returned by the forge issue read.",
@@ -8959,8 +9063,12 @@
           ]
         },
         "body": {
-          "maxLength": 65536,
+          "maxLength": 4096,
           "type": "string"
+        },
+        "bodyTruncated": {
+          "description": "The body is a bounded prefix; open the issue on its forge for the full text.",
+          "type": "boolean"
         },
         "commentCount": {
           "format": "uint32",
@@ -9043,6 +9151,132 @@
       "required": [
         "name",
         "color"
+      ],
+      "type": "object"
+    },
+    "IssueListItem": {
+      "additionalProperties": false,
+      "description": "Search row intentionally omits the issue body; opening it performs a detail read.",
+      "properties": {
+        "assignees": {
+          "items": {
+            "$ref": "#/$defs/IssueActor"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/IssueLabel"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "maxLength": 512,
+          "minLength": 3,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/IssueState"
+        },
+        "stateReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "title",
+        "state",
+        "stateReason",
+        "commentCount",
+        "author",
+        "labels",
+        "assignees",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "IssueSearchPage": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueListItem"
+          },
+          "maxItems": 30,
+          "type": "array"
+        },
+        "nextOffset": {
+          "format": "uint8",
+          "maximum": 29,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextPage": {
+          "format": "uint16",
+          "maximum": 34,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "hasMore",
+        "incomplete"
       ],
       "type": "object"
     },
@@ -10192,6 +10426,10 @@
       "properties": {
         "addProject": {
           "description": "The machine takes a person's Add project (browse, open or create a folder) from another\nmachine (lane RP). Set by the host that asked, from the machine's own\n`ui_remote_panels.add_project/1` in its hello; omitted when false.",
+          "type": "boolean"
+        },
+        "prTemplates": {
+          "description": "The target peer accepts PR template reads and creation fields.",
           "type": "boolean"
         },
         "prWorktreeCheckout": {
@@ -23783,6 +24021,67 @@
       },
       "type": "object"
     },
+    "ThreadCounters": {
+      "description": "The host's authoritative thread counters (P1 of the 3-plane fleet sync, owner 2026-12-08): kept by the host\nthat runs the threads from every card change and removal, and rebuilt from its thread store at start, after a\nmissed card and periodically, so a UI never counts the cards it happens to hold. Only this host's own threads\ncount (a relayed remote card never does). Each thread is in at most one of `running` and `attention` (attention\nwins, as in [FleetMachineWork]); a fenced thread counts as stopped.\n\n- `completed`: not running, not needing the person, not queued, not archived, and its last run finished\n  (`latestRunOutcome` set, or status `failed`), whatever the outcome.\n- `completedUnread`: of `completed`, the ones with `unread`.\n- `failed`: of `completed`, the ones whose last run failed (outcome or status `failed`), read or not.\n- `total`: every thread the host's store holds (archived included, deleted excluded).\n\nEvery transition (a `running` -> `completed` move is one: `{running: -1, completed: +1}`) takes the next\n`counterSeq` within one `storeEpoch` (the host's card index epoch, new each time the store opens). A client\nreplaces its counters when `storeEpoch` differs from the one it holds, and within one epoch applies only a\nhigher `counterSeq` (never a max of the counts).",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completedUnread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counterSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "storeEpoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "storeEpoch",
+        "counterSeq",
+        "running",
+        "attention",
+        "completed",
+        "completedUnread",
+        "failed",
+        "total"
+      ],
+      "type": "object"
+    },
     "ThreadCreated": {
       "description": "`thread.created`: kind, title, parent, engine settings.",
       "properties": {
@@ -28456,6 +28755,10 @@
         },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteBots": {
+          "description": "This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,\n`restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer\n(Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.",
           "type": "boolean"
         },
         "remoteComputerUse": {

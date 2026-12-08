@@ -1134,7 +1134,7 @@ fn checked_open(
     Ok(file)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
     let file = open_nonblocking(path)?;
     let metadata = file.metadata()?;

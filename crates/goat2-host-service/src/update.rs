@@ -1168,7 +1168,7 @@ const MAX_DOWNLOAD_BYTES: &str = "2147483648";
 /// Every download stops past [MAX_DOWNLOAD_BYTES] (`--max-filesize`). `-q` (it must come first)
 /// keeps a `.curlrc` from turning redirects back on (`location`), and `--max-redirs 0` stops any
 /// that would still be followed.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn curl_args_for_url(url: &url::Url, output_path: &str) -> Result<Vec<String>, String> {
     curl_args_for_url_capped(url, output_path, MAX_DOWNLOAD_BYTES, true)
 }

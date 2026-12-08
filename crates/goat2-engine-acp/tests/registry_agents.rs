@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
-    EngineConfig, ModelSelection, ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode,
-    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadId, TurnItem,
+    TurnItemBody, TurnItemStatus,
 };
+#[cfg(unix)]
+use goat2_contracts::{RequestKind, RequestOutcome};
 use goat2_engine_acp::registry::RegistryAgentFlavor;
 use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, AcpTimeouts, LaunchCommand, McpBridgeCommand};
+#[cfg(unix)]
+use goat2_engine_api::RequestAnswer;
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
-    TurnOutcome, TurnSettings,
+    EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, SessionSpec, TurnOutcome,
+    TurnSettings,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;

@@ -232,6 +232,20 @@ impl Bindings {
         }
     }
 
+    pub(super) fn clear_phone_epochs_for_device(&mut self, device_id: &str) {
+        for stored in self.phones.values_mut() {
+            if stored.binding.device_id == device_id {
+                stored.binding.control_epoch = None;
+            }
+        }
+    }
+
+    pub(super) fn clear_all_phone_epochs(&mut self) {
+        for stored in self.phones.values_mut() {
+            stored.binding.control_epoch = None;
+        }
+    }
+
     pub(super) fn learn_phone(&mut self, accepted: Option<&Value>, value: &Value) {
         let Some(accepted_id) = accepted
             .and_then(|reference| reference.get("id"))

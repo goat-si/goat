@@ -1,4 +1,4 @@
-import type { ServerSettings } from "../../../web/src/v1/packages/contracts/src/settings.ts";
+import type { ServerSettings } from "../../../../packages/v1/contracts/src/settings.ts";
 import { ForgeError, hasOnlyKeys, isObject, type ForgeDriver, type ForgeProviderStatus } from "../protocol.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
@@ -188,6 +188,18 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       const adapter = await select(context.credential.provider, signal);
       if (!adapter.getIssue) throw new ForgeError("unavailable");
       return adapter.getIssue(key, context.credential, signal);
+    },
+    async getIssueComments(key, signal, context) {
+      if (!context.credential || context.credential.provider !== "github") throw new ForgeError("unavailable");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.getIssueComments) throw new ForgeError("unavailable");
+      return adapter.getIssueComments(key, context.credential, signal);
+    },
+    async searchIssues(key, signal, context) {
+      if (!context.credential || context.credential.provider !== "github") throw new ForgeError("unavailable");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.searchIssues) throw new ForgeError("unavailable");
+      return adapter.searchIssues(key, context.credential, signal);
     },
     async getPullRequest(key, signal, context) {
       const adapter = await select(context.credential?.provider, signal);

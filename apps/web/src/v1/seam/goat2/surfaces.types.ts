@@ -1206,6 +1206,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "skill-harness-group"; readonly category: "Other harnesses"; readonly harness: V1ComposerSkillSourceKind; readonly count: number; readonly expanded: boolean; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "status" | "plan" | "default"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "issue"; readonly category: "Issues"; readonly number: number; readonly title: string; readonly url: string; readonly state: "open" | "closed"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
 
 /** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2/W5-S3). */
@@ -1262,6 +1263,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
 export declare const V1ComposerTriggerMenu: ComponentType<{
   readonly open: boolean;
   readonly triggerKind: V1ComposerTriggerKind | null;
+  readonly issueSearchAvailable?: boolean;
   readonly items: ReadonlyArray<V1ComposerTriggerItem>;
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
@@ -1312,6 +1314,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null;
 }): {
   readonly open: boolean;
+  readonly issueSearchAvailable: boolean;
   readonly trigger: V1ComposerTriggerMatch | null;
   readonly items: ReadonlyArray<V1ComposerTriggerItem>;
   readonly highlightedIndex: number;

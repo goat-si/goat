@@ -620,6 +620,8 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "mode",
             "attachments",
             "workspaceStrategy",
+            "contextRecords",
+            "modelOverride",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("merge_back") => &[
@@ -771,8 +773,9 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "answer",
         ],
         // ui_thread_control.side_chat_fork/1: a person's side chat of, or fork of, one of this
-        // host's threads. No `parent` (an agent's child fork) and no launch fields: a start must be
-        // a user side chat (checked below), which inherits its parent's model, mode and folder.
+        // host's threads. No `parent` (an agent's child fork), no `capabilities` (bot session
+        // ceiling), and no launch fields: a start must be a user side chat (checked below), which
+        // inherits its parent's model, mode and folder.
         Some("start_thread") => &[
             "type",
             "reqId",
@@ -1511,7 +1514,7 @@ mod tests {
     fn remote_remove_worktree_accepts_only_thread_target() {
         assert_eq!(
             crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOVE_WORKTREE),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
         let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"remove_worktree","reqId":"r","clientRequestId":"c","threadId":"t","force":true}}});
         let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
@@ -1610,6 +1613,7 @@ mod tests {
             for field in [
                 "machine",
                 "parent",
+                "capabilities",
                 "modelSelection",
                 "cwd",
                 "text",
@@ -1646,13 +1650,13 @@ mod tests {
             "requestId":"q", "answer": {"type":"save", "secret":"CANARY-SECRET-VALUE"}});
         let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
         assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
-        for field in ["machine", "unexpected"] {
+        for field in ["machine", "unexpected", "CANARY-SECRET-FIELD"] {
             let mut invalid = valid.clone();
             invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
-            assert!(
-                serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
-                "{field}"
-            );
+            let error = serde_json::from_value::<PeerRpcRequest>(invalid)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("CANARY"), "{field}: {error}");
         }
         // A malformed answer (the secret where the answer object belongs, or a wrong field type)
         // is refused without quoting it.
@@ -1689,6 +1693,134 @@ mod tests {
                 assert!(
                     serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
                     "peer RPC must reject {field} on {valid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fields() {
+        use goat2_contracts::{
+            ChatAttachment, ChatAttachmentType, ClientFrame, ComposerContextRecord, MachineRef,
+            ReplyModelOverride,
+        };
+
+        for mode in [InputMode::Followup, InputMode::Steer] {
+            // Exhaustive struct-variant literal: any new field added to `ClientFrame::SendInput`
+            // fails to compile here until explicitly populated and allowed (or documented as
+            // intentionally excluded) in `deserialize_ui_thread_control`.
+            let frame = ClientFrame::SendInput {
+                req_id: "r-send".into(),
+                client_request_id: "c-send".into(),
+                thread_id: ThreadId::new("thr_remote"),
+                machine: None,
+                text: "please check @thread and run on override".into(),
+                mode: mode.clone(),
+                attachments: Some(vec![ChatAttachment {
+                    kind: ChatAttachmentType::File,
+                    id: "att_1".into(),
+                    name: "notes.md".into(),
+                    mime_type: "text/markdown".into(),
+                    size_bytes: 42,
+                    blob: None,
+                }]),
+                workspace_strategy: Some(WorkspaceStrategy::Root { branch: None }),
+                context_records: Some(vec![
+                    ComposerContextRecord::Thread {
+                        mention_id: "m_thread".into(),
+                        thread_id: "thr_other".into(),
+                        title: Some("Other thread".into()),
+                        machine: Some(MachineRef {
+                            node_id: "mbp-hub".into(),
+                            name: "jun's MacBook Pro".into(),
+                        }),
+                    },
+                    ComposerContextRecord::Tab {
+                        mention_id: "m_tab".into(),
+                        tab_id: "tab_1".into(),
+                        title: Some("Issue #4450".into()),
+                        url: Some("https://github.com/goat-si/goat/issues/4450".into()),
+                        environment_id: None,
+                        browser_instance_id: None,
+                    },
+                    ComposerContextRecord::App {
+                        mention_id: "m_app".into(),
+                        app_bundle_id: "com.apple.Terminal".into(),
+                        name: Some("Terminal".into()),
+                    },
+                    ComposerContextRecord::Window {
+                        mention_id: "m_win".into(),
+                        app_bundle_id: "com.apple.Terminal".into(),
+                        window_id: "win_1".into(),
+                        app_name: Some("Terminal".into()),
+                        window_title: Some("zsh".into()),
+                    },
+                ]),
+                model_override: Some(Box::new(ReplyModelOverride {
+                    selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-6.1-terra".into(),
+                        options: None,
+                    },
+                    consent: None,
+                })),
+            };
+            let request = PeerRpcRequest::new(
+                "rpc-send-1",
+                PeerRpcBody::UiThreadControl {
+                    frame,
+                    from_phone: false,
+                },
+            );
+            let wire = serde_json::to_value(&request).expect("serialize PeerRpcRequest");
+            assert!(
+                wire["body"]["frame"].get("contextRecords").is_some(),
+                "wire frame must carry contextRecords: {wire}"
+            );
+            assert!(
+                wire["body"]["frame"].get("modelOverride").is_some(),
+                "wire frame must carry modelOverride: {wire}"
+            );
+            let decoded: PeerRpcRequest = serde_json::from_value(wire.clone())
+                .unwrap_or_else(|e| panic!("deserialize send_input ({mode:?}) failed: {e}"));
+            match decoded.body {
+                PeerRpcBody::UiThreadControl {
+                    frame:
+                        ClientFrame::SendInput {
+                            mode: got_mode,
+                            context_records,
+                            model_override,
+                            machine,
+                            ..
+                        },
+                    ..
+                } => {
+                    assert_eq!(got_mode, mode);
+                    assert!(machine.is_none());
+                    assert_eq!(context_records.as_ref().map(Vec::len), Some(4));
+                    assert_eq!(
+                        model_override
+                            .as_ref()
+                            .map(|ov| ov.selection.model.as_str()),
+                        Some("gpt-6.1-terra")
+                    );
+                }
+                other => panic!("expected UiThreadControl(SendInput), got {other:?}"),
+            }
+
+            // Fail-closed: `machine` and any unknown/unauthorized field must still be rejected.
+            for (field, val) in [
+                ("machine", json!({"nodeId":"x", "name":"X"})),
+                ("bogusField", json!("nope")),
+            ] {
+                let mut invalid = wire.clone();
+                invalid["body"]["frame"][field] = val;
+                let err = serde_json::from_value::<PeerRpcRequest>(invalid)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    err.contains("unknown UI command field"),
+                    "expected fail-closed unknown field error for {field}, got: {err}"
                 );
             }
         }

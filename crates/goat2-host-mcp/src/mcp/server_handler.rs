@@ -1,0 +1,432 @@
+//! [ServerHandler] for the circuit-guarded service; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
+
+use super::*;
+
+impl ServerHandler for CircuitGuardedService {
+    fn get_info(&self) -> ServerConfig {
+        {
+            let mut info = ServerConfig::default();
+            // Resources: a thread's replies (goat://threads/{threadId}/replies), read and
+            // subscriptions/listen (lane goat2_mcp_reply_delivery S2).
+            info.capabilities = ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build();
+            info
+        }
+    }
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        if let Some(grant) = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+        {
+            let (client_name, has_native) = code_mode::detect_mcp_init_native_code_mode(&request);
+            self.inner
+                .host
+                .record_mcp_initialize(grant, client_name.as_deref(), has_native);
+        }
+        ctx.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, ErrorData> {
+        Ok(rmcp::model::ListResourceTemplatesResult::with_all_items(
+            vec![
+                rmcp::model::ResourceTemplate::new(
+                    goat2_contracts::THREAD_REPLIES_URI_TEMPLATE,
+                    "thread_replies",
+                )
+                .with_description(REPLIES_RESOURCE_DESCRIPTION)
+                .with_mime_type("application/json"),
+            ],
+        ))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        let thread = replies_thread(&request.uri)?;
+        let grant = replies_grant(&ctx)?;
+        let host = self.inner.host.clone();
+        let outside = grant.client.clone();
+        let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside, async move {
+                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                let mut raw = host.thread_replies_read(&caller, thread).await;
+                redact_surface_result_client_tokens(&mut raw);
+                remote_mcp_policy::redact_surface_result_remote_tokens(&mut raw);
+                match raw {
+                    SurfaceResult::Ok { value, .. } => Ok(value),
+                    SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
+                    SurfaceResult::NeedsHuman { .. } => Err(ErrorData::internal_error(
+                        "the replies read needs a person",
+                        None,
+                    )),
+                }
+            })
+            .await?;
+        let mut contents = rmcp::model::ResourceContents::text(result.to_string(), request.uri);
+        if let rmcp::model::ResourceContents::TextResourceContents { mime_type, .. } = &mut contents
+        {
+            *mime_type = Some("application/json".into());
+        }
+        Ok(rmcp::model::ReadResourceResponse::Complete(
+            rmcp::model::ReadResourceResult::new(vec![contents]),
+        ))
+    }
+    /// MCP 2026-07-28 `subscriptions/listen`: only replies resource uris (at most
+    /// [MAX_REPLY_SUBSCRIPTIONS]); who may read them is checked in [Self::listen], which has the caller.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &rmcp::model::SubscriptionFilter,
+    ) -> Option<rmcp::model::SubscriptionFilter> {
+        let uris: Vec<String> = requested
+            .resource_subscriptions
+            .iter()
+            .flatten()
+            .filter(|uri| goat2_contracts::parse_thread_replies_uri(uri).is_some())
+            .take(MAX_REPLY_SUBSCRIPTIONS)
+            .cloned()
+            .collect();
+        let mut accepted = rmcp::model::SubscriptionFilter::new();
+        accepted.resource_subscriptions = (!uris.is_empty()).then_some(uris);
+        Some(accepted)
+    }
+    /// Sends `notifications/resources/updated` for each accepted replies uri when its thread's run
+    /// ends or a request opens, until the client cancels. A uri the caller may not read ends the
+    /// subscription with that error before anything is sent.
+    async fn listen(&self, context: rmcp::service::SubscriptionContext) -> Result<(), ErrorData> {
+        let grant = replies_grant(context.request_context())?;
+        let host = self.inner.host.clone();
+        let uris = context
+            .accepted()
+            .resource_subscriptions
+            .clone()
+            .unwrap_or_default();
+        let outside = grant.client.clone();
+        let caller = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside.clone(), host.caller(&grant))
+            .await
+            .map_err(surface_to_mcp)?;
+        let _session_guard = self
+            .inner
+            .listen_sessions
+            .try_acquire(caller.thread_id.as_str().to_owned())?;
+        let watch_host = host.clone();
+        let mut watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside.clone(), async move {
+                let mut watches = Vec::with_capacity(uris.len());
+                for uri in uris {
+                    let thread = replies_thread(&uri)?;
+                    let rx = watch_host
+                        .thread_replies_watch(&caller, &thread)
+                        .map_err(|e| surface_to_mcp(*e))?;
+                    watches.push((uri, rx));
+                }
+                Ok::<_, ErrorData>(watches)
+            })
+            .await?;
+        // rmcp sends the acknowledgment before this runs, so a change between the two would
+        // be lost: with every watch in place, invalidate each uri once and the client rereads.
+        for (uri, _) in &watches {
+            if context
+                .sink()
+                .notify_resource_updated(uri.clone())
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        let mut auth_recheck = tokio::time::interval(LISTEN_AUTH_RECHECK_INTERVAL);
+        auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick; `grant` was just validated on open.
+        auth_recheck.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = context.cancelled() => return Ok(()),
+                _ = auth_recheck.tick() => {
+                    if let Err(err) = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                        .scope(outside.clone(), host.caller(&grant))
+                        .await
+                    {
+                        return Err(surface_to_mcp(err));
+                    }
+                }
+                uri = recv_any_watch(&mut watches) => match uri {
+                    Some(uri) => {
+                        if let Err(err) = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                            .scope(outside.clone(), host.caller(&grant))
+                            .await
+                        {
+                            return Err(surface_to_mcp(err));
+                        }
+                        if context.sink().notify_resource_updated(uri).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    // Every watched thread is gone (deleted) or host shut down its watches.
+                    None => return Ok(()),
+                },
+            }
+        }
+    }
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let grant = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+            .cloned();
+        let screen_capable = grant.as_ref().is_some_and(|g| g.screen_capable);
+        let code_mode_exposed = match grant.as_ref() {
+            Some(g) => self.inner.host.resolve_code_mode_exposed(g).await,
+            None => false,
+        };
+        let mut tools = listed_tools(registry());
+        // goat_screen_run is listed after the core pair, only for engines that may run cells.
+        if screen_capable {
+            tools.extend(
+                registry()
+                    .iter()
+                    .filter(|e| e["listing"] == "screen")
+                    .map(|e| {
+                        let mut tool = Tool::new(
+                            e["name"].as_str().unwrap_or("").to_owned(),
+                            e["description"].as_str().unwrap_or("").to_owned(),
+                            e["inputSchema"].as_object().cloned().unwrap_or_default(),
+                        );
+                        tool.meta = Some(rmcp::model::MetaObject(
+                            json!({"anthropic/alwaysLoad": true})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        ));
+                        tool
+                    }),
+            );
+        }
+        // goat_run is listed only when the 2-layer capability probe exposes Code Mode.
+        if code_mode_exposed {
+            tools.extend(
+                registry()
+                    .iter()
+                    .filter(|e| e["listing"] == "code_mode")
+                    .map(|e| {
+                        let mut tool = Tool::new(
+                            e["name"].as_str().unwrap_or("").to_owned(),
+                            e["description"].as_str().unwrap_or("").to_owned(),
+                            e["inputSchema"].as_object().cloned().unwrap_or_default(),
+                        );
+                        tool.meta = Some(rmcp::model::MetaObject(
+                            json!({"anthropic/alwaysLoad": true})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        ));
+                        tool
+                    }),
+            );
+        }
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+    async fn call_tool(
+        &self,
+        req: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let grant = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+            .cloned()
+            .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
+        let args = Value::Object(req.arguments.unwrap_or_default());
+        let progress = ctx
+            .meta
+            .get_progress_token()
+            .map(|token| code_run::ActiveMcpProgress {
+                peer: ctx.peer.clone(),
+                token,
+            });
+        let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
+        let framing_target = if path == Some("surface.call") {
+            resolve_call_args(&args).ok().and_then(|(p, a)| {
+                entry(&p)
+                    .and_then(|e| e["path"].as_str())
+                    .map(|canonical| (canonical.to_owned(), a))
+            })
+        } else {
+            path.map(|p| (p.to_owned(), args.clone()))
+        };
+        let tier = grant
+            .model_id
+            .as_deref()
+            .map(goat2_host_ports::untrusted::classify_model_trust_tier)
+            .unwrap_or(goat2_host_ports::untrusted::ModelTrustTier::LowerCapability);
+        let is_turn_diff = path == Some("thread.turn_diff")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
+                }));
+        let is_host_status = path == Some("host.status")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "host.status")
+                }));
+        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
+        let outside_client = grant.client.clone();
+        let cell_taint = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut result, is_write) = code_run::CELL_OUTPUT_TAINT
+            .scope(
+                cell_taint.clone(),
+                crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, async {
+                    match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+                        Some("screen.run") => Ok((
+                            self.inner
+                                .call(&self.breaker, grant, "screen.run", args)
+                                .await,
+                            uses_write_receipt_cap(entry("screen.run")),
+                        )),
+                        // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
+                        // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
+                        // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
+                        // `goat_call`.
+                        Some("code.run") => {
+                            let fut = self.inner.call(&self.breaker, grant, "code.run", args);
+                            let result = match progress {
+                                Some(active) => {
+                                    code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
+                                }
+                                None => fut.await,
+                            };
+                            Ok((result, uses_write_receipt_cap(entry("code.run"))))
+                        }
+                        Some("surface.describe") => Ok((
+                            match self.inner.host.caller(&grant).await {
+                                Ok(caller) => {
+                                    let code_mode_exposed =
+                                        self.inner.host.resolve_code_mode_exposed(&grant).await;
+                                    describe_with_proposals(
+                                        &args,
+                                        &caller,
+                                        grant.screen_capable,
+                                        code_mode_exposed,
+                                        describe::Switches::of(self.inner.host.as_ref()),
+                                    )
+                                }
+                                Err(e) => e.into(),
+                            },
+                            false,
+                        )),
+                        Some("surface.call") => match resolve_call_args(&args) {
+                            Ok((target_path, target_args)) => {
+                                if is_meta_path(&target_path) {
+                                    // goat_call into goat_call or goat_describe is refused (no meta hops).
+                                    // screen.run stays reachable by path: Service::call applies the grant's
+                                    // screen binding (screen_engine_not_ready) and shares the direct call's
+                                    // admission, so a second hop cannot bypass it.
+                                    Ok((
+                                    invalid(
+                                        entry("surface.call").expect("registry has surface.call"),
+                                        "This tool cannot run inside goat_call. Call it directly."
+                                            .into(),
+                                    ),
+                                    false,
+                                ))
+                                } else {
+                                    let target_is_write =
+                                        uses_write_receipt_cap(entry(&target_path));
+                                    let is_code_run = entry(&target_path)
+                                        .and_then(|e| e["path"].as_str())
+                                        == Some("code.run");
+                                    let fut = self.inner.call(
+                                        &self.breaker,
+                                        grant,
+                                        &target_path,
+                                        target_args,
+                                    );
+                                    let result = match (is_code_run, progress) {
+                                        (true, Some(active)) => {
+                                            code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
+                                        }
+                                        _ => fut.await,
+                                    };
+                                    Ok((result, target_is_write))
+                                }
+                            }
+                            Err(message) => Ok((
+                                invalid(
+                                    entry("surface.call").expect("registry has surface.call"),
+                                    message,
+                                ),
+                                false,
+                            )),
+                        },
+                        Some(path) => Ok((
+                            self.inner.call(&self.breaker, grant, path, args).await,
+                            uses_write_receipt_cap(entry(path)),
+                        )),
+                        None => Err(ErrorData::invalid_params("Unknown tool", None)),
+                    }
+                }),
+            )
+            .await?;
+        redact_surface_result_client_tokens(&mut result);
+        if is_turn_diff {
+            outbound::clip_turn_diff(&mut result, max_bytes);
+        }
+        if is_host_status {
+            outbound::compact_host_status(&mut result, max_bytes);
+        }
+        let frame = result.is_ok()
+            && framing_target.as_ref().is_some_and(|(p, _)| {
+                is_untrusted_output_path(p)
+                    || (p == "code.run" && cell_taint.load(std::sync::atomic::Ordering::Acquire))
+            });
+        if frame
+            && tier == goat2_host_ports::untrusted::ModelTrustTier::LowerCapability
+            && let SurfaceResult::Ok { value, meta, .. } = &mut result
+        {
+            goat2_host_ports::untrusted::neutralize_json_value(value);
+            if let Some(meta) = meta {
+                goat2_host_ports::untrusted::neutralize_json_value(meta);
+            }
+        }
+        let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
+        if frame {
+            output.structured_content = None;
+            let (target, args) = framing_target.expect("checked framing target");
+            let mut hash = Sha256::new();
+            hash.update(target.as_bytes());
+            hash.update([0]);
+            hash.update(args.to_string().as_bytes());
+            let call_id = format!("{:x}", hash.finalize());
+            for content in &mut output.content {
+                if let rmcp::model::ContentBlock::Text(text) = content {
+                    text.text = goat2_host_ports::untrusted::frame_untrusted_tool_output(
+                        &call_id,
+                        &target,
+                        &[goat2_host_ports::untrusted::UntrustedPart::Json(&text.text)],
+                        tier,
+                    );
+                }
+            }
+        }
+        Ok(output.into())
+    }
+}

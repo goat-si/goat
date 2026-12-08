@@ -2,9 +2,14 @@
 import type { MachinePath } from "./MachinePath.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MachineState } from "./MachineState.ts";
+import type { ThreadCounters } from "./ThreadCounters.ts";
 
 /**
  * Compact per-machine summary carried by `HostFrame::FleetSummary` and `HostFrame::FleetDelta`.
  * Count fields are omitted when unknown (never fabricated as a measured 0).
  */
-export type FleetMachineSummary = { machine: MachineRef, state: MachineState, path?: MachinePath | null, running?: number, waiting?: number, threads?: number, agents?: number, cached?: boolean, lastSeenAt?: string | null, version?: string | null, };
+export type FleetMachineSummary = { machine: MachineRef, state: MachineState, path?: MachinePath | null, running?: number, waiting?: number, threads?: number, agents?: number, cached?: boolean, lastSeenAt?: string | null, version?: string | null,
+/**
+ * The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them.
+ */
+counters?: ThreadCounters, };

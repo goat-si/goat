@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 
-import { inspectCliShims, parseCliVersionOutput, syncCliShims } from "./cliShim.ts";
+import {
+  CLI_SHIM_LOCK_NAME,
+  cliShimTargetChannel,
+  inspectCliShims,
+  parseCliVersionOutput,
+  syncCliShims,
+  syncCliShimsAtStartup,
+} from "./cliShim.ts";
 
 function makeTempEnv(): { root: string; localBin: string; bundledBin: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), "goat2-clishim-test-"));
@@ -142,5 +160,265 @@ describe("cliShim (C-REPL)", () => {
     assert.equal(parseCliVersionOutput('{"version":"0.2.5+abc123"}\n'), "0.2.5+abc123");
     assert.equal(parseCliVersionOutput("goat2-host 0.3.1-nightly.4\n"), "0.3.1-nightly.4");
     assert.equal(parseCliVersionOutput("   \n"), null);
+  });
+});
+
+function makeChannelEnv(): {
+  root: string;
+  localBin: string;
+  bin: (app: string) => string;
+  resources: (app: string) => string;
+  cleanup: () => void;
+} {
+  const root = mkdtempSync(join(tmpdir(), "goat2-clishim-channel-"));
+  const localBin = join(root, ".local", "bin");
+  mkdirSync(localBin, { recursive: true });
+  const resources = (app: string) => join(root, "Applications", app, "Contents", "Resources");
+  const bin = (app: string) => join(resources(app), "bin");
+  for (const app of ["GOAT 2 (Dev).app", "GOAT 2 (Nightly).app", "GOAT 2.app"]) {
+    mkdirSync(bin(app), { recursive: true });
+    for (const name of ["goat2", "goat2-host", "goat2-pen"]) {
+      writeFileSync(join(bin(app), name), app + ":" + name, { mode: 0o755 });
+    }
+  }
+  return { root, localBin, bin, resources, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const DEV = "GOAT 2 (Dev).app";
+const NIGHTLY = "GOAT 2 (Nightly).app";
+const RELEASE = "GOAT 2.app";
+
+describe("cliShim channel precedence", () => {
+  it("names the channel of a GOAT 2 app path and nothing else", () => {
+    assert.equal(cliShimTargetChannel("/Applications/GOAT 2 (Dev).app/Contents/Resources/bin/goat2"), "dev");
+    assert.equal(cliShimTargetChannel("/Applications/GOAT 2 (Nightly).app/Contents/Resources/bin/goat2"), "nightly");
+    assert.equal(cliShimTargetChannel("/Applications/GOAT 2.app/Contents/Resources/bin/goat2"), "stable");
+    assert.equal(cliShimTargetChannel("/Users/me/src/goat/target/release/goat2"), null);
+  });
+
+  it("Nightly repoints links into the Dev app, links missing shims, and keeps a regular file", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
+      writeFileSync(join(env.localBin, "goat2-pen"), "hand-built pen", { mode: 0o755 });
+      const sync = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly", readVersion: () => null });
+      assert.equal(sync.results.find((r) => r.name === "goat2")?.action, "updated_symlink");
+      assert.equal(sync.results.find((r) => r.name === "goat2-host")?.action, "linked");
+      assert.equal(sync.results.find((r) => r.name === "goat2-pen")?.action, "skipped_regular_file");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(NIGHTLY), "goat2-host"));
+      assert.equal(readFileSync(join(env.localBin, "goat2-pen"), "utf8"), "hand-built pen");
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("Dev never takes links that point into the Nightly or Release app", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(NIGHTLY), "goat2"), join(env.localBin, "goat2"));
+      symlinkSync(join(env.bin(RELEASE), "goat2-host"), join(env.localBin, "goat2-host"));
+      const sync = syncCliShims({ bundledBinDir: env.bin(DEV), localBinDir: env.localBin, platform: "darwin", channel: "dev" });
+      assert.equal(sync.results.find((r) => r.name === "goat2")?.action, "skipped_other_channel");
+      assert.equal(sync.results.find((r) => r.name === "goat2-host")?.action, "skipped_other_channel");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(RELEASE), "goat2-host"));
+      assert.ok(sync.diagnostics.some((d) => d.includes("points to the nightly app; this dev app left it untouched")));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("Nightly leaves a Release link alone and Release takes a Nightly link", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(RELEASE), "goat2"), join(env.localBin, "goat2"));
+      symlinkSync(join(env.bin(NIGHTLY), "goat2-host"), join(env.localBin, "goat2-host"));
+      const nightly = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(nightly.results.find((r) => r.name === "goat2")?.action, "skipped_other_channel");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(RELEASE), "goat2"));
+      const release = syncCliShims({ bundledBinDir: env.bin(RELEASE), localBinDir: env.localBin, platform: "darwin", channel: "stable" });
+      assert.equal(release.results.find((r) => r.name === "goat2-host")?.action, "updated_symlink");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(RELEASE), "goat2-host"));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("repairs a dangling link and an older path of its own channel, and keeps a live link outside any GOAT 2 app", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.root, "Volumes", NIGHTLY, "Contents", "Resources", "bin", "goat2"), join(env.localBin, "goat2"));
+      symlinkSync(join(env.root, "gone", "versions", "1.0.0", "goat2-host"), join(env.localBin, "goat2-host"));
+      const handBuild = join(env.root, "src", "target", "release", "goat2-pen");
+      mkdirSync(dirname(handBuild), { recursive: true });
+      writeFileSync(handBuild, "hand build", { mode: 0o755 });
+      symlinkSync(handBuild, join(env.localBin, "goat2-pen"));
+      const sync = syncCliShims({ bundledBinDir: env.bin(DEV), localBinDir: env.localBin, platform: "darwin", channel: "dev" });
+      // Both the Nightly path and the version folder are gone: any channel may repair a dangling link.
+      assert.equal(sync.results.find((r) => r.name === "goat2")?.action, "updated_symlink");
+      assert.equal(sync.results.find((r) => r.name === "goat2-host")?.action, "updated_symlink");
+      assert.equal(sync.results.find((r) => r.name === "goat2-pen")?.action, "skipped_foreign_symlink");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-pen")), handBuild);
+
+      const olderNightly = join(env.root, "Old", NIGHTLY, "Contents", "Resources", "bin");
+      mkdirSync(olderNightly, { recursive: true });
+      writeFileSync(join(olderNightly, "goat2"), "older nightly", { mode: 0o755 });
+      rmSync(join(env.localBin, "goat2"));
+      symlinkSync(join(olderNightly, "goat2"), join(env.localBin, "goat2"));
+      const nightly = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(nightly.results.find((r) => r.name === "goat2")?.action, "updated_symlink");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("cliShim startup sync", () => {
+  const startup = (env: ReturnType<typeof makeChannelEnv>, overrides: Partial<Parameters<typeof syncCliShimsAtStartup>[0]>) => {
+    const lines: string[] = [];
+    const outcome = syncCliShimsAtStartup({
+      packaged: true,
+      platform: "darwin",
+      channel: "nightly",
+      resourcesPath: env.resources(NIGHTLY),
+      homeDir: env.root,
+      expectedVersion: null,
+      runningServiceHost: false,
+      readVersion: () => null,
+      log: (line) => lines.push(line),
+      ...overrides,
+    });
+    return { outcome, lines };
+  };
+
+  it("an unpackaged run touches nothing in ~/.local/bin", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
+      const { outcome, lines } = startup(env, { packaged: false });
+      assert.equal(outcome, "skipped");
+      assert.deepEqual(lines, []);
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(DEV), "goat2"));
+      assert.throws(() => lstatSync(join(env.localBin, "goat2-host")));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("Linux and a translocated macOS copy only report", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
+      assert.equal(startup(env, { platform: "linux" }).outcome, "inspected");
+      const translocated = join(env.root, "private", "var", "folders", "AppTranslocation", "X", "d", NIGHTLY, "Contents", "Resources");
+      assert.equal(startup(env, { resourcesPath: translocated }).outcome, "inspected");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(DEV), "goat2"));
+      assert.throws(() => lstatSync(join(env.localBin, "goat2-host")));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("a packaged Nightly on macOS moves the CLI off the Dev app and logs what it changed", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
+      const { outcome, lines } = startup(env, {});
+      assert.equal(outcome, "synced");
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+      assert.equal(readlinkSync(join(env.localBin, "goat2-pen")), join(env.bin(NIGHTLY), "goat2-pen"));
+      assert.ok(lines.some((line) => line.startsWith("cli-shim: updated_symlink ") && line.includes(DEV)));
+      // The repaired link's "points to ... instead of bundled" diagnostic is not logged after the repair.
+      assert.ok(!lines.some((line) => line.includes("instead of bundled")));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("main.ts runs the startup sync once the host is ready, with the packaged flag and the build channel", () => {
+    const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+    assert.match(main, /syncCliShimsAtStartup\(\{\s*packaged: app\.isPackaged,\s*platform: process\.platform,\s*channel: CHANNEL\.channel,/);
+    assert.match(main, /if \(hostReady\(state\)\) syncCliShimsOnce\(state\);/);
+  });
+});
+
+describe("cliShim sync under concurrent starts", () => {
+  it("a second app starting while one syncs changes nothing, and the first one's links stand", () => {
+    const env = makeChannelEnv();
+    try {
+      let releaseDuringDev: ReturnType<typeof syncCliShims> | null = null;
+      const dev = syncCliShims({
+        bundledBinDir: env.bin(DEV),
+        localBinDir: env.localBin,
+        platform: "darwin",
+        channel: "dev",
+        beforeWrite: () => {
+          releaseDuringDev ??= syncCliShims({ bundledBinDir: env.bin(RELEASE), localBinDir: env.localBin, platform: "darwin", channel: "stable" });
+        },
+      });
+      assert.equal(releaseDuringDev!.busy, true);
+      assert.deepEqual(releaseDuringDev!.results, []);
+      assert.ok(releaseDuringDev!.diagnostics.some((d) => d.includes("Another GOAT 2 app is updating the CLI links")));
+      assert.ok(dev.results.every((r) => r.action === "linked"));
+      // The lock is released: the later Release start takes the Dev links over.
+      assert.throws(() => lstatSync(join(env.localBin, CLI_SHIM_LOCK_NAME)));
+      const release = syncCliShims({ bundledBinDir: env.bin(RELEASE), localBinDir: env.localBin, platform: "darwin", channel: "stable" });
+      assert.equal(release.busy, undefined);
+      assert.ok(release.results.every((r) => r.action === "updated_symlink"));
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(RELEASE), "goat2"));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("keeps a file or link that appears after inspection", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2-host"), join(env.localBin, "goat2-host"));
+      const sync = syncCliShims({
+        bundledBinDir: env.bin(NIGHTLY),
+        localBinDir: env.localBin,
+        platform: "darwin",
+        channel: "nightly",
+        beforeWrite: (entry) => {
+          // A person installs their own goat2 meanwhile; another installer swaps goat2-host to the Release app.
+          if (entry.name === "goat2") writeFileSync(entry.shimPath, "user goat2", { mode: 0o755 });
+          if (entry.name === "goat2-host") {
+            rmSync(entry.shimPath);
+            symlinkSync(join(env.bin(RELEASE), "goat2-host"), entry.shimPath);
+          }
+        },
+      });
+      assert.equal(sync.results.find((r) => r.name === "goat2")?.action, "skipped_changed");
+      assert.equal(sync.results.find((r) => r.name === "goat2-host")?.action, "skipped_changed");
+      assert.equal(sync.results.find((r) => r.name === "goat2-pen")?.action, "linked");
+      assert.equal(readFileSync(join(env.localBin, "goat2"), "utf8"), "user goat2");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(RELEASE), "goat2-host"));
+      assert.ok(sync.diagnostics.some((d) => d.includes("changed while GOAT 2 was updating it")));
+      assert.deepEqual(readdirSync(env.localBin).filter((name) => name.includes(".goat2-tmp-")), []);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("takes over a lock left by a crashed app once it is stale, and only then", () => {
+    const env = makeChannelEnv();
+    try {
+      const lockPath = join(env.localBin, CLI_SHIM_LOCK_NAME);
+      writeFileSync(lockPath, "");
+      const fresh = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(fresh.busy, true);
+      assert.throws(() => lstatSync(join(env.localBin, "goat2")));
+      const old = new Date(Date.now() - 10 * 60_000);
+      utimesSync(lockPath, old, old);
+      const stale = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(stale.busy, undefined);
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+      assert.throws(() => lstatSync(lockPath));
+    } finally {
+      env.cleanup();
+    }
   });
 });

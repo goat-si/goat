@@ -198,11 +198,9 @@ impl Host {
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
         // Screenshots reach the model only when the cell returned their imageRef (v1 attached
         // reply.image to the result the same way); the rest are dropped here and never stored.
-        let images = attached_images(
-            status.clone(),
-            frame.get("value"),
-            std::mem::take(&mut *held_images.lock().unwrap()),
-        );
+        let held = std::mem::take(&mut *held_images.lock().unwrap());
+        let held_count = held.len();
+        let images = attached_images(status.clone(), frame.get("value"), held);
         let thumbnails =
             keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
         let completed_at = crate::util::now_rfc3339();
@@ -455,6 +453,11 @@ impl Host {
                 })
                 .collect();
             value["imageMetadata"] = json!(meta);
+        }
+        if status == goat2_contracts::ScreenRunStatus::Completed && held_count > images.len() {
+            value["screenshotHint"] = json!(
+                "One or more captured screenshots were omitted because their imageRef was not included in the cell's return value. Return the screenshot object (e.g. `const shot = await app.screenshot(); return { shot };`) to receive visible image blocks."
+            );
         }
         if let Some(host_errors) = frame
             .get("hostErrors")

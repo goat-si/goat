@@ -8,13 +8,58 @@ import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
   FleetInterestSession,
+  getMobileFleetSnapshots,
   holdMobileMachineInterest,
   selectMobileFleetMachine,
   setMobileFleetHidden,
   subscribeMobileFleetSnapshots,
   visibleFleetMachines,
 } from "./fleetInterest.ts";
-import type { FleetMachine } from "@goat2/contracts-rs";
+import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
+import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
+import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
+
+// P0-A (subscribe_fleet_summary work drop): driven by the compact summary feed, a machine past the eighth idle slot that
+// starts running is held "visible" on the very delta that reports it, and the published snapshot carries its counts.
+it("holds a machine visible as soon as a fleet_delta reports it running, from the compact summary feed", () => {
+  const levels = new Map<string, string>();
+  const session = new FleetInterestSession("env-summary", "local", {
+    openMachine: () => {},
+    setMachineInterest: (machine, level) => void levels.set(machine.nodeId, level),
+  });
+  const node = (n: number) => `m${String(n).padStart(2, "0")}`;
+  const peer = (n: number, running: number): FleetMachineSummary => ({
+    machine: { nodeId: node(n), name: `Worker ${n}` },
+    state: "online",
+    running,
+    waiting: 0,
+  });
+  const state = createFleetSummaryState();
+  const apply = (frame: Parameters<typeof applyFleetSummaryFrame>[1]) => session.update(applyFleetSummaryFrame(state, frame)!.machines);
+  const snapshotWork = (nodeId: string) =>
+    getMobileFleetSnapshots()
+      .find((snapshot) => snapshot.environmentId === "env-summary")
+      ?.machines.find((machine) => machine.status.machine.nodeId === nodeId)?.work;
+  try {
+    apply({
+      type: "fleet_summary",
+      machines: [{ machine: { nodeId: "local", name: "Local" }, state: "online" }, ...Array.from({ length: 12 }, (_, n) => peer(n, 0))],
+    });
+    expect(levels.get("m10")).toBeUndefined();
+    expect(snapshotWork("m10")).toEqual({ running: 0, attention: 0, agents: [] });
+
+    apply({ type: "fleet_delta", updated: [peer(10, 1)] });
+    expect(levels.get("m10")).toBe("visible");
+    expect(levels.get("m07")).toBe("summary");
+    expect(snapshotWork("m10")).toEqual({ running: 1, attention: 0, agents: [] });
+
+    apply({ type: "fleet_delta", updated: [peer(10, 0)] });
+    expect(levels.get("m10")).toBe("summary");
+    expect(levels.get("m07")).toBe("visible");
+  } finally {
+    session.close();
+  }
+});
 
 it("subscribes to fleet and elevates online remote machines", async () => {
   const target = new Goat2PenConnectionTarget({
@@ -256,3 +301,27 @@ it("republishes the fleet when a machine's counts change and not when only its r
   }
 });
 
+// FLEET-WIRE-1 (#4495): the compact summary feed's ThreadCounters reach the published snapshot as work.counters, in
+// counter order, one frame at a time and as a burst before anyone reads the snapshot.
+it("publishes each machine's ThreadCounters from the compact summary feed in (storeEpoch, counterSeq) order", () => {
+  const sink = { openMachine: () => {}, setMachineInterest: () => {} };
+  const peerCounters = (environmentId: string) =>
+    getMobileFleetSnapshots()
+      .find((snapshot) => snapshot.environmentId === environmentId)
+      ?.machines.find((machine) => machine.status.machine.nodeId === COUNTER_SCENARIO_PEER.nodeId)?.work?.counters;
+  const stepwise = new FleetInterestSession("env-counters", COUNTER_SCENARIO_LOCAL.nodeId, sink);
+  const burst = new FleetInterestSession("env-counters-burst", COUNTER_SCENARIO_LOCAL.nodeId, sink);
+  try {
+    const state = createFleetSummaryState();
+    for (const step of COUNTER_SCENARIO) {
+      stepwise.update(applyFleetSummaryFrame(state, step.frame)!.machines);
+      expect(peerCounters("env-counters"), step.label).toEqual(step.expected);
+    }
+    const burstState = createFleetSummaryState();
+    for (const step of COUNTER_SCENARIO) burst.update(applyFleetSummaryFrame(burstState, step.frame)!.machines);
+    expect(peerCounters("env-counters-burst")).toEqual(COUNTER_SCENARIO.at(-1)!.expected);
+  } finally {
+    stepwise.close();
+    burst.close();
+  }
+});

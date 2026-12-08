@@ -1,7 +1,7 @@
 // Request shapes and limits adapted from v1 packages/contracts/src/pullRequest.ts:838-969.
 import { ForgeError, hasOnlyKeys, isObject } from "./protocol.ts";
 import { isMilestone, isSummary, parsePullRequestRequest } from "./validation.ts";
-import type { PullRequestViewerPermissions } from "../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import type { PullRequestViewerPermissions } from "../../../packages/v1/contracts/src/pullRequest.ts";
 
 /** Explicitly narrow unreported write permissions so the client and host agree. */
 export function failClosedPermissions(viewer: PullRequestViewerPermissions): PullRequestViewerPermissions {

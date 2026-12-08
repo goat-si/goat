@@ -3,6 +3,10 @@ import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useSafeGT } from "../../i18n/safeGT";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
+  remoteSideChatForkCapability,
+  subscribeRemoteSideChatForkCapability,
+} from "@goat/client-runtime/goat2/machine-identity";
+import {
   threadForkAvailability,
   type ThreadForkAvailability,
 } from "@goat/client-runtime/state/thread-workflows";
@@ -14,7 +18,7 @@ import type {
   ThreadId,
 } from "@goat/contracts";
 import * as Haptics from "expo-haptics";
-import { useCallback } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { uuidv4 } from "../../lib/uuid";
@@ -29,11 +33,21 @@ import {
   forkChoices,
   forkEntryChoice,
   forkWorkspaceForMenuEvent,
+  remoteThreadForkAllowed,
   type ForkChoice,
   type ForkEntryChoice,
 } from "./threadForkChoices";
 import { runThreadFork, type ThreadForkRequest } from "./threadForkFlow";
 import { waitForThreadShellReady } from "./threadForkNavigation";
+
+/** The paired host forks threads of other machines there (host_status.remoteSideChatFork); false while unknown. */
+export function useRemoteThreadForkSupported(environmentId: EnvironmentId): boolean {
+  return useSyncExternalStore(
+    subscribeRemoteSideChatForkCapability,
+    () => remoteSideChatForkCapability(environmentId),
+    () => false,
+  );
+}
 
 /** Mobile's inputs to the shared availability rule. Git state is unknown here, so only scratch withholds the worktree. */
 export function mobileThreadForkAvailability(input: {
@@ -178,6 +192,7 @@ export function useComposerFork(input: {
   const { start } = useForkThread();
   const gt = useSafeGT();
   const { thread, serverConfig } = input;
+  const remoteForkSupported = useRemoteThreadForkSupported(thread.environmentId);
   const serverForks = serverConfig?.environment.capabilities.threadForkWorkspace === true;
   const availability = mobileThreadForkAvailability({
     thread: { ...thread, latestRunId: thread.latestRun?.runId ?? null },
@@ -185,7 +200,12 @@ export function useComposerFork(input: {
     project: input.project,
     cloud: threadRunsInCloud(thread, serverConfig?.providers),
   });
-  const choice: ForkEntryChoice = isRemoteMachineThread(thread)
+  const forkHere = remoteThreadForkAllowed({
+    remote: isRemoteMachineThread(thread),
+    threadId: thread.id,
+    remoteForkSupported,
+  });
+  const choice: ForkEntryChoice = !forkHere
     ? {
         kind: "blocked",
         reason: gt("Manage this thread on {machine}.", {

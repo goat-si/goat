@@ -2,18 +2,27 @@
 //! a fake az, a fake connectionData probe and a fake scoped backend; no network, no real login.
 
 use super::*;
+#[cfg(unix)]
 use crate::forge::azure_credentials::{IdentityProbe, ProbeError, ProbeResponse};
+#[cfg(unix)]
 use crate::forge::credentials::CredentialIdentity;
+#[cfg(unix)]
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeRead, PullRequestListRef,
     PullRequestRef as ScopedRef, ScopedForgeBackend,
 };
+#[cfg(unix)]
 use crate::secrets::SecretValue;
+#[cfg(unix)]
 use futures_util::FutureExt;
+#[cfg(unix)]
 use futures_util::future::BoxFuture;
+#[cfg(unix)]
 use std::ffi::OsString;
 
+#[cfg(unix)]
 const JWT: &str = "eyJ0eXAiOiJKV1QifQ.eyJ1cG4iOiJhbGljZSJ9.c2lnLWFsaWNl";
+#[cfg(unix)]
 const FAKE_AZ: &str = r#"#!/bin/sh
 PATH=/usr/bin:/bin:$PATH; export PATH
 dir="$(dirname "$0")"
@@ -26,8 +35,10 @@ esac
 exit 2
 "#;
 
+#[cfg(unix)]
 struct Probe;
 #[async_trait]
+#[cfg(unix)]
 impl IdentityProbe for Probe {
     async fn get(&self, url: &str, authorization: &str) -> Result<ProbeResponse, ProbeError> {
         assert!(
@@ -52,12 +63,15 @@ impl IdentityProbe for Probe {
 }
 
 /// provider, origin, account, "repository|value matched".
+#[cfg(unix)]
 type Seen = (String, String, Option<String>, String);
 
 #[derive(Default)]
+#[cfg(unix)]
 struct Backend {
     seen: Mutex<Vec<Seen>>,
 }
+#[cfg(unix)]
 impl Backend {
     fn record(&self, repository: &str, identity: &CredentialIdentity, value: Option<&SecretValue>) {
         self.seen.lock().unwrap().push((
@@ -71,6 +85,7 @@ impl Backend {
         ));
     }
 }
+#[cfg(unix)]
 impl ScopedForgeBackend for Backend {
     fn dispatch(
         &self,
@@ -137,12 +152,14 @@ impl ScopedForgeBackend for Backend {
     }
 }
 
+#[cfg(unix)]
 struct Fixture {
     dir: tempfile::TempDir,
     backend: Arc<Backend>,
     host: Arc<ForgeHost>,
 }
 
+#[cfg(unix)]
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
@@ -189,6 +206,7 @@ fn fixture() -> Fixture {
     Fixture { dir, backend, host }
 }
 
+#[cfg(unix)]
 impl Fixture {
     fn login(&self) {
         std::fs::write(

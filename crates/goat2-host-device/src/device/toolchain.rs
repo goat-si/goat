@@ -1,4 +1,4 @@
-//! Pinned device toolchain management (`expo-device-hub` and `agent-device`).
+//! Pinned device toolchain management (`expo-device-hub`).
 //!
 //! Port of GOAT 1 `DeviceToolchain.ts` and `deviceToolMaintenance.ts` (`916b5ccc1b2`).
 //! Loads exact pinned package versions from `apps/server/src/device/deviceToolVersions.json`
@@ -24,23 +24,22 @@ const TOOL_VERSIONS_JSON: &str =
     include_str!("../../../../apps/server/src/device/deviceToolVersions.json");
 
 pub const DEVICE_HUB_PACKAGE: &str = "expo-device-hub";
-pub const AGENT_DEVICE_PACKAGE: &str = "agent-device";
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const HUB_ENTRY: &[&str] = &["dist", "server", "cli.mjs"];
-const AGENT_DEVICE_ENTRY: &[&str] = &["bin", "agent-device.mjs"];
 
 /// Exact pinned tool versions loaded from `deviceToolVersions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PinnedToolVersions {
     #[serde(rename = "expo-device-hub")]
     pub expo_device_hub: String,
-    #[serde(rename = "agent-device")]
-    pub agent_device: String,
 }
 
 /// Which managed device tool to operate on.
+///
+/// `Agent` is retained only for wire compatibility with mixed-version Pen peers; the external
+/// agent CLI is retired and `Agent` operations are no-ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceToolKind {
@@ -82,10 +81,6 @@ pub fn device_hub_version() -> &'static str {
     &pinned_versions().expo_device_hub
 }
 
-pub fn agent_device_version() -> &'static str {
-    &pinned_versions().agent_device
-}
-
 fn hub_spec() -> ToolSpec {
     ToolSpec {
         name: DEVICE_HUB_PACKAGE,
@@ -94,20 +89,7 @@ fn hub_spec() -> ToolSpec {
     }
 }
 
-fn agent_spec() -> ToolSpec {
-    ToolSpec {
-        name: AGENT_DEVICE_PACKAGE,
-        version: agent_device_version(),
-        entry: AGENT_DEVICE_ENTRY,
-    }
-}
-
 fn hub_install_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn agent_install_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -145,15 +127,9 @@ pub fn hub_tool_paths(data_dir: &Path) -> DeviceToolPaths {
     tool_paths_for(data_dir, spec.name, spec.version, spec.entry)
 }
 
-/// Paths for the pinned `agent-device` installation.
-pub fn agent_tool_paths(data_dir: &Path) -> DeviceToolPaths {
-    let spec = agent_spec();
-    tool_paths_for(data_dir, spec.name, spec.version, spec.entry)
-}
-
-/// State directory for the local `agent-device` daemon and `hub.json`.
-pub fn agent_device_state_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("device").join("agent-device")
+/// State directory for local device hub metadata (`hub.json`).
+pub fn device_state_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("device")
 }
 
 /// Resolve `serve-sim` helper paths inside an installed `expo-device-hub` directory.
@@ -195,35 +171,11 @@ pub fn is_device_hub_installed(data_dir: &Path) -> bool {
     is_tool_installed_at(&paths, device_hub_version())
 }
 
-pub fn is_agent_device_installed(data_dir: &Path) -> bool {
-    let paths = agent_tool_paths(data_dir);
-    is_tool_installed_at(&paths, agent_device_version())
-}
-
-/// Entry path of the first installed `agent-device` among `versions`; never installs.
-pub fn installed_agent_device_entry(data_dir: &Path, versions: &[&str]) -> Option<PathBuf> {
-    for version in versions {
-        let paths = tool_paths_for(data_dir, AGENT_DEVICE_PACKAGE, version, AGENT_DEVICE_ENTRY);
-        if is_tool_installed_at(&paths, version) {
-            return Some(paths.entry_path);
-        }
-    }
-    None
-}
-
 /// Ensure `expo-device-hub@<pinned>` is installed lazily on demand.
 pub async fn ensure_device_hub(data_dir: &Path) -> Result<DeviceToolPaths, DeviceError> {
     let _guard = hub_install_lock().lock().await;
     let spec = hub_spec();
     let paths = hub_tool_paths(data_dir);
-    install_tool(&spec, &paths).await
-}
-
-/// Ensure `agent-device@<pinned>` is installed lazily on demand.
-pub async fn ensure_agent_device(data_dir: &Path) -> Result<DeviceToolPaths, DeviceError> {
-    let _guard = agent_install_lock().lock().await;
-    let spec = agent_spec();
-    let paths = agent_tool_paths(data_dir);
     install_tool(&spec, &paths).await
 }
 
@@ -462,15 +414,18 @@ async fn run_installer_command(
     }
 }
 
-/// Inspect installed and running versions of `expo-device-hub` and `agent-device`.
-pub fn inspect_tool_versions(
-    data_dir: &Path,
-    running_hub: Option<&str>,
-    running_agent: Option<&str>,
-) -> DeviceToolVersions {
+/// Inspect installed and running versions of `expo-device-hub`.
+///
+/// The `agent` slot is populated with empty/retired metadata to keep `DeviceToolVersions`
+/// wire-compatible with mixed-version clients and Pen peers.
+pub fn inspect_tool_versions(data_dir: &Path, running_hub: Option<&str>) -> DeviceToolVersions {
     DeviceToolVersions {
         hub: inspect_single_tool(data_dir, &hub_spec(), running_hub),
-        agent: inspect_single_tool(data_dir, &agent_spec(), running_agent),
+        agent: DeviceToolVersion {
+            required_version: String::new(),
+            installed_versions: Vec::new(),
+            running_version: None,
+        },
     }
 }
 
@@ -508,7 +463,7 @@ fn inspect_single_tool(
 pub fn prune_old_tool_versions(data_dir: &Path, kind: DeviceToolKind) {
     let spec = match kind {
         DeviceToolKind::Hub => hub_spec(),
-        DeviceToolKind::Agent => agent_spec(),
+        DeviceToolKind::Agent => return,
     };
     let parent = data_dir.join("tools").join(spec.name);
     let Ok(entries) = std::fs::read_dir(&parent) else {
@@ -974,9 +929,7 @@ mod tests {
     fn pinned_versions_match_embedded_json() {
         let versions = pinned_versions();
         assert_eq!(versions.expo_device_hub, "0.19.1");
-        assert_eq!(versions.agent_device, "0.21.36");
         assert_eq!(device_hub_version(), "0.19.1");
-        assert_eq!(agent_device_version(), "0.21.36");
     }
 
     #[test]
@@ -1003,7 +956,7 @@ mod tests {
     #[test]
     fn atomic_staging_path_is_sibling_of_install_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = agent_tool_paths(tmp.path());
+        let paths = hub_tool_paths(tmp.path());
         let staging = staging_dir_path(&paths.install_dir, "abc123");
         assert_eq!(staging.parent(), paths.install_dir.parent());
         assert_eq!(
@@ -1013,7 +966,7 @@ mod tests {
         assert!(
             paths
                 .entry_path
-                .ends_with("node_modules/agent-device/bin/agent-device.mjs")
+                .ends_with("node_modules/expo-device-hub/dist/server/cli.mjs")
         );
     }
 
@@ -1038,11 +991,13 @@ mod tests {
         std::fs::create_dir_all(partial.entry_path.parent().unwrap()).unwrap();
         std::fs::write(&partial.entry_path, "// partial").unwrap();
 
-        let inspected = inspect_tool_versions(tmp.path(), Some("0.19.1"), None);
+        let inspected = inspect_tool_versions(tmp.path(), Some("0.19.1"));
         assert_eq!(inspected.hub.required_version, "0.19.1");
         assert_eq!(inspected.hub.installed_versions, vec!["0.18.0", "0.19.1"]);
         assert_eq!(inspected.hub.running_version.as_deref(), Some("0.19.1"));
+        assert!(inspected.agent.required_version.is_empty());
         assert!(inspected.agent.installed_versions.is_empty());
+        assert!(inspected.agent.running_version.is_none());
     }
 
     #[test]

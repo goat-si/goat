@@ -67,11 +67,44 @@ pub struct HostDesk {
 #[derive(Default)]
 pub struct DeskEvents;
 
+/// Keeps only what `DeskEvents` needs from a person's `InputAccepted`: `slim_input` plus
+/// deduplicated, non-excluded `@App` / `@Window` bundle ids on person-authored messages so
+/// thread-scoped mention admission (`mentioned_app_admitted_in`) survives log compaction (#4443).
+fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
+    let mut slim = crate::gate_log::slim_input(input);
+    if !is_person_authored_input(input) {
+        return slim;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for record in &input.context_records {
+        let bundle_id = match record {
+            goat2_contracts::ComposerContextRecord::App { app_bundle_id, .. }
+            | goat2_contracts::ComposerContextRecord::Window { app_bundle_id, .. } => app_bundle_id,
+            _ => continue,
+        };
+        if bundle_id.is_empty() || super::approvals::is_excluded(bundle_id) {
+            continue;
+        }
+        if seen.insert(app_key(bundle_id)) {
+            slim.context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: String::new(),
+                    app_bundle_id: bundle_id.clone(),
+                    name: None,
+                });
+            if slim.context_records.len() >= 64 {
+                break;
+            }
+        }
+    }
+    slim
+}
+
 impl crate::gate_log::Selector for DeskEvents {
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
         match event {
             LogEvent::InputAccepted(input) if input.from == InputSource::User => {
-                Some(LogEvent::InputAccepted(crate::gate_log::slim_input(input)))
+                Some(LogEvent::InputAccepted(slim_desk_input(input)))
             }
             LogEvent::RunStarted(started) => {
                 let mut started = started.clone();
@@ -88,21 +121,40 @@ impl crate::gate_log::Selector for DeskEvents {
         }
     }
 
-    /// The desk reads a finished run only through an app's Always allow and its revokes
-    /// (`always_allowed_in`, `always_allowed_apps_in`, the revoke's next attempt). Per app key
-    /// two things stay: its last Always allow (request and resolution) when no revoke took effect
-    /// after it (a revoked allow and the revoke itself decide nothing more: both readers end on
-    /// "not allowed" for that key either way), and its newest revoke request, whose attempt
-    /// number the next revoke follows. Every other request of a finished run decides only for
-    /// that run.
+    /// The desk reads a finished run through an app's Always allow, its revokes, and any
+    /// person-authored `@App`/`@Window` mentions (`always_allowed_in`, `always_allowed_apps_in`,
+    /// `mentioned_app_admitted_in`, the revoke's next attempt). Per app key we keep: its last
+    /// Always allow (request and resolution) when no revoke took effect after it, its last
+    /// person-authored `@App`/`@Window` mention input when no revoke took effect after it, and its
+    /// newest revoke request, whose attempt number the next revoke follows. Every other request of
+    /// a finished run decides only for that run.
     fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool> {
         let mut asked: std::collections::HashMap<&RequestId, (usize, String)> = Default::default();
-        let mut revokes: std::collections::HashMap<&RequestId, String> = Default::default();
+        let mut revokes: std::collections::HashMap<&RequestId, (usize, String)> =
+            Default::default();
         let mut last_allow: std::collections::HashMap<String, (usize, usize)> = Default::default();
-        let mut last_revoke: std::collections::HashMap<String, usize> = Default::default();
+        let mut last_mention: std::collections::HashMap<String, usize> = Default::default();
+        let mut last_revoke: std::collections::HashMap<String, (usize, usize)> = Default::default();
         let mut newest_revoke: std::collections::HashMap<String, (u32, usize)> = Default::default();
         for (i, event) in events.iter().enumerate() {
             match event {
+                LogEvent::InputAccepted(input) if is_person_authored_input(input) => {
+                    for record in &input.context_records {
+                        let bundle_id = match record {
+                            goat2_contracts::ComposerContextRecord::App {
+                                app_bundle_id, ..
+                            }
+                            | goat2_contracts::ComposerContextRecord::Window {
+                                app_bundle_id,
+                                ..
+                            } => app_bundle_id,
+                            _ => continue,
+                        };
+                        if !bundle_id.is_empty() && !super::approvals::is_excluded(bundle_id) {
+                            last_mention.insert(app_key(bundle_id), i);
+                        }
+                    }
+                }
                 LogEvent::RequestOpened(o)
                     if o.origin == Some(RequestOrigin::Engine)
                         && o.kind == RequestKind::Approval =>
@@ -118,7 +170,7 @@ impl crate::gate_log::Selector for DeskEvents {
                         if newest_revoke.get(&key).is_none_or(|(m, _)| n >= *m) {
                             newest_revoke.insert(key, (n, i));
                         }
-                        revokes.insert(&o.request_id, app);
+                        revokes.insert(&o.request_id, (i, app));
                     }
                 }
                 LogEvent::RequestResolved(r) => {
@@ -126,10 +178,10 @@ impl crate::gate_log::Selector for DeskEvents {
                         && r.outcome == RequestOutcome::AcceptForSession
                     {
                         last_allow.insert(app_key(&app), (at, i));
-                    } else if let Some(app) = revokes.remove(&r.request_id)
+                    } else if let Some((rev_open, app)) = revokes.remove(&r.request_id)
                         && r.outcome == RequestOutcome::Withdrawn
                     {
-                        last_revoke.insert(app_key(&app), i);
+                        last_revoke.insert(app_key(&app), (rev_open, i));
                     }
                 }
                 _ => {}
@@ -139,11 +191,53 @@ impl crate::gate_log::Selector for DeskEvents {
         for (key, (opened, resolved)) in &last_allow {
             if last_revoke
                 .get(key)
-                .is_none_or(|revoked| revoked < resolved)
+                .is_none_or(|(_, rev_res)| rev_res < resolved)
             {
                 keep[*opened] = true;
                 keep[*resolved] = true;
             }
+        }
+        for (key, mentioned) in &last_mention {
+            if last_revoke
+                .get(key)
+                .is_none_or(|(_, rev_res)| rev_res < mentioned)
+            {
+                keep[*mentioned] = true;
+            }
+        }
+        // Any retained person-authored input (e.g. a multi-app prompt kept for another unrevoked
+        // app, or a non-retirable failed/pending run input) that mentions an app revoked later MUST
+        // also keep that app's latest `Withdrawn` revoke pair so compaction can never resurrect a
+        // revoked `@App`/`@Window` mention.
+        let mut keep_revokes: Vec<(usize, usize)> = Vec::new();
+        for (i, event) in events.iter().enumerate() {
+            if !keep[i] {
+                continue;
+            }
+            if let LogEvent::InputAccepted(input) = event
+                && is_person_authored_input(input)
+            {
+                for record in &input.context_records {
+                    let bundle_id = match record {
+                        goat2_contracts::ComposerContextRecord::App { app_bundle_id, .. }
+                        | goat2_contracts::ComposerContextRecord::Window {
+                            app_bundle_id, ..
+                        } => app_bundle_id,
+                        _ => continue,
+                    };
+                    if !bundle_id.is_empty()
+                        && !super::approvals::is_excluded(bundle_id)
+                        && let Some(&(rev_open, rev_res)) = last_revoke.get(&app_key(bundle_id))
+                        && rev_res > i
+                    {
+                        keep_revokes.push((rev_open, rev_res));
+                    }
+                }
+            }
+        }
+        for (rev_open, rev_res) in keep_revokes {
+            keep[rev_open] = true;
+            keep[rev_res] = true;
         }
         for (_, opened) in newest_revoke.values() {
             keep[*opened] = true;
@@ -182,7 +276,7 @@ impl HostDesk {
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn open_test_audit_log(
         &self,
         dir: &std::path::Path,
@@ -283,7 +377,8 @@ impl HostDesk {
                     .or_else(|| {
                         let active_run = host.runtime_of(thread).and_then(|rt| rt.active_run)?;
                         active_run_allowed_app(events.iter().copied(), thread, &active_run, app)
-                    });
+                    })
+                    .or_else(|| mentioned_app_admitted_in(events.iter().copied(), thread, app));
                 match named {
                     None => (
                         None,
@@ -655,6 +750,17 @@ pub fn person_facing_thread(card: &ThreadCard) -> bool {
     card.parent.is_none() && matches!(card.kind, ThreadKind::User | ThreadKind::Bot)
 }
 
+/// Whether an `InputAccepted` event was authored directly by a person in the web/mobile UI.
+fn is_person_authored_input(i: &goat2_contracts::InputAccepted) -> bool {
+    i.from == InputSource::User
+        && i.kind.is_none()
+        && i.created_by.as_ref().is_none_or(|a| *a == Actor::User)
+        && i.sender_thread_id.is_none()
+        && i.creation_source
+            .as_ref()
+            .is_none_or(|s| *s == CreationSource::Web || *s == CreationSource::Mobile)
+}
+
 /// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
 /// inherit Always allow). Fails closed: the thread must be one a person talks to directly
 /// ([person_facing_thread]), and every input in the run's run.started (at least one) must be an
@@ -673,17 +779,8 @@ pub fn person_started_in<'a>(
     let mut started = None;
     for event in events {
         match event {
-            LogEvent::InputAccepted(i) => {
-                let by_person = i.from == InputSource::User
-                    && i.kind.is_none()
-                    && i.created_by.as_ref().is_none_or(|a| *a == Actor::User)
-                    && i.sender_thread_id.is_none()
-                    && i.creation_source
-                        .as_ref()
-                        .is_none_or(|s| *s == CreationSource::Web || *s == CreationSource::Mobile);
-                if by_person {
-                    person_inputs.insert(i.input_id.clone());
-                }
+            LogEvent::InputAccepted(i) if is_person_authored_input(i) => {
+                person_inputs.insert(i.input_id.clone());
             }
             LogEvent::RunStarted(s) if s.run_id == *run => started = Some(s.input_ids.clone()),
             _ => {}
@@ -692,6 +789,60 @@ pub fn person_started_in<'a>(
     started.is_some_and(|inputs| {
         !inputs.is_empty() && inputs.iter().all(|id| person_inputs.contains(id))
     })
+}
+
+/// Whether `events` (one thread's log) hold a person-authored `@App` or `@Window` mention naming
+/// `app`, with no subsequent `Withdrawn` revoke of `app` on `thread` (#4443). Excluded apps,
+/// non-person inputs (system/scheduled/agent/MCP), other apps, and other threads count for
+/// nothing. Returns the canonical mentioned bundle id when admitted.
+pub fn mentioned_app_admitted_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    thread: &ThreadId,
+    app: &str,
+) -> Option<String> {
+    if super::approvals::is_excluded(app) {
+        return None;
+    }
+    let key = app_key(app);
+    let mut revokes = std::collections::HashSet::new();
+    let mut admitted: Option<String> = None;
+    for event in events {
+        match event {
+            LogEvent::InputAccepted(i) if is_person_authored_input(i) => {
+                for record in &i.context_records {
+                    let bundle_id = match record {
+                        goat2_contracts::ComposerContextRecord::App { app_bundle_id, .. }
+                        | goat2_contracts::ComposerContextRecord::Window {
+                            app_bundle_id, ..
+                        } => app_bundle_id,
+                        _ => continue,
+                    };
+                    if !bundle_id.is_empty()
+                        && !super::approvals::is_excluded(bundle_id)
+                        && app_key(bundle_id) == key
+                    {
+                        admitted = Some(bundle_id.clone());
+                    }
+                }
+            }
+            LogEvent::RequestOpened(o)
+                if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
+            {
+                if let Some(found) = revoked_app(o, thread)
+                    && app_key(&found) == key
+                {
+                    revokes.insert(o.request_id.clone());
+                }
+            }
+            LogEvent::RequestResolved(r)
+                if revokes.remove(&r.request_id) && r.outcome == RequestOutcome::Withdrawn =>
+            {
+                admitted = None;
+            }
+            _ => {}
+        }
+    }
+    admitted
 }
 
 /// Whether `events` (one thread's log) hold a person's Always allow for `app`: an engine-origin
@@ -1168,6 +1319,32 @@ impl ApprovalDesk for HostDesk {
                 AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
             ))
         )
+    }
+
+    async fn foreground_denied(&self, thread: &ThreadId, run: &RunId) -> bool {
+        matches!(
+            self.state(thread, &foreground_request_id(thread, run), None)
+                .await,
+            Ok(RequestState::Decided(AppAnswer::Deny))
+        )
+    }
+
+    async fn thread_mentioned_app(&self, thread: &ThreadId, app: &str) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        let thread = thread.clone();
+        let app = app.to_owned();
+        let views = self.views.clone();
+        tokio::task::spawn_blocking(move || {
+            views
+                .with_events(host.store().as_ref(), &thread, |events| {
+                    mentioned_app_admitted_in(events.iter().copied(), &thread, &app).is_some()
+                })
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Stop or the run's end: the thread has no active run (a host that is gone counts as none).
@@ -3666,6 +3843,7 @@ mod tests {
             async move {
                 let reply = host
                     .command(goat2_contracts::ClientFrame::CreateBot {
+                        machine: None,
                         req_id: format!("req-{key}"),
                         client_request_id: format!("cid-{key}"),
                         name: format!("Bot {key}"),
@@ -4166,4 +4344,6 @@ mod tests {
             .expect_err("non-person-started FullAccess run must ask approval");
         assert_eq!(worker_err.code(), "app_needs_approval");
     }
+
+    include!("desk_mention_tests.rs");
 }

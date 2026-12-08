@@ -26,7 +26,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, backoffCeilingMs, collectAcceptedClientRequestIds, isStaleCardUpdate, type BackoffPolicy, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
+import { MachineInterestCoordinator, backoffCeilingMs, collectAcceptedClientRequestIds, createMachineCounterStore, extractRemoteHostCapabilities, isStaleCardUpdate, orderFleetMachines, type BackoffPolicy, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -477,6 +477,8 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  /** Host ThreadCounters order (#4495) of the fleet feed: every snapshot passes it before it is published. */
+  private readonly fleetCounters = createMachineCounterStore();
   private inboxWatchers = new Set<(feed: InboxFeed) => void>();
   private inboxSubId: string | null = null;
   private lastInbox: InboxFeed | null = null;
@@ -538,6 +540,8 @@ export class HostClient {
     "pull_request_workflow_runs",
     "pull_request_deployments",
     "issue_get",
+    "issue_comments",
+    "issue_search",
     "pull_request_timeline",
     "pull_request_viewed_files",
     "pull_request_diff",
@@ -573,12 +577,19 @@ export class HostClient {
   /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
    * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the
    * composer's thread skills path (remoteSkills), gated elsewhere. */
+  /** Settings > Bots & Channels frames a client sends with machine only when host_status.remoteBots. */
+  private static readonly REMOTE_BOT_COMMAND_TYPES = new Set<string>([
+    "list_bots", "create_bot", "update_bot", "archive_bot", "restore_bot", "delete_bot", "slack_channel",
+  ]);
   private static readonly REMOTE_SKILLS_MCP_COMMAND_TYPES = new Set<string>([
     "rescan_global_skills",
     "remove_global_skill",
     "patch_mcp_server",
     "remove_mcp_server",
   ]);
+  /** The host_status remote* flags (@goat2/client extractRemoteHostCapabilities) of the latest status; null without one.
+   * The fields below that read a remote* flag derive from it. */
+  private remoteCaps: RemoteHostCapabilities | null = null;
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
@@ -602,6 +613,9 @@ export class HostClient {
   private remoteDevices = false;
   /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
   private remoteMemory = false;
+  private remoteArtifacts = false;
+  /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
+  private remoteBots = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -782,7 +796,9 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteProviderFlows?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; checkpointRevertMarkers?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const caps = event === "status" ? extractRemoteHostCapabilities(status) : null;
+      this.remoteCaps = caps;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -791,74 +807,54 @@ export class HostClient {
             ? false
             : null;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
-      this.remotePanelsSupported =
-        event === "status"
-          ? typed?.remotePanels === true
-          : event === "error"
-            ? false
-            : null;
+      this.remotePanelsSupported = caps ? caps.remotePanels : event === "error" ? false : null;
       this.remotePanels = this.remotePanelsSupported === true;
       if (this.remotePanelsSupported !== prevRemotePanelsSupported && this.snapshot.connection === "open") {
         this.syncDeferredRemotePanelWatches();
       }
       const prevRemoteSettingsSupported = this.remoteSettingsSupported;
-      this.remoteSettingsSupported =
-        event === "status"
-          ? typed?.remoteSettings === true
-          : event === "error"
-            ? false
-            : null;
+      this.remoteSettingsSupported = caps ? caps.remoteSettings : event === "error" ? false : null;
       this.remoteSettings = this.remoteSettingsSupported === true;
-      this.remoteProviderSetup = event === "status" && typed?.remoteProviderSetup === true;
+      this.remoteProviderSetup = caps?.remoteProviderSetup === true;
       const prevRemoteStorage = this.remoteStorageSupported;
-      this.remoteStorageSupported = event === "status" ? typed?.remoteStorage === true : event === "error" ? false : null;
+      this.remoteStorageSupported = caps ? caps.remoteStorage : event === "error" ? false : null;
       if (this.remoteStorageSupported !== prevRemoteStorage && this.snapshot.connection === "open") {
         this.remoteStorage.onCapabilityChanged();
       }
-      this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
-      this.remoteMcpEdit = event === "status" && typed?.remoteMcpEdit === true;
-      this.remoteSourceControl = event === "status" && typed?.remoteSourceControl === true;
-      this.remoteComputerUse = event === "status" && typed?.remoteComputerUse === true;
-      this.remoteDevices = event === "status" && typed?.remoteDevices === true;
-      this.remoteMemory = event === "status" && typed?.remoteMemory === true;
+      this.remoteSkillsMcp = caps?.remoteSkillsMcp === true;
+      this.remoteMcpEdit = caps?.remoteMcpEdit === true;
+      this.remoteSourceControl = caps?.remoteSourceControl === true;
+      this.remoteComputerUse = caps?.remoteComputerUse === true;
+      this.remoteDevices = caps?.remoteDevices === true;
+      this.remoteMemory = caps?.remoteMemory === true;
+      this.remoteArtifacts = caps?.remoteArtifacts === true;
+      this.remoteBots = caps?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
-      this.remoteProviderFlowsSupported =
-        event === "status"
-          ? typed?.remoteProviderFlows === true
-          : event === "error"
-            ? false
-            : null;
-      this.remoteMarkReadSupported =
-        event === "status" ? typed?.remoteMarkRead === true : null;
-      this.remoteThreadCommandsSupported =
-        event === "status" ? typed?.remoteThreadCommands === true : null;
-      this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
+      this.remoteProviderFlowsSupported = caps ? caps.remoteProviderFlows : event === "error" ? false : null;
+      this.remoteMarkReadSupported = caps?.remoteMarkRead ?? null;
+      this.remoteThreadCommandsSupported = caps?.remoteThreadCommands ?? null;
+      this.remoteDeleteArchiveSupported = caps?.remoteDeleteArchive ?? null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
-      this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
-      this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
-      this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
-      this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
-      this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
-      this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
-      this.remoteMergeAndReceiptsSupported = event === "status" ? typed?.remoteMergeAndReceipts === true : null;
-      this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
-      this.remoteWorktreeScriptsSupported = event === "status" ? typed?.remoteWorktreeScripts === true : null;
+      this.remoteSecretAnswersSupported = caps?.remoteSecretAnswers ?? null;
+      this.remoteAssetsSupported = caps?.remoteAssets ?? null;
+      this.remoteSkillsSupported = caps?.remoteSkills ?? null;
+      this.remoteSideChatForkSupported = caps?.remoteSideChatFork ?? null;
+      this.remoteMoreThreadCommandsSupported = caps?.remoteMoreThreadCommands ?? null;
+      this.remoteThreadWorkspaceSupported = caps?.remoteThreadWorkspace ?? null;
+      this.remoteMergeAndReceiptsSupported = caps?.remoteMergeAndReceipts ?? null;
+      this.remoteRemoveWorktreeSupported = caps?.remoteRemoveWorktree ?? null;
+      this.remoteWorktreeScriptsSupported = caps?.remoteWorktreeScripts ?? null;
       this.storageCleanupBackgroundSupported = event === "status" && typed?.storageCleanupBackground === true;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
-      this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
+      this.remotePreviewSupported = caps?.remotePreview ?? null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
       if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
       this.decisionFreeTextSupported = event === "status" ? typed?.decisionFreeText === true : null;
-      this.remoteThreadContextSupported =
-        event === "status"
-          ? typed?.remoteThreadContext === true
-          : event === "error"
-            ? false
-            : null;
+      this.remoteThreadContextSupported = caps ? caps.remoteThreadContext : event === "error" ? false : null;
       this.botModelPolicySupported = event === "status" ? hostStatusBotModelPolicy(status) : event === "error" ? false : null;
       if (this.remoteThreadContextSupported !== null || this.botModelPolicySupported !== null) {
         this.flushOutbox();
@@ -1577,7 +1573,10 @@ export class HostClient {
     }
     if (frame.type === "fleet") {
       if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
-      this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
+      // A machine's counters never step back to an older (storeEpoch, counterSeq) the host already moved past.
+      const machines = orderFleetMachines(this.fleetCounters, frame.snapshot.machines, Date.now());
+      const snapshot = machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] };
+      this.publishFleet({ snapshot, unavailable: null });
       return;
     }
     // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.
@@ -2237,6 +2236,10 @@ export class HostClient {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteMemory ? remoteSettingsOutdatedError(target) : null;
     }
+    if (HostClient.REMOTE_BOT_COMMAND_TYPES.has(body.type)) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteBots ? remoteSettingsOutdatedError(target) : null;
+    }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
       !(body as { threadId?: string }).threadId
@@ -2790,9 +2793,10 @@ export class HostClient {
     return { body: { ...body, threadId: target.threadId, machine: target.machine } };
   }
 
-  /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
-  private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported, remoteComputerUse: this.remoteComputerUse, remoteWorktreeScripts: this.remoteWorktreeScriptsSupported };
+  /** The host status flags REMOTE_THREAD_OPS reads ("since"): every remote* flag of the latest status, the same set the
+   * phone runtime passes. */
+  private remoteHostCapabilities(): RemoteHostCapabilities | undefined {
+    return this.remoteCaps ?? undefined;
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -4999,6 +5003,14 @@ export class HostClient {
   issueGet(input: Omit<CommandBody<"issue_get">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "issue_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueComments(input: Omit<CommandBody<"issue_comments">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_comments", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueSearch(input: Omit<CommandBody<"issue_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "issue_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

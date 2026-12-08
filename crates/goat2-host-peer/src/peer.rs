@@ -132,6 +132,10 @@ pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// Peer accepts GitHub issue reads over remote panels.
 pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
+/// Peer accepts bounded issue comment pages over remote panels.
+pub const MESH_CAP_UI_ISSUE_COMMENTS: &str = "ui_remote_panels.issue_comments/1";
+/// Peer accepts repository-scoped issue search over remote panels.
+pub const MESH_CAP_UI_ISSUE_SEARCH: &str = "ui_remote_panels.issue_search/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -141,6 +145,8 @@ pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 pub const MESH_CAP_UI_REMOTE_PR_WORKTREE: &str = "ui_remote_panels.pr_worktree/1";
 /// Peer accepts deployment reads and review actions for a thread's pull request.
 pub const MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS: &str = "ui_remote_panels.pr_deployments/1";
+/// Peer accepts template-specific Git status reads and PR creation fields.
+pub const MESH_CAP_UI_REMOTE_PR_TEMPLATES: &str = "ui_remote_panels.pr_templates/1";
 /// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
 /// [PEER_PANEL_STREAM_PATH].
 pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
@@ -182,6 +188,10 @@ pub const MESH_CAP_UI_REMOTE_DEVICES: &str = "ui_remote_settings.devices/1";
 /// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A host sends them only to a
 /// peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_MEMORY: &str = "ui_remote_settings.memory/1";
+/// Peer serves Settings > Bots & Channels for a person on another machine: its bots (list, create,
+/// edit, archive, restore, delete) and its Slack channel (`slack_channel`), as `PeerRpcBody::UiSettings`
+/// with `ManageSettings` and thread-control trust. A host sends them only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_BOTS: &str = "ui_remote_settings.bots_channels/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -269,8 +279,9 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
-    // The owner currently verifies managed-record device/inode identity only on Unix.
-    #[cfg(unix)]
+    // The owner removes only a checkout whose managed-record folder identity it can verify:
+    // device and inode on Unix, volume serial and file index on Windows (managed_record.rs).
+    #[cfg(any(unix, windows))]
     MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_ARTIFACTS,
@@ -290,6 +301,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
+    MESH_CAP_UI_REMOTE_PR_TEMPLATES,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
@@ -300,6 +312,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_COMPUTER_USE,
     MESH_CAP_UI_REMOTE_DEVICES,
     MESH_CAP_UI_REMOTE_MEMORY,
+    MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_ATTACHMENTS,
@@ -309,6 +322,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,
     MESH_CAP_UI_WATCH_POLICY,
+    MESH_CAP_UI_ISSUE_COMMENTS,
+    MESH_CAP_UI_ISSUE_SEARCH,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

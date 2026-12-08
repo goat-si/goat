@@ -57,7 +57,6 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     ["HtmlRenderDialog.tsx", "../HtmlRenderDialog.tsx"],
     ["BrowserDocumentFrame.tsx", "../../files/BrowserDocumentFrame.tsx"],
     ["useHtmlRenderTheme.ts", "../../../seam/hooks/useHtmlRenderTheme.ts"],
-    ["web htmlRender.ts", "../../../packages/shared/src/htmlRender.ts"],
     ["shared htmlRender.ts", "../../../../../../../packages/v1/shared/src/htmlRender.ts"],
   ];
 
@@ -80,10 +79,9 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     }
   });
 
-  it("keeps web and workspace shared htmlRender.ts byte-identical", () => {
-    const webCopy = readWorkspaceFile("../../../packages/shared/src/htmlRender.ts");
-    const sharedCopy = readWorkspaceFile("../../../../../../../packages/v1/shared/src/htmlRender.ts");
-    expect(webCopy).toBe(sharedCopy);
+  it("bundles the workspace shared htmlRender.ts, the one copy the phone uses too", () => {
+    const aliases = JSON.parse(readWorkspaceFile("../../../aliases.json")) as Record<string, string>;
+    expect(aliases["@goat/shared/htmlRender"]).toBe("packages/v1/shared/src/htmlRender.ts");
   });
 
   it("enforces strict zero-egress CSP and opaque-origin sandbox in LiveVisualFrame and bootstrap", () => {

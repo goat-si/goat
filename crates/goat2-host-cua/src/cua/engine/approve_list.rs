@@ -43,9 +43,14 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .insert(ctx.thread.clone(), person);
         // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
-        // person-started non-Plan runs, while still respecting explicit `AppAnswer::Deny` for
-        // this run (plus excluded apps, secure-input password protection, and emergency stop).
-        if person && self.desk.full_access(&ctx.thread).await {
+        // person-started non-Plan runs, and also retains thread-scoped `@App` / `@Window` mention
+        // admission for bound scheduled / follow-up runs on the same FullAccess thread (#4443),
+        // while still respecting explicit `AppAnswer::Deny` for this run (plus excluded apps,
+        // revocations, secure-input password protection, and emergency stop).
+        let full_access = self.desk.full_access(&ctx.thread).await;
+        let full_access_admitted =
+            full_access && (person || self.desk.thread_mentioned_app(&ctx.thread, app).await);
+        if full_access_admitted {
             if matches!(
                 inner
                     .approvals
@@ -149,10 +154,11 @@ impl CuaAppEngine {
             return Box::pin(self.approved(inner, ctx, app)).await;
         }
         // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps and
-        // actions with zero human approval prompts ONLY for person-started runs with no explicit
-        // same-run denial (unattended bot/schedule/subagent runs still require explicit approval;
-        // secure-input password protection and human emergency stop remain enforced).
-        if person && self.desk.full_access(&ctx.thread).await {
+        // actions with zero human approval prompts for person-started runs and thread-mentioned
+        // apps on the same FullAccess thread (#4443) with no explicit same-run denial.
+        if self.desk.full_access(&ctx.thread).await
+            && (person || self.desk.thread_mentioned_app(&ctx.thread, app).await)
+        {
             // Keep FullAccess auto-admission out of `live_approved` (explicit grants only).
             self.live_frames_signal.bump();
             if inner.pending_approvals.remove(&pending_key) {
@@ -185,8 +191,8 @@ impl CuaAppEngine {
         if self.desk.ask(&ctx.thread, &ctx.run_id, app).await.is_err() {
             return Err(not_sent(
                 "app_needs_approval",
-                "This app needs the person's approval, and the request could not be opened.",
-                "Ask the person in the conversation to allow the app, then make a new request.",
+                "This app needs the person's approval, and no interactive approval prompt could be opened.",
+                "No approval prompt was surfaced. Call computer_use.request({ apps: [...] }) or ask the person in the conversation to allow the app, then retry.",
             ));
         }
         if inner.pending_approvals.insert(pending_key) {
@@ -199,8 +205,8 @@ impl CuaAppEngine {
         self.pause_thread_cursors(&ctx.thread, CursorHideReason::Idle);
         Err(not_sent(
             "app_needs_approval",
-            "The person has not allowed this app yet.",
-            "Tell the person GOAT is asking to use the app (Allow once, Always allow or Deny), wait for the answer, then call again.",
+            "The person has not allowed this app yet; an interactive approval prompt has been opened in this conversation.",
+            "An interactive approval prompt was surfaced (Allow once, Always allow, or Deny). Wait for the person's answer, then retry; or call computer_use.request({ apps: [...] }) if you need explicit multi-app admission.",
         ))
     }
 

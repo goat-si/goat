@@ -1,6 +1,6 @@
 import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
 
-import type { PullRequestActor as V1Actor, PullRequestCheck as V1Check, PullRequestMergeCapabilities } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import type { PullRequestActor as V1Actor, PullRequestCheck as V1Check, PullRequestMergeCapabilities } from "../../../../packages/v1/contracts/src/pullRequest.ts";
 import type {
   ProviderChangeRequestDetail, ProviderChangeRequestSummary,
 } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";

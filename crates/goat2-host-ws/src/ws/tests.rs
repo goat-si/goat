@@ -4114,6 +4114,7 @@ async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_term
     );
 }
 
+#[cfg(unix)]
 async fn open_and_watch(ws: &mut Socket) -> String {
     write(ws, json!({"type":"terminal_open","reqId":"o1","clientRequestId":"k1","threadId":"t","cols":80,"rows":24})).await;
     let opened = read_until(ws, |f| f["type"] == "command_result" && f["reqId"] == "o1").await;
@@ -8267,6 +8268,7 @@ fn test_fleet_machine(
             } else {
                 Vec::new()
             },
+            counters: None,
         }),
     }
 }
@@ -8302,6 +8304,54 @@ fn project_fleet_summary_falls_back_to_sample_admission_and_omits_unknown_counts
     assert_eq!(summaries[2].waiting, None);
     assert_eq!(summaries[2].threads, None);
     assert_eq!(summaries[2].agents, None);
+}
+
+/// P1: the summary carries the machine's authoritative counters, and a counter step alone is a delta (a heartbeat
+/// alone still is not).
+#[test]
+fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
+    let counters = |seq: u64, completed: u32| goat2_contracts::ThreadCounters {
+        store_epoch: goat2_contracts::Epoch::new("e1"),
+        counter_seq: seq,
+        running: 2,
+        attention: 1,
+        completed,
+        completed_unread: 1,
+        failed: 0,
+        total: completed + 3,
+    };
+    let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
+    m.work.as_mut().unwrap().counters = Some(counters(7, 4));
+    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
+        machines: vec![m.clone()],
+        alerts: Vec::new(),
+        relay: None,
+    };
+    let (before, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(before[0].counters, Some(counters(7, 4)));
+    let prev: BTreeMap<String, goat2_contracts::FleetMachineSummary> = before
+        .iter()
+        .map(|s| (s.machine.node_id.clone(), s.clone()))
+        .collect();
+
+    let mut heartbeat = m.clone();
+    heartbeat.status.last_seen_at = Some("2026-12-08T00:00:00Z".into());
+    let (same, _) = super::project_fleet_summary(&snap(&heartbeat));
+    let same: BTreeMap<_, _> = same
+        .into_iter()
+        .map(|s| (s.machine.node_id.clone(), s))
+        .collect();
+    assert!(super::diff_fleet_summary(&prev, 0, &same, 0).is_none());
+
+    m.work.as_mut().unwrap().counters = Some(counters(8, 5));
+    let (after, _) = super::project_fleet_summary(&snap(&m));
+    let after: BTreeMap<_, _> = after
+        .into_iter()
+        .map(|s| (s.machine.node_id.clone(), s))
+        .collect();
+    let (updated, removed, _) = super::diff_fleet_summary(&prev, 0, &after, 0).expect("a delta");
+    assert!(removed.is_empty());
+    assert_eq!(updated[0].counters, Some(counters(8, 5)));
 }
 
 fn test_machine_usage(node: &str, used: f64) -> goat2_contracts::FleetMachineUsage {

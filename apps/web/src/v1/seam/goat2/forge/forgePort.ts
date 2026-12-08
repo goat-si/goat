@@ -16,6 +16,7 @@ import { webT } from "../../../../i18n/index";
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
+import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
   GitActionProgressEvent,
@@ -145,6 +146,8 @@ export interface ForgePort extends PrActionsPort {
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
   supportsPrBaseSelection?(): boolean;
+  supportsPrTemplates?(): boolean;
+  getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string }): Promise<ReadonlyArray<PrTemplateChoice>>;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -163,6 +166,10 @@ export interface ForgePort extends PrActionsPort {
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsIssueGet?(): boolean;
   getIssue?(input: Omit<CommandBody<"issue_get">, "type">): Promise<import("@goat2/contracts-rs").IssueDetail>;
+  supportsIssueComments?(): boolean;
+  getIssueComments?(input: Omit<CommandBody<"issue_comments">, "type">): Promise<import("@goat2/contracts-rs").IssueCommentPage>;
+  supportsIssueSearch?(): boolean;
+  searchIssues?(input: Omit<CommandBody<"issue_search">, "type">): Promise<import("@goat2/contracts-rs").IssueSearchPage>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
   supportsPullRequestDeployments?(): boolean;
@@ -569,6 +576,16 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsGitPull: () => gitPullSupported,
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
+    supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
+    async getPrTemplates(input) {
+      if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_create_pr_templates"))) throw unavailableError();
+      const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "" };
+      const result = await client.gitStatus(request);
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.templatesUnavailable"));
+      const status = result.value?.gitStatus;
+      if (!status?.prTemplates) throw new Error(webT("forge.templatesUnavailable"));
+      return status.prTemplates.map(([path, body]) => ({ path, body }));
+    },
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
@@ -731,6 +748,22 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
       if (!result.value?.issue) throw new Error(webT("forge.invalidResponse", { operation: "issue_get" }));
       return result.value.issue;
+    },
+    supportsIssueComments: () => enabled && prWriteMethods.has("issue_comments"),
+    async getIssueComments(input) {
+      if (!enabled || !prWriteMethods.has("issue_comments")) throw unavailableError();
+      const result = await client.issueComments(input);
+      if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
+      if (!result.value?.issueComments) throw new Error(webT("forge.invalidResponse", { operation: "issue_comments" }));
+      return result.value.issueComments;
+    },
+    supportsIssueSearch: () => enabled && prWriteMethods.has("issue_search"),
+    async searchIssues(input) {
+      if (!enabled || !prWriteMethods.has("issue_search")) throw unavailableError();
+      const result = await client.issueSearch(input);
+      if (!result.ok) throw toForgeReadError(result.error, webT("pulls.unavailableDescription"));
+      if (!result.value?.issueSearch) throw new Error(webT("forge.invalidResponse", { operation: "issue_search" }));
+      return result.value.issueSearch;
     },
     supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
     supportsPullRequestDeployments: () => enabled && prWriteMethods.has("pull_request_deployments"),
