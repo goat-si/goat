@@ -78,6 +78,9 @@ pub(super) const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn helper_command(executable: &Path) -> tokio::process::Command {
+    #[cfg(all(test, target_os = "macos"))]
+    let mut command = crate::cua::test_script::tokio_command_for_test_executable(executable);
+    #[cfg(not(all(test, target_os = "macos")))]
     let mut command = tokio::process::Command::new(executable);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command

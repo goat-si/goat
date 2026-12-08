@@ -559,6 +559,18 @@ fn parse_human_input_event_filters_goatcua1_and_invalid_ages() {
 use super::super::test_script::write_fake_executable;
 
 #[cfg(unix)]
+fn fake_script_command(path: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        super::super::test_script::std_command_for_test_executable(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::process::Command::new(path)
+    }
+}
+
+#[cfg(unix)]
 fn spawn_fake_child(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     for attempt in 0..50 {
         match command.spawn() {
@@ -627,8 +639,7 @@ while True:
             ready = ready1.display().to_string(),
         ),
     );
-    let mut child1 =
-        spawn_fake_child(std::process::Command::new(&script1).process_group(0)).unwrap();
+    let mut child1 = spawn_fake_child(fake_script_command(&script1).process_group(0)).unwrap();
     let wait_ready1 = std::time::Instant::now();
     while !ready1.exists() {
         assert!(
@@ -685,8 +696,7 @@ while True:
             ready = ready2.display().to_string(),
         ),
     );
-    let mut child2 =
-        spawn_fake_child(std::process::Command::new(&script2).process_group(0)).unwrap();
+    let mut child2 = spawn_fake_child(fake_script_command(&script2).process_group(0)).unwrap();
     let wait_ready2 = std::time::Instant::now();
     while !ready2.exists() {
         assert!(
@@ -743,8 +753,7 @@ while True:
             ready = gc_ready.display(),
         ),
     );
-    let mut child3 =
-        spawn_fake_child(std::process::Command::new(&script3).process_group(0)).unwrap();
+    let mut child3 = spawn_fake_child(fake_script_command(&script3).process_group(0)).unwrap();
     let wait_gc = std::time::Instant::now();
     while !gc_ready.exists() || is_child_pid_running(child3.id()) {
         assert!(
@@ -1871,7 +1880,7 @@ while True:
         ),
     );
 
-    let child = spawn_fake_child(std::process::Command::new(&script).process_group(0)).unwrap();
+    let child = spawn_fake_child(fake_script_command(&script).process_group(0)).unwrap();
     let raw_pid = libc::pid_t::try_from(child.id()).unwrap();
     // Transfer reap ownership to ChildLifecycle (prevent std::process::Child from racing).
     std::mem::forget(child);
@@ -2043,7 +2052,7 @@ os._exit(0)
         ),
     );
 
-    let child = spawn_fake_child(std::process::Command::new(&script).process_group(0)).unwrap();
+    let child = spawn_fake_child(fake_script_command(&script).process_group(0)).unwrap();
     let leader_pid = libc::pid_t::try_from(child.id()).unwrap();
     // Transfer reap ownership to ChildLifecycle so std::process::Child never races waitpid.
     std::mem::forget(child);

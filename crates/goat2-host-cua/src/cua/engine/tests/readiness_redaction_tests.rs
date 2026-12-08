@@ -723,11 +723,7 @@ read line
 echo '{"id":"grants","result":{"accessibility":true,"screenRecording":false}}'
 read line
 "#;
-    std::fs::write(&exe, script).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    super::super::test_script::write_fake_executable(&exe, script);
     let helper = super::super::driver::HelperApp {
         app: app.clone(),
         executable: exe,

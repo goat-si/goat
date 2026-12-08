@@ -20,10 +20,12 @@ pub(super) fn verify_bundled_driver_version_sync(bundle: &Path) -> Result<(), St
     if !is_regular_non_symlink_file(&driver) {
         return Err("helper bundle lacks a regular cua-driver executable".into());
     }
+    #[cfg(test)]
+    let mut version_cmd = crate::cua::test_script::std_command_for_test_executable(&driver);
+    #[cfg(not(test))]
+    let mut version_cmd = std::process::Command::new(&driver);
     let out = crate::cua::permissions::run_bounded(
-        std::process::Command::new(&driver)
-            .env_clear()
-            .arg("--version"),
+        version_cmd.env_clear().arg("--version"),
         VERSION_TIMEOUT,
     )
     .ok_or_else(|| "cua-driver --version timed out or could not start".to_owned())?;
