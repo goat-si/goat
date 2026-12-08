@@ -440,6 +440,13 @@ impl Mesh {
 }
 
 async fn start_thread(host: &Host) -> ThreadId {
+    start_thread_in(host, "/tmp").await
+}
+
+/// A user thread on `host` whose workspace is `cwd` (an absolute path on this platform when the
+/// test reads files through it: the owner refuses a cwd that is not absolute, and `/tmp` is not on
+/// Windows).
+async fn start_thread_in(host: &Host, cwd: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
         attachments: None,
         context_records: None,
@@ -458,7 +465,7 @@ async fn start_thread(host: &Host) -> ThreadId {
             options: None,
         }),
         runtime_mode: None,
-        cwd: Some("/tmp".into()),
+        cwd: Some(cwd.into()),
         text: None,
         mode: None,
         workspace_strategy: None,
@@ -2141,26 +2148,27 @@ async fn a_remote_thread_s_image_opens_through_the_person_s_host() {
 async fn a_large_remote_workspace_file_is_read_by_range() {
     use std::io::{Seek, SeekFrom, Write};
     let mesh = Mesh::new().await;
-    let id = start_thread(&mesh.b.host).await;
-    let dir = tempfile::Builder::new()
+    // The thread's own workspace folder, in this platform's temp dir.
+    let workspace = tempfile::Builder::new()
         .prefix("goat2-h3-")
-        .tempdir_in("/tmp")
+        .tempdir()
         .unwrap();
+    let cwd = workspace.path().to_str().unwrap().to_owned();
+    let id = start_thread_in(&mesh.b.host, &cwd).await;
+    let media = workspace.path().join("media");
+    std::fs::create_dir(&media).unwrap();
     let total: u64 = 65 * 1024 * 1024;
     let tail = b"end-of-a-long-video";
     {
-        let mut file = std::fs::File::create(dir.path().join("long.mp4")).unwrap();
+        let mut file = std::fs::File::create(media.join("long.mp4")).unwrap();
         file.set_len(total).unwrap();
         file.seek(SeekFrom::Start(total - tail.len() as u64))
             .unwrap();
         file.write_all(tail).unwrap();
     }
-    let relative = format!(
-        "{}/long.mp4",
-        dir.path().file_name().unwrap().to_str().unwrap()
-    );
+    let relative = "media/long.mp4";
     let mut ws = mesh.connect().await;
-    send(&mut ws, json!({"type":"workspace_asset_url","reqId":"big","clientRequestId":"big-key","cwd":"/tmp","relativePath":relative,"threadId":id,"machine":remote()})).await;
+    send(&mut ws, json!({"type":"workspace_asset_url","reqId":"big","clientRequestId":"big-key","cwd":cwd,"relativePath":relative,"threadId":id,"machine":remote()})).await;
     let minted = command_result(&mut ws, "big").await;
     assert_eq!(minted["ok"], true, "{minted}");
     let url = minted["value"]["assetUrl"]["relativeUrl"]

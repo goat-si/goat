@@ -109,4 +109,38 @@ mod tests {
         assert_eq!(writer(), None);
         assert!(goat2_engine_api::private_fs::is_private(&data).unwrap());
     }
+
+    /// The same for an existing data dir this user owns but holds no WRITE_OWNER on (a folder a
+    /// sandbox account made in a temp folder that grants it Modify only): the start keeps the
+    /// owner and makes the DACL this user's alone, instead of failing with access denied.
+    #[cfg(windows)]
+    #[test]
+    fn an_owned_data_dir_without_write_owner_is_made_private_on_windows() {
+        use goat2_engine_api::owner_acl::{Kind, Pinned, current_user_sid};
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let me = current_user_sid().unwrap();
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(&data)
+                .args(["/inheritance:r", "/grant:r"])
+                .arg(format!("*{me}:(OI)(CI)M"))
+                .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let writer = || {
+            Pinned::open_readonly(&data, Kind::Dir)
+                .unwrap()
+                .foreign_writer()
+                .unwrap()
+        };
+        assert!(writer().is_some());
+        prepare_data_dir(&data).unwrap();
+        assert_eq!(writer(), None);
+        assert!(goat2_engine_api::private_fs::is_private(&data).unwrap());
+    }
 }
