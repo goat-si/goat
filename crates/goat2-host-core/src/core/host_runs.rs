@@ -197,6 +197,7 @@ impl Host {
             StopAdmission::Done(stopped) => return stopped.map(Some),
             StopAdmission::Ask(request) => request,
         };
+        self.stop_request_armed(id).await;
         let answer = commands::ask(self, id, |reply| Msg::Stop {
             hold,
             reply: Some(reply),
@@ -237,6 +238,7 @@ impl Host {
             StopAdmission::Done(stopped) => return stopped.map(cancelled),
             StopAdmission::Ask(request) => request,
         };
+        self.stop_request_armed(id).await;
         let answer = commands::ask(self, id, |reply| Msg::CancelTask {
             reason,
             stopped_by,
@@ -269,6 +271,7 @@ impl Host {
             StopAdmission::Done(stopped) => return stopped.map(|_| ()),
             StopAdmission::Ask(request) => request,
         };
+        self.stop_request_armed(id).await;
         let answer = commands::ask(self, id, |reply| {
             Msg::StopForCapabilityChange(reason, reply)
         })
@@ -292,6 +295,13 @@ impl Host {
     /// - otherwise the caller asks the actor, with a stop request armed meanwhile
     ///   ([Runtime::stop_requests]): a start that registers before the actor takes the message
     ///   registers already stopped, so the ask never waits on the engine.
+    /// Test seam: the hook awaited between arming a stop request and sending its message.
+    async fn stop_request_armed(&self, id: &ThreadId) {
+        if let Some(hook) = self.inner.opts.after_stop_request_armed_hook.clone() {
+            hook(id).await;
+        }
+    }
+
     fn admit_stop(&self, id: &ThreadId, cause: StartStopCause, follow_up: Msg) -> StopAdmission {
         if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
             return StopAdmission::Done(Err(actor::Refusal::new(

@@ -39,10 +39,24 @@ impl BrainDeadline {
 pub mod test_clock {
     use super::BrainDeadline;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
 
     static EXPIRED: Mutex<Vec<BrainDeadline>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    /// From now on `deadline.passed()` is true.
+    /// A test deadline `ttl` from now on the monotonic clock, unique to this call: its wall part
+    /// is a value no real deadline has (far beyond any wall clock), so tests running in parallel
+    /// can never make equal deadlines, and [expire] ends this one alone.
+    pub fn deadline(ttl: Duration) -> BrainDeadline {
+        BrainDeadline {
+            until: Instant::now() + ttl,
+            until_wall_ms: u64::MAX - NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// From now on `deadline.passed()` is true (make it with [deadline], so no other deadline is
+    /// equal to it).
     pub fn expire(deadline: BrainDeadline) {
         EXPIRED
             .lock()
@@ -94,8 +108,12 @@ mod tests {
 
     #[test]
     fn an_expired_deadline_reads_as_passed_whatever_the_clocks_say() {
-        let deadline = BrainDeadline::after(Duration::from_secs(3600));
-        let other = BrainDeadline::after(Duration::from_secs(7200));
+        let deadline = test_clock::deadline(Duration::from_secs(3600));
+        let other = test_clock::deadline(Duration::from_secs(3600));
+        assert_ne!(
+            deadline, other,
+            "test deadlines are unique even when made together"
+        );
         assert!(!deadline.passed());
         test_clock::expire(deadline);
         assert!(deadline.passed());

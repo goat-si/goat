@@ -92,7 +92,7 @@ pub(super) async fn run_accepted(
 /// A call's brain deadline far ahead on the real clocks; a test runs it out with
 /// [test_clock::expire] at the exact point it needs.
 fn open_deadline() -> BrainDeadline {
-    BrainDeadline::after(Duration::from_secs(3600))
+    test_clock::deadline(Duration::from_secs(3600))
 }
 
 /// A call's brain deadline that has already run out.

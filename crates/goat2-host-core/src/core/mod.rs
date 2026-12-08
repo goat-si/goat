@@ -87,7 +87,7 @@ pub(crate) use folder_status::folders_not_responding;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_maintenance::read_os_group_rss_snapshot;
 use host_options::platform_sandbox_probe;
-pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook};
+pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;
 use queued_start::{load_held_queues, save_held_queues};
 

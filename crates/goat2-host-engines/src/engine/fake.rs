@@ -148,12 +148,12 @@ struct Shared {
     interrupt_call_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// interrupt calls waiting on that hold now.
     interrupt_calls_held: usize,
-    /// When set, an interrupt that names no turn cancels the start this thread's session is
-    /// holding right then, as Codex's driver applies an empty-id stop to its current dispatch
-    /// ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    /// When set, an interrupt that names no turn cancels the start its session is holding right
+    /// then, as Codex's driver applies an empty-id stop to its current dispatch
+    /// ([FakeEngine::empty_interrupts_cancel_held_starts]). It reaches only its own session (an
+    /// engine process): a newer session of the thread is another process.
     empty_interrupt_cancels_start: bool,
-    /// Empty-id interrupts seen per thread, and the notify that wakes held starts on one.
-    empty_interrupts: HashMap<ThreadId, u64>,
+    /// Wakes held starts when an empty-id interrupt reaches any session.
     empty_interrupt_notify: Arc<tokio::sync::Notify>,
     /// Held starts an empty-id interrupt cancelled so far.
     starts_cancelled_by_empty_interrupts: usize,
@@ -377,10 +377,10 @@ impl FakeEngine {
         self.shared.lock().expect("fake").interrupt_calls_held
     }
 
-    /// From now on an interrupt that names no turn cancels the start the thread's session holds
-    /// at that moment ([FakeEngine::hold_all_turn_starts]): it answers Declined, as Codex's driver
-    /// declines its current dispatch on an empty-id stop. A start that begins after it is not
-    /// touched.
+    /// From now on an interrupt that names no turn cancels the start its session holds at that
+    /// moment ([FakeEngine::hold_all_turn_starts]): it answers Declined, as Codex's driver declines
+    /// its current dispatch on an empty-id stop. A start that begins after it, or one on another
+    /// session (a newer engine process), is not touched.
     pub fn empty_interrupts_cancel_held_starts(&self, on: bool) {
         self.shared
             .lock()
@@ -1095,6 +1095,8 @@ struct FakeSession {
     tx: mpsc::UnboundedSender<EngineEvent>,
     /// The gate the session was started with ([FakeEngine::ungated_turns_use_the_session_gate]).
     session_gate: Option<Arc<dyn SendGate>>,
+    /// Empty-id interrupts this session got ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    empty_interrupts: Arc<AtomicUsize>,
 }
 
 impl FakeSession {
@@ -1454,6 +1456,7 @@ impl EngineFactory for FakeEngine {
                 engine: self.clone(),
                 tx,
                 session_gate,
+                empty_interrupts: Arc::new(AtomicUsize::new(0)),
             }),
             events: rx,
             engine_ref: EngineRef {
@@ -1534,11 +1537,7 @@ impl EngineSession for FakeSession {
             if hold.is_some() {
                 shared.turn_starts_held_by_all += 1;
             }
-            let seen = shared
-                .empty_interrupts
-                .get(&self.thread_id)
-                .copied()
-                .unwrap_or(0);
+            let seen = self.empty_interrupts.load(Ordering::SeqCst);
             (hold, seen, shared.empty_interrupt_notify.clone())
         };
         if hold.is_some() {
@@ -1553,12 +1552,7 @@ impl EngineSession for FakeSession {
                 let cancelled = {
                     let mut shared = self.engine.shared.lock().expect("fake");
                     let cancelled = shared.empty_interrupt_cancels_start
-                        && shared
-                            .empty_interrupts
-                            .get(&self.thread_id)
-                            .copied()
-                            .unwrap_or(0)
-                            != empty_interrupts_seen;
+                        && self.empty_interrupts.load(Ordering::SeqCst) != empty_interrupts_seen;
                     if cancelled {
                         shared.starts_cancelled_by_empty_interrupts += 1;
                     }
@@ -1907,10 +1901,7 @@ impl EngineSession for FakeSession {
                 turn_id: turn_id.to_owned(),
             });
             if turn_id.is_empty() {
-                *shared
-                    .empty_interrupts
-                    .entry(self.thread_id.clone())
-                    .or_default() += 1;
+                self.empty_interrupts.fetch_add(1, Ordering::SeqCst);
                 shared.empty_interrupt_notify.notify_waiters();
             }
             let active =
