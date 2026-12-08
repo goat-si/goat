@@ -67,3 +67,8 @@ all 71 host wiring tests, the target-peer handshake, all-target clippy, the host
 check, formatting, workspace typecheck, ratchets, v1-lift, 52 fake-host/port unit tests and nine
 picker browser tests passed. Full host-core, host-peer, host-ports and host-ws suites were not run
 on this branch. The lane target reached approximately 22 GiB; no build artifacts were deleted.
+
+Rebased onto `8d524eb7b6`, preserving the independently added issue-read helper and parent-read
+paths in shared interfaces and tests. Parent and issue helper tests passed (four total), contract
+generation passed six tests, round trips passed 44, fake-host/port unit tests passed 54, and
+formatting passed. The host test-target check and remaining refreshed gates are pending.
