@@ -186,7 +186,9 @@ export function rustProductionMask(text: string, keepStrings = false): string {
   return out.join("");
 }
 
-const PLACEHOLDER = /\b(?:not available yet|coming soon)\b/giu;
+// "Not available yet" placeholders, contractions included ("Device view ... isn't available yet" in V1DeviceTab.tsx
+// slipped past the first pattern), with a straight or a curly apostrophe.
+export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available yet|coming soon)\b/giu;
 function addMatches(findings: RatchetFinding[], file: string, text: string, pattern: RegExp, ratchet: RatchetId): void {
   for (const m of text.matchAll(pattern)) findings.push({ ratchet, file, line: (text.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
 }

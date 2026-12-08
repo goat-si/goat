@@ -64,6 +64,16 @@ if (!initMode) {
     console.error("check:ratchets: MCP catalog drift (node scripts/mcp-catalog-codegen.ts --check); fix it with --write");
     process.exit(1);
   }
+  // T0-1: the four unwired seams (phone commands, built-in skill cores, device actions and frames, TS orphan exports
+  // and stubs) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
+  const unwiredSeams = NodeChildProcess.spawnSync(process.execPath, ["scripts/audit-unwired-seams.ts"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (unwiredSeams.status !== 0) {
+    console.error("check:ratchets: a seam gained unwired items (node scripts/audit-unwired-seams.ts --verbose lists them)");
+    process.exit(1);
+  }
 }
 
 if (initMode) {
