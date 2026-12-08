@@ -273,6 +273,8 @@ export function V1PullRequestDetailSurface({
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
     : null;
+  const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
+  const requiredChecksUnknown = !!activeDetail && (provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com" || activeDetail.requiredPolicy !== undefined) && activeDetail.requiredPolicy?.state !== "complete";
   const effectiveChecks = activeDetail ? mergeRequiredContexts(activeDetail.checks ?? [], activeDetail.requiredContexts, activeDetail.requiredPolicy) : [];
   const checksState =
     (effectiveChecks.length ? deriveChecksState(effectiveChecks) : null) ??
@@ -284,7 +286,6 @@ export function V1PullRequestDetailSurface({
   const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true;
   const viewed = useViewedFiles(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, prActions.permissions?.accountId, viewedEnabled, version, refreshTick);
   const localViewedKey = activeDetail?.headSha && (capabilities?.viewedFiles === undefined || capabilities.viewedFiles === "environment") && (prActions.permissions !== null || !prActions.canLoad) && port.supportsPullRequestDiff?.() ? JSON.stringify([machineNodeId, reference.host ?? null, reference.repository, reference.number, activeDetail.headSha]) : null;
-  const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
   const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
@@ -602,10 +603,10 @@ export function V1PullRequestDetailSurface({
 
               <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
                 <PullRequestMergeState detail={activeDetail} />
-                {(provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com" || activeDetail.requiredPolicy !== undefined) && activeDetail.requiredPolicy?.state !== "complete" ? <p className="text-xs text-muted-foreground">{webT("pullRequest.requiredChecksUnknown")}</p> : null}
+                {requiredChecksUnknown ? <p className="text-xs text-muted-foreground">{webT("pullRequest.requiredChecksUnknown")}</p> : null}
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium text-xs">
-                    {checksPresentation?.label ?? webT("threadPr.checks.heading")}
+                    {requiredChecksUnknown ? webT("pullRequest.checksUnknown") : checksPresentation?.label ?? webT("threadPr.checks.heading")}
                   </h4>
                   {activeDetail.checks || activeDetail.requiredContexts?.length ? (
                     <span className="text-2xs text-muted-foreground">

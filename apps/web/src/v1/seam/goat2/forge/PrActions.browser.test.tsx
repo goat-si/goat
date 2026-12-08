@@ -113,6 +113,8 @@ it.each(["unknown", "incomplete"] as const)("does not enable merge when required
   const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const, mergeability: "mergeable" as const }, checks: [{ name: "build", status: "success" as const, description: null, url: null }], requiredPolicy: { state, contexts: [], checkApps: [] } };
   show({ detail });
   await expect.element(page.getByText("Required checks unknown")).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Checks status unknown" })).toBeVisible();
+  expect(document.querySelector("[data-pr-detail-checks-section] h4")?.textContent).not.toBe("All checks have passed");
   await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
 });
 it("lets an eligible author update maintainer edits", async () => {
