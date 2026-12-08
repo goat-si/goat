@@ -47,7 +47,10 @@ describe("live heads from HostClient's fleet feed", () => {
   it("lists nothing when the snapshot does not say which machine is this one", () => {
     const machines = applyFleetSummaryFrame(createFleetSummaryState(), LIVE_SCENARIO[0]!.frame)!.machines;
     expect(liveHeadRowsOf(null, {})).toEqual([]);
-    expect(liveHeadRowsOf(snapshotOf(machines.filter((m) => m.status.machine.nodeId !== LIVE_SCENARIO_LOCAL.nodeId)), {})).toEqual([]);
+    // Every machine marked not local (findLocalFleetMachine's explicit flag): none can be told apart as this one.
+    const remoteOnly = machines.map((m) => ({ ...m, local: false }) as FleetMachine);
+    expect(liveHeadRowsOf(snapshotOf(remoteOnly), {})).toEqual([]);
+    expect(liveHeadRowsOf(snapshotOf(machines), {})).not.toEqual([]);
   });
 });
 

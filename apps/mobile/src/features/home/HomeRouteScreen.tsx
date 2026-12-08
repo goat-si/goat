@@ -104,7 +104,7 @@ export function HomeRouteScreen() {
     [searchQuery, clearsSearchOnOpen, workspace, runWhenCovered, selectDetail],
   );
   const handleSelectThread = useCallback(
-    (thread: EnvironmentThreadShell) =>
+    (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
       selectThreadRoute({
         environmentId: String(thread.environmentId),
         threadId: String(thread.id),
