@@ -15,7 +15,7 @@ import type {
   ThreadUserInputQuestion,
 } from "@goat/client-runtime/state/thread-requests";
 import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import { resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import {
   DECISION_QUESTION_ID,
   dockRequests,
@@ -111,13 +111,18 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
       ? card.launchedBy.threadId
       : undefined;
   const parentId = directParentId ?? launchedParentId;
-  const launcherEnvironment = card.launchedBy?.environmentId;
-  const machine = directParentId ? card.machine : launcherEnvironment ? { nodeId: launcherEnvironment } : card.machine;
-  const scopedKey = parentId ? threadKey(parentId, machine) : undefined;
-  const parentKey =
-    !directParentId && scopedKey && parentId && machine && !cards[scopedKey] && cards[parentId]
-      ? parentId
-      : scopedKey;
+  // A held launcher is keyed where this map holds it (resolveLauncherOwnerKey), also when the asking thread's host
+  // named the launcher's machine by its Pen 2 node id; one not held yet keeps the machine the host named.
+  const heldLauncherKey =
+    !directParentId && launchedParentId && card.launchedBy ? resolveLauncherOwnerKey(card, card.launchedBy, cards) : undefined;
+  const launcherEnvironment = card.launchedBy?.environmentId?.trim();
+  const parentKey = directParentId
+    ? threadKey(directParentId, card.machine)
+    : heldLauncherKey !== undefined && cards[heldLauncherKey]
+      ? heldLauncherKey
+      : launchedParentId
+        ? threadKey(launchedParentId, launcherEnvironment ? { nodeId: launcherEnvironment } : card.machine)
+        : undefined;
   const parentTitle = parentId
     ? (parentKey ? cards[parentKey]?.title : undefined) ??
       (directParentId ? undefined : card.launchedBy?.threadTitle || undefined)

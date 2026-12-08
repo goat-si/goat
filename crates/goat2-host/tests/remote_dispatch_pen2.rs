@@ -2814,6 +2814,130 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
     peer_b.host.shutdown().await;
 }
 
+/// A third machine holds the launcher's cards by its device id. A launch recorded while this host had no binding for
+/// the launching peer's Pen node names it by that Pen node id on disk; once the binding is known the card is served
+/// naming the bound device id (the stored card is never rewritten), and a launch made then stores the device id.
+/// Reports still route by the origin binding's authenticated Pen node id, which this change leaves alone.
+#[tokio::test]
+async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    const NODE: &str = "bta2tvttbbbbbbbbbbbbbbbbbb";
+    const DEVICE: &str = "3c8c75d1-0000-4000-8000-00000000000a";
+
+    let peer_b = make_peer("peer-b", &[NODE, "peer-b"], manual_script()).await;
+    let auth_peer = Peer {
+        node_id: NODE.into(),
+        name: "mbp-hub".into(),
+    };
+    let launch = |n: u32| PeerRpcRequest {
+        brain_fence: None,
+        req_id: format!("device-lineage-{n}"),
+        body: PeerRpcBody::LaunchThread {
+            interaction_mode: None,
+            caller_thread_id: ThreadId::new("thr_parent"),
+            caller_runtime_mode: RuntimeMode::Auto,
+            correlation_id: format!("corr-device-{n}"),
+            work_kind: RemoteWorkKind::Launch,
+            title: format!("Child {n}"),
+            project_id: None,
+            cwd: Some("/tmp".into()),
+            scratch: Some(true),
+            model_selection: None,
+            fallback_model_selection: None,
+            runtime_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::Wake,
+            client_request_id: None,
+            caller_thread_title: Some("Parent".into()),
+            launched_by: Some(LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id: ProjectText::parse("thr_parent").unwrap(),
+                environment_id: Some(ProjectText::parse("someone-else").unwrap()),
+                environment_label: None,
+                thread_title: None,
+                via: None,
+                work_kind: None,
+                run_id: None,
+            }),
+            bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
+        },
+    };
+    let lineage = |environment: &str| {
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse("thr_parent").unwrap(),
+            environment_id: Some(ProjectText::parse(environment).unwrap()),
+            environment_label: Some("mbp-hub".into()),
+            thread_title: Some("Parent".into()),
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: None,
+        })
+    };
+    let launched = |resp: &goat2_host::mcp::remote_dispatch::PeerRpcResponse| {
+        assert!(resp.ok, "{resp:?}");
+        ThreadId::new(
+            resp.value.as_ref().unwrap()["threadId"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+
+    // No binding yet: the Pen node id is stored and served.
+    let older = launched(&peer_b.host.handle_peer_rpc(&auth_peer, launch(1)).await);
+    let stored = peer_b.host.store().card(&older).unwrap();
+    assert_eq!(stored.launched_by, lineage(NODE));
+    assert_eq!(
+        WsHost::serve_card(&peer_b.host, stored.clone()).launched_by,
+        lineage(NODE)
+    );
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(DEVICE, NODE, "2026-12-08T00:00:00Z")
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *peer_b.host.inner.pen_links.lock().unwrap() = Some(links);
+
+    // Bound: the older card is served naming the device id, and stays as it was on disk.
+    let stored = peer_b.host.store().card(&older).unwrap();
+    assert_eq!(stored.launched_by, lineage(NODE));
+    assert_eq!(
+        WsHost::serve_card(&peer_b.host, stored).launched_by,
+        lineage(DEVICE)
+    );
+
+    // A launch made now stores the device id.
+    let newer = launched(&peer_b.host.handle_peer_rpc(&auth_peer, launch(2)).await);
+    assert_eq!(
+        peer_b.host.store().card(&newer).unwrap().launched_by,
+        lineage(DEVICE)
+    );
+    peer_b.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and_never_for_task_create()
  {

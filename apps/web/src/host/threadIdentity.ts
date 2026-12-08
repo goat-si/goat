@@ -1,4 +1,5 @@
 import type { MachineRef } from "@goat2/contracts-rs";
+import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "@goat2/client";
 
 // ':' is forbidden in local store thread IDs. JSON encodes both parts without delimiter collisions.
 const REMOTE_PREFIX = ":remote:";
@@ -24,15 +25,52 @@ export function threadKeyParts(key: string): { nodeId: string; threadId: string 
  */
 export const LOCAL_HOST_ENVIRONMENT_ID = "goat2-local";
 
-export function collectKnownRemoteNodeIds<C extends { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
-  cards: Readonly<Record<string, C | undefined>>,
-): ReadonlySet<string> {
-  const nodes = new Set<string>();
-  for (const key in cards) {
-    const nodeId = cards[key]?.machine?.nodeId;
-    if (nodeId) nodes.add(nodeId);
+type HeldCardLike = { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined };
+
+// Per cards map (published maps are never changed in place): the shared launcher-owner index, built on first need.
+const launcherOwnerIndexes = new WeakMap<object, LauncherOwnerIndex>();
+
+function launcherOwnerIndexOf(cards: Readonly<Record<string, HeldCardLike | undefined>>): LauncherOwnerIndex {
+  let index = launcherOwnerIndexes.get(cards);
+  if (index === undefined) {
+    const held = function* () {
+      for (const key in cards) {
+        const card = cards[key];
+        if (card) yield card;
+      }
+    };
+    index = makeLauncherOwnerIndex(held(), { environmentId: LOCAL_HOST_ENVIRONMENT_ID });
+    launcherOwnerIndexes.set(cards, index);
   }
-  return nodes;
+  return index;
+}
+
+/**
+ * The machine that holds a card's launcher thread (`launchedBy` / `delegatedFrom`), as the phone resolves it
+ * (@goat2/client makeLauncherOwnerIndex): null for this machine, a node id for a remote machine, undefined when the
+ * launcher cannot be placed (fail closed: it then matches no card).
+ * - no `environmentId`: the child's own machine;
+ * - `goat2-local`: this machine;
+ * - the node id of a machine this map holds cards of: that machine;
+ * - any other id: this machine when it holds the launcher thread (this client does not know its own host's node or
+ *   device id, which an unknown id most often is; the phone, which does, needs no such rule); else the one remote
+ *   machine holding the launcher thread id (a host before the device-id fix names the launcher's machine by its Pen 2
+ *   node id, not the device id its cards are held by: a third machine viewing a launch between two others);
+ *   undefined when more than one remote machine holds it, or none does (never taken for this machine).
+ */
+export function resolveLauncherOwnerNode(
+  child: { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined },
+  ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
+  cards: Readonly<Record<string, HeldCardLike | undefined>>,
+): string | null | undefined {
+  const rawEnvId = ref.environmentId?.trim() || null;
+  if (rawEnvId === null) return child.machine?.nodeId ?? null;
+  if (rawEnvId === LOCAL_HOST_ENVIRONMENT_ID) return null;
+  const owner = launcherOwnerIndexOf(cards).ownerOf(ref, child);
+  if (owner === rawEnvId) return owner;
+  const local = cards[ref.threadId];
+  if (local && !local.machine) return null;
+  return owner === null ? undefined : owner;
 }
 
 export function resolveParentScope(
@@ -51,22 +89,20 @@ export function resolveParentScope(
 /**
  * Resolves the `cards` owner key for a card's launcher (`launchedBy` / `delegatedFrom`), matching:
  * - same machine (`environmentId` null/empty) -> child's machine
- * - local machine (`environmentId === "goat2-local"` or an ID not present in remote cards) -> raw threadId
- * - remote peer (`environmentId` matches a known remote card nodeId) -> `threadKey(threadId, { nodeId })`
+ * - local machine (`environmentId === "goat2-local"`, or an unknown id whose thread no remote machine holds) -> raw threadId
+ * - remote peer (`environmentId` names a held machine, or an unknown id whose thread one remote machine holds) ->
+ *   `threadKey(threadId, { nodeId })`
+ * - ambiguous (the thread is held on more than one machine) -> the key the raw id names, which no held card answers
+ *   to unless that machine holds it (see resolveLauncherOwnerNode).
  */
-export function resolveLauncherOwnerKey<C extends { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
+export function resolveLauncherOwnerKey<C extends HeldCardLike>(
   child: Pick<C, "machine">,
   ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
   cards: Readonly<Record<string, C | undefined>>,
-  knownRemoteNodes?: ReadonlySet<string> | undefined,
 ): string {
-  const rawEnvId = ref.environmentId?.trim() || null;
-  if (!rawEnvId) return threadKey(ref.threadId, child.machine);
-  if (rawEnvId === LOCAL_HOST_ENVIRONMENT_ID) return ref.threadId;
-  const remotes = knownRemoteNodes ?? collectKnownRemoteNodeIds(cards);
-  const remoteKey = threadKey(ref.threadId, { nodeId: rawEnvId });
-  if (remotes.has(rawEnvId) || cards[remoteKey]) return remoteKey;
-  return ref.threadId;
+  const owner = resolveLauncherOwnerNode(child, ref, cards);
+  if (owner === undefined) return threadKey(ref.threadId, { nodeId: ref.environmentId?.trim() ?? "" });
+  return owner === null ? ref.threadId : threadKey(ref.threadId, { nodeId: owner });
 }
 
 export function matchesThreadParent<C extends {
@@ -86,7 +122,6 @@ export function matchesThreadParent<C extends {
   cards: Readonly<Record<string, C | undefined>>,
   options?: {
     readonly parentCard?: C | null | undefined;
-    readonly knownRemoteNodes?: ReadonlySet<string> | undefined;
     readonly matchMode?: "direct_or_delegated" | "launched_non_delegated" | "any";
   },
 ): boolean {
@@ -108,17 +143,9 @@ export function matchesThreadParent<C extends {
   }
 
   const rawEnvId = launched.environmentId?.trim() || null;
-  if (scope.nodeId !== null) {
-    return rawEnvId === null
-      ? (candidate.machine?.nodeId ?? null) === scope.nodeId
-      : rawEnvId === scope.nodeId;
-  }
-  if (rawEnvId === null) return candidate.machine == null;
-  if (rawEnvId === LOCAL_HOST_ENVIRONMENT_ID) return true;
-  const remotes = options?.knownRemoteNodes ?? collectKnownRemoteNodeIds(cards);
-  const remoteCandidateKey = threadKey(scope.rawId, { nodeId: rawEnvId });
-  if (remotes.has(rawEnvId) || cards[remoteCandidateKey] !== undefined) return false;
-  return true;
+  // A launcher named by the parent's own node id is that parent, whether or not the map holds its card.
+  if (rawEnvId !== null && scope.nodeId !== null && rawEnvId === scope.nodeId) return true;
+  return resolveLauncherOwnerNode(candidate, launched, cards) === scope.nodeId;
 }
 
 export function findThreadCard<C extends { readonly id: string; readonly machine?: unknown }>(

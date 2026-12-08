@@ -4,7 +4,7 @@
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
-import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
+import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
@@ -215,8 +215,10 @@ function launcherIdOf(card: ThreadCard): string | null {
 
 function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, id: string): ThreadCard | undefined {
   const environmentId = card.launchedBy?.environmentId;
-  const machine = environmentId ? { nodeId: environmentId } : card.machine;
-  return cards[threadKey(id, machine)] ?? (machine ? cards[id] : undefined);
+  // A named machine: where this map holds the launcher (resolveLauncherOwnerKey; also a Pen 2 node id from an older
+  // host). The child's own machine otherwise, falling back to a local card with the id (cardShell resolveLauncher).
+  if (environmentId?.trim()) return cards[resolveLauncherOwnerKey(card, { threadId: id, environmentId }, cards)];
+  return cards[threadKey(id, card.machine)] ?? (card.machine ? cards[id] : undefined);
 }
 
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {

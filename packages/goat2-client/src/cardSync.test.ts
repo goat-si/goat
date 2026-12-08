@@ -287,6 +287,10 @@ describe("launcher ownership & launcherChange", () => {
     expect(index.ownerOf({ threadId: "p-unique", environmentId: "pen-unknown" }, {})).toBe("m1");
     // Ambiguous thread id across two machines -> undefined (fail closed).
     expect(index.ownerOf({ threadId: "p-dup", environmentId: "pen-unknown" }, {})).toBeUndefined();
+    // Unknown id whose launcher thread is held here -> this host (a host names itself by its Pen 2 id).
+    expect(index.ownerOf({ threadId: "p-local", environmentId: "pen-unknown" }, {})).toBeNull();
+    // Unknown id whose launcher thread no machine holds -> undefined (never taken for this host).
+    expect(index.ownerOf({ threadId: "p-nowhere", environmentId: "pen-unknown" }, {})).toBeUndefined();
 
     // Removing one duplicate resolves the ambiguity.
     index.remove(dupM2);

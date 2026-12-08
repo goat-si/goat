@@ -7,7 +7,7 @@
 // whose run ended stays in the fold for BOT_CODING_HOLD_MS, so a gap between two turns does not move it to the list.
 import type { BotProfile } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
-import { LOCAL_HOST_ENVIRONMENT_ID, threadKey, threadKeyParts } from "../host/threadIdentity.ts";
+import { resolveLauncherOwnerKey, threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
 type Cards = Readonly<Record<string, ThreadCard | undefined>>;
 type Bots = Readonly<Record<string, BotProfile | undefined>>;
@@ -40,15 +40,8 @@ export function inBotCodingFold(card: ThreadCard, foldKeys?: ReadonlySet<string>
 function upKey(card: ThreadCard, cards: Cards): string | null {
   if (card.parent) return threadKey(card.parent.threadId, card.machine);
   const launcher = card.launchedBy;
-  if (launcher) {
-    // As resolveLauncherOwnerKey (host/threadIdentity.ts) without its scan of every card for known machines: no
-    // environment is the child's own machine, the local environment is this host, else that machine's card if known.
-    const env = launcher.environmentId?.trim() || null;
-    if (env === null) return threadKey(launcher.threadId, card.machine);
-    if (env === LOCAL_HOST_ENVIRONMENT_ID) return launcher.threadId;
-    const remote = threadKey(launcher.threadId, { nodeId: env });
-    return cards[remote] ? remote : launcher.threadId;
-  }
+  // The launcher where this map holds it (its index is built once per published map, on the first unknown machine id).
+  if (launcher) return resolveLauncherOwnerKey(card, launcher, cards);
   if (card.sideChatOf) return threadKey(card.sideChatOf, card.machine);
   return null;
 }

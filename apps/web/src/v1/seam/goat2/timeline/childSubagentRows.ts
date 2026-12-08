@@ -2,7 +2,7 @@
 // (`child.started` / `child.reported`) and quiet delegated-task completion notifications.
 import { useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../../host/client.ts";
-import { collectKnownRemoteNodeIds, findThreadCard, matchesThreadParent, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, matchesThreadParent, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import type { ServerProviderEntry } from "../../../../providers/wire.ts";
 import {
@@ -325,11 +325,9 @@ export function selectChildCardsForThread(
   let result: Record<string, ChildCardMeta> | null = null;
   const parentCard = findThreadCard(cards, threadId);
   const threadNodeId = parentCard?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId ?? null;
-  let knownRemoteNodes: ReadonlySet<string> | undefined;
   for (const card of Object.values(cards)) {
     if (!card.parent && card.launchedBy?.via !== "delegate_task") continue;
-    knownRemoteNodes ??= collectKnownRemoteNodeIds(cards);
-    if (!matchesThreadParent(card, threadId, cards, { parentCard, knownRemoteNodes, matchMode: "direct_or_delegated" })) continue;
+    if (!matchesThreadParent(card, threadId, cards, { parentCard, matchMode: "direct_or_delegated" })) continue;
     if (!result) result = {};
     const providerInstanceId = card.engine.providerInstanceId;
     result[card.id] = {

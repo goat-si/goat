@@ -3,7 +3,7 @@ import { FAILED_START_SUMMARY, isFailedStartHold } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { HostState } from "./store.ts";
 import { cardRevision } from "./cardRevisions.ts";
-import { collectKnownRemoteNodeIds, resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
+import { resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
 
 /** The thread's workspace preparation failed: no run exists and waiting input starts none until retry. */
 export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | undefined): boolean => card?.workspace?.preparation === "failed";
@@ -111,7 +111,6 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
   let index = cardIndexCache.get(cards);
   if (index) return index;
   const workersByParent = new Map<string, ThreadCard[]>();
-  const knownRemoteNodes = collectKnownRemoteNodeIds(cards);
   const addWorker = (ownerKey: string, card: ThreadCard) => {
     if (!ownerKey || ownerKey === threadKey(card.id, card.machine)) return;
     let list = workersByParent.get(ownerKey);
@@ -129,7 +128,7 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
       const launchedBy = c.launchedBy ?? null;
       if (parentId) addWorker(threadKey(parentId, c.machine), c);
       if (launchedBy?.threadId && launchedBy.threadId !== parentId) {
-        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards, knownRemoteNodes), c);
+        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards), c);
       }
     }
   }
