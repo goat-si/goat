@@ -15,6 +15,11 @@ import {
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
+import {
+  applyCardCursorCaughtUp,
+  isStaleCardUpdate,
+  removeRemoteFromCardCursor,
+} from "@goat2/client";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
 import { Effect, Exit, Queue, Stream } from "effect";
 import {
@@ -39,7 +44,7 @@ import {
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
-import { enableGoat2Push, mergeCardCursor } from "./push.ts";
+import { enableGoat2Push } from "./push.ts";
 import {
   isPromiseLike,
   makePersistThrottle,
@@ -754,7 +759,7 @@ export function subscribeGoat2Shell(
           if (!includeRemote && card.machine) return;
           const key = cardStoreKey(card.id, card.machine);
           const previous = cards.get(key);
-          if (previous && previous.cardSeq > card.cardSeq) return;
+          if (isStaleCardUpdate(previous, card)) return;
           cards.set(key, card);
           rememberRemoteMachine(wire, card.machine);
           recordGoat2ThreadCard(wire, card);
@@ -877,10 +882,7 @@ export function subscribeGoat2Shell(
                     removeGoat2ThreadCard(wire, existing.id, existing.machine);
                     launcherIndex?.remove(existing);
                   }
-                  if (lastCursor?.remotes?.some((remote) => remote.nodeId === resetNodeId)) {
-                    const remotes = lastCursor.remotes.filter((remote) => remote.nodeId !== resetNodeId);
-                    lastCursor = { epoch: lastCursor.epoch, cardSeq: lastCursor.cardSeq, ...(remotes.length > 0 ? { remotes } : {}) };
-                  }
+                  lastCursor = removeRemoteFromCardCursor(lastCursor, resetNodeId);
                   if (removedKeys.size > 0 && dirty !== null) {
                     for (const key of removedKeys) dirty.add(key);
                     for (const pk of removedParents) dirty.add(pk);
@@ -914,7 +916,7 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "cards_caught_up") {
                 markGoat2BotsSnapshotReady(wire);
-                const cursor = f.delta === true ? mergeCardCursor(lastCursor, f.cursor) : f.cursor;
+                const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);
                 if (live) {
                   lastCursor = cursor;
                   caughtUp = true;

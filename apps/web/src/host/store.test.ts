@@ -772,3 +772,131 @@ describe("bot work rows (goat2_p7_host_events S5)", () => {
     expect(s.botWork).toEqual({});
   });
 });
+
+describe("Slice 6 adapter invariants (Web store & cardRevisions)", () => {
+  it("keeps Web cards_caught_up unconditional cursor replacement (even if delta:true is present)", () => {
+    let s = withSub();
+    s = run(s, {
+      type: "cards_caught_up",
+      subId: "c1",
+      cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m1", epoch: "r1", cardSeq: 3 }] },
+    });
+    const replacement = { epoch: "e1", cardSeq: 2 };
+    const next = apply(s, {
+      type: "cards_caught_up",
+      subId: "c1",
+      delta: true,
+      cursor: replacement,
+    } as HostFrame).state;
+    expect(next.cardCursor).toBe(replacement);
+    expect(next.cardCursor?.remotes).toBeUndefined();
+  });
+
+  it("preserves streamKinds reference stability on subsequent text_append deltas and keeps hasCompletedItem run-start boundary", () => {
+    const runStart = (seq: number, runId: string) =>
+      ev(line(seq, "t", { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null }));
+    const preDone = ev(
+      line(1, "t", {
+        type: "item.completed",
+        runId: "r2",
+        engineLocator: null,
+        item: item("t", "r2", "cmd-pre", "2026-12-08T00:00:00Z", {
+          type: "command_execution",
+          input: "ls",
+          exitCode: 0,
+          output: "",
+        }),
+      }),
+    );
+
+    // Web reverse scan stops at matching run.started: an older completion before run.started does NOT suppress item_started.
+    let s = run(
+      withSub(),
+      preDone,
+      runStart(2, "r2"),
+      { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e1", seq: 2 } },
+    );
+    const startedItem = item("t", "r2", "cmd-pre", "2026-12-08T00:00:01Z", {
+      type: "command_execution",
+      input: "ls",
+      exitCode: null,
+      output: null,
+    });
+    s = run(s, { type: "item_started", subId: "s1", threadId: "t", item: startedItem });
+    expect(s.threads.t?.running["cmd-pre"]).toBe(startedItem);
+
+    // Subsequent text_append delta reuses exact streamKinds object reference even when incoming streamKind differs.
+    const d1 = apply(s, {
+      type: "text_append",
+      subId: "s1",
+      threadId: "t",
+      itemId: "m1",
+      offset: 0,
+      text: "hi",
+      streamKind: "reasoning_text",
+    }).state;
+    const kindsRef = d1.threads.t?.streamKinds;
+    const firstSeenRef = d1.threads.t?.firstSeen;
+    expect(firstSeenRef).toBeDefined();
+    const d2 = apply(d1, {
+      type: "text_append",
+      subId: "s1",
+      threadId: "t",
+      itemId: "m1",
+      offset: 2,
+      text: "!",
+      streamKind: "assistant_text",
+    }).state;
+    expect(d2.threads.t?.streamKinds).toBe(kindsRef);
+    expect(d2.threads.t?.streamKinds.m1).toBe("reasoning_text");
+    expect(d2.threads.t?.firstSeen).toBe(firstSeenRef);
+  });
+
+  it("shares WeakMap card revisions between cardRevisions.ts and @goat2/client and preserves mutable ToolOutput contract", async () => {
+    const clientRevs = await import("@goat2/client");
+    const webRevs = await import("./cardRevisions.ts");
+    const storeMod = await import("./store.ts");
+
+    const prev = { a: card("a", 1) };
+    const next = { ...prev, b: card("b", 2) };
+    webRevs.publishCardRevision(prev, next, new Set(["b"]));
+    expect(clientRevs.changedCardKeys(prev, next)).toEqual(["b"]);
+    expect(clientRevs.isPublishedReplacement(next)).toBe(true);
+
+    // Compile-time + runtime check that Web's ToolOutput, appendStream, and keepTail return contracts remain mutable.
+    const mutableOut: import("./store.ts").ToolOutput = { kind: "command_output", text: "a" };
+    mutableOut.text = "b";
+    mutableOut.rev = 2;
+    expect(mutableOut.text).toBe("b");
+
+    const appended = storeMod.appendStream(null, { offset: 0, text: "hello" });
+    if (typeof appended === "object") {
+      appended.text = "mutated";
+      appended.base = 1;
+      const tailed = storeMod.keepTail(appended, 4);
+      tailed.text = "tail";
+      tailed.base = 2;
+      expect(tailed).toEqual({ base: 2, text: "tail" });
+    }
+
+    // finishToolOutput no-op preserves outer HostState reference and >64 finished outputs prune FIFO.
+    let s = withSub();
+    for (let i = 0; i < 66; i++) {
+      s = apply(s, {
+        type: "text_append",
+        subId: "s1",
+        threadId: "t",
+        itemId: `c${i}`,
+        offset: 0,
+        text: `${i}`,
+        streamKind: "command_output",
+      }).state;
+    }
+    const finished = storeMod.finishToolOutput(s, "t", "r1");
+    expect(Object.keys(finished.toolOutput.t ?? {})).toHaveLength(64);
+    expect(finished.toolOutput.t?.c0).toBeUndefined();
+    expect(finished.toolOutput.t?.c1).toBeUndefined();
+    expect(finished.toolOutput.t?.c2?.finishedRunId).toBe("r1");
+    expect(storeMod.finishToolOutput(finished, "t", "r2")).toBe(finished);
+  });
+});

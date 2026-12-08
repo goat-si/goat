@@ -1,4 +1,29 @@
 export {
+  GOAT2_PUSH_CAPABILITY,
+  PHONE_PUSH_COALESCE_MS,
+  applyCardCursorCaughtUp,
+  cardRevision,
+  cardSnoozed,
+  cardsSettled,
+  changedCardKeys,
+  createPersistThrottle,
+  isEndedCardStatus,
+  isPublishedReplacement,
+  isStaleCardUpdate,
+  launcherChange,
+  makeLauncherOwnerIndex,
+  mergeCardCursor,
+  publishCardRevision,
+  removeRemoteFromCardCursor,
+  type CardRevision,
+  type LauncherOwnerIndex,
+  type LauncherParentRef,
+  type LauncherRef,
+  type LocalLauncherIds,
+  type PersistThrottle,
+  type SnoozeFields,
+} from "./cardSync.ts";
+export {
   createClientWatch,
   createOwnedFlags,
   type ClientWatch,
@@ -18,6 +43,20 @@ export {
   type ParsedChildWakeHeader,
 } from "./childSubagents.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
+export {
+  FLEET_SUMMARY_FIRST_FRAME_MS,
+  VISIBLE_IDLE_MACHINES,
+  VISIBLE_MACHINES_MAX,
+  applyFleetSummaryFrame,
+  createFleetSummaryState,
+  fleetMachineBusy,
+  fleetMachineOfSummary,
+  sameFleetMembers,
+  visibleFleetMachines,
+  type FleetSummaryFrame,
+  type FleetSummaryState,
+  type FleetSummaryTransition,
+} from "./fleet.ts";
 export {
   MachineInterestCoordinator,
   machineInterestSinkFromTransport,
@@ -43,7 +82,7 @@ export {
   type ThreadConfirmationTracker,
   type ThreadConfirmationTrackerOptions,
 } from "./outbox.ts";
-export type { HostTransportPort, StoragePort } from "./ports.ts";
+export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
   applyQueueFoldLine,
@@ -95,6 +134,26 @@ export {
   type SubagentTimePort,
   type SubagentTurnItemStatus,
 } from "./subagents.ts";
+export {
+  FINISHED_OUTPUTS_KEPT,
+  appendStream,
+  applyTextAppendUpdate,
+  completedInNewestRun,
+  finishToolOutputMap,
+  hasCompletedItem,
+  isToolOutputKind,
+  keepTail,
+  mergeLines,
+  newestRunId,
+  outputPersisted,
+  reopenedNative,
+  threadCursorEquals,
+  type StreamBuffer,
+  type TextAppendFrameInput,
+  type TextAppendUpdate,
+  type ToolOutput,
+  type ToolOutputKind,
+} from "./threadSync.ts";
 export { utf8ByteLength } from "./utf8.ts";
 export {
   CLIENT_FRAME_MAX_BYTES,

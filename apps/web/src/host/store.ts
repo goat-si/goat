@@ -6,7 +6,24 @@ import type {
 } from "./wire.ts";
 import { trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
-import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
+import {
+  appendStream as sharedAppendStream,
+  applyTextAppendUpdate,
+  cardsSettled,
+  finishToolOutputMap,
+  hasCompletedItem,
+  isEndedCardStatus,
+  isStaleCardUpdate,
+  isToolOutputKind,
+  keepTail as sharedKeepTail,
+  mergeLines,
+  newestRunId,
+  outputPersisted,
+  removeRemoteFromCardCursor,
+  reopenedNative,
+  type ToolOutputKind,
+} from "@goat2/client";
+import { COMMAND_OUTPUT_TAIL_UTF16, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { itemSeenKey, withFirstSeen, type FirstSeen } from "./firstSeen.ts";
@@ -157,123 +174,42 @@ export interface ToolOutput {
   finishedRunId?: string;
 }
 
-/** Finished outputs kept per thread (the newest; each is at most a command tail). */
-const FINISHED_OUTPUTS_KEPT = 64;
-
-function hasKeys(record: Record<string, unknown>): boolean {
-  for (const _ in record) return true;
-  return false;
-}
-
 /** Marks one item's live output (or every live output of the thread) finished under runId, keeping it as the row's copy
  * while the log has none; the oldest finished ones past FINISHED_OUTPUTS_KEPT go. */
 export function finishToolOutput(state: HostState, threadId: string, runId: string, itemId?: string): HostState {
   const outputs = state.toolOutput[threadId];
   if (!outputs) return state;
-  if (itemId !== undefined) {
-    const cur = outputs[itemId];
-    if (!cur || cur.finishedRunId !== undefined) return state;
-    const items: Record<string, ToolOutput> = { ...outputs, [itemId]: { ...cur, finishedRunId: runId } };
-    pruneFinishedToolOutputs(items);
-    return { ...state, toolOutput: { ...state.toolOutput, [threadId]: items } };
-  }
-  let anyUnfinished = false;
-  for (const id in outputs) {
-    const cur = outputs[id];
-    if (cur && cur.finishedRunId === undefined) {
-      anyUnfinished = true;
-      break;
-    }
-  }
-  if (!anyUnfinished) return state;
-  const items: Record<string, ToolOutput> = { ...outputs };
-  for (const id in items) {
-    const cur = items[id];
-    if (cur && cur.finishedRunId === undefined) items[id] = { ...cur, finishedRunId: runId };
-  }
-  pruneFinishedToolOutputs(items);
-  return { ...state, toolOutput: { ...state.toolOutput, [threadId]: items } };
+  const next = finishToolOutputMap(outputs, runId, itemId);
+  if (next === outputs) return state;
+  return { ...state, toolOutput: { ...state.toolOutput, [threadId]: next as Record<string, ToolOutput> } };
 }
 
-function pruneFinishedToolOutputs(items: Record<string, ToolOutput>): void {
-  const finished: string[] = [];
-  for (const id in items) {
-    if (items[id]?.finishedRunId !== undefined) finished.push(id);
-  }
-  const excess = finished.length - FINISHED_OUTPUTS_KEPT;
-  for (let i = 0; i < excess; i++) {
-    const id = finished[i];
-    if (id !== undefined) delete items[id];
-  }
+/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `appendStream`. */
+export function appendStream(
+  held: { base: number; text: string } | null,
+  frame: { offset: number; text: string; replace?: boolean | undefined },
+): { base: number; text: string } | "same" | "resync" {
+  return sharedAppendStream(held, frame);
 }
 
-/** Whether a finished item's line holds its output: inline, or in a blob (data rule 2026-12-01, ItemCompleted.blob). */
-function outputPersisted(line: { readonly item: TurnItem; readonly blob?: unknown }): boolean {
-  return typeof (line.item as { output?: unknown }).output === "string" || (line.blob !== undefined && line.blob !== null);
-}
-
-function newestRunId(lines: ThreadView["lines"]): string | null {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l && l.type === "run.started") return l.runId;
-  }
-  return null;
+/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `keepTail`. */
+export function keepTail(
+  stream: { base: number; text: string },
+  max: number,
+): { base: number; text: string } {
+  return sharedKeepTail(stream, max);
 }
 
 /** The units of a command's live output kept: the host's tail (contracts limits.ts, E2 48c281a2850; v1
  * TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
-export { COMMAND_OUTPUT_TAIL_UTF16 };
-
-/**
- * One text_append into a stream held as {base, text} (text is the stream from unit base on). replace: the host's copy
- * from offset on (a snapshot, a resync, or the tail of a command the subscriber fell behind on); offset 0 without it is
- * an older host's snapshot. Otherwise an append at the end extends it, one that overlaps what is held (with the same
- * text there) adds only what is new, and a gap past the end or a different overlap means: resync. "same" when nothing
- * new arrived.
- */
-export function appendStream(held: { base: number; text: string } | null, frame: { offset: number; text: string; replace?: boolean | undefined }): { base: number; text: string } | "same" | "resync" {
-  if (frame.replace === true) return { base: frame.offset, text: frame.text };
-  if (frame.offset === 0) {
-    // Guard duplicate/replayed offset-0 chunks (without replace: true): never truncate an already-received longer stream.
-    if (held !== null) {
-      if (held.base === 0) {
-        if (frame.text.length <= held.text.length && held.text.startsWith(frame.text)) return "same";
-      } else {
-        if (frame.text.length <= held.base) return "same";
-        if (frame.text.length <= held.base + held.text.length && held.text.startsWith(frame.text.slice(held.base))) return "same";
-      }
-    }
-    return { base: 0, text: frame.text };
-  }
-  const base = held?.base ?? 0;
-  const text = held?.text ?? "";
-  const end = base + text.length;
-  if (frame.offset > end) return "resync";
-  // Wholly before the kept start: text already seen and let go.
-  if (frame.offset + frame.text.length <= base) return "same";
-  // The part this append shares with what is held must be the same text (the host only ever appends); anything else
-  // means the copies diverged: resync. Only the held part is compared (the host may resend from before our base).
-  const from = Math.max(frame.offset, base);
-  const shared = Math.min(end, frame.offset + frame.text.length);
-  if (frame.text.slice(from - frame.offset, shared - frame.offset) !== text.slice(from - base, shared - base)) return "resync";
-  if (frame.offset + frame.text.length <= end) return "same";
-  return { base, text: text + frame.text.slice(end - frame.offset) };
-}
-
-/** A stream cut to its last max units, never between the two halves of a surrogate pair. */
-export function keepTail(stream: { base: number; text: string }, max: number): { base: number; text: string } {
-  if (stream.text.length <= max) return stream;
-  let cut = stream.text.length - max;
-  const unit = stream.text.charCodeAt(cut);
-  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1;
-  return { base: stream.base + cut, text: stream.text.slice(cut) };
-}
-export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
-
-/** Stream kinds that carry tool output (v1 RuntimeContentStreamKind, providerRuntime.ts:88-89). */
-export function isToolOutputKind(kind: ContentStreamKind | null | undefined): kind is ToolOutputKind {
-  return kind === "command_output" || kind === "file_change_output";
-}
+export {
+  COMMAND_OUTPUT_TAIL_UTF16,
+  cardsSettled,
+  isEndedCardStatus,
+  isToolOutputKind,
+  mergeLines,
+  type ToolOutputKind,
+};
 
 export const emptyState = (): HostState => ({
   cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {}, toolOutput: {},
@@ -283,14 +219,6 @@ export const emptyThread = (threadId: string, subId: string | null): ThreadView 
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, childHasOlder: false, pageReqId: null, inheritedStatus: "idle",
   streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
 });
-
-/** Merge lines by seq (dedupe, ascending). */
-export function mergeLines(a: LogLine[], b: LogLine[]): LogLine[] {
-  const bySeq = new Map<number, LogLine>();
-  for (const l of a) bySeq.set(l.seq, l);
-  for (const l of b) bySeq.set(l.seq, l);
-  return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
-}
 
 export interface ApplyResult {
   state: HostState;
@@ -306,52 +234,22 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
   return { ...state, threads: { ...state.threads, [threadId]: next } };
 }
 
-/** True when a card status means no run is currently live (needs_you keeps live run items). */
-export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
-  return status === "idle" || status === "queued" || status === "failed";
+function hasKeys(record: Record<string, unknown>): boolean {
+  for (const _ in record) return true;
+  return false;
 }
 
 /** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
 function newestRunStartedOf(lines: ReadonlyArray<LogLine>, fallback: string): string {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l && l.type === "run.started") return l.runId;
-  }
-  return fallback;
+  return newestRunId(lines) ?? fallback;
 }
 
 /** Whether a completion of run runId belongs to the thread's newest run (or no run start is held): only then does it end
  * the live stream and tool output, which are always the newest run's. A late completion of an older run whose engine
  * reused the item id leaves them (owner P1 2026-11-30). */
 function completesNewestRun(lines: ThreadView["lines"], runId: string): boolean {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l && l.type === "run.started") return l.runId === runId;
-  }
-  return true;
-}
-
-/** Whether the newest run already completed itemId (a live frame is always the newest run's; an earlier run's completion
- * of the same id is another item, owner P1 2026-11-30). With no run start held, any completion counts. */
-function completedInNewestRun(lines: ThreadView["lines"], itemId: string): boolean {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (!l) continue;
-    if (l.type === "item.completed" && l.item.id === itemId) return true;
-    if (l.type === "run.started") return false;
-  }
-  return false;
-}
-
-/** Whether itemId already has a matching item.completed line (reverse scan; stops early at its own run.started). */
-function hasCompletedItem(lines: ThreadView["lines"], itemId: string, runId: string | null): boolean {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (!l) continue;
-    if (l.type === "item.completed" && l.item.id === itemId && (runId === null || l.runId === runId)) return true;
-    if (runId !== null && l.type === "run.started" && l.runId === runId) return false;
-  }
-  return false;
+  const newest = newestRunId(lines);
+  return newest === null || newest === runId;
 }
 
 function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSeq">): boolean {
@@ -360,25 +258,6 @@ function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSe
     if (l && l.type === "run.started") return card.appliedSeq >= l.seq;
   }
   return card.appliedSeq >= (view.lines.at(-1)?.seq ?? 0);
-}
-
-// A native child can start another turn after its parent run ends, using the same item id.
-function reopenedNative(item: TurnItem, lines: ThreadView["lines"]): boolean {
-  if (!isKnownTurnItem(item) || item.type !== "subagent" || item.origin !== "provider_native" || item.status !== "running") return false;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (!line || line.type !== "item.completed" || line.item.id !== item.id) continue;
-    if (
-      !isKnownTurnItem(line.item) ||
-      line.item.type !== "subagent" ||
-      line.item.origin !== "provider_native" ||
-      line.item.runId !== item.runId ||
-      line.item.driver !== item.driver ||
-      line.item.subagentId !== item.subagentId
-    ) return false;
-    return Date.parse(item.updatedAt) > Date.parse(line.item.updatedAt);
-  }
-  return false;
 }
 
 /** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run, when the
@@ -440,12 +319,6 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
-/** Every card the host has is here: caught up, and no machine's cards are being sent again after its reset. A card that
- * is missing now is really gone (or not made yet), not on its way back. */
-export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesReplaying">): boolean {
-  return state.cardsCaughtUp && (state.machinesReplaying?.length ?? 0) === 0;
-}
-
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
@@ -477,11 +350,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           }
           cards = kept;
         }
-        let cardCursor = state.cardCursor;
-        if (state.cardCursor !== null && state.cardCursor.remotes?.some((r) => r.nodeId === nodeId)) {
-          const remotes = state.cardCursor.remotes.filter((r) => r.nodeId !== nodeId);
-          cardCursor = { epoch: state.cardCursor.epoch, cardSeq: state.cardCursor.cardSeq, ...(remotes.length > 0 ? { remotes } : {}) };
-        }
+        const cardCursor = removeRemoteFromCardCursor(state.cardCursor, nodeId);
         const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
         return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
       }
@@ -491,7 +360,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId !== state.cardsSubId) return none(state);
       const key = threadKey(frame.card.id, frame.card.machine);
       const prev = state.cards[key];
-      if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
+      if (isStaleCardUpdate(prev, frame.card)) return none(state);
       const nextCard = presentFenced(frame.card);
       if (prev === nextCard) {
         return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, key, nextCard) : state);
@@ -667,46 +536,22 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "text_append": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      let output = state.toolOutput[frame.threadId]?.[frame.itemId];
-      if (output?.finishedRunId !== undefined) {
-        // A finished output is never written again; a stream for its id is a later run's (an engine reused the id).
-        if (newestRunId(t.lines) === output.finishedRunId || completedInNewestRun(t.lines, frame.itemId)) return none(state);
-        output = undefined;
+      const update = applyTextAppendUpdate(
+        { lines: t.lines, streaming: t.streaming, streamKinds: t.streamKinds, toolOutput: state.toolOutput[frame.threadId] },
+        frame,
+      );
+      if (update.kind === "noop") return none(state);
+      if (update.kind === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+      if (update.kind === "tool_output") {
+        const value: ToolOutput = { ...update.value };
+        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [update.itemId]: value } } });
       }
-      if (output !== undefined || isToolOutputKind(frame.streamKind)) {
-        // An item the log finished never gets a live entry again: no snapshot, replace (any offset) or append (lane E's G12
-        // review P1 on 8a5139c: a bounded command-tail replace after item.completed won over the logged output).
-        if (output === undefined && completedInNewestRun(t.lines, frame.itemId)) {
-          return none(state);
-        }
-        // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
-        // command output (base: what is not kept, shown as v1's "Earlier output not shown").
-        const next = appendStream(output ? { base: output.base ?? 0, text: output.text } : null, frame);
-        if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-        if (next === "same") return none(state);
-        const kind = output?.kind ?? (frame.streamKind as ToolOutputKind);
-        const kept = kind === "command_output" ? keepTail(next, COMMAND_OUTPUT_TAIL_UTF16) : next;
-        const replaced = output !== undefined && (frame.replace === true || frame.offset === 0);
-        const rev = (output?.rev ?? 0) + (replaced ? 1 : 0);
-        const value: ToolOutput = { kind, text: kept.text, ...(kept.base > 0 ? { base: kept.base } : {}), ...(rev > 0 ? { rev } : {}) };
-        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
-      }
-      const have = t.streaming[frame.itemId];
-      if (have === undefined && completedInNewestRun(t.lines, frame.itemId)) {
-        return none(state);
-      }
-      // Streamed text is held whole (only command output is ever cut by the host, base > 0): a replace sets it.
-      const next = appendStream(have === undefined ? null : { base: 0, text: have }, { text: frame.text, replace: frame.replace, offset: frame.replace === true ? 0 : frame.offset });
-      if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-      if (next === "same") return none(state);
       // The item's first delta fixes its kind; reuse streamKinds reference on every subsequent delta.
-      const existingKind = t.streamKinds[frame.itemId];
-      const desiredKind = existingKind ?? frame.streamKind ?? "assistant_text";
-      const nextStreamKinds = existingKind === desiredKind ? t.streamKinds : { ...t.streamKinds, [frame.itemId]: desiredKind };
+      const nextStreamKinds = update.streamKindChanged ? { ...t.streamKinds, [update.itemId]: update.streamKind } : t.streamKinds;
       return none(withThread(state, frame.threadId, (v) => {
-        const streamed = { ...v, streaming: { ...v.streaming, [frame.itemId]: next.text }, streamKinds: nextStreamKinds };
+        const streamed = { ...v, streaming: { ...v.streaming, [update.itemId]: update.text }, streamKinds: nextStreamKinds };
         // A stream's first text is when its row shows (the timeline draws a live stream in the newest run).
-        return have === undefined ? withFirstSeen(streamed, itemSeenKey(newestRunId(v.lines), frame.itemId)) : streamed;
+        return update.isFirstDelta ? withFirstSeen(streamed, itemSeenKey(newestRunId(v.lines), update.itemId)) : streamed;
       }));
     }
     case "thread_usage": {

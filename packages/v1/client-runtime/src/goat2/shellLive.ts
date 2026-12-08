@@ -1,6 +1,7 @@
 // Helpers of the live shell (shellMethod.ts) kept apart so that file stays small: value equality for project rows,
 // one per-flush index of remote machines' cards and inbox items, and the throttle of the persisted baseline.
 import type { OrchestrationProjectShell } from "@goat/contracts";
+import { createPersistThrottle } from "@goat2/client";
 import type { DecisionItem, ThreadCard } from "@goat2/contracts-rs";
 import { DateTime } from "effect";
 
@@ -124,33 +125,8 @@ export const SHELL_BASELINE_PERSIST_EVERY_MS = 2_000;
  * second. Timers only, so it follows the clock the shell's own batching uses.
  */
 export function makePersistThrottle(write: () => void, everyMs: number) {
-  let cooling: ReturnType<typeof setTimeout> | null = null;
-  let pending = false;
-  const cool = () => {
-    cooling = setTimeout(() => {
-      cooling = null;
-      if (!pending) return;
-      pending = false;
-      write();
-      cool();
-    }, everyMs);
-  };
-  return {
-    request: () => {
-      if (cooling !== null) {
-        pending = true;
-        return;
-      }
-      write();
-      cool();
-    },
-    /** Writes a request still waiting for its window, then stops the timer. */
-    close: () => {
-      if (cooling !== null) clearTimeout(cooling);
-      cooling = null;
-      if (!pending) return;
-      pending = false;
-      write();
-    },
-  };
+  return createPersistThrottle<ReturnType<typeof setTimeout>>(write, everyMs, {
+    setTimeout: (callback, ms) => setTimeout(callback, ms),
+    clearTimeout: (handle) => clearTimeout(handle),
+  });
 }
