@@ -85,3 +85,8 @@ Rebased onto `3e5939bfeb`. Helper tests (four), formatting, contract generation 
 round trips (44), fake-host/port unit tests (55), browser tests (nine), workspace typecheck,
 ratchets, v1-lift, all-target clippy and the host-core/host test-target check passed. The
 standalone forge suite passed 422 tests and host wiring passed 71 tests.
+
+After rebasing onto `8b7c015b73`, the host test-target check failed to compile because the
+new quota integration changed `restore_frame` to require the active helper generation.
+The parent dispatch now passes that generation, matching the other scoped reads. Verification
+of the fix is in progress.
