@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "撤销其他全部设备",
   "settings.devices.scanDetail": "手机随后会显示一个六位数代码；若与此处一致，请在此接受。",
   "settings.devices.scanTitle": "用手机上的 GOAT 扫描",
+  "settings.devices.statusWait": "这台电脑尚未报告其连接设置。请稍后再试。",
   "settings.devices.title": "可连接的设备",
   "settings.devices.wantsToConnect": "{name} 请求连接",
   "settings.devices.windowsSignIn": "Windows 电脑通过 GOAT 账户与手机连接。请在这台电脑上登录以配对手机。"

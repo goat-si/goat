@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "ほかをすべて取り消す",
   "settings.devices.scanDetail": "スマートフォンに 6 桁のコードが表示されます。一致する場合は、ここで承認してください。",
   "settings.devices.scanTitle": "スマートフォンの GOAT でスキャンしてください",
+  "settings.devices.statusWait": "このコンピュータはまだ接続設定を報告していません。しばらくしてからもう一度お試しください。",
   "settings.devices.title": "接続できるデバイス",
   "settings.devices.wantsToConnect": "{name} が接続を求めています",
   "settings.devices.windowsSignIn": "Windows コンピュータは GOAT アカウントを通じてスマートフォンと接続します。スマートフォンをペアリングするには、このコンピュータでサインインしてください。"

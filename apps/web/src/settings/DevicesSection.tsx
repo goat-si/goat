@@ -10,7 +10,7 @@ import type { CommandResult } from "../host/wire.ts";
 import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIdentity.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
-import { useLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
+import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -100,7 +100,6 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   // Without an account this machine has no relay, so a phone reaches it only over Pen's direct listener on Tailscale
   // or this network, which stays closed until the person turns connections on (docs/design/pen-lan-off.md rule 1;
   // never on Windows, rule 3). Pairing then offers that choice instead of failing with the host's no-path refusal.
-  const lan = useLanConnections(client);
   const [offer, setOffer] = useState<"lan" | "windows" | null>(null);
   // The wait for Pen's listener after "Turn on and pair": Cancel and leaving the page abort it, so no invite follows.
   const offerWait = useRef<AbortController | null>(null);
@@ -155,8 +154,26 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
     if (result.ok && result.value?.phoneInvite) setInvite(result.value.phoneInvite);
     return result;
   };
-  const pair = () => {
+  // One pairing at a time, from the status read through Turn on and pair to the invite (review r2): a second invite
+  // would replace the first at the host and leave a dead QR.
+  const pairing = busy.has("status") || busy.has("lan") || busy.has("invite");
+  const setBusyKey = (key: string, on: boolean) => setBusy((s) => {
+    const n = new Set(s);
+    if (on) n.add(key); else n.delete(key);
+    return n;
+  });
+  const pair = () => void (async () => {
+    if (pairing) return;
     setNote(null);
+    // This connection's status, never the feed's null between a reconnect and the host's first status.
+    setBusyKey("status", true);
+    const read = await readLanConnections(client);
+    setBusyKey("status", false);
+    if (read.kind === "timeout") {
+      setNote(webT("settings.devices.statusWait"));
+      return;
+    }
+    const lan = read.lan;
     // An identity not read yet counts as no account: asking costs a click, guessing wrong loses the phone later.
     if (accountless !== false && lan !== null) {
       // Only a saved "on" counts: a live Add a machine lease ends within 10 minutes and an undecided setting (a node
@@ -168,8 +185,8 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
       }
     }
     setOffer(null);
-    void run("invite", createInvite);
-  };
+    await run("invite", createInvite);
+  })();
   // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
   // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
   const turnOnAndPair = () => void run("lan", async () => {
@@ -214,8 +231,8 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
               onClick={() => remove(phones, phones.length === 1 ? webT("settings.devices.confirmRevokeOne") : webT("settings.devices.confirmRevokeMany", { count: phones.length }))}>{webT("settings.devices.revokeAllOthers")}</button>
             : null}
-          <button type="button" data-devices-pair="" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
-            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
+          <button type="button" data-devices-pair="" disabled={pairing || phones.length >= max} onClick={pair}
+            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: pairing || phones.length >= max ? 0.5 : 1 }}>
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
             {webT("settings.devices.pairDevice")}
           </button>

@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "Alle anderen widerrufen",
   "settings.devices.scanDetail": "Das Handy zeigt dann einen sechsstelligen Code an. Akzeptiere ihn hier, wenn er übereinstimmt.",
   "settings.devices.scanTitle": "Mit GOAT auf deinem Handy scannen",
+  "settings.devices.statusWait": "Dieser Computer hat seine Verbindungseinstellungen noch nicht gemeldet. Versuche es gleich noch einmal.",
   "settings.devices.title": "Geräte, die sich verbinden können",
   "settings.devices.wantsToConnect": "{name} möchte sich verbinden",
   "settings.devices.windowsSignIn": "Windows-Computer verbinden sich über ein GOAT-Konto mit Telefonen. Melde dich auf diesem Computer an, um ein Telefon zu koppeln."

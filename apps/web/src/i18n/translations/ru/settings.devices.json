@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "Отозвать все остальные",
   "settings.devices.scanDetail": "Затем телефон покажет шестизначный код. Если он совпадает, подтвердите его здесь.",
   "settings.devices.scanTitle": "Отсканируйте в GOAT на телефоне",
+  "settings.devices.statusWait": "Этот компьютер ещё не сообщил настройки подключения. Повторите попытку через мгновение.",
   "settings.devices.title": "Устройства, которые могут подключаться",
   "settings.devices.wantsToConnect": "{name} хочет подключиться",
   "settings.devices.windowsSignIn": "Компьютеры с Windows подключаются к телефонам через аккаунт GOAT. Войдите на этом компьютере, чтобы связать телефон."

@@ -30,6 +30,34 @@ export function useLanConnections(client: HostClient | null): LanConnectionsStat
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
+/** The switch as this connection's host_status reports it; lan null in a status: a host without the switch. */
+export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" };
+
+/**
+ * Waits for this connection's host_status: between a (re)connect and the host's first status the feed holds null,
+ * which must not read as "a host without the switch" (review r2: a cached phone capacity keeps Pair a device on screen
+ * through a reconnect).
+ */
+export function readLanConnections(client: HostClient, timeoutMs = 10_000): Promise<LanRead> {
+  return new Promise((resolve) => {
+    let done = false;
+    let stop: (() => void) | null = null;
+    const finish = (result: LanRead) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stop?.();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
+    stop = client.watchHostStatus((status) => {
+      if (status !== null) finish({ kind: "known", lan: (status as { lanConnections?: LanConnectionsStatus }).lanConnections ?? null });
+    });
+    if (done) stop();
+  });
+}
+
 /** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), no answer in time, or the
  * person left (aborted). */
 export type ListenerWait =

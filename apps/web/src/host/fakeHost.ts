@@ -1173,6 +1173,13 @@ export class FakeHost implements Transport {
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
+  /** Tests: host_status frames wait (a reconnect before the host's first status) until releaseHostStatus(). */
+  private hostStatusHeld = false;
+  holdHostStatus() { this.hostStatusHeld = true; }
+  releaseHostStatus() {
+    this.hostStatusHeld = false;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** Tests: the thread's native engine session (the real host sets it when the engine starts a session). */
   setEngineRef(threadId: string, engineRef: ThreadCard["engineRef"]) {
     const t = this.world.threads[threadId];
@@ -1426,7 +1433,7 @@ export class FakeHost implements Transport {
         return;
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
-        this.emitHostStatus(frame.subId);
+        if (!this.hostStatusHeld) this.emitHostStatus(frame.subId);
         return;
       }
       case "subscribe_fleet": {

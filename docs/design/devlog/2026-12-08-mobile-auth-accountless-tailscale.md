@@ -70,6 +70,19 @@ Observed on `c4eb1a2412` (lidge, Linux), 2026-12-08:
 NOT RUN: cargo tests or clippy (no Rust changed); a real iPhone Safari / Android Chrome tap against a live host; a
 device pairing over Tailscale with a fresh accountless Dev install; Electron Dev app sign-in.
 
+## Review history
+
+- Round 1 (codex gpt-6.1-terra xhigh, on `c4eb1a2412`): CHANGES. P1: a status without `direct` counted as listening;
+  P1: pairing went ahead with the identity unknown, an Add a machine lease live or the setting undecided, so a phone
+  could pair over a temporary opening and lose the machine when it closed; P2: Cancel or leaving during the wait still
+  made an invite. Fixed red-first: only a reported address counts (`lanConnectionsStore.test.ts`), the offer shows
+  unless the identity is known signed in and the saved setting is on, an AbortController stops the wait and cancels a
+  late invite (6 new tests, red before).
+- Round 2 (same reviewer): CHANGES. P1: after a reconnect the phone list keeps its capacity while host_status is
+  still null, so a click could pair with the switch unknown; P2: Pair a device stayed enabled during Turn on and pair.
+  Fixed red-first: Pair reads this connection's host_status first (`readLanConnections`; a host without the switch
+  answers a status with no `lanConnections`), and one pairing runs at a time (2 new tests, red before).
+
 ## Open Gaps
 
 - P2: a localized host refusal for a real no-path case (no private or Tailscale address at all) still needs its own

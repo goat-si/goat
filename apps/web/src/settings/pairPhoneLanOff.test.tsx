@@ -231,3 +231,41 @@ describe("pairing never rides a temporary opening or an unanswered state (review
     expect(qr(container)).not.toBeNull();
   });
 });
+describe("pairing waits for this connection's status and runs one at a time (review r2)", () => {
+  it("after a reconnect, waits for the host's status before pairing, and asks while only a lease keeps Pen listening", async () => {
+    const { fake, client, container } = await mount(noAccount, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({ setting: false });
+    });
+    await client.lanLease("add-machine-dialog", false);
+    await settle();
+    fake.holdHostStatus();
+    act(() => fake.drop());
+    await settle();
+    act(() => fake.reconnect());
+    await settle();
+    const pairButton = container.querySelector<HTMLButtonElement>("[data-devices-pair]");
+    expect(pairButton, "the phone list keeps its capacity across the reconnect").not.toBeNull();
+    act(() => pairButton!.click());
+    await settle();
+    expect(fake.phoneInviteCalls, "no invite while the switch's state is unknown").toBe(0);
+    act(() => fake.releaseHostStatus());
+    await settle();
+    expect(offer(container)).not.toBeNull();
+    expect(fake.phoneInviteCalls).toBe(0);
+  });
+
+  it("keeps Pair a device disabled while turning connections on and waiting for Pen", async () => {
+    const { fake, container } = await mount(noAccount, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({ setting: false, holdListener: true });
+    });
+    await click(container, "Pair a device");
+    await click(container, TURN_ON);
+    expect(container.querySelector<HTMLButtonElement>("[data-devices-pair]")?.disabled).toBe(true);
+    act(() => fake.openLanListener());
+    await settle();
+    expect(fake.phoneInviteCalls).toBe(1);
+    expect(container.querySelector<HTMLButtonElement>("[data-devices-pair]")?.disabled).toBe(false);
+  });
+});

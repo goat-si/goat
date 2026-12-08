@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "Révoquer tous les autres",
   "settings.devices.scanDetail": "Le téléphone affiche alors un code à six chiffres ; acceptez-le ici s’il correspond.",
   "settings.devices.scanTitle": "Scannez avec GOAT sur votre téléphone",
+  "settings.devices.statusWait": "Cet ordinateur n'a pas encore indiqué ses réglages de connexion. Réessayez dans un instant.",
   "settings.devices.title": "Appareils pouvant se connecter",
   "settings.devices.wantsToConnect": "{name} souhaite se connecter",
   "settings.devices.windowsSignIn": "Les ordinateurs Windows se connectent aux téléphones via un compte GOAT. Connectez-vous sur cet ordinateur pour associer un téléphone."

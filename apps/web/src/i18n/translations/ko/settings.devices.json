@@ -28,6 +28,7 @@
   "settings.devices.revokeAllOthers": "다른 기기 모두 해제",
   "settings.devices.scanDetail": "휴대폰에 6자리 코드가 뜨면 일치하는지 확인한 뒤 여기서 수락해주세요.",
   "settings.devices.scanTitle": "휴대폰 GOAT 앱으로 스캔하세요",
+  "settings.devices.statusWait": "이 컴퓨터가 아직 연결 설정을 알려 주지 않았어요. 잠시 후 다시 시도하세요.",
   "settings.devices.title": "연결 가능한 기기",
   "settings.devices.wantsToConnect": "{name}에서 연결을 요청했어요",
   "settings.devices.windowsSignIn": "Windows 컴퓨터는 GOAT 계정을 통해 휴대폰과 연결돼요. 휴대폰을 페어링하려면 이 컴퓨터에서 로그인하세요."
