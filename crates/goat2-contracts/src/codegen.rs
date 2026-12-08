@@ -1288,6 +1288,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_action_mcp_input",
         "pull_request_action_mcp_result",
         "machine_ref",
+        "machine_decommission_record",
+        "machine_decommission_options",
         "direct_route",
         "host_engine_group",
         "server_owner_log_line",

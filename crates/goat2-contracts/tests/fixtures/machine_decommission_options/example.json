@@ -1,0 +1,14 @@
+{
+  "mode": "wait_for_active_runs",
+  "waitTimeoutSecs": 3600,
+  "wipe": {
+    "goatData": true,
+    "worktrees": true,
+    "providerAuth": false,
+    "caches": true
+  },
+  "uninstall": true,
+  "leaveMesh": true,
+  "forgetAcrossFleet": true,
+  "powerOff": "provider_hook"
+}
