@@ -62,7 +62,7 @@ use circuit_guard::{
 };
 use handlers::{PLAN_MODE_ASK_REPORT_PATHS, compact_signature, dispatch};
 pub use handlers::{brain_fenced_path, plan_mode_allows_path};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use http::router_with_service;
 pub use http::{router, router_with_challenge_store, router_with_circuit_breaker};
 pub(super) use listen_sessions::ListenSessionTracker;
