@@ -291,6 +291,7 @@ impl TurnProjector {
     }
 
     /// [Self::item] at an ordinal taken before (a tool shown running keeps its place).
+    // discipline-allow: suppression-reason moved unchanged from items.rs
     #[allow(clippy::too_many_arguments)]
     fn item_at(
         &self,
