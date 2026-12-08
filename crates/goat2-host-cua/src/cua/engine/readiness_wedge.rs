@@ -19,6 +19,17 @@ pub(super) fn is_valid_driver_executable(path: &std::path::Path) -> bool {
     true
 }
 
+/// Readiness for a typed platform preflight block ([crate::cua::permissions::linux_session_gate]
+/// or [crate::cua::permissions::PlatformPreflightDiagnostics::blocking_code]): the code itself,
+/// with its own next step.
+pub(super) fn linux_session_not_ready(code: Option<&'static str>) -> Option<AppReadiness> {
+    let code = code?;
+    Some(AppReadiness::NotReady {
+        code,
+        next_step: crate::cua::permissions::linux_preflight_next_step(code),
+    })
+}
+
 /// Evaluates cross-OS (non-macOS) readiness from the resolved executable path and live
 /// `permissions::probe_platform_preflight` diagnostics, failing closed on missing/invalid
 /// executables or any blocking preflight condition.
@@ -39,6 +50,9 @@ pub(super) fn evaluate_non_macos_readiness(
         };
     }
     if preflight.has_blocking() {
+        if let Some(ready) = linux_session_not_ready(preflight.blocking_code) {
+            return ready;
+        }
         let missing_uia = preflight
             .blocking_issues
             .iter()

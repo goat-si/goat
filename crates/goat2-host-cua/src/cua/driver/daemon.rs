@@ -24,8 +24,9 @@ thread_local! {
 }
 
 /// Test-only: overrides [DAEMON_START_TIMEOUT] for driver starts on the current thread until the
-/// returned guard drops (also on panic), which restores the previous value.
-#[cfg(test)]
+/// returned guard drops (also on panic), which restores the previous value. Its only callers are
+/// Unix tests.
+#[cfg(all(test, unix))]
 #[must_use = "the override ends when the guard drops"]
 pub(crate) fn override_daemon_start_timeout_for_current_thread(
     timeout: Duration,
@@ -34,12 +35,12 @@ pub(crate) fn override_daemon_start_timeout_for_current_thread(
     DaemonStartTimeoutGuard { previous }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct DaemonStartTimeoutGuard {
     pub(super) previous: Option<Duration>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for DaemonStartTimeoutGuard {
     fn drop(&mut self) {
         DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.set(self.previous));

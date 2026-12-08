@@ -823,3 +823,34 @@ fn refused_app_reply_preserves_structured_human_yield_metadata() {
     assert_eq!(reply.value["refusal"]["idleMs"], 180);
     assert_eq!(reply.value["refusal"]["retryAfterMs"], 1500);
 }
+#[test]
+fn linux_preflight_blocks_answer_with_their_typed_code() {
+    let mut headless = super::super::permissions::PlatformPreflightDiagnostics::default();
+    headless
+        .blocking_issues
+        .push("No graphical Linux display session detected.".to_owned());
+    headless.blocking_code = Some("no_display");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("cua-driver");
+    std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(
+        evaluate_non_macos_readiness(Some(&exe), &headless),
+        AppReadiness::NotReady {
+            code: "no_display",
+            next_step: super::super::permissions::linux_preflight_next_step("no_display"),
+        }
+    );
+    assert_eq!(linux_session_not_ready(None), None);
+    assert!(matches!(
+        linux_session_not_ready(Some("dbus_session_unavailable")),
+        Some(AppReadiness::NotReady {
+            code: "dbus_session_unavailable",
+            ..
+        })
+    ));
+}
