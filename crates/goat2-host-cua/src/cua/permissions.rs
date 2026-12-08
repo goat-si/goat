@@ -24,7 +24,7 @@ pub use self::signature::*;
 pub use self::status::*;
 pub use self::windows_preflight::*;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(crate) use self::linux_preflight::probe_linux_preflight_from_env;
 #[cfg(target_os = "linux")]
 pub(crate) use self::linux_preflight::{probe_gnome_shell_major_for_env, probe_linux_session_gate};

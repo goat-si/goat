@@ -23,7 +23,8 @@ import {
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "../../goat2/files/fileReadError.ts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useStableCallback } from "../../../hooks/useStableCallback";
 
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
@@ -248,11 +249,7 @@ export function useDirectoryEntries(
   // Keep `load` identity stable across renders so callers (such as FileBrowserPanel's
   // `useEffect(..., [load, selectedPath])`) do not re-trigger ancestor loads in a loop
   // when a failed directory listing updates pending/loadingDirectories/errors state.
-  const stableLoad = useCallback(
-    (directoryPath: string, refresh = false, silent = false): Promise<void> =>
-      loadRef.current(directoryPath, refresh, silent),
-    [],
-  );
+  const stableLoad = useStableCallback(load);
 
   /** Watches the root and the open folders the tree has listed; called after rows draw and listings land. */
   function syncWatch() {
