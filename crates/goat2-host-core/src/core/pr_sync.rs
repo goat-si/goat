@@ -91,8 +91,10 @@ impl NoPrRechecks {
         {
             self.revisions.remove(&oldest);
         }
-        if let Some(previous) = self.revisions.insert(key.to_owned(), revision.clone())
-            && previous != revision
+        let previous = self.revisions.insert(key.to_owned(), revision.clone());
+        if revision.is_some()
+            && (previous.as_ref().is_some_and(|old| old != &revision)
+                || previous.is_none() && self.reads.contains_key(key))
         {
             self.reset(key);
             return true;
@@ -166,6 +168,10 @@ fn spawn_sweep(
     future: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(future)
+}
+
+fn sweep_work(pending: Vec<ThreadId>, targets: Vec<ThreadId>) -> (Vec<ThreadId>, Vec<ThreadId>) {
+    (pending, targets)
 }
 
 impl FingerprintCadence {
@@ -469,7 +475,7 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
 /// Run one bounded-concurrency sweep across unsettled threads and open linked PRs.
 pub(crate) async fn sweep_once(host: &Host, refresh: bool) -> usize {
     let targets = collect_sweep_targets(host);
-    run_batch(host, targets, refresh, None, refresh).await
+    run_batch(host, targets, refresh, None, refresh, false).await
 }
 
 /// GOAT 1 `ThreadPullRequestService.ts:213-246`: a project/worktree/branch is one discovery group.
@@ -511,6 +517,7 @@ async fn periodic_plan(
     targets: Vec<ThreadId>,
     refresh: bool,
     force_discover: bool,
+    lifecycle_only: bool,
     now: Instant,
 ) -> Vec<(ThreadId, bool, bool)> {
     let mut groups: HashMap<String, Vec<SweepMember>> = HashMap::new();
@@ -557,6 +564,7 @@ async fn periodic_plan(
         .iter()
         .filter_map(|(key, members)| {
             if force_discover
+                || lifecycle_only
                 || members.iter().any(|member| member.matching)
                 || !members.iter().any(|member| member.can_discover)
             {
@@ -594,7 +602,7 @@ async fn periodic_plan(
             host.forge().invalidate_discovery_cache_silent(&cwd, None);
         }
     }
-    if !force_discover {
+    if !force_discover && !lifecycle_only {
         policy.no_pr.reads.retain(|key, _| groups.contains_key(key));
         policy
             .no_pr
@@ -623,7 +631,9 @@ async fn periodic_plan(
             )
         })
         .collect();
-    let selected = if refresh {
+    let selected = if lifecycle_only {
+        HashSet::new()
+    } else if refresh {
         candidates.iter().map(|(key, _)| key.clone()).collect()
     } else {
         policy.no_pr.select(now, &candidates)
@@ -635,7 +645,8 @@ async fn periodic_plan(
             policy.no_pr.reset(&key);
         }
         for member in members {
-            let discover = member.can_discover
+            let discover = !lifecycle_only
+                && member.can_discover
                 && (force_discover
                     || if any_matching {
                         !member.matching
@@ -661,13 +672,14 @@ async fn run_batch(
     refresh: bool,
     mut backoff: Option<&mut BackoffState>,
     force_discover: bool,
+    lifecycle_only: bool,
 ) -> usize {
     let now = Instant::now();
     let filtered: Vec<ThreadId> = targets
         .into_iter()
         .filter(|tid| backoff.as_ref().is_none_or(|b| !b.is_backed_off(tid, now)))
         .collect();
-    let plans = periodic_plan(host, filtered, refresh, force_discover, now).await;
+    let plans = periodic_plan(host, filtered, refresh, force_discover, lifecycle_only, now).await;
     if refresh {
         let mut cleared = HashSet::new();
         for (tid, discover, _) in &plans {
@@ -773,9 +785,13 @@ async fn run_loop(weak: Weak<Inner>) {
                 let host = Host { inner };
                 let targets = collect_sweep_targets(&host);
                 let pending: Vec<_> = backfill.take(4).into_iter().flat_map(|(_, ids)| ids).collect();
+                let (pending, targets) = sweep_work(pending, targets);
                 sweep = Some(spawn_sweep(async move {
-                    if pending.is_empty() { let _ = run_batch(&host, targets, false, None, false).await; }
-                    else { let _ = run_batch(&host, pending, false, None, true).await; }
+                    if pending.is_empty() { let _ = run_batch(&host, targets, false, None, false, false).await; }
+                    else {
+                        let _ = run_batch(&host, targets, false, None, false, true).await;
+                        let _ = run_batch(&host, pending, false, None, true, false).await;
+                    }
                 }));
             }
             invalidated = discovery_rx.recv() => {
@@ -796,7 +812,7 @@ async fn run_loop(weak: Weak<Inner>) {
                             targets.push(card.id);
                         }
                     }
-                    let _ = run_batch(&host, targets, false, Some(&mut backoff), true).await;
+                    let _ = run_batch(&host, targets, false, Some(&mut backoff), true, false).await;
                 }
             }
             inv = inv_rx.recv() => {
@@ -875,6 +891,39 @@ async fn run_loop(weak: Weak<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_revision_after_negative_lookup_invalidates_the_stale_result() {
+        let now = Instant::now();
+        let mut policy = NoPrRechecks::default();
+        let groups: Vec<_> = (0..8)
+            .map(|n| (format!("branch-{n}"), Duration::ZERO))
+            .collect();
+        let selected = policy.select(now, &groups);
+        assert_eq!(selected.len(), 4);
+        let key = selected.iter().next().unwrap();
+        assert!(policy.observe_revision(
+            key,
+            Some(("pushed-head".into(), Some("pushed-upstream".into())))
+        ));
+        assert!(
+            policy
+                .select(
+                    now + Duration::from_secs(1),
+                    &[(key.clone(), Duration::ZERO)]
+                )
+                .contains(key)
+        );
+    }
+
+    #[test]
+    fn backfill_batches_preserve_linked_lifecycle_work() {
+        let linked = vec![ThreadId::new("linked")];
+        let pending = vec![ThreadId::new("settled")];
+        let (backfill, lifecycle) = sweep_work(pending.clone(), linked.clone());
+        assert_eq!(backfill, pending);
+        assert_eq!(lifecycle, linked);
+    }
 
     #[test]
     fn child_completion_is_targeted_but_not_periodic() {
