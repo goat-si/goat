@@ -202,5 +202,6 @@ test("GraphQL RATE_LIMITED with no quota headers pauses GraphQL rather than core
 test("ambiguous rate-limit text remains secondary, but explicit secondary text wins over a GraphQL type", async () => {
   const { rateLimitKind } = await import("../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts");
   assert.equal(rateLimitKind({ headers: {}, graphqlErrors: [{ message: "rate limit" }] }), "secondary");
+  assert.equal(rateLimitKind({ headers: {}, graphqlErrors: [{ message: "API rate limit already exceeded" }] }), "primary");
   assert.equal(rateLimitKind({ headers: { "x-ratelimit-remaining": "0" }, body: "secondary rate limit", graphqlErrors: [{ type: "RATE_LIMITED" }] }), "secondary");
 });

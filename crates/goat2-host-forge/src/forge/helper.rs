@@ -2164,12 +2164,12 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                     );
                 }
             }
-            if apply_snapshot && has_snapshot {
-                if let Some(identity) = identity {
-                    if !commit_snapshot_revision(generation, identity, revision, &pending) {
-                        return false;
-                    }
-                }
+            if apply_snapshot
+                && has_snapshot
+                && let Some(identity) = identity
+                && !commit_snapshot_revision(generation, identity, revision, &pending)
+            {
+                return false;
             }
             Some(pending.calls.remove(&id).expect("pending call").answer)
         } else if let Some(late) = pending.late.remove(&id) {
@@ -2307,12 +2307,12 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                     );
                 }
             }
-            if apply_snapshot && has_snapshot {
-                if let Some(identity) = late.identity.as_ref() {
-                    if !commit_snapshot_revision(generation, identity, revision, &pending) {
-                        return false;
-                    }
-                }
+            if apply_snapshot
+                && has_snapshot
+                && let Some(identity) = late.identity.as_ref()
+                && !commit_snapshot_revision(generation, identity, revision, &pending)
+            {
+                return false;
             }
             if matches!(late.kind, LateKind::Cancel)
                 && !matches!(&result, Ok(value) if value.as_object().is_some_and(|object| object.is_empty()))
@@ -4138,7 +4138,7 @@ mod credential_writer_tests {
                     },
                 );
             }
-            let mut frame = json!({"id": id, "snapshotRevision": revision, "pauses": pauses, "quota": [{"resource":"graphql", "limit":5000, "remaining": if revision % 2 == 0 {0} else {5000}, "resetAtMs":until, "restored":false}]});
+            let mut frame = json!({"id": id, "snapshotRevision": revision, "pauses": pauses, "quota": [{"resource":"graphql", "limit":5000, "remaining": if revision.is_multiple_of(2) {0} else {5000}, "resetAtMs":until, "restored":false}]});
             if cancelled {
                 frame["error"] = json!({"code":"cancelled", "message":"cancelled"});
             } else {
