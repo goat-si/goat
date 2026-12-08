@@ -4,6 +4,12 @@ import * as NodePath from "node:path";
 import { hashSource } from "generaltranslation/id";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  extractIcuPlaceholders,
+  scanGtCallsInSource,
+  type ExtractedGtCall,
+} from "./catalogScanner.test-support";
+
 // `gt generate` cannot rebuild these catalogs here (screens take useGT through I18nProvider), so
 // this contract is what keeps them in step with the strings the app renders.
 const mobileRoot = NodePath.resolve(__dirname, "../..");
@@ -16,47 +22,117 @@ function readCatalog(locale: string): Record<string, string> {
   return JSON.parse(NodeFS.readFileSync(NodePath.join(translationsDir, `${locale}.json`), "utf8"));
 }
 
-function gtCalls() {
-  const literals: Array<{
-    readonly file: string;
-    readonly source: string;
-    readonly context: string | undefined;
-  }> = [];
+function scanMobileGtCalls() {
+  const literals: ExtractedGtCall[] = [];
   const nonLiterals: string[] = [];
+  const invalidOptions: string[] = [];
   const files = NodeFS.readdirSync(NodePath.join(mobileRoot, "src"), { recursive: true })
     .map(String)
-    .filter((file) => /\.tsx?$/.test(file) && !/\.(test\.tsx?|d\.ts)$/.test(file));
+    .filter(
+      (file) =>
+        /\.tsx?$/.test(file) &&
+        !/\.(test\.tsx?|test-support\.tsx?|d\.ts)$/.test(file) &&
+        !file.startsWith("i18n/"),
+    );
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(mobileRoot, "src", file), "utf8");
-    for (const call of text.matchAll(/(?<![.\w])gt\(\s*/g)) {
-      const rest = text.slice((call.index ?? 0) + call[0].length);
-      const literal = /^"((?:[^"\\\n]|\\.)*)"/.exec(rest);
-      if (!literal) {
-        nonLiterals.push(`${file}: ${rest.slice(0, 40)}`);
-        continue;
-      }
-      // GT hashes a string together with its $context, as gt("Copy", { $context: "verb" }).
-      const context = /^\s*,\s*\{\s*\$context:\s*"([^"]*)"/.exec(rest.slice(literal[0].length));
-      literals.push({ file, source: JSON.parse(literal[0]), context: context?.[1] });
-    }
+    const result = scanGtCallsInSource(file, text);
+    literals.push(...result.literals);
+    nonLiterals.push(...result.nonLiterals);
+    invalidOptions.push(...result.invalidOptions);
   }
-  return { literals, nonLiterals };
+  return { literals, nonLiterals, invalidOptions };
 }
 
+describe("AST translator scanner and ICU placeholder parser", () => {
+  it("extracts aliased hooks, typed SafeGTFn parameters, fallback bindings, and non-first $context", () => {
+    const sample = `
+      import { useSafeGT, fallbackTranslate, type SafeGTFn } from "./safeGT";
+      function Helper(gt: SafeGTFn, { t }: { readonly t: SafeGTFn }) {
+        return [
+          gt('Single quoted'),
+          t(\`Static template\`),
+          gt("Copy", { count: 1, $context: "verb" }),
+        ];
+      }
+      function Component(props: { readonly gt?: SafeGTFn }) {
+        const translate = useSafeGT();
+        const fallback = props.gt ?? fallbackTranslate;
+        return [translate("From hook"), fallback("From fallback")];
+      }
+    `;
+    const result = scanGtCallsInSource("sample.tsx", sample);
+    expect(result.nonLiterals).toEqual([]);
+    expect(result.invalidOptions).toEqual([]);
+    expect(result.literals.map((entry) => [entry.source, entry.context])).toEqual([
+      ["Single quoted", undefined],
+      ["Static template", undefined],
+      ["Copy", "verb"],
+      ["From hook", undefined],
+      ["From fallback", undefined],
+    ]);
+  });
+
+  it("respects lexical scope shadowing (including for-loops) and rejects dynamic sources or dynamic $context options", () => {
+    const sample = `
+      import { useSafeGT } from "./safeGT";
+      function Component(name: string, extra: Record<string, string>, callbacks: Array<(x: number) => void>) {
+        const gt = useSafeGT();
+        const shadowed = (gt: (x: number) => number) => gt(42);
+        for (const gt of callbacks) {
+          gt(42);
+        }
+        for (const t = useSafeGT(); false; ) {
+          t("Loop bound");
+        }
+        return [
+          shadowed((n) => n),
+          gt(name),
+          gt("Dynamic ctx", { $context: name }),
+          gt("Spread opts", { ...extra }),
+          gt("Dynamic opts", extra),
+        ];
+      }
+    `;
+    const result = scanGtCallsInSource("shadow.tsx", sample);
+    expect(result.literals.map((entry) => entry.source)).toEqual(["Loop bound"]);
+    expect(result.nonLiterals).toHaveLength(1);
+    expect(result.nonLiterals[0]).toContain("name");
+    expect(result.invalidOptions).toHaveLength(3);
+  });
+
+  it("extracts simple, plural, select, and nested ICU placeholders while ignoring escaped braces", () => {
+    expect(extractIcuPlaceholders("Hello {name}, you have {count} items.")).toEqual([
+      "count",
+      "name",
+    ]);
+    expect(
+      extractIcuPlaceholders(
+        "{count, plural, one {{name} sent # file} other {{name} sent # files}}",
+      ),
+    ).toEqual(["count", "name"]);
+    expect(
+      extractIcuPlaceholders("{kind, select, bot {{label} bot} other {Main {label}}}"),
+    ).toEqual(["kind", "label"]);
+    expect(extractIcuPlaceholders("Literal '{notAPlaceholder}' and ''{real}''")).toEqual(["real"]);
+  });
+});
+
 describe("mobile translation catalogs", () => {
-  it("has an English entry keyed by GT's hash for every gt() string the app renders", () => {
+  it("has an English entry keyed by GT's hash for every translated string the app renders", () => {
     const english = readCatalog("en");
-    const { literals, nonLiterals } = gtCalls();
+    const { literals, nonLiterals, invalidOptions } = scanMobileGtCalls();
 
     expect(nonLiterals).toEqual([]);
+    expect(invalidOptions).toEqual([]);
     expect(literals.length).toBeGreaterThan(0);
-    const mismatches = literals.flatMap(({ file, source, context }) => {
+    const mismatches = literals.flatMap(({ file, line, source, context }) => {
       const key = hashSource({
         source,
         ...(context === undefined ? {} : { context }),
         dataFormat: "ICU",
       });
-      return english[key] === source ? [] : [`${file}: "${source}" needs ${key}`];
+      return english[key] === source ? [] : [`${file}:${line}: "${source}" needs ${key}`];
     });
     expect(mismatches).toEqual([]);
   });
@@ -71,18 +147,16 @@ describe("mobile translation catalogs", () => {
     }
   });
 
-  it("preserves placeholders across every shipped locale", () => {
+  it("preserves ICU placeholders across every shipped locale", () => {
     const english = readCatalog("en");
-    const placeholders = (text: string) =>
-      [...(text.match(/\{[a-zA-Z0-9_]+\}/g) ?? [])].sort();
     for (const locale of gtConfig.locales) {
       const catalog = readCatalog(locale);
       const mismatches = Object.entries(english).flatMap(([key, source]) => {
-        const expected = placeholders(source);
-        const actual = placeholders(catalog[key] ?? "");
+        const expected = extractIcuPlaceholders(source);
+        const actual = extractIcuPlaceholders(catalog[key] ?? "");
         return JSON.stringify(expected) === JSON.stringify(actual)
           ? []
-          : [`${locale}:${key} expected ${expected.join(",")} got ${actual.join(",")}`];
+          : [`${locale}:${key} expected [${expected.join(",")}] got [${actual.join(",")}]`];
       });
       expect(mismatches).toEqual([]);
     }

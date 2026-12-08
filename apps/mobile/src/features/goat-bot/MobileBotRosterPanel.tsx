@@ -38,6 +38,7 @@ import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { Alert, type AlertButton, AppState, Platform, Pressable, Text, View } from "react-native";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
+import { useSafeGT } from "../../i18n/safeGT";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { channelEnvironment } from "../../state/channels";
@@ -63,6 +64,7 @@ export function MobileBotRoster(props: {
   onOpenTask?: (bot: BotRosterEntry, taskId: ChannelTaskId) => void;
   visible?: boolean;
 }) {
+  const gt = useSafeGT();
   const roster = useMobileBotRoster();
   const botRef = useMobileGoatBotHomeMode().botRef;
   const preview = useMobileBotPreview(botRef);
@@ -221,17 +223,17 @@ export function MobileBotRoster(props: {
     for (const bot of unlisted) refreshedFor.current.add(bot.botId);
     refreshBots();
   }, [environmentId, listed, created, refreshBots]);
-  const cancel = { text: "Cancel", style: "cancel" as const };
+  const cancel = { text: gt("Cancel"), style: "cancel" as const };
   // What a row's long press offers; null when it offers nothing.
   const actionsFor = (entry: BotRosterEntry): ReadonlyArray<RowAction> | null => {
     const bot = entry.profile;
     if (bot === null) return null;
     const edit = {
       id: "edit",
-      title: "Edit",
+      title: gt("Edit"),
       act: () => setEditing({ profile: bot, environmentId }),
     };
-    const share = { id: "share", title: "Share setup", act: () => void openShare(bot) };
+    const share = { id: "share", title: gt("Share setup"), act: () => void openShare(bot) };
     const options = [
       ...(manage.canEdit ? [edit] : []),
       ...(mayShare && roster.connected ? [share] : []),
@@ -241,18 +243,26 @@ export function MobileBotRoster(props: {
       ...options,
       {
         id: "hide",
-        title: bot.hidden === true ? "Show" : "Hide",
+        title: bot.hidden === true ? gt("Show") : gt("Hide"),
         act: () => void manage.hide(bot, bot.hidden !== true),
       },
       {
         id: "delete",
-        title: "Delete",
+        title: gt("Delete"),
         destructive: true,
         act: () =>
-          menu(`Delete ${bot.name}?`, "Its conversation is archived; you can restore it.", [
-            cancel,
-            { text: "Delete", style: "destructive", onPress: () => void manage.remove(bot) },
-          ]),
+          menu(
+            gt("Delete {name}?", { name: bot.name }),
+            gt("Its conversation is archived; you can restore it."),
+            [
+              cancel,
+              {
+                text: gt("Delete"),
+                style: "destructive",
+                onPress: () => void manage.remove(bot),
+              },
+            ],
+          ),
       },
     ];
   };
@@ -363,7 +373,7 @@ export function MobileBotRoster(props: {
                   onPress={roster.retryBots}
                   className="min-h-[44px] min-w-[44px] justify-center px-2"
                 >
-                  <Text className="font-goat-medium text-primary-text">Retry</Text>
+                  <Text className="font-goat-medium text-primary-text">{gt("Retry")}</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -384,8 +394,10 @@ export function MobileBotRoster(props: {
                   : {
                       unavailable:
                         environmentId === null
-                          ? "Unavailable until a computer with GOAT Bot connects"
-                          : `Unavailable while ${roster.computerLabel ?? "its computer"} is offline`,
+                          ? gt("Unavailable until a computer with GOAT Bot connects")
+                          : gt("Unavailable while {computer} is offline", {
+                              computer: roster.computerLabel ?? gt("its computer"),
+                            }),
                     }),
                 ...(supportsTemplates
                   ? {
@@ -405,10 +417,14 @@ export function MobileBotRoster(props: {
                 canRestore: manage.mayManage,
                 onRestoreDeleted: (bot) => {
                   if (readableNow())
-                    menu(`Restore ${bot.name}?`, "Its conversation comes back.", [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Restore", onPress: () => void manage.restore(bot) },
-                    ]);
+                    menu(
+                      gt("Restore {name}?", { name: bot.name }),
+                      gt("Its conversation comes back."),
+                      [
+                        { text: gt("Cancel"), style: "cancel" },
+                        { text: gt("Restore"), onPress: () => void manage.restore(bot) },
+                      ],
+                    );
                 },
               }
             : undefined

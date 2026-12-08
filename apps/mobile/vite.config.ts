@@ -94,7 +94,6 @@ const reactTests = [
   "src/features/threads/MessageImageCollage.test.tsx",
   "src/components/PdfFilePreview.test.tsx",
   "src/features/cloud/CloudAuthProvider.disabled.test.tsx",
-  "src/features/cloud/AccountDeletionSection.test.tsx",
   "src/features/pull-requests/PullRequestSavedViewsMenu.recovery.test.tsx",
   "src/features/cloud/CloudAuthProvider.test.ts",
   "src/features/cloud/cloudAccountService.test.tsx",

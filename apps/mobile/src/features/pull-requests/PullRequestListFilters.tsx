@@ -5,6 +5,7 @@ import { sortProjectsByGroupOrder } from "@goat/client-runtime/state/project-gro
 import { useMemo, type ReactNode } from "react";
 import { Platform, ScrollView } from "react-native";
 import type { MenuProps } from "../../components/ui/Menu.types";
+import { useSafeGT } from "../../i18n/safeGT";
 import { ListFilterMenu } from "../workspace/ListFilterMenu";
 import { usePublishPullRequestFilterMenu } from "./PullRequestFilterMenuContext";
 import { environmentProjects } from "../../state/projects";
@@ -20,22 +21,6 @@ import {
   type PullRequestListControls,
 } from "./pullRequestList";
 
-const STATES = { open: "Open", closed: "Closed", merged: "Merged", all: "All states" } as const;
-const INVOLVEMENT = { all: "All PRs", reviewing: "Your review", authored: "By you" } as const;
-const DRAFTS = { all: "All drafts", only: "Drafts only", hide: "Hide drafts" } as const;
-const REVIEWS = {
-  all: "All reviews",
-  approved: "Approved",
-  "changes-requested": "Changes requested",
-  "review-required": "Review required",
-  none: "No reviews",
-} as const;
-const CHECKS = { all: "All checks", passing: "Passing", failing: "Failing" } as const;
-const SORTS = {
-  updated: "Recently updated",
-  created: "Newest created",
-  oldest: "Oldest updated",
-} as const;
 // A 12dp inset keeps 16dp chips concentric with Android's 28dp ScreenContent corner.
 const ROW_STYLE =
   Platform.OS === "android"
@@ -95,6 +80,40 @@ export function PullRequestListFilters(props: {
   /** Opens a picker that searches the host, for a label or author no loaded row carries. */
   readonly onSearch: (kind: "labels" | "authors") => void;
 }) {
+  const gt = useSafeGT();
+  const states = {
+    open: gt("Open"),
+    closed: gt("Closed"),
+    merged: gt("Merged"),
+    all: gt("All states"),
+  } as const;
+  const involvement = {
+    all: gt("All PRs"),
+    reviewing: gt("Your review"),
+    authored: gt("By you"),
+  } as const;
+  const drafts = {
+    all: gt("All drafts"),
+    only: gt("Drafts only"),
+    hide: gt("Hide drafts"),
+  } as const;
+  const reviews = {
+    all: gt("All reviews"),
+    approved: gt("Approved"),
+    "changes-requested": gt("Changes requested"),
+    "review-required": gt("Review required"),
+    none: gt("No reviews"),
+  } as const;
+  const checks = {
+    all: gt("All checks"),
+    passing: gt("Passing"),
+    failing: gt("Failing"),
+  } as const;
+  const sorts = {
+    updated: gt("Recently updated"),
+    created: gt("Newest created"),
+    oldest: gt("Oldest updated"),
+  } as const;
   const { value } = props;
   const projects = useProjectsInSidebarOrder(props.projects);
   const selectedLabels = distinctIgnoringCase(value.filters.labels?.flat() ?? []);
@@ -213,18 +232,22 @@ export function PullRequestListFilters(props: {
   const more: MenuProps["actions"] = [
     {
       id: "drafts",
-      title: value.filters.draft ? DRAFTS[value.filters.draft] : "Drafts",
-      subactions: choices("draft", DRAFTS, value.filters.draft ?? "all"),
+      title: value.filters.draft ? drafts[value.filters.draft] : gt("Drafts"),
+      subactions: choices("draft", drafts, value.filters.draft ?? "all"),
     },
     {
       id: "reviews",
-      title: value.filters.review ? REVIEWS[value.filters.review] : "Reviews",
-      subactions: choices("review", REVIEWS, value.filters.review ?? "all"),
+      title: value.filters.review ? reviews[value.filters.review] : gt("Reviews"),
+      subactions: choices("review", reviews, value.filters.review ?? "all"),
     },
     {
       id: "checks",
-      title: value.filters.checks ? `${CHECKS[value.filters.checks]} checks` : "Checks",
-      subactions: choices("checks", CHECKS, value.filters.checks ?? "all"),
+      title: value.filters.checks
+        ? value.filters.checks === "passing"
+          ? gt("Passing checks")
+          : gt("Failing checks")
+        : gt("Checks"),
+      subactions: choices("checks", checks, value.filters.checks ?? "all"),
     },
     {
       id: "projects",
@@ -232,11 +255,11 @@ export function PullRequestListFilters(props: {
         projects.find(
           (project) =>
             project.id === value.projectId && project.environmentId === value.projectEnvironmentId,
-        )?.title ?? "Project",
+        )?.title ?? gt("Project"),
       subactions: choices(
         "project",
         Object.fromEntries([
-          ["", "All projects"],
+          ["", gt("All projects")],
           ...projects.map((project) => [
             JSON.stringify([project.environmentId, project.id]),
             project.title,
@@ -247,14 +270,14 @@ export function PullRequestListFilters(props: {
     },
     {
       id: id("upstream", value.includeUpstream ? "" : "include"),
-      title: "Include upstream repos",
+      title: gt("Include upstream repos"),
       state: value.includeUpstream ? "on" : "off",
     },
-    { id: "sort", title: SORTS[value.sort], subactions: choices("sort", SORTS, value.sort) },
+    { id: "sort", title: sorts[value.sort], subactions: choices("sort", sorts, value.sort) },
   ];
   const reset = (withEnvironment: boolean): MenuProps["actions"][number] => ({
     id: id("reset", withEnvironment ? "environment" : ""),
-    title: "Reset filters",
+    title: gt("Reset filters"),
     attributes: {
       disabled:
         count === 0 &&
@@ -270,16 +293,20 @@ export function PullRequestListFilters(props: {
   const environmentActions = choices(
     "environment",
     Object.fromEntries([
-      ["", "All environments"],
+      ["", gt("All environments")],
       ...props.environments.map((environment) => [environment.id, environment.label]),
     ]),
     props.environmentId ?? "",
   );
-  const stateActions = choices("state", STATES, value.state);
-  const involvementActions = choices("involvement", INVOLVEMENT, value.involvement);
+  const stateActions = choices("state", states, value.state);
+  const involvementActions = choices("involvement", involvement, value.involvement);
   const labelActions: MenuProps["actions"] = [
-    { id: id("search", "labels"), title: "Search labels…", image: "magnifyingglass" },
-    { id: id("labels", ""), title: "All labels", state: selectedLabels.length ? "off" : "on" },
+    { id: id("search", "labels"), title: gt("Search labels…"), image: "magnifyingglass" },
+    {
+      id: id("labels", ""),
+      title: gt("All labels"),
+      state: selectedLabels.length ? "off" : "on",
+    },
     ...labels.map((label) => {
       const color = props.labelColors[label.toLowerCase()];
       return {
@@ -291,12 +318,12 @@ export function PullRequestListFilters(props: {
     }),
   ];
   const authorActions: MenuProps["actions"] = [
-    { id: id("search", "authors"), title: "Search authors…", image: "magnifyingglass" },
+    { id: id("search", "authors"), title: gt("Search authors…"), image: "magnifyingglass" },
     ...choices(
       "author",
       Object.fromEntries([
-        ["", "All authors"],
-        ["me", "Me"],
+        ["", gt("All authors")],
+        ["me", gt("Me")],
         ...authors.map((login) => [login, login]),
       ]),
       author ?? "",
@@ -308,11 +335,11 @@ export function PullRequestListFilters(props: {
     Platform.OS === "android"
       ? {
           actions: [
-            { id: "environment", title: "Environment", subactions: environmentActions },
-            { id: "state", title: "State", subactions: stateActions },
-            { id: "involvement", title: "Involvement", subactions: involvementActions },
-            { id: "labels", title: "Labels", subactions: labelActions },
-            { id: "author", title: "Author", subactions: authorActions },
+            { id: "environment", title: gt("Environment"), subactions: environmentActions },
+            { id: "state", title: gt("State"), subactions: stateActions },
+            { id: "involvement", title: gt("Involvement"), subactions: involvementActions },
+            { id: "labels", title: gt("Labels"), subactions: labelActions },
+            { id: "author", title: gt("Author"), subactions: authorActions },
             ...more,
             reset(true),
           ],
@@ -336,10 +363,12 @@ export function PullRequestListFilters(props: {
       {props.savedViewsMenu}
       {Platform.OS === "android" ? null : (
         <ListFilterMenu
-          label={count ? String(count) : "Filters"}
+          label={count ? String(count) : gt("Filters")}
           icon
           active={count > 0}
-          accessibilityLabel={count ? `Filters, ${count} active` : "More filters"}
+          accessibilityLabel={
+            count ? gt("Filters, {count} active", { count }) : gt("More filters")
+          }
           actions={[...more, reset(false)]}
           onSelect={select}
         />
@@ -348,38 +377,42 @@ export function PullRequestListFilters(props: {
         <ListFilterMenu
           label={
             props.environments.find((environment) => environment.id === props.environmentId)
-              ?.label ?? "All environments"
+              ?.label ?? gt("All environments")
           }
-          accessibilityLabel="Choose pull request environment"
+          accessibilityLabel={gt("Choose pull request environment")}
           actions={environmentActions}
           onSelect={select}
         />
       ) : null}
       <ListFilterMenu
-        label={STATES[value.state]}
+        label={states[value.state]}
         active={value.state !== "open"}
-        accessibilityLabel="Filter by state"
+        accessibilityLabel={gt("Filter by state")}
         actions={stateActions}
         onSelect={select}
       />
       <ListFilterMenu
-        label={INVOLVEMENT[value.involvement]}
+        label={involvement[value.involvement]}
         active={value.involvement !== "all"}
-        accessibilityLabel="Filter by involvement"
+        accessibilityLabel={gt("Filter by involvement")}
         actions={involvementActions}
         onSelect={select}
       />
       <ListFilterMenu
-        label={selectedLabels.length ? `Labels ${selectedLabels.length}` : "Labels"}
+        label={
+          selectedLabels.length
+            ? gt("Labels {count}", { count: selectedLabels.length })
+            : gt("Labels")
+        }
         active={selectedLabels.length > 0}
-        accessibilityLabel="Filter by label"
+        accessibilityLabel={gt("Filter by label")}
         actions={labelActions}
         onSelect={select}
       />
       <ListFilterMenu
-        label={author === "me" ? "By you" : (author ?? "Author")}
+        label={author === "me" ? gt("By you") : (author ?? gt("Author"))}
         active={Boolean(author)}
-        accessibilityLabel="Filter by author"
+        accessibilityLabel={gt("Filter by author")}
         actions={authorActions}
         onSelect={select}
       />

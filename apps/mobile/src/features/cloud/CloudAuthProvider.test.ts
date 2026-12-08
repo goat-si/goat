@@ -1,6 +1,3 @@
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { ClerkProvider } from "@clerk/expo";
 import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -14,20 +11,7 @@ import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRe
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
-const expoConfig = vi.hoisted(() => ({ extra: {} as Record<string, unknown> }));
-const goatConnect = vi.hoisted(() => ({ enabled: true }));
-
-vi.mock("expo-constants", () => ({ default: { expoConfig } }));
-
-vi.mock("@clerk/expo", () => ({
-  ClerkProvider: vi.fn(() => null),
-  getClerkInstance: vi.fn(() => ({ addListener: () => () => {}, session: null })),
-  useAuth: vi.fn(),
-}));
-
-vi.mock("@clerk/expo/token-cache", () => ({
-  tokenCache: {},
-}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
 
 vi.mock("../../lib/runtime", () => ({
   runtime: {
@@ -62,16 +46,16 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   unregisterAgentAwarenessDeviceForCurrentUser: vi.fn(),
 }));
 
-type ClerkListener = (resources: {
+type AccountListener = (resources: {
   readonly user: { readonly id: string } | null;
   readonly session: { readonly status: string } | null;
 }) => void;
 
-function fakeClerk() {
-  const listeners = new Set<ClerkListener>();
-  const clerk = {
+function fakeCloudAuthClient() {
+  const listeners = new Set<AccountListener>();
+  const client = {
     session: null,
-    addListener: (listener: ClerkListener) => {
+    addListener: (listener: AccountListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -83,7 +67,7 @@ function fakeClerk() {
         session: userId === null ? null : { status: "active" },
       });
   };
-  return { clerk, emit };
+  return { client, emit };
 }
 
 afterEach(() => {
@@ -108,8 +92,8 @@ describe("CloudAuthProvider relay account isolation", () => {
 
 describe("cloudAccountService", () => {
   it("activates the signed-in account once its drafts are restored", async () => {
-    const { clerk, emit } = fakeClerk();
-    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+    const { client, emit } = fakeCloudAuthClient();
+    using _detach = { [Symbol.dispose]: cloudAccountService.attach(client) };
 
     emit("account-1");
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
@@ -118,13 +102,13 @@ describe("cloudAccountService", () => {
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
     );
     expect(vi.mocked(restoreCloudComposerDrafts)).toHaveBeenCalledWith("account-1");
-    // Clerk already had this account on its first emission, so this is not a fresh sign-in.
+    // The account was already present on the first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
   });
 
   it("retries an activation whose draft restore failed on the next emission", async () => {
-    const { clerk, emit } = fakeClerk();
-    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+    const { client, emit } = fakeCloudAuthClient();
+    using _detach = { [Symbol.dispose]: cloudAccountService.attach(client) };
     vi.mocked(restoreCloudComposerDrafts).mockRejectedValueOnce(new Error("Storage busy."));
 
     emit("account-1");
@@ -135,59 +119,5 @@ describe("cloudAccountService", () => {
     await vi.waitFor(() =>
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
     );
-  });
-});
-
-vi.mock("@goat/shared/goatConnect", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/shared/goatConnect")>()),
-  isGoatConnectEnabled: () => goatConnect.enabled,
-}));
-
-const completeExtra = {
-  clerk: { publishableKey: "pk_test_example", jwtTemplate: "relay" },
-  relay: { url: "https://relay.example.test" },
-};
-
-async function renderProvider() {
-  const { CloudAuthProvider } = await import("./CloudAuthProvider");
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  await act(() => root.render(createElement(CloudAuthProvider, null, createElement("span"))));
-  await act(() => root.unmount());
-}
-
-it("does not initialize Clerk when cloud config lacks a publishable key", async () => {
-  expoConfig.extra = { ...completeExtra, clerk: {} };
-  vi.resetModules();
-  await renderProvider();
-  expect(ClerkProvider).not.toHaveBeenCalled();
-});
-
-it("initializes with complete public configuration without a legacy JWT template", async () => {
-  goatConnect.enabled = true;
-  expoConfig.extra = { ...completeExtra, clerk: { publishableKey: "pk_test_example" } };
-  vi.resetModules();
-  await renderProvider();
-  expect(ClerkProvider).toHaveBeenCalled();
-});
-
-it("does not initialize Clerk when GOAT Connect is disabled", async () => {
-  expoConfig.extra = completeExtra;
-  goatConnect.enabled = false;
-  vi.resetModules();
-  try {
-    await renderProvider();
-    expect(ClerkProvider).not.toHaveBeenCalled();
-  } finally {
-    goatConnect.enabled = true;
-  }
-});
-
-it("initializes Clerk when cloud config is complete", async () => {
-  expoConfig.extra = completeExtra;
-  vi.resetModules();
-  await renderProvider();
-  expect(vi.mocked(ClerkProvider).mock.calls[0]?.[0]).toMatchObject({
-    publishableKey: "pk_test_example",
   });
 });
