@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const modalPropsSpy = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
+  platform: "ios" as "ios" | "android",
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
@@ -32,7 +33,16 @@ vi.mock("../../components/ui/Chip", () => ({
 }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return modalPropsSpy.platform;
+    },
+  },
+  KeyboardAvoidingView: (props: { children?: ReactNode; behavior?: string }) => (
+    <div data-testid="keyboard-avoiding-view" data-behavior={props.behavior}>
+      {props.children}
+    </div>
+  ),
   Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
     if (props.visible) {
       modalPropsSpy.latest = props;
@@ -420,5 +430,45 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     expect(onPairMachine).toHaveBeenCalledOnce();
 
     act(() => root.unmount());
+  });
+
+  it("renders edge-to-edge translucent modal with backdrop dismiss and keyboard avoidance on Android", () => {
+    modalPropsSpy.platform = "android";
+    const onClose = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <FleetSwitcherSheet
+            open
+            machines={makeThirtyMachines()}
+            selectedEnvironmentId={null}
+            pinnedIds={[]}
+            recentIds={[]}
+            allowAllOption
+            onClose={onClose}
+            onSelectMachine={vi.fn()}
+            onPairMachine={vi.fn()}
+          />,
+        );
+      });
+
+      expect(modalPropsSpy.latest?.transparent).toBe(true);
+      expect(modalPropsSpy.latest?.navigationBarTranslucent).toBe(true);
+      expect(host.querySelector('[data-testid="keyboard-avoiding-view"]')).not.toBeNull();
+
+      const backdrop = host.querySelector(
+        '[data-testid="fleet-switcher-backdrop"]',
+      ) as HTMLButtonElement | null;
+      expect(backdrop).not.toBeNull();
+      act(() => {
+        backdrop?.click();
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      modalPropsSpy.platform = "ios";
+      act(() => root.unmount());
+    }
   });
 });

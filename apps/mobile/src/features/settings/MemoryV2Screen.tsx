@@ -2,7 +2,7 @@ import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueu
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Modal, Pressable, View } from "react-native";
+import { AccessibilityInfo, Modal, Platform, Pressable, View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -1369,8 +1369,20 @@ function MemoryV2ConnectedScreen({
       </View>
 
       {forgetTarget ? (
-        <Modal visible transparent animationType="none" onRequestClose={() => setForgetTarget(null)}>
-          <View className="flex-1 justify-center bg-black/50 p-6" accessibilityViewIsModal>
+        <Modal
+          visible
+          transparent
+          navigationBarTranslucent={Platform.OS !== "ios"}
+          animationType="none"
+          onRequestClose={() => setForgetTarget(null)}
+        >
+          <View className="flex-1 justify-center bg-backdrop p-6" accessibilityViewIsModal>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Cancel")}
+              onPress={() => setForgetTarget(null)}
+              className="absolute inset-0"
+            />
             <View className="gap-3 rounded-2xl border border-border bg-grouped-card p-5">
               <Text textRole="headline" className="font-goat-semibold text-foreground">{gt("Permanently forget this memory file?")}</Text>
               <Text textRole="footnote" className="text-foreground-muted">

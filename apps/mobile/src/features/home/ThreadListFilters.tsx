@@ -1,7 +1,7 @@
 import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
-import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -80,31 +80,17 @@ function ProjectPickerSheet(props: {
     handleClose();
   };
 
-  return (
-    <Modal
-      visible={props.open}
-      transparent={Platform.OS !== "ios"}
-      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
-      allowSwipeDismissal={Platform.OS === "ios"}
-      animationType="slide"
-      onRequestClose={handleClose}
+  const sheetContent = (
+    <View
+      testID="project-picker-sheet"
+      className={cn(
+        "flex-1 bg-sheet-solid",
+        Platform.OS !== "ios"
+          ? "max-h-[85%] overflow-hidden rounded-t-[28px] border-t border-border"
+          : undefined,
+      )}
+      style={{ paddingBottom: Math.max(insets.bottom, 16) }}
     >
-      <View
-        className={cn(
-          "flex-1",
-          Platform.OS === "ios" ? "bg-sheet-solid" : "justify-end bg-backdrop",
-        )}
-      >
-        <View
-          testID="project-picker-sheet"
-          className={cn(
-            "flex-1 bg-sheet-solid",
-            Platform.OS !== "ios"
-              ? "max-h-[85%] overflow-hidden rounded-t-[28px] border-t border-border"
-              : undefined,
-          )}
-          style={{ paddingBottom: Math.max(insets.bottom, 16) }}
-        >
           <View className="items-center pt-2.5">
             <View className="h-1 w-9 rounded-full bg-border" />
           </View>
@@ -262,8 +248,33 @@ function ProjectPickerSheet(props: {
               </Text>
             </View>
           )}
-        </View>
-      </View>
+    </View>
+  );
+
+  return (
+    <Modal
+      visible={props.open}
+      transparent={Platform.OS !== "ios"}
+      navigationBarTranslucent={Platform.OS !== "ios"}
+      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
+      allowSwipeDismissal={Platform.OS === "ios"}
+      animationType="slide"
+      onRequestClose={handleClose}
+    >
+      {Platform.OS === "ios" ? (
+        <View className="flex-1 bg-sheet-solid">{sheetContent}</View>
+      ) : (
+        <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end bg-backdrop">
+          <Pressable
+            testID="project-picker-backdrop"
+            accessibilityRole="button"
+            accessibilityLabel={gt("Close")}
+            onPress={handleClose}
+            className="flex-1"
+          />
+          {sheetContent}
+        </KeyboardAvoidingView>
+      )}
     </Modal>
   );
 }
@@ -326,6 +337,7 @@ export function ThreadListFilters(
       >
         <MachinePill
           compact
+          colorScheme={themeAppearance}
           testID="thread-filters-machine-pill"
           machineName={
             fleetMachines.find((machine) => machine.environmentId === props.selectedEnvironmentId)

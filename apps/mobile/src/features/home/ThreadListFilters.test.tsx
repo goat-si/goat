@@ -7,12 +7,22 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   lastModalProps: null as Record<string, unknown> | null,
+  platform: "ios" as "ios" | "android",
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return mocks.platform;
+    },
+  },
+  KeyboardAvoidingView: (props: { children?: ReactNode; behavior?: string }) => (
+    <div data-testid="keyboard-avoiding-view" data-behavior={props.behavior}>
+      {props.children}
+    </div>
+  ),
   Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
     if (props.visible) {
       mocks.lastModalProps = props;
@@ -256,6 +266,49 @@ describe("ThreadListFilters project picker scaling", () => {
     expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
 
     act(() => root.unmount());
+  });
+
+  it("supports edge-to-edge backdrop dismissal and keyboard avoidance on Android", () => {
+    mocks.platform = "android";
+    const projects = Array.from({ length: PROJECT_PICKER_SHEET_THRESHOLD + 2 }, (_, i) => ({
+      key: `proj-${i + 1}`,
+      label: `Project ${i + 1}`,
+    }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <ThreadListFilters
+            gutter={16}
+            environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac Studio" }]}
+            projects={projects}
+            selectedEnvironmentId={null}
+            selectedProjectKey={null}
+            onEnvironmentChange={vi.fn()}
+            onProjectChange={vi.fn()}
+          />,
+        );
+      });
+
+      const trigger = host.querySelector(
+        '[data-testid="thread-filters-project-picker-trigger"]',
+      ) as HTMLButtonElement;
+      act(() => trigger.click());
+
+      expect(mocks.lastModalProps?.navigationBarTranslucent).toBe(true);
+      expect(host.querySelector('[data-testid="keyboard-avoiding-view"]')).not.toBeNull();
+
+      const backdrop = host.querySelector(
+        '[data-testid="project-picker-backdrop"]',
+      ) as HTMLButtonElement | null;
+      expect(backdrop).not.toBeNull();
+      act(() => backdrop?.click());
+      expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
+    } finally {
+      mocks.platform = "ios";
+      act(() => root.unmount());
+    }
   });
 });
 

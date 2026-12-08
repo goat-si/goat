@@ -2,9 +2,10 @@ import { RegistryContext } from "@effect/atom-react";
 import { chooseThreadFollow, threadFollowSupported } from "@goat/client-runtime/goatBot";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat/contracts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Alert, Modal, ScrollView, View } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -63,7 +64,7 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
                 setPicker(next);
               }),
         (message) => {
-          if (!run.controller.signal.aborted) Alert.alert(message);
+          if (!run.controller.signal.aborted) Dialog.alert(message);
         },
         run.controller.signal,
       ).finally(() => {
@@ -89,9 +90,20 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
     select,
     dialog:
       available && picker ? (
-        <Modal visible transparent onRequestClose={() => choose(null)}>
+        <Modal
+          visible
+          transparent
+          navigationBarTranslucent={Platform.OS !== "ios"}
+          onRequestClose={() => choose(null)}
+        >
           <View className="flex-1 items-center justify-center bg-backdrop px-6">
-            <View className="max-h-[80%] w-full max-w-md gap-3 rounded-3xl bg-screen p-5">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Cancel")}
+              onPress={() => choose(null)}
+              className="absolute inset-0"
+            />
+            <View className="max-h-[80%] w-full max-w-md gap-3 rounded-3xl border border-border bg-card p-5">
               <AppText accessibilityRole="header">{picker.title}</AppText>
               <ScrollView>
                 {picker.choices.map((choice) => (

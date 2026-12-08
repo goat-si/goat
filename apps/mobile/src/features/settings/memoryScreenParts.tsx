@@ -1,8 +1,9 @@
 import { MemoryOperationId } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { Modal, TextInput, View } from "react-native";
+import { Modal, Platform, Pressable, TextInput, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 
 export const operationId = () => MemoryOperationId.make(Crypto.randomUUID());
@@ -60,13 +61,28 @@ export function MemoryConfirmation({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const gt = useSafeGT();
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
-      <View className="flex-1 justify-center bg-screen p-6" accessibilityViewIsModal>
-        <Copy>{title}</Copy>
-        <Copy>{message}</Copy>
-        <Action label="Cancel" onPress={onClose} />
-        <Action label={label} tone="danger" onPress={onConfirm} />
+    <Modal
+      visible
+      transparent
+      navigationBarTranslucent={Platform.OS !== "ios"}
+      animationType="none"
+      onRequestClose={onClose}
+    >
+      <View className="flex-1 justify-center bg-backdrop p-6" accessibilityViewIsModal>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Cancel")}
+          onPress={onClose}
+          className="absolute inset-0"
+        />
+        <View className="gap-1 overflow-hidden rounded-[24px] border border-border bg-card p-4">
+          <Copy>{title}</Copy>
+          <Copy>{message}</Copy>
+          <Action label={gt("Cancel")} onPress={onClose} />
+          <Action label={label} tone="danger" onPress={onConfirm} />
+        </View>
       </View>
     </Modal>
   );

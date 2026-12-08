@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@goat/contracts";
 import { LegendList } from "@legendapp/list/react-native";
 import { useState } from "react";
-import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -257,31 +257,17 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     );
   };
 
-  return (
-    <Modal
-      visible={props.open}
-      transparent={Platform.OS !== "ios"}
-      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
-      allowSwipeDismissal={Platform.OS === "ios"}
-      animationType="slide"
-      onRequestClose={handleClose}
+  const sheetContent = (
+    <View
+      testID="fleet-switcher-sheet"
+      className={cn(
+        "flex-1 bg-sheet-solid",
+        Platform.OS !== "ios"
+          ? "max-h-[88%] overflow-hidden rounded-t-[28px] border-t border-border"
+          : undefined,
+      )}
+      style={{ paddingBottom: Math.max(insets.bottom, 16) }}
     >
-      <View
-        className={cn(
-          "flex-1",
-          Platform.OS === "ios" ? "bg-sheet-solid" : "justify-end bg-backdrop",
-        )}
-      >
-        <View
-          testID="fleet-switcher-sheet"
-          className={cn(
-            "flex-1 bg-sheet-solid",
-            Platform.OS !== "ios"
-              ? "max-h-[88%] overflow-hidden rounded-t-[28px] border-t border-border"
-              : undefined,
-          )}
-          style={{ paddingBottom: Math.max(insets.bottom, 16) }}
-        >
           {/* Sheet grabber */}
           <View className="items-center pt-2.5">
             <View className="h-1 w-9 rounded-full bg-border" />
@@ -438,8 +424,33 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               </Text>
             </Pressable>
           </View>
-        </View>
-      </View>
+    </View>
+  );
+
+  return (
+    <Modal
+      visible={props.open}
+      transparent={Platform.OS !== "ios"}
+      navigationBarTranslucent={Platform.OS !== "ios"}
+      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
+      allowSwipeDismissal={Platform.OS === "ios"}
+      animationType="slide"
+      onRequestClose={handleClose}
+    >
+      {Platform.OS === "ios" ? (
+        <View className="flex-1 bg-sheet-solid">{sheetContent}</View>
+      ) : (
+        <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end bg-backdrop">
+          <Pressable
+            testID="fleet-switcher-backdrop"
+            accessibilityRole="button"
+            accessibilityLabel={gt("Close")}
+            onPress={handleClose}
+            className="flex-1"
+          />
+          {sheetContent}
+        </KeyboardAvoidingView>
+      )}
     </Modal>
   );
 }

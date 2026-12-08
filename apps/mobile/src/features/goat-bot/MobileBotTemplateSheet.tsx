@@ -5,6 +5,7 @@ import { GOAT_BOT_TEMPLATES } from "@goat/shared/goatBotNames";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { uuidv4 } from "../../lib/uuid";
+import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
 type Template = (typeof GOAT_BOT_TEMPLATES)[number];
 
@@ -58,86 +59,105 @@ export function MobileBotTemplateSheet(props: {
 
   return (
     <Modal
+      visible
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={() => {
         if (!busy) props.close();
       }}
     >
-      <ScrollView className="flex-1 bg-screen" contentContainerClassName="gap-4 p-5 pt-12">
-        <Text className="text-xl font-semibold text-foreground">{gt("From a template")}</Text>
-        {template === undefined ? (
-          GOAT_BOT_TEMPLATES.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              onPress={() => {
-                select(item);
-                setName(item.name);
-              }}
-            >
-              <Text className="text-base font-medium text-foreground">
-                {item.face} {item.name}
+      <MobileSheetSafeArea>
+        <ScrollView
+          className="flex-1 bg-screen"
+          keyboardShouldPersistTaps="handled"
+          contentContainerClassName="gap-4 p-5 pt-6"
+        >
+          <Text className="text-xl font-semibold text-foreground">{gt("From a template")}</Text>
+          {template === undefined ? (
+            GOAT_BOT_TEMPLATES.map((item) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                className="min-h-[48px] justify-center rounded-2xl border border-border bg-grouped-card px-4 py-3 active:opacity-80"
+                onPress={() => {
+                  select(item);
+                  setName(item.name);
+                }}
+              >
+                <Text className="text-base font-medium text-foreground">
+                  {item.face} {item.name}
+                </Text>
+                <Text className="text-foreground-muted">{item.purpose}</Text>
+              </Pressable>
+            ))
+          ) : (
+            <View className="gap-3">
+              <Text className="text-lg font-medium text-foreground">
+                {template.face} {template.name}
               </Text>
-              <Text className="text-foreground-muted">{item.purpose}</Text>
-            </Pressable>
-          ))
-        ) : (
-          <View className="gap-3">
-            <Text className="text-lg font-medium text-foreground">
-              {template.face} {template.name}
-            </Text>
-            <Text className="font-medium text-foreground">{gt("Name")}</Text>
-            <TextInput
-              accessibilityLabel={gt("Name")}
-              className="rounded-md border border-border p-2 text-foreground"
-              value={name}
-              onChangeText={setName}
-              maxLength={64}
-              editable={request === undefined}
-            />
-            <Text className="text-foreground">{template.purpose}</Text>
-            <Text className="text-foreground">{template.instructions}</Text>
-            <Text className="text-foreground">
-              {gt("Paused · {title}", { title: template.automation.title })}
-            </Text>
-            <Text className="text-foreground-muted">{template.automation.prompt}</Text>
-            <Text className="font-medium text-foreground">{gt("First message draft")}</Text>
-            <Text className="text-foreground">{template.firstMessage}</Text>
-            {error && (
-              <Text accessibilityRole="alert" className="text-foreground">
-                {error}
+              <Text className="font-medium text-foreground">{gt("Name")}</Text>
+              <TextInput
+                accessibilityLabel={gt("Name")}
+                className="min-h-[48px] rounded-xl border border-border bg-input px-3 py-2 text-foreground"
+                value={name}
+                onChangeText={setName}
+                maxLength={64}
+                editable={request === undefined}
+              />
+              <Text className="text-foreground">{template.purpose}</Text>
+              <Text className="text-foreground">{template.instructions}</Text>
+              <Text className="text-foreground">
+                {gt("Paused · {title}", { title: template.automation.title })}
               </Text>
-            )}
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy || !name.trim()}
-              onPress={() => void create()}
-            >
-              <Text className="text-primary">
-                {busy ? gt("Creating…") : error ? gt("Retry") : gt("Create bot")}
-              </Text>
-            </Pressable>
-            {created && (
+              <Text className="text-foreground-muted">{template.automation.prompt}</Text>
+              <Text className="font-medium text-foreground">{gt("First message draft")}</Text>
+              <Text className="text-foreground">{template.firstMessage}</Text>
+              {error && (
+                <Text accessibilityRole="alert" className="text-danger-foreground">
+                  {error}
+                </Text>
+              )}
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
-                onPress={() => open(created, template.firstMessage)}
+                className="min-h-[48px] justify-center"
+                disabled={busy || !name.trim()}
+                onPress={() => void create()}
               >
-                <Text className="text-primary">{gt("Open bot")}</Text>
+                <Text className="font-goat-semibold text-primary-text">
+                  {busy ? gt("Creating…") : error ? gt("Retry") : gt("Create bot")}
+                </Text>
               </Pressable>
-            )}
-            {request === undefined && (
-              <Pressable accessibilityRole="button" onPress={() => select(undefined)}>
-                <Text className="text-primary">{gt("Choose another template")}</Text>
-              </Pressable>
-            )}
-          </View>
-        )}
-        <Pressable accessibilityRole="button" disabled={busy} onPress={props.close}>
-          <Text className="text-primary">{gt("Cancel")}</Text>
-        </Pressable>
-      </ScrollView>
+              {created && (
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-[48px] justify-center"
+                  disabled={busy}
+                  onPress={() => open(created, template.firstMessage)}
+                >
+                  <Text className="font-goat-medium text-primary-text">{gt("Open bot")}</Text>
+                </Pressable>
+              )}
+              {request === undefined && (
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-[48px] justify-center"
+                  onPress={() => select(undefined)}
+                >
+                  <Text className="text-primary-text">{gt("Choose another template")}</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            className="min-h-[48px] justify-center"
+            disabled={busy}
+            onPress={props.close}
+          >
+            <Text className="text-primary-text">{gt("Cancel")}</Text>
+          </Pressable>
+        </ScrollView>
+      </MobileSheetSafeArea>
     </Modal>
   );
 }
