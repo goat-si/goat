@@ -66,16 +66,36 @@ describe("mobileLiveHeadRows", () => {
     expect(mobileLiveHeadRows([a, b], loadedViaB, null).map((row) => row.threadId)).toEqual(["t-build"]);
   });
 
+  it("counts a shell as loaded only when the list shows it under the machine filter (review r2 P1)", () => {
+    const other = EnvironmentId.make("env-other");
+    const a = peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId);
+    const b = peerSnapshot(other, "other-node");
+    // t-ask is loaded only through hub A; selecting the peer through hub B hides A's shell, so B's head must list it.
+    const loadedViaA = [{ environmentId: HUB, id: encodeRemoteMachineThreadId(LIVE_SCENARIO_PEER.nodeId, "t-ask"), archivedAt: null }];
+    expect(
+      mobileLiveHeadRows([a, b], loadedViaA, remoteMachineKey(other, LIVE_SCENARIO_PEER.nodeId)).map((row) => [row.environmentId, row.threadId]),
+    ).toEqual([
+      [other, "t-ask"],
+      [other, "t-build"],
+    ]);
+    // Selected through hub A, A's shell shows: the head stays out.
+    expect(mobileLiveHeadRows([a, b], loadedViaA, remoteMachineKey(HUB, LIVE_SCENARIO_PEER.nodeId)).map((row) => row.threadId)).toEqual(["t-build"]);
+    // An archived shell is not listed either: its running head lists.
+    const archived = [{ ...loadedViaA[0]!, archivedAt: "2026-12-08T00:00:00Z" }];
+    expect(mobileLiveHeadRows([a], archived, null).map((row) => row.threadId)).toEqual(["t-ask", "t-build"]);
+  });
+
   it("never lists a machine the phone is paired with directly: its threads load as its own shells", () => {
     const direct = EnvironmentId.make("env-direct");
     const rows = mobileLiveHeadRows([peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId), peerSnapshot(direct, LIVE_SCENARIO_PEER.nodeId)], [], null);
     expect(rows).toEqual([]);
   });
 
-  it("follows the machine filter: the peer's own key or its hub shows it, another machine hides it", () => {
+  it("follows the machine filter as the list does: the peer's own key shows it, its hub or another machine hides it", () => {
     const snapshot = peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId);
     expect(mobileLiveHeadRows([snapshot], [], remoteMachineKey(HUB, LIVE_SCENARIO_PEER.nodeId))).toHaveLength(2);
-    expect(mobileLiveHeadRows([snapshot], [], HUB)).toHaveLength(2);
+    // A hub's own key lists that hub's own threads only (threadListV2 filters by threadMachineKey), never its peers'.
+    expect(mobileLiveHeadRows([snapshot], [], HUB)).toEqual([]);
     expect(mobileLiveHeadRows([snapshot], [], remoteMachineKey(HUB, "someone-else"))).toEqual([]);
     expect(mobileLiveHeadRows([snapshot], [], EnvironmentId.make("env-unrelated"))).toEqual([]);
   });

@@ -172,6 +172,43 @@ describe("ThreadSidebarStatusView live head rows", () => {
     act(() => root.unmount());
   });
 
+  it("says how many rows Show more reveals when the open row is already listed past the page (review r2 P2)", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    setWebLocaleForTest("en");
+    const heads = Array.from({ length: 130 }, (_, n) => ({
+      threadId: "t" + String(n).padStart(3, "0"),
+      titleShort: "Run " + n,
+      status: "running" as const,
+      providerInstanceId: "codex",
+      activityBucket30s: 1000 - n,
+    }));
+    const machines = applyFleetSummaryFrame(createFleetSummaryState(), {
+      type: "fleet_summary",
+      machines: [
+        { machine: LIVE_SCENARIO_LOCAL, state: "online" },
+        { machine: LIVE_SCENARIO_PEER, state: "online", lastSeenAt: "2026-12-08T00:00:00Z", liveHeads: { storeEpoch: 1, digestSeq: 1, heads, overflow: 0, contentHash: "e".repeat(64) } },
+      ],
+    })!.machines;
+    const live = liveHeadRowsOf(snapshotOf(machines), {});
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ThreadSidebarStatusView roots={[]} pinnedRows={[]} snoozedOpen={false} onSnoozedOpenChange={() => {}} rankOf={new Map()} cardByKey={new Map()}
+          activeRootKey={null} sidebarThreadSortOrder={"updated_at" as never} nowMs={0} keyOf={keyOf} sectionOf={() => "settled"}
+          renderRow={() => null} liveHeadRows={live} onOpenLiveHead={() => {}} activeThreadKey={threadKey("t075", { nodeId: PEER })} />,
+      );
+    });
+    const listed = () => container.querySelectorAll("[data-live-head-row]").length;
+    const more = () => container.querySelector<HTMLButtonElement>('[data-sidebar-row="status:running:more"]');
+    expect(listed()).toBe(51);
+    const promised = Number(/\d+/.exec(more()!.textContent ?? "")?.[0]);
+    act(() => more()!.click());
+    expect(listed() - 51).toBe(promised);
+    act(() => root.unmount());
+  });
+
   it("opens the remote thread's machine-scoped key on click", () => {
     const onOpen = vi.fn();
     const view = render(0, new Map(), onOpen);

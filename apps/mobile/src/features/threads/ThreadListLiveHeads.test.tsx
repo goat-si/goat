@@ -5,6 +5,7 @@ import { FleetInterestSession } from "@goat/client-runtime/goat2/fleet-interest"
 import { applyFleetSummaryFrame, createFleetSummaryState, encodeRemoteMachineThreadId } from "@goat2/client";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "@goat2/client/testing/fleetLiveHeads";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { remoteMachineKey } from "../fleet/threadMachine";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -97,5 +98,26 @@ describe("ThreadListLiveHeads", () => {
       );
     }
     expect(container.querySelector('[data-testid="home-live-heads"]')).toBeNull();
+  });
+  it("lists a peer's thread through the selected hub when its only loaded shell came through another hub (review r2 P1)", () => {
+    const other = EnvironmentId.make("env-live-heads-other");
+    const second = new FleetInterestSession(other, "other-node", sink);
+    try {
+      act(() => {
+        session.update(applyFleetSummaryFrame(createFleetSummaryState(), LIVE_SCENARIO[0]!.frame)!.machines);
+        second.update(applyFleetSummaryFrame(createFleetSummaryState(), LIVE_SCENARIO[0]!.frame)!.machines);
+      });
+      act(() =>
+        root.render(
+          <ThreadListLiveHeads visible threads={[{ ...peerShell("t-ask"), archivedAt: null } as never]}
+            selectedEnvironmentId={remoteMachineKey(other, LIVE_SCENARIO_PEER.nodeId)} onSelectThread={onSelectThread} />,
+        ),
+      );
+      expect(rowLabels()).toEqual(["Fix the login flow, Busy peer, Needs you", "Refactor the store, Busy peer, Running"]);
+      act(() => container.querySelectorAll("button")[0]!.click());
+      expect(onSelectThread).toHaveBeenCalledWith({ environmentId: other, id: encodeRemoteMachineThreadId(LIVE_SCENARIO_PEER.nodeId, "t-ask") });
+    } finally {
+      second.close();
+    }
   });
 });
