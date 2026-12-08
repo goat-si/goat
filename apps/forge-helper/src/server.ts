@@ -217,8 +217,9 @@ export function createServer(options: ServerOptions) {
       let refusals: ReturnType<typeof parseRefusalReport> | undefined;
       try {
         if (heldCredential !== undefined && driver?.refusalReport) {
-          refusals = parseRefusalReport(await driver.refusalReport(heldCredential, AbortSignal.timeout(1_000)));
-          if (credentialFence.contains(refusals)) throw new ForgeError("transport");
+          const observed = parseRefusalReport(await driver.refusalReport(heldCredential, AbortSignal.timeout(1_000)));
+          if (credentialFence.contains(observed)) throw new ForgeError("transport");
+          refusals = observed;
         }
         if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
           quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
@@ -232,8 +233,9 @@ export function createServer(options: ServerOptions) {
             sourceFingerprint: heldCredential.sourceFingerprint,
             ...(heldCredential.credentialId === undefined ? {} : { credentialId: heldCredential.credentialId, generation: heldCredential.generation }),
           };
-          pauses = updates.map((update) => ({ identity, ...update }));
-          if (credentialFence.contains(pauses)) throw new ForgeError("transport");
+          const observed = updates.map((update) => ({ identity, ...update }));
+          if (credentialFence.contains(observed)) throw new ForgeError("transport");
+          pauses = observed;
         }
         const code = safeCode(cause);
         const retryAt = cause instanceof ForgeError ? cause.retryAt : undefined;
@@ -277,7 +279,7 @@ export function createServer(options: ServerOptions) {
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
-      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
+      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}), ...(refusals === undefined ? {} : { refusals }) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
