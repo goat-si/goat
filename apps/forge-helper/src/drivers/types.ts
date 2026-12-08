@@ -30,6 +30,7 @@ export interface ProviderAdapter {
   writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;
   getPullRequestCheckLog?(key: CheckLogKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<{ log: string | null; detail: string | null }>;
   getPullRequestWorkflowRuns?(key: WorkflowRunsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<WorkflowRunsResult>;
+  getPullRequestDeployments?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../pr-reads.ts").DeploymentResult>;
   getPullRequestTimeline?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffFileContentsResult>;

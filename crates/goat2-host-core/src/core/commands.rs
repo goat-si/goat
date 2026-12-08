@@ -1774,6 +1774,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCheckLog { .. }
         | Command::IssueGet { .. }
         | Command::PullRequestWorkflowRuns { .. }
+        | Command::PullRequestDeployments { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }

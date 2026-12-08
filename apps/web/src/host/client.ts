@@ -533,6 +533,7 @@ export class HostClient {
     "pull_request_milestone_candidates",
     "pull_request_check_log",
     "pull_request_workflow_runs",
+    "pull_request_deployments",
     "issue_get",
     "pull_request_timeline",
     "pull_request_viewed_files",
@@ -4964,6 +4965,10 @@ export class HostClient {
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_workflow_runs", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  pullRequestDeployments(input: Omit<CommandBody<"pull_request_deployments">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_deployments", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
   pullRequestCheckLog(input: Omit<CommandBody<"pull_request_check_log">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

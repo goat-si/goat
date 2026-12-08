@@ -31,6 +31,7 @@ import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { dispatchWorkflow, listDispatchWorkflows } from "./github-workflow-dispatch.ts";
+import { readDeployments, reviewDeployment } from "./github-deployments.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { listAssigneeCandidates, makeAssigneeGraphql, readAssigneePermission, readAssignees, setAssignees } from "./github-assignees.ts";
@@ -315,10 +316,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, ...(detail.headRepositoryNameWithOwner?.toLowerCase() === key.repository.toLowerCase() ? ["dispatch-workflow" as const] : [])] : viewerPermissions.actions;
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, "approve-deployment" as const, "reject-deployment" as const, ...(detail.headRepositoryNameWithOwner?.toLowerCase() === key.repository.toLowerCase() ? ["dispatch-workflow" as const] : [])] : viewerPermissions.actions;
         // The provider reads at most 100 labels; refuse enqueue if more labels may be hidden.
         const allowedActions = detail.labelsComplete === true && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
-        return { capabilities: { ...pr.capabilities, assignees: true, milestone: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, "dispatch-workflow" as const] },
+        return { capabilities: { ...pr.capabilities, assignees: true, milestone: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, "dispatch-workflow" as const, "approve-deployment" as const, "reject-deployment" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, milestone: canMilestone === true, actions: allowedActions }, ...capabilityMetadata(detail, identity) };
@@ -367,6 +368,17 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         case "pr.milestone_candidates": return read(listMilestoneCandidates(instance.rest.rest, { ...key, ...(typeof input.query === "string" ? { query: input.query } : {}) }), key, credential, signal);
         case "pr.set_milestone": return invoke(setMilestone(instance.assigneeGraphql, instance.rest.rest, { ...key, milestone: input.milestone as number | null }));
         case "pr.run_action": {
+          if (input.action === "approve-deployment" || input.action === "reject-deployment") {
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof input.headSha !== "string" || detail.headSha !== input.headSha || typeof input.runId !== "number" || !Array.isArray(input.environmentIds) || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const accepted = await invoke(reviewDeployment(instance.rest.rest, { host: key.host, repository: key.repository, headSha: input.headSha, runId: input.runId, environmentIds: input.environmentIds as number[], state: input.action === "approve-deployment" ? "approved" : "rejected", comment: typeof input.message === "string" ? input.message : "", target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }, () => pr.getChangeRequest(key).pipe(Effect.map((current) => {
+              try { verifyUrl(key, current.url); } catch { return false; }
+              return current.headSha === input.headSha && current.headBranch === detail.headBranch && current.headRepositoryNameWithOwner?.toLowerCase() === detail.headRepositoryNameWithOwner?.toLowerCase();
+            }))));
+            if (!accepted) throw new WritePreconditionError();
+            return {};
+          }
           if ((args as { action?: unknown }).action === "enqueue-merge-queue" || (args as { action?: unknown }).action === "dequeue-merge-queue") {
             const { action, headSha } = input;
             if (typeof headSha !== "string") throw new WritePreconditionError();
@@ -494,6 +506,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       }
       return {};
       } finally { if (mutating) { conditionalCache.invalidate(cacheKey); instance.raw.invalidateRestReads(cacheKey); } }
+    },
+    async getPullRequestDeployments(key, credential, signal) {
+      const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha) throw new ForgeError("unavailable");
+      const target = detail.headBranch && detail.headRepositoryNameWithOwner ? { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } : null;
+      return read(readDeployments(instance.rest.rest, { host: key.host, repository: key.repository, headSha: detail.headSha, target }), key, credential, signal);
     },
     async getPullRequestWorkflowRuns(key, credential, signal) {
       const detail = await read(pr.getChangeRequest(key), key, credential, signal);

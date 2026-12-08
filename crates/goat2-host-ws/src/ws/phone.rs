@@ -1073,6 +1073,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
+        | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }

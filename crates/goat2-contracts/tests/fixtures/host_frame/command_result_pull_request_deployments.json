@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"r","ok":true,"value":{"pullRequestDeployments":{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deployments":[{"id":1,"environment":"production","state":"success","environmentUrl":"https://example.test/"}],"pendingReviews":[{"runId":7,"environments":[{"id":4,"name":"production"}],"canApprove":true}],"truncated":false}}}

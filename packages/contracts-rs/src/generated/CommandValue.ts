@@ -80,6 +80,7 @@ import type { PullRequestActionResult } from "./PullRequestActionResult.ts";
 import type { PullRequestActivity } from "./PullRequestActivity.ts";
 import type { PullRequestAssigneeCandidateList } from "./PullRequestAssigneeCandidateList.ts";
 import type { PullRequestCheckLog } from "./PullRequestCheckLog.ts";
+import type { PullRequestDeployments } from "./PullRequestDeployments.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { PullRequestDiffFileContentsResult } from "./PullRequestDiffFileContentsResult.ts";
 import type { PullRequestDiffResult } from "./PullRequestDiffResult.ts";
@@ -539,4 +540,4 @@ liveViewControl?: LiveViewControlState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */
-liveViewInput?: LiveViewInputAck, };
+liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, };

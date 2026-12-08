@@ -1648,6 +1648,13 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::LiveViewInputAck")]
     pub live_view_input: Option<Box<crate::LiveViewInputAck>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub pull_request_deployments: Option<Box<PullRequestDeployments>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
@@ -3760,6 +3767,42 @@ pub struct PullRequestWorkflowRuns {
     #[schemars(with = "Vec<DispatchWorkflow>")]
     #[ts(optional)]
     pub workflows: Option<Vec<DispatchWorkflow>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDeployment {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub environment: String,
+    pub state: Option<String>,
+    pub environment_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentEnvironment {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingDeploymentReview {
+    #[ts(type = "number")]
+    pub run_id: u64,
+    pub environments: Vec<DeploymentEnvironment>,
+    pub can_approve: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDeployments {
+    pub head_sha: String,
+    pub deployments: Vec<PullRequestDeployment>,
+    pub pending_reviews: Vec<PendingDeploymentReview>,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

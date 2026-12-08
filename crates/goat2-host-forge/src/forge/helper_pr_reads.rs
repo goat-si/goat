@@ -14,6 +14,9 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
         PrReadParams::WorkflowRuns { .. } => {
             serde_json::from_value(value).map(ForgeRead::WorkflowRuns)
         }
+        PrReadParams::Deployments => {
+            serde_json::from_value(value).map(|v| ForgeRead::Deployments(Box::new(v)))
+        }
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
@@ -75,6 +78,56 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
             return Err(ForgeError::Transport);
         }
     }
+    if let ForgeRead::Deployments(value) = &decoded {
+        let valid_id = |id: u64| id > 0 && id <= 9_007_199_254_740_991;
+        let valid_text = |s: &str| {
+            !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control)
+        };
+        if !(40..=64).contains(&value.head_sha.len())
+            || !value.head_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || value.deployments.len() > 30
+            || value.pending_reviews.len() > 30
+            || value
+                .deployments
+                .iter()
+                .map(|item| item.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != value.deployments.len()
+            || !value.deployments.iter().all(|item| {
+                valid_id(item.id)
+                    && valid_text(&item.environment)
+                    && item.state.as_deref().is_none_or(valid_text)
+                    && item.environment_url.as_deref().is_none_or(|s| {
+                        s.len() <= 2048
+                            && url::Url::parse(s).ok().is_some_and(|url| {
+                                url.scheme() == "https"
+                                    && url.username().is_empty()
+                                    && url.password().is_none()
+                            })
+                    })
+            })
+            || !value.pending_reviews.iter().all(|review| {
+                valid_id(review.run_id)
+                    && !review.environments.is_empty()
+                    && review.environments.len() <= 30
+                    && review
+                        .environments
+                        .iter()
+                        .all(|env| valid_id(env.id) && valid_text(&env.name))
+            })
+        {
+            return Err(ForgeError::Transport);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for review in &value.pending_reviews {
+            for environment in &review.environments {
+                if !seen.insert((review.run_id, environment.id)) {
+                    return Err(ForgeError::Transport);
+                }
+            }
+        }
+    }
     if let ForgeRead::Timeline(activity) = &decoded {
         let comments = activity
             .review_threads
@@ -132,6 +185,7 @@ fn input_for(
             }
             "pr.workflow_runs"
         }
+        PrReadParams::Deployments => "pr.deployments",
         PrReadParams::Diff {
             cursor,
             commit,
@@ -273,6 +327,35 @@ mod tests {
         let mut invalid = result;
         invalid["workflows"][0]["inputs"][0]["name"] = json!("x".repeat(101));
         assert!(decode(&requested, invalid).is_err());
+    }
+
+    #[test]
+    fn deployment_reply_is_bounded_and_https_only() {
+        let good = json!({"headSha":"a".repeat(40),"deployments":[{"id":1,"environment":"production","state":"success","environmentUrl":"https://example.test/"}],"pendingReviews":[{"runId":7,"environments":[{"id":4,"name":"production"}],"canApprove":true}],"truncated":false});
+        assert!(decode(&PrReadParams::Deployments, good.clone()).is_ok());
+        let mut bad = good.clone();
+        bad["deployments"][0]["environmentUrl"] = json!("http://example.test/");
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        bad["deployments"][0]["environmentUrl"] = json!("https://user:secret@example.test/");
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        bad["pendingReviews"][0]["environments"][0]["id"] = json!(0);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        let duplicate = bad["deployments"][0].clone();
+        bad["deployments"].as_array_mut().unwrap().push(duplicate);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good.clone();
+        let duplicate = bad["pendingReviews"][0].clone();
+        bad["pendingReviews"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
+        let mut bad = good;
+        bad["extra"] = json!(true);
+        assert!(decode(&PrReadParams::Deployments, bad).is_err());
     }
     #[test]
     fn viewed_files_helper_response_preserves_dismissed_and_truncation() {
