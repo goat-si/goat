@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "IssueActor": {
+      "additionalProperties": false,
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "IssueComment": {
+      "additionalProperties": false,
+      "description": "One bounded, repository-scoped issue comment.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "createdAt": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "body",
+        "createdAt",
+        "author"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "hasOlder": {
+      "type": "boolean"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/IssueComment"
+      },
+      "maxItems": 30,
+      "type": "array"
+    }
+  },
+  "required": [
+    "items",
+    "hasOlder"
+  ],
+  "title": "IssueCommentPage",
+  "type": "object"
+}
