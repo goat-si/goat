@@ -174,8 +174,7 @@ pub async fn spawn_and_collect(
     // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
     let (resolved, lead_args) = crate::process::resolve_launch(
         program,
-        env_get(env, "PATH").map(std::ffi::OsStr::new),
-        env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        &|name| env_get(env, name).map(std::ffi::OsString::from),
         cwd,
     )
     .map_err(CliError::Spawn)?;
@@ -317,6 +316,7 @@ pub enum SpawnFailure {
 enum ErrCode {
     Enoent,
     Eacces,
+    #[cfg(unix)]
     Enotdir,
     Other,
 }
@@ -468,8 +468,11 @@ pub fn executable_exists(
             match std::fs::metadata(&candidate) {
                 Ok(meta) => meta.is_file(),
                 Err(error) => {
-                    if !matches!(err_code(&error), ErrCode::Enoent | ErrCode::Enotdir) {
-                        uncertain = true;
+                    match err_code(&error) {
+                        ErrCode::Enoent => {}
+                        #[cfg(unix)]
+                        ErrCode::Enotdir => {}
+                        _ => uncertain = true,
                     }
                     false
                 }

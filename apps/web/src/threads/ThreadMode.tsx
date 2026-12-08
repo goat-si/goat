@@ -1,6 +1,9 @@
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { forgetInferredThreadKey, isInferredThreadKey, markInferredThreadKey } from "./inferredThreadKeys.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
@@ -25,7 +28,7 @@ import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipI
 import { usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, FleetSnapshot, MachineRef, RuntimeModeKnown, ThreadLocation, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -45,7 +48,7 @@ import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } f
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
-import { replaceNextPlace } from "../ui-state/history.ts";
+import { replaceNextPlace, replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
@@ -155,16 +158,55 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
 }
 
 const REMOTE_CARD_WAIT_MS = 10_000;
+/** The most machines a locate_thread answer lists as unreachable (goat2-host-ws locate_thread.rs MAX_PEERS). */
+const LOCATE_UNREACHABLE_CAP = 16;
+
+/**
+ * Where a RemoteThreadPending view for `<pending machine>:<id>` opens instead, from its own locate_thread answer
+ * (follow-up of #4464). Two machines can hold copies of one id (review round 1 P1), so a key moves only when nothing
+ * named its machine and the answer points elsewhere:
+ * - `remote` naming another machine, for a key this app guessed (`inferred`: a child id opened from a thread on that
+ *   machine, inferredThreadKeys.ts). A scoped link or a row named the machine and stays: the host may answer from a
+ *   lookup cached before that machine joined (locate_thread.rs Cache, review round 2 P1). Even a guess moves only when
+ *   this host's fleet lists the pending machine, it is not unreachable and the unreachable list is under its cap of 16
+ *   (locate_thread.rs locate asks every fleet machine and lists the ones that did not answer).
+ * - `local`: the host answers it from its own store without asking any other machine, so it proves nothing about the
+ *   pending machine unless that machine is this one (a scoped link to this machine pasted here).
+ * Null otherwise (the pending machine itself, several machines, none, or no proof): the view stays.
+ */
+export function remotePendingRedirectKey(location: ThreadLocation, threadId: string, pendingNodeId: string, fleet: FleetSnapshot | null, inferred: boolean): string | null {
+  if (location.outcome === "local") return findLocalFleetMachine(fleet)?.status.machine.nodeId === pendingNodeId ? threadId : null;
+  if (!inferred || location.outcome !== "remote" || !location.machine || location.machine.nodeId === pendingNodeId) return null;
+  const unreachable = location.unreachable ?? [];
+  const asked = fleet?.machines.some((entry) => entry.status.machine.nodeId === pendingNodeId) === true;
+  if (!asked || unreachable.length >= LOCATE_UNREACHABLE_CAP || unreachable.some((entry) => entry.nodeId === pendingNodeId)) return null;
+  return threadKey(threadId, location.machine);
+}
 
 /**
  * A thread on another machine whose card this app does not hold yet (a child or a link of a thread on that machine):
  * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
- * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card).
+ * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card). A key naming this machine itself
+ * opens the thread here at once, and a guessed key (`inferred`) whose answer shows the thread runs on another machine
+ * opens it there (remotePendingRedirectKey, onRedirect) instead of waiting on this one.
  */
-export function RemoteThreadPending({ machine, threadId, settled }: { machine: MachineRef; threadId: string; settled: boolean }) {
+export function RemoteThreadPending({ machine, threadId, settled, inferred, onRedirect }: { machine: MachineRef; threadId: string; settled: boolean; inferred: boolean; onRedirect: (key: string) => void }) {
   useMachineInterest(machine, "focus", { open: true });
   const client = useClient();
   const open = useMachineOpenState(machine.nodeId);
+  // The latest handler, fleet and guess, read when the answer arrives: a new closure or fleet frame never asks again.
+  const redirectRef = useRef(onRedirect);
+  redirectRef.current = onRedirect;
+  const fleet = useFleetFeed().snapshot;
+  const fleetRef = useRef(fleet);
+  fleetRef.current = fleet;
+  const inferredRef = useRef(inferred);
+  inferredRef.current = inferred;
+  const isThisMachine = findLocalFleetMachine(fleet)?.status.machine.nodeId === machine.nodeId;
+  // The guess is spent with this view: the same key opened later by a link or Back stays on its machine.
+  const pendingNodeId = machine.nodeId;
+  // oxlint-disable-next-line goat/react-effect-budget -- forgets this view's guessed key when the view closes
+  useEffect(() => () => forgetInferredThreadKey(threadKey(threadId, { nodeId: pendingNodeId })), [threadId, pendingNodeId]);
   const name = machine.name.trim() || machine.nodeId;
   // Once the machine is linked and this app's cards are settled the card may still be missing: it can be older than
   // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
@@ -177,6 +219,7 @@ export function RemoteThreadPending({ machine, threadId, settled }: { machine: M
   useEffect(() => {
     setWaited(false);
     setAnswer(null);
+    if (isThisMachine) { redirectRef.current(threadId); return; }
     if (!linked) return;
     let live = true;
     setAnswer("asking");
@@ -184,13 +227,15 @@ export function RemoteThreadPending({ machine, threadId, settled }: { machine: M
       if (!live) return;
       if (!result.ok) { setAnswer("failed"); return; }
       const location = result.value;
+      const redirect = remotePendingRedirectKey(location, threadId, machine.nodeId, fleetRef.current, inferredRef.current);
+      if (redirect !== null) { redirectRef.current(redirect); return; }
       const unreachable = (location.unreachable ?? []).some((m) => m.nodeId === machine.nodeId);
       setAnswer(location.outcome === "remote" && location.machine?.nodeId === machine.nodeId ? "there"
         : location.outcome === "not_found" && !unreachable ? "missing" : "failed");
     });
     const timer = setTimeout(() => setWaited(true), REMOTE_CARD_WAIT_MS);
     return () => { live = false; clearTimeout(timer); };
-  }, [linked, client, threadId, machine.nodeId]);
+  }, [linked, client, threadId, machine.nodeId, isThisMachine]);
   const text = webT(open.status === "error"
     ? "thread.remotePending.unreachable"
     : answer === "missing"
@@ -403,6 +448,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const openFromThread = (id: string) => {
     const resolved = resolveThreadOpenKey(client.getSnapshot().state.cards, id, threadKeyNodeId(ui.threadId));
     if (resolved.ambiguous) { shortcutActionToast("error", THREAD_LINK_AMBIGUOUS); return; }
+    // No card names the id and it opens on the source thread's machine by inference: RemoteThreadPending may move it
+    // to the machine locate_thread names (inferredThreadKeys.ts).
+    if (!resolved.held && threadKeyNodeId(resolved.key) !== null) markInferredThreadKey(resolved.key);
+    else forgetInferredThreadKey(resolved.key);
     open(resolved.key);
   };
   const openAgent = useCallback((agent: AgentEntry) => {
@@ -835,7 +884,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)}
             </div>
           : selected === null && pendingRemote !== null
-          ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} />
+          ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
+              onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
@@ -2089,7 +2139,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
               />
             ) : queuedBanner
           } drawer={dock.drawer}
-          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
+          triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${card?.id ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}

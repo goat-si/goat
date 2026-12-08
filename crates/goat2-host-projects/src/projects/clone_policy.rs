@@ -25,7 +25,9 @@ use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::ProjectCloneFailureReason;
 
-use super::clone::{CloneEffect, CloneError, FolderId, PinnedFolder, check_destination};
+#[cfg(unix)]
+use super::clone::CloneEffect;
+use super::clone::{CloneError, FolderId, PinnedFolder, check_destination};
 use super::named::NAMED_PROJECTS_DIR_NAME;
 
 pub const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
@@ -215,6 +217,7 @@ pub fn path_is_strictly_within(dest: &Path, root: &Path, insensitive: bool) -> b
         && !path_components_equal(dest, root, insensitive)
 }
 
+#[cfg(unix)]
 fn strip_prefix_policy(
     dest: &Path,
     root: &Path,

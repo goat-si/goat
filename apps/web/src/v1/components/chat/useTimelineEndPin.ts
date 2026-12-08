@@ -1,7 +1,7 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import { useEffect, type RefObject } from "react";
 import { observeResize } from "../../lib/observeResize";
-import { createUpwardScrollDetector } from "./timelineScrollTarget";
+import { createUpwardScrollDetector, observeTimelineLayout } from "./timelineScrollTarget";
 import type { TimelineViewport } from "./timelineViewport";
 
 /**
@@ -55,6 +55,10 @@ export function useTimelineEndPin({
       }
       if (released && distanceFromEnd() <= 1) released = false;
     };
+    // A shrink's clamp can reach onScroll after later growth makes it look upward.
+    const stopObservingLayout = observeTimelineLayout(scrollNode, () => {
+      scrolledUp({ ...measuredPosition(), layout: true });
+    });
     // LegendList corrects its anchor toward the offset it last saw, which can still predate a
     // pin on a slow frame. That move is the list's own, so upward movement is measured from
     // where it left the view. Its scrollBy runs inside the signal, before this microtask.
@@ -95,6 +99,7 @@ export function useTimelineEndPin({
     const stopObserving = observeResize([scrollNode, content], pin);
     return () => {
       stopFollowReleased?.();
+      stopObservingLayout();
       stopObserving();
       scrollNode.removeEventListener("scroll", onScroll);
       for (const stop of stopListening) stop?.();

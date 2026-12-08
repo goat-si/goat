@@ -18,9 +18,12 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use goat2_contracts::ProjectCloneFailureReason as Reason;
 
-use super::clone::{CloneError, FolderId, redact_url_credentials};
+#[cfg(unix)]
+use super::clone::FolderId;
+use super::clone::{CloneError, redact_url_credentials};
 use super::clone_policy::ClonePathPolicy;
 #[cfg(unix)]
 use super::clone_unix_fd::{
@@ -216,6 +219,7 @@ impl StagedCloneHandle {
 
     /// Best-effort rollback of the empty staging directory we just created (e.g., if a concurrent
     /// claim collision is detected right after opening). Never touches `destination`.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub fn remove_empty_staging(mut self) {
         if self.published {
             return;

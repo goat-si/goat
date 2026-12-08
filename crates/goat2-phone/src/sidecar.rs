@@ -33,7 +33,7 @@ use crate::provision::{
 
 mod uds;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 use uds::uds_roundtrip;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
@@ -639,6 +639,40 @@ impl SidecarTransport {
             .map_err(|e| PhoneError::Transport(format!("invalid lock_state: {e}")))
     }
 
+    pub async fn emergency_stop_device(
+        &self,
+        device_id: &str,
+    ) -> Result<EmergencyStopReport, PhoneError> {
+        let started = std::time::Instant::now();
+        let val = self
+            .call_with_fallback(
+                "emergency_stop_device",
+                json!({ "deviceId": device_id }),
+                "control",
+                json!({ "action": "pause", "deviceId": device_id }),
+            )
+            .await?;
+        if let Ok(report) = serde_json::from_value::<EmergencyStopReport>(val.clone()) {
+            return Ok(report);
+        }
+        Ok(EmergencyStopReport {
+            stopped_devices: val
+                .get("stoppedDevices")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(1),
+            elapsed_ms: val
+                .get("elapsedMs")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| started.elapsed().as_millis() as u64),
+            privacy_curtain_active: val
+                .get("privacyCurtainActive")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            errors: Vec::new(),
+        })
+    }
+
     pub async fn emergency_stop_all(&self) -> Result<EmergencyStopReport, PhoneError> {
         let val = self
             .call_with_fallback("emergency_stop_all", json!({}), "estop", json!({}))
@@ -884,10 +918,12 @@ fn map_uds_error(err: Option<UdsError>) -> PhoneError {
             call_id: 0,
             reason: err.message,
         },
-        "stale_snapshot" => PhoneError::StaleSnapshot {
-            expected: "fresh".to_owned(),
-            got: err.message,
-        },
+        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
+            PhoneError::StaleSnapshot {
+                expected: "fresh".to_owned(),
+                got: err.message,
+            }
+        }
         "secret_not_found" => PhoneError::SecretNotFound(err.message),
         "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
         _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),

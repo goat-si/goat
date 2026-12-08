@@ -2557,7 +2557,8 @@
       "upstream": "packages/contracts/src/agentSurface/entries/device.ts",
       "upstreamSha256": "7ff00302edebebe50ff00ac18ad751b1708d8d6f3a0b3c9a826110f115a8d134",
       "target": "packages/v1/contracts/src/agentSurface/entries/device.ts",
-      "targetSha256": "7ff00302edebebe50ff00ac18ad751b1708d8d6f3a0b3c9a826110f115a8d134"
+      "targetSha256": "37a81bff7a356a95552d3d78a3aa50ed13188e342a66f9affa8640bc514ffccb",
+      "adaptation": "GOAT 2 d787aa6f7a (#4484): device tool descriptions point at screen.phone() instead of the agent-device CLI. Description strings only, reached through the @goat/contracts barrel; no forge helper code lists agent tools."
     },
     {
       "upstream": "packages/contracts/src/agentSurface/entries/docs.ts",
@@ -3334,7 +3335,8 @@
       "upstream": "packages/contracts/src/device.ts",
       "upstreamSha256": "15eaa466d6989d5a51bb70c32281d91cbb41271d1668f85229a8d60e1a8cf7b3",
       "target": "packages/v1/contracts/src/device.ts",
-      "targetSha256": "15eaa466d6989d5a51bb70c32281d91cbb41271d1668f85229a8d60e1a8cf7b3"
+      "targetSha256": "8c4fb8c2aea935f1ef06264f4030932b182f11b8b45012b94752934ba8686a4e",
+      "adaptation": "GOAT 2 d787aa6f7a (#4484, retire the external agent-device CLI): DeviceToolOpenResult.agentDevice is optional. Reached only through the @goat/contracts barrel; no forge helper code opens devices or decodes that result."
     },
     {
       "upstream": "packages/contracts/src/disposableMachines.ts",

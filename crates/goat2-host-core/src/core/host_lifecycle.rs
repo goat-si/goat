@@ -1,0 +1,462 @@
+//! Startup ([Host::start]), engine start admission and [Host::shutdown]; [Host] methods moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
+
+use super::*;
+
+impl Host {
+    /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
+    /// the memory sampler. Must run inside a tokio runtime.
+    /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
+    pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        // MEM-V25-P1: Settings > Memory shows project names, thread titles and bot names for
+        // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.inner
+            .memory
+            .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&self.inner))));
+        self.start_worktree_adoption();
+        let started = Instant::now();
+        // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
+        // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
+        // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
+        let had_prior_threads = self.inner.store.card_count() != 0;
+        // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.fleet_updater()
+            .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
+        // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
+        self.fleet_updater()
+            .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
+        // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
+        self.inner.remote_dispatch.restore_watchers(self);
+        crate::mcp::remote_dispatch::start_cancel_retries(self);
+        settle::settle_and_resume(self, settled).await?;
+        self.spawn_flusher();
+        self.spawn_cursor_flusher();
+        self.spawn_external_mailbox_sweeper();
+        crate::bot::registry::load_bots(self)?;
+        crate::bot::start(self);
+        crate::channels::slack_runtime::start(self);
+        inbox_feed::start(self).await;
+        commands::rebuild_dedupe(self).await;
+        if let Err(err) = fork::merge_receipt::reconcile_startup(
+            &self.keys(),
+            self.inner.store.clone(),
+            crate::thread_actions::now_ms(),
+        )
+        .await
+        {
+            tracing::warn!(?err, "merge-back receipt reconciliation failed");
+        }
+        self.spawn_memory_sampler();
+        crate::thread_actions::timers::start(self);
+        crate::artifacts::start_maintenance(self);
+        self.spawn_pressure_monitor();
+        self.spawn_route_monitor();
+        self.spawn_fleet_work();
+        self.spawn_sandbox_probe();
+        self.spawn_upload_sweep();
+        crate::bot::capabilities::install_vault_policy(self);
+        if let Some(secrets) = self.secret_requests() {
+            self.inner.screen.set_secret_requests(secrets.clone());
+        }
+        self.spawn_secret_sweep();
+        self.spawn_live_sweep();
+        if let Ok(projects) = &self.inner.projects {
+            let live = projects.list(false);
+            if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(
+                &self.inner.opts.data_dir,
+                &live,
+            ) {
+                tracing::warn!(
+                    %err,
+                    "could not seed initial setup-script SHA-256 approvals for existing projects"
+                );
+            }
+        }
+        self.spawn_auto_pull_sweep();
+        self.spawn_repository_identity_sync();
+        self.spawn_repository_keys();
+        crate::worktree::cleanup_run::start_schedule(self);
+        self.inner.memory.start_background();
+        self.inner
+            .remote_mcp
+            .start_if_enabled(Arc::new(self.clone()));
+        self.start_memory_v2_subsystems();
+        self.inner.usage_ledger.start_background();
+        self.inner.scheduled_tasks.start_background(self);
+        if let Some(service) = self.inner.opts.auto_update_service {
+            crate::auto_update::start(self, service);
+            crate::runtime_locations::start(self);
+        }
+        pr_watch::start(self);
+        pr_sync::start(self);
+        self.spawn_memory_sync_trigger_loop();
+        self.spawn_stray_scan_loop();
+        self.spawn_folder_status_watch();
+        let host = self.clone();
+        let cleanup = tokio::spawn(async move {
+            crate::worktree::wiring::cleanup_orphan_forks(&host).await;
+        });
+        self.track(&cleanup);
+        let should_reap_terminals = had_prior_threads
+            || !settled.is_empty()
+            || self.inner.terminals.has_persisted_sessions();
+        if should_reap_terminals {
+            let host = self.clone();
+            let reap_terminals = tokio::spawn(async move {
+                let store = host.inner.store.clone();
+                let threads_dir = host.inner.opts.data_dir.join("threads");
+                let index_complete = store.index_complete();
+                if let Err(err) = host
+                    .inner
+                    .terminals
+                    .reap_orphan_terminals(|tid| match store.card(&ThreadId::from(tid)) {
+                        Some(card) => card.archived_at.is_none(),
+                        None => {
+                            // Fail safe: never treat an unindexed/corrupt thread folder as deleted.
+                            !index_complete || {
+                                let safe_component = !tid.is_empty()
+                                    && tid != "."
+                                    && tid != ".."
+                                    && !tid.contains('/')
+                                    && !tid.contains('\\');
+                                safe_component && threads_dir.join(tid).exists()
+                            }
+                        }
+                    })
+                    .await
+                {
+                    tracing::warn!(error = %err, "startup orphan terminal sweep failed");
+                }
+            });
+            self.track(&reap_terminals);
+        }
+        // Providers are probed on demand (first subscription or an explicit refresh), never at
+        // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
+        // (tests, parity replays) must not do.
+        self.inner.stall.note(
+            "startup",
+            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.card_count() }),
+        );
+        Ok(())
+    }
+
+    /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub(crate) fn admit_start(&self) -> Option<u64> {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return None;
+        }
+        let id = self
+            .inner
+            .start_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.starting.lock().expect("starting").insert(
+            id,
+            StartInFlight {
+                group: None,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// The task running an admitted start (aborted if it outlives the shutdown budget).
+    pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.task = Some(task);
+        }
+    }
+
+    /// An admitted start produced an engine in this process group. True when the host is
+    /// shutting down: the caller shuts the engine down instead of handing it on.
+    pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.group = group;
+        }
+        self.is_shutting_down()
+    }
+
+    /// Registers a started engine and settles its start, unless shutdown began (false: the caller
+    /// shuts it down, then settles the start).
+    pub(crate) fn register_session(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        pgen: u64,
+        session: Arc<dyn EngineSession>,
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return false;
+        }
+        sessions.insert(thread.clone(), (pgen, session));
+        self.settle_start(start);
+        true
+    }
+
+    /// An admitted start ended (registered, failed, or its engine was shut down).
+    pub(crate) fn settle_start(&self, id: u64) {
+        if self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .remove(&id)
+            .is_some()
+        {
+            self.inner.starts_settled.notify_waiters();
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Engine starts admitted and not settled yet: launching, or waiting for a start slot.
+    pub fn admitted_starts(&self) -> usize {
+        self.inner.starting.lock().expect("starting").len()
+    }
+
+    /// Replace the peer dialer used for Pen 2 remote dispatch (tests).
+    pub fn set_peer_dialer(&self, dialer: Arc<dyn crate::mcp::remote_dispatch::PeerDialer>) {
+        self.inner.remote_dispatch.set_dialer(dialer);
+    }
+
+    /// Set this host's local `MachineRef` immediately (tests).
+    pub fn set_machine(&self, machine: goat2_contracts::MachineRef) {
+        let _ = self.inner.machine.set(Ok(machine));
+    }
+
+    /// Access this host's Pen 2 remote dispatch service.
+    pub fn remote_dispatch(&self) -> Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
+        self.inner.remote_dispatch.clone()
+    }
+
+    /// Access this host's embedded Raft control plane (returns a disabled handle if not started).
+    pub fn control_plane(&self) -> Arc<crate::control_plane::ControlPlaneHandle> {
+        self.inner
+            .control_plane
+            .get()
+            .cloned()
+            .unwrap_or_else(crate::control_plane::ControlPlaneHandle::disabled)
+    }
+
+    /// Stop every engine process (app quit).
+    pub async fn shutdown(&self) {
+        let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.shutdown_background_waits().await;
+        // A round may be mid-update; each step is bounded by its own deadline.
+        if let Some(task) = self
+            .inner
+            .auto_update_task
+            .lock()
+            .expect("auto_update")
+            .take()
+        {
+            task.abort();
+        }
+        self.inner.project_clones.shutdown();
+        self.inner.memory.shutdown();
+        self.inner.usage_ledger.shutdown();
+        self.inner.forge.shutdown().await;
+        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+            let _ = phone_engine.emergency_stop_all().await;
+        }
+        self.inner.devices.shutdown_all().await;
+        self.inner.tab_port.shutdown().await;
+        self.inner.remote_mcp.stop_tunnel();
+        self.inner.remote_dispatch.shutdown();
+        if let Some(links) = self.inner.remote_links.get() {
+            links.stop_all();
+        }
+        if let Some(service) = self.inner.pen_service.get() {
+            service.abort();
+        }
+        if let Some(control_plane) = self.inner.control_plane.get() {
+            Box::pin(control_plane.shutdown()).await;
+        }
+        let sessions: Vec<_> = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions");
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.inner.secret_events.send(None);
+            sessions.drain().collect()
+        };
+        self.inner.scheduled_tasks.notify_shutdown();
+        #[cfg(test)]
+        self.inner.merge_shutdown.notify_waiters();
+        // Workspace preparations stop with the host: their git and setup children are killed
+        // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
+        let preparations: Vec<_> = self
+            .inner
+            .preparations
+            .lock()
+            .expect("preparations")
+            .drain()
+            .map(|(_, task)| task)
+            .collect();
+        for task in &preparations {
+            task.abort();
+        }
+        for task in preparations {
+            let _ = tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, task).await;
+        }
+        let mut merges: Vec<_> = self
+            .inner
+            .merge_tasks
+            .lock()
+            .expect("merge tasks")
+            .drain(..)
+            .collect();
+        let merge_shutdown = async {
+            let mut aborted_merges = Vec::new();
+            if tokio::time::timeout(
+                MERGE_SHUTDOWN_WAIT,
+                futures_util::future::join_all(merges.iter_mut()),
+            )
+            .await
+            .is_err()
+            {
+                let remaining: Vec<_> = merges
+                    .into_iter()
+                    .filter(|merge| !merge.is_finished())
+                    .collect();
+                tracing::warn!(
+                    count = remaining.len(),
+                    "aborting merge tasks during shutdown"
+                );
+                for merge in &remaining {
+                    merge.abort();
+                    aborted_merges.push(merge.abort_handle());
+                }
+            }
+            aborted_merges
+        };
+        let engine_shutdown = async {
+            // All engines at once, within one budget; a group whose shutdown did not finish in time is
+            // killed (only those: a group that ended cleanly is never signalled again).
+            let mut set = tokio::task::JoinSet::new();
+            let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
+            for (_, (_, session)) in sessions {
+                let group = session.process_group_id();
+                let task = set.spawn(async move { session.shutdown().await });
+                pending.insert(task.id(), group);
+            }
+            let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+            while !pending.is_empty() {
+                match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                    Ok(Some(Ok((id, ())))) => {
+                        pending.remove(&id);
+                    }
+                    Ok(Some(Err(err))) => {
+                        pending.remove(&err.id());
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            set.abort_all();
+            // Starts admitted before the fence end within the same budget: each one shuts its engine
+            // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+            loop {
+                let settled = self.inner.starts_settled.notified();
+                tokio::pin!(settled);
+                settled.as_mut().enable();
+                if self.inner.starting.lock().expect("starting").is_empty() {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                    break;
+                }
+            }
+            let stuck: Vec<StartInFlight> = self
+                .inner
+                .starting
+                .lock()
+                .expect("starting")
+                .drain()
+                .map(|(_, start)| start)
+                .collect();
+            (pending, stuck)
+        };
+        let (aborted_merges, (pending, stuck)) = tokio::join!(merge_shutdown, engine_shutdown);
+        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        // Aborted starts are waited on below too: a start task holds a Host clone.
+        let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
+        for start in stuck {
+            if let Some(task) = start.task {
+                task.abort();
+                aborted.push(task);
+            }
+            groups.extend(start.group);
+        }
+        for group in groups {
+            tracing::warn!(
+                group,
+                "engine did not stop in time; killing its process group"
+            );
+            #[cfg(unix)]
+            if group > 1 {
+                // SAFETY: a negative pid signals that process group; errors are ignored.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
+        }
+        self.engine_groups_changed();
+        let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
+        for task in &tasks {
+            task.abort();
+        }
+        aborted.extend(tasks);
+        // An aborted task drops its Host clone (and, with the last one, the store lock) only
+        // when the runtime polls it again; the flush below may finish without yielding, so wait
+        // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722
+        // reopens in the same runtime found the store still locked). A task aborted while it
+        // awaits spawn_blocking reports finished while that blocking closure may still hold the
+        // store until it returns.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
+        // holds a Host clone while it reads the store; its task has ended above, so no new one
+        // starts. Wait for it within the same budget.
+        if let Some(job) = self.inner.inbox_feed.take_job() {
+            while !job.is_finished() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            aborted.push(job);
+        }
+        let unfinished = aborted.iter().filter(|task| !task.is_finished()).count();
+        if unfinished > 0 {
+            tracing::warn!(
+                unfinished,
+                "shutdown: aborted tasks still running after 2 s; the store may stay locked"
+            );
+        }
+        self.inner.actors.lock().expect("actors").clear();
+        // The search backfill holds the store one thread at a time; stop and join it so it never
+        // keeps the store (and its lock) past this host.
+        if let Some(index) = self.search_index().cloned() {
+            let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
+        }
+        // End-of-run checkpoint seals run on their own tasks (git captures, refs, index files):
+        // they get a bounded wait, the rest are stopped and awaited, all while this host still
+        // holds its store, so none of them touches a work tree, ref or index the next host owns
+        // (goat2_win_store_write_gate R1 P1).
+        self.inner.checkpoints.shutdown().await;
+        // Bot attention events and read marks reach the disk once runs have ended (events a
+        // run's end makes are included), off the async workers.
+        let host = self.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
+        crate::channels::slack_runtime::shutdown(self).await;
+        let store = self.inner.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.flush()).await;
+        self.inner.card_forward.stop();
+    }
+}

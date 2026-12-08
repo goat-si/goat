@@ -293,6 +293,7 @@ async fn install(cache_root: &Path, release: Release) -> Result<PathBuf, String>
         .await
         .map_err(|e| format!("Cannot clean browser staging directories: {e}"))?;
     let staging_path = root.join(format!(".install-{:032x}", rand::random::<u128>()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut staging_dir = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -532,17 +533,16 @@ fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Re
             return Err(unsafe_entry());
         }
     }
+    #[cfg(not(unix))]
+    if !links.is_empty() {
+        return Err("Browser archive contains unsupported symbolic links.".into());
+    }
+    #[cfg(unix)]
     for (rel, link) in links {
         let target = destination.join(rel);
         std::fs::create_dir_all(target.parent().ok_or_else(unsafe_entry)?)
             .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
         std::os::unix::fs::symlink(link, target).map_err(|e| e.to_string())?;
-        #[cfg(not(unix))]
-        {
-            let _ = (link, target);
-            return Err("Browser archive contains unsupported symbolic links.".into());
-        }
     }
     Ok(())
 }

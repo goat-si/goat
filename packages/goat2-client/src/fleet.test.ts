@@ -143,4 +143,77 @@ describe("fleet helpers", () => {
     expect(sameFleetMembers([idleM], [admissionWaiting])).toBe(false);
     expect(sameFleetMembers([machine("m1")], [machine("m1"), machine("m2")])).toBe(false);
   });
+
+  // P0-A (subscribe_fleet_summary work drop): the compact summary's host counts become `work` so busy machines rank
+  // first; with neither count on the wire `work` stays omitted (never a fabricated measured 0).
+  it("carries the summary's running and waiting counts into work and omits work when both are unknown", () => {
+    expect(fleetMachineOfSummary(summary("m1", "online", { running: 2, waiting: 1, threads: 3, agents: 4 })).work).toEqual({
+      running: 2,
+      attention: 1,
+      agents: [],
+    });
+    expect(fleetMachineOfSummary(summary("m2", "online", { running: 0, waiting: 0 })).work).toEqual({
+      running: 0,
+      attention: 0,
+      agents: [],
+    });
+    expect(fleetMachineOfSummary(summary("m3", "online", { running: 1 })).work).toEqual({ running: 1, attention: 0, agents: [] });
+    expect(fleetMachineOfSummary(summary("m4", "online", { waiting: 1 })).work).toEqual({ running: 0, attention: 1, agents: [] });
+    const unknown = fleetMachineOfSummary(summary("m5", "online", { threads: 3, agents: 2 }));
+    expect("work" in unknown).toBe(false);
+    expect(fleetMachineBusy(unknown)).toBe(false);
+  });
+
+  // FLEET-WIRE-1 (#4495): the summary's ThreadCounters reach work.counters, and a frame that changes only the counter
+  // order still compares changed so subscribers republish it.
+  it("carries the summary's ThreadCounters into work.counters and compares counter-only changes", () => {
+    const tally = (storeEpoch: string, counterSeq: number) => ({
+      storeEpoch,
+      counterSeq,
+      running: 0,
+      attention: 0,
+      completed: 3,
+      completedUnread: 1,
+      failed: 0,
+      total: 4,
+    });
+    const counted = (storeEpoch: string, counterSeq: number) =>
+      fleetMachineOfSummary(summary("m1", "online", { running: 0, waiting: 0, counters: tally(storeEpoch, counterSeq) }));
+    expect(counted("e1", 5).work).toEqual({ running: 0, attention: 0, agents: [], counters: tally("e1", 5) });
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e1", 5)])).toBe(true);
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e1", 10)])).toBe(false);
+    expect(sameFleetMembers([counted("e1", 5)], [counted("e2", 5)])).toBe(false);
+    expect(sameFleetMembers([counted("e1", 5)], [fleetMachineOfSummary(summary("m1", "online", { running: 0, waiting: 0 }))])).toBe(false);
+  });
+
+  it("knows a summary's work from its counters alone and takes running and waiting from them", () => {
+    const counters = { storeEpoch: "e1", counterSeq: 3, running: 2, attention: 1, completed: 0, completedUnread: 0, failed: 0, total: 3 };
+    const work = fleetMachineOfSummary(summary("m1", "online", { counters })).work;
+    expect(work).toEqual({ running: 2, attention: 1, agents: [], counters });
+    expect(fleetMachineBusy(fleetMachineOfSummary(summary("m1", "online", { counters })))).toBe(true);
+  });
+
+  it("promotes busy machines past the eighth idle slot from fleet_summary and fleet_delta frames", () => {
+    const state = createFleetSummaryState();
+    const node = (n: number) => `m${String(n).padStart(2, "0")}`;
+    const idleFleet = Array.from({ length: 12 }, (_, n) => summary(node(n), "online", { running: 0, waiting: 0 }));
+    const visibleIds = (machines: ReadonlyArray<FleetMachine>) =>
+      visibleFleetMachines(machines, "local").map((m) => m.status.machine.nodeId);
+
+    const first = applyFleetSummaryFrame(state, {
+      type: "fleet_summary",
+      machines: [summary("local"), ...idleFleet.slice(0, 10), summary(node(10), "online", { running: 2 }), summary(node(11), "online", { waiting: 1 })],
+    });
+    expect(visibleIds(first!.machines)).toEqual(["m10", "m11", "m00", "m01", "m02", "m03", "m04", "m05"]);
+
+    // m09 starts running: it is promoted at once and the fleet compares changed so subscribers re-rank.
+    const promoted = applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [summary(node(9), "online", { running: 1, waiting: 0 })] });
+    expect(sameFleetMembers(first!.machines, promoted!.machines)).toBe(false);
+    expect(visibleIds(promoted!.machines)).toEqual(["m09", "m10", "m11", "m00", "m01", "m02", "m03", "m04"]);
+
+    // m09 goes idle again: it drops back behind the idle machines that come first in fleet order.
+    const demoted = applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [summary(node(9), "online", { running: 0, waiting: 0 })] });
+    expect(sameFleetMembers(promoted!.machines, demoted!.machines)).toBe(false);
+    expect(visibleIds(demoted!.machines)).toEqual(visibleIds(first!.machines));
+  });
 });

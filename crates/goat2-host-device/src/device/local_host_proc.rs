@@ -1,5 +1,5 @@
 //! Process lifecycle helpers for `LocalDeviceHost`: loopback port reservation, `/readyz`
-//! polling, `hub.json` / `daemon.json` persistence, orphan reaping, and graceful shutdown.
+//! polling, `hub.json` persistence, orphan reaping, and graceful shutdown.
 
 use std::net::TcpListener;
 use std::path::Path;
@@ -13,25 +13,13 @@ use super::{DeviceError, LOCAL_DEVICE_HOST_ID};
 
 const HUB_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Persisted loopback hub metadata (`<dataDir>/device/agent-device/hub.json`).
+/// Persisted loopback hub metadata (`<dataDir>/device/hub.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubStateRecord {
     pub pid: u32,
     pub port: u16,
     pub entry_path: String,
-    #[serde(default)]
-    pub version: Option<String>,
-}
-
-/// Persisted `agent-device` HTTP daemon descriptor (`daemon.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentDeviceDaemonFile {
-    pub http_port: u16,
-    pub token: String,
-    #[serde(default)]
-    pub pid: Option<u32>,
     #[serde(default)]
     pub version: Option<String>,
 }
@@ -132,11 +120,6 @@ pub async fn write_hub_state_record(path: &Path, record: &HubStateRecord) -> std
 }
 
 pub async fn read_hub_state_record(path: &Path) -> Option<HubStateRecord> {
-    let raw = tokio::fs::read_to_string(path).await.ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-pub async fn read_daemon_file(path: &Path) -> Option<AgentDeviceDaemonFile> {
     let raw = tokio::fs::read_to_string(path).await.ok()?;
     serde_json::from_str(&raw).ok()
 }

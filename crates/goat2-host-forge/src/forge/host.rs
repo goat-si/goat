@@ -1205,7 +1205,7 @@ impl ForgeHost {
     }
 
     /// The per-repository write lock, for tests that check a cancelled write still holds it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn repo_lock_for_tests(&self, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
         self.repo_lock(key)
     }
@@ -1967,6 +1967,15 @@ impl ForgeHost {
             },
         )
         .await
+    }
+
+    /// Discover committed GitHub PR templates for a selected or automatically resolved base.
+    pub async fn git_pr_templates(
+        &self,
+        cwd: &Path,
+        base: Option<&str>,
+    ) -> Result<Vec<[String; 2]>, ForgeHostError> {
+        Ok(super::git_actions::read_pr_template_choices(&self.git, cwd, base).await?)
     }
 
     pub async fn git_status_with_options(

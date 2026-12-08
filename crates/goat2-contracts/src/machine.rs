@@ -523,6 +523,7 @@ impl<'de> Deserialize<'de> for HostSample {
 /// Attention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.
 /// Agent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.
 /// Agents are sorted by running descending, then instanceId ascending; at most 32 are sent.
+/// `counters` (P1, absent from older hosts) is the host's authoritative per-thread tally ([ThreadCounters]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetMachineWork {
@@ -531,6 +532,14 @@ pub struct FleetMachineWork {
     #[serde(serialize_with = "write_agents")]
     #[schemars(length(max = 32))]
     pub agents: Vec<FleetAgentWork>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadCounters")]
+    pub counters: Option<ThreadCounters>,
 }
 impl<'de> Deserialize<'de> for FleetMachineWork {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -540,6 +549,8 @@ impl<'de> Deserialize<'de> for FleetMachineWork {
             running: u32,
             attention: u32,
             agents: Vec<FleetAgentWork>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            counters: Option<ThreadCounters>,
         }
         let r = Raw::deserialize(d)
             .map_err(|_| serde::de::Error::custom("invalid FleetMachineWork"))?;
@@ -550,8 +561,41 @@ impl<'de> Deserialize<'de> for FleetMachineWork {
             running: r.running,
             attention: r.attention,
             agents: r.agents,
+            counters: r.counters,
         })
     }
+}
+
+/// The host's authoritative thread counters (P1 of the 3-plane fleet sync, owner 2026-12-08): kept by the host
+/// that runs the threads from every card change and removal, and rebuilt from its thread store at start, after a
+/// missed card and periodically, so a UI never counts the cards it happens to hold. Only this host's own threads
+/// count (a relayed remote card never does). Each thread is in at most one of `running` and `attention` (attention
+/// wins, as in [FleetMachineWork]); a fenced thread counts as stopped.
+///
+/// - `completed`: not running, not needing the person, not queued, not archived, and its last run finished
+///   (`latestRunOutcome` set, or status `failed`), whatever the outcome.
+/// - `completedUnread`: of `completed`, the ones with `unread`.
+/// - `failed`: of `completed`, the ones whose last run failed (outcome or status `failed`), read or not.
+/// - `total`: every thread the host's store holds (archived included, deleted excluded).
+///
+/// Every transition (a `running` -> `completed` move is one: `{running: -1, completed: +1}`) takes the next
+/// `counterSeq` within one `storeEpoch` (the host's card index epoch, new each time the store opens). A client
+/// replaces its counters when `storeEpoch` differs from the one it holds, and within one epoch applies only a
+/// higher `counterSeq` (never a max of the counts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCounters {
+    pub store_epoch: crate::ids::Epoch,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub counter_seq: u64,
+    pub running: u32,
+    pub attention: u32,
+    pub completed: u32,
+    pub completed_unread: u32,
+    pub failed: u32,
+    pub total: u32,
 }
 fn write_agents<S: Serializer>(
     agents: &[FleetAgentWork],
@@ -932,6 +976,15 @@ pub struct FleetMachineSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub version: Option<String>,
+    /// The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadCounters")]
+    pub counters: Option<ThreadCounters>,
 }
 
 /// Peer supports placed remote starts on the Pen stream.

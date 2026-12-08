@@ -24,6 +24,7 @@ pub mod time;
 pub mod tool_media;
 pub mod tool_redaction;
 pub mod verbatim;
+pub mod windows_installs;
 #[cfg(windows)]
 pub mod windows_job;
 

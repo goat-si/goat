@@ -1611,10 +1611,42 @@ impl ScreenChild {
                                                         } else if method
                                                             == PhoneMethod::PhoneReleaseControl
                                                         {
-                                                            table.update_phone_epoch(
-                                                                accepted.as_ref(),
-                                                                None,
-                                                            );
+                                                            if let Some(dev_id) = reply
+                                                                .value
+                                                                .get("deviceId")
+                                                                .and_then(Value::as_str)
+                                                            {
+                                                                table
+                                                                    .clear_phone_epochs_for_device(
+                                                                        dev_id,
+                                                                    );
+                                                            } else {
+                                                                table.update_phone_epoch(
+                                                                    accepted.as_ref(),
+                                                                    None,
+                                                                );
+                                                            }
+                                                        } else if method
+                                                            == PhoneMethod::PhoneEmergencyStop
+                                                        {
+                                                            let is_device_scoped = reply
+                                                                .value
+                                                                .get("scope")
+                                                                .and_then(Value::as_str)
+                                                                == Some("device");
+                                                            if is_device_scoped
+                                                                && let Some(dev_id) = reply
+                                                                    .value
+                                                                    .get("deviceId")
+                                                                    .and_then(Value::as_str)
+                                                            {
+                                                                table
+                                                                    .clear_phone_epochs_for_device(
+                                                                        dev_id,
+                                                                    );
+                                                            } else {
+                                                                table.clear_all_phone_epochs();
+                                                            }
                                                         }
                                                     }
                                                     let wire_resp =

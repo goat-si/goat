@@ -141,7 +141,9 @@ enum InternalPlace {
 
 #[derive(Debug)]
 struct InternalData {
+    #[cfg(unix)]
     data: PathBuf,
+    #[cfg(unix)]
     worktrees: PathBuf,
     #[cfg(unix)]
     data_id: (u64, u64),
@@ -260,8 +262,6 @@ impl InternalGuard {
             let data_folded = fold_non_unix_path(&data);
             let worktrees_folded = fold_non_unix_path(&worktrees);
             InternalData {
-                data,
-                worktrees,
                 data_folded,
                 worktrees_folded,
             }
@@ -1954,12 +1954,14 @@ pub(crate) mod publish_hook {
         /// Just before the version is checked a last time.
         Version,
         Before,
+        #[cfg(unix)]
         After,
     }
 
     type Hook = (PathBuf, Stage, Box<dyn FnOnce() + Send>);
     static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 
+    #[cfg(unix)]
     pub fn set(destination: PathBuf, stage: Stage, step: impl FnOnce() + Send + 'static) {
         HOOKS
             .lock()

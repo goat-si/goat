@@ -342,6 +342,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_computer_use: false,
         remote_devices: false,
         remote_memory: false,
+        remote_bots: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
         provider_routes: Vec::new(),

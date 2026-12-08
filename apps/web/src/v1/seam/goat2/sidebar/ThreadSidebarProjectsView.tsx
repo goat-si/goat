@@ -107,6 +107,17 @@ function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number 
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
+/** A project is collapsed under its key or, for a folder bucket, under a key one of its folders had before. */
+function bucketCollapsed(collapsed: ReadonlySet<string>, bucket: Pick<ProjectFolderBucket, "key" | "aliasKeys">): boolean {
+  return collapsed.has(bucket.key) || (bucket.aliasKeys ?? []).some((alias) => collapsed.has(alias));
+}
+
+/** Opens a project: drops its key and every earlier key it was collapsed under. */
+function expandBucket(collapsed: Set<string>, bucket: Pick<ProjectFolderBucket, "key" | "aliasKeys">): void {
+  collapsed.delete(bucket.key);
+  for (const alias of bucket.aliasKeys ?? []) collapsed.delete(alias);
+}
+
 function isUrgentProjectThread(
   key: string,
   card: Goat2SidebarCard | undefined,
@@ -131,6 +142,10 @@ interface ProjectFolderBucket {
   readonly displayName: string;
   /** The machine a folder bucket of another machine's threads is on (GOAT 1 ProjectEnvironmentBadge "On <machine>"). */
   readonly machineName?: string | undefined;
+  /** A folder bucket's parent folders, shown when another folder bucket of the same machine has the same name. */
+  readonly pathHint?: string | undefined;
+  /** Earlier keys of a folder bucket (one per folder, from before buckets merged by repository). */
+  readonly aliasKeys?: readonly string[] | undefined;
   readonly groupedProjectCount: number;
   readonly primaryProjectRef: ScopedProjectRef | null;
   readonly primaryProjectId: string | null;
@@ -138,6 +153,99 @@ interface ProjectFolderBucket {
   readonly threads: EnvironmentThreadShell[];
   /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
   readonly localProjectIds?: readonly string[];
+}
+
+/** A project-less card's place among the folder buckets: its machine ("" here), repository key and folder. */
+interface FolderMember {
+  readonly thread: EnvironmentThreadShell;
+  readonly scope: string;
+  readonly machineName: string | undefined;
+  readonly repositoryKey: string | null;
+  readonly root: string;
+  readonly title: string;
+  readonly exact: boolean;
+}
+
+/**
+ * Folder buckets of project-less cards, one per repository per machine (audit P1-5): cards of one machine join when
+ * they name the same repository key (ThreadCard.repositoryKey, GOAT 1's repository grouping key, projectGrouping.ts
+ * :120-167 @916b5ccc1b2) or the same folder, so a checkout the host reported and a worktree card from before it did
+ * list once. A bucket's key is its machine and its repository key (the least one), else its folder; its name is the
+ * main checkout its host reported, else its shortest folder. Same-named buckets of one machine show their parent
+ * folders, as few as tell them apart.
+ */
+function folderBucketsOf(members: readonly FolderMember[]): ProjectFolderBucket[] {
+  interface Node { up: Node | null; readonly member: FolderMember }
+  const top = (node: Node): Node => {
+    let root = node;
+    while (root.up !== null) root = root.up;
+    for (let at: Node | null = node; at !== null && at !== root; ) {
+      const next: Node | null = at.up;
+      at.up = root;
+      at = next;
+    }
+    return root;
+  };
+  const nodes: Node[] = members.map((member) => ({ up: null, member }));
+  const firstBy = new Map<string, Node>();
+  for (const node of nodes) {
+    const { scope, root, repositoryKey } = node.member;
+    const links = [`root\0${scope}\0${root}`];
+    if (repositoryKey !== null) links.push(`repo\0${scope}\0${repositoryKey}`);
+    for (const link of links) {
+      const first = firstBy.get(link);
+      if (first === undefined) {
+        firstBy.set(link, node);
+        continue;
+      }
+      const a = top(node);
+      const b = top(first);
+      if (a !== b) a.up = b;
+    }
+  }
+  const groups = new Map<Node, FolderMember[]>();
+  for (const node of nodes) {
+    const root = top(node);
+    groups.set(root, [...(groups.get(root) ?? []), node.member]);
+  }
+  const scopePrefix = (scope: string) => (scope === "" ? "" : `@${scope}:`);
+  const buckets = [...groups.values()].flatMap((group) => {
+    const [named] = group.toSorted((a, b) => Number(b.exact) - Number(a.exact) || a.root.length - b.root.length || a.root.localeCompare(b.root));
+    if (named === undefined) return [];
+    const [repositoryKey] = group.flatMap((member) => (member.repositoryKey === null ? [] : [member.repositoryKey])).toSorted();
+    const scope = scopePrefix(named.scope);
+    const key = repositoryKey === undefined ? `folder:${scope}${named.root}` : `folder:${scope}repo:${repositoryKey}`;
+    // The keys these folders had before buckets merged by repository: a project collapsed under one stays collapsed.
+    const aliasKeys = [...new Set(group.map((member) => `folder:${scopePrefix(member.scope)}${member.root}`))].filter((alias) => alias !== key);
+    return [{
+      key,
+      aliasKeys,
+      scope: named.scope,
+      root: named.root,
+      displayName: named.title,
+      machineName: named.machineName,
+      groupedProjectCount: 1,
+      primaryProjectRef: null,
+      primaryProjectId: null,
+      workspaceRoot: null,
+      threads: group.map((member) => member.thread),
+    }];
+  });
+  const sameName = new Map<string, typeof buckets>();
+  for (const bucket of buckets) {
+    const name = `${bucket.scope}\0${bucket.displayName}`;
+    sameName.set(name, [...(sameName.get(name) ?? []), bucket]);
+  }
+  const hints = new Map<string, string>();
+  for (const clash of sameName.values()) {
+    if (clash.length < 2) continue;
+    const parentsOf = clash.map((bucket) => ({ key: bucket.key, parents: bucket.root.split(/[\\/]/).filter(Boolean).slice(0, -1) }));
+    const longest = Math.max(...parentsOf.map(({ parents }) => parents.length));
+    let depth = 1;
+    while (depth < longest && new Set(parentsOf.map(({ parents }) => parents.slice(-depth).join("/"))).size < clash.length) depth += 1;
+    for (const { key, parents } of parentsOf) hints.set(key, parents.slice(-depth).join("/") || "/");
+  }
+  return buckets.map(({ scope: _scope, root: _root, ...bucket }) => ({ ...bucket, pathHint: hints.get(bucket.key) }));
 }
 
 export interface ThreadSidebarProjectsViewProps {
@@ -207,10 +315,11 @@ export function ThreadSidebarProjectsView({
     else setLocalSnoozedOpen(next);
   };
 
-  const toggleProject = (projectKey: string) => {
+  const toggleProject = (bucket: ProjectFolderBucket) => {
+    const projectKey = bucket.key;
     // Owner rule 2026-12-05 (GOAT 1 keeps it, LegacySidebar.tsx:1382,1391 @916b5ccc1b2): collapsing a project puts it
     // back on its preview, so opening it again lists the short list. New threads arriving while it is open leave it alone.
-    if (!collapsedKeys.has(projectKey)) {
+    if (!bucketCollapsed(collapsedKeys, bucket)) {
       setExpandedAllKeys((current) => {
         if (!current.has(projectKey)) return current;
         const next = new Set(current);
@@ -220,7 +329,7 @@ export function ThreadSidebarProjectsView({
     }
     setCollapsedKeys((current) => {
       const next = new Set(current);
-      if (next.has(projectKey)) next.delete(projectKey);
+      if (bucketCollapsed(current, bucket)) expandBucket(next, bucket);
       else next.add(projectKey);
       return next;
     });
@@ -335,7 +444,8 @@ export function ThreadSidebarProjectsView({
     }
   }
 
-  const fallbackBuckets = new Map<string, ProjectFolderBucket>();
+  const noProjectThreads: EnvironmentThreadShell[] = [];
+  const folderMembers: FolderMember[] = [];
   // This machine's project roots, by group: a project-less card here shows under the project holding its checkout,
   // as the host's Projects::containing files a new thread and the phone shell places it (folderPlacement.ts).
   const localGroupRoots = [...bucketsByKey.keys()].flatMap((groupKey) => {
@@ -373,30 +483,35 @@ export function ThreadSidebarProjectsView({
       continue;
     }
     // A thread without a project here: under the checkout it works in, per machine (a linked worktree counts as its
-    // main checkout), or in "No project" outside every repository (@goat2/contracts-rs folderPlacement.ts).
+    // main checkout) and repository (folderBucketsOf), or in "No project" outside every repository
+    // (@goat2/contracts-rs folderPlacement.ts).
     const placement = card ? folderPlacementOf(card) : ({ kind: "none" } as const);
-    const machine = card?.machine?.nodeId.trim() ? card.machine : null;
-    const fallbackKey =
-      placement.kind === "none"
-        ? "folder:none"
-        : machine
-          ? `folder:@${machine.nodeId}:${placement.root}`
-          : `folder:${placement.root}`;
-    const existing = fallbackBuckets.get(fallbackKey);
-    if (existing) {
-      existing.threads.push(thread);
-    } else {
-      fallbackBuckets.set(fallbackKey, {
-        key: fallbackKey,
-        displayName: placement.kind === "none" ? webT("sidebar.projects.noProject") : placement.title,
-        machineName: placement.kind === "none" ? undefined : (machine?.name.trim() || machine?.nodeId),
-        groupedProjectCount: 1,
-        primaryProjectRef: null,
-        primaryProjectId: null,
-        workspaceRoot: null,
-        threads: [thread],
-      });
+    if (placement.kind === "none") {
+      noProjectThreads.push(thread);
+      continue;
     }
+    const machine = card?.machine?.nodeId.trim() ? card.machine : null;
+    folderMembers.push({
+      thread,
+      scope: machine?.nodeId ?? "",
+      machineName: machine ? machine.name.trim() || machine.nodeId : undefined,
+      repositoryKey: card?.repositoryKey?.trim() || null,
+      root: placement.root,
+      title: placement.title,
+      exact: placement.exact,
+    });
+  }
+  const fallbackBuckets: ProjectFolderBucket[] = folderBucketsOf(folderMembers);
+  if (noProjectThreads.length > 0) {
+    fallbackBuckets.push({
+      key: "folder:none",
+      displayName: webT("sidebar.projects.noProject"),
+      groupedProjectCount: 1,
+      primaryProjectRef: null,
+      primaryProjectId: null,
+      workspaceRoot: null,
+      threads: noProjectThreads,
+    });
   }
 
   const snoozedList: ReadonlyArray<EnvironmentThreadShell> =
@@ -410,11 +525,12 @@ export function ThreadSidebarProjectsView({
   const orderedBuckets: ProjectFolderBucket[] = [
     ...bucketsByKey.values(),
     // Folder buckets by name, a machine's own before other machines'; "No project" last, as GOAT 1 lists Scratch.
-    ...[...fallbackBuckets.values()].sort(
+    ...fallbackBuckets.sort(
       (a, b) =>
         Number(a.key === "folder:none") - Number(b.key === "folder:none") ||
         a.displayName.localeCompare(b.displayName) ||
-        (a.machineName ?? "").localeCompare(b.machineName ?? ""),
+        (a.machineName ?? "").localeCompare(b.machineName ?? "") ||
+        (a.pathHint ?? "").localeCompare(b.pathHint ?? ""),
     ),
   ];
 
@@ -453,7 +569,7 @@ export function ThreadSidebarProjectsView({
   for (const thread of effectivePinnedRows) recordUnread(thread);
   for (const thread of visibleSnoozed) recordUnread(thread);
   const bucketViews = orderedBuckets.map((bucket) => {
-    const expanded = !collapsedKeys.has(bucket.key);
+    const expanded = !bucketCollapsed(collapsedKeys, bucket);
     const showAll = expandedAllKeys.has(bucket.key);
     const identity = deriveProjectIdentity(bucket.displayName);
     const urgentThreads = bucket.threads.filter((thread) => {
@@ -502,7 +618,7 @@ export function ThreadSidebarProjectsView({
   // their own state. One open project is enough to offer Collapse all. Collapsing puts each project back on its
   // preview, as a single collapse does; running and needs-you threads still show under a collapsed project.
   const visibleBucketKeys = orderedBuckets.map((bucket) => bucket.key);
-  const allVisibleCollapsed = visibleBucketKeys.every((key) => collapsedKeys.has(key));
+  const allVisibleCollapsed = orderedBuckets.every((bucket) => bucketCollapsed(collapsedKeys, bucket));
   const toggleAllLabel = allVisibleCollapsed
     ? webT("sidebar.projects.expandAll")
     : webT("sidebar.projects.collapseAll");
@@ -510,7 +626,7 @@ export function ThreadSidebarProjectsView({
     if (allVisibleCollapsed) {
       setCollapsedKeys((current) => {
         const next = new Set(current);
-        for (const key of visibleBucketKeys) next.delete(key);
+        for (const bucket of orderedBuckets) expandBucket(next, bucket);
         return next;
       });
       return;
@@ -588,7 +704,7 @@ export function ThreadSidebarProjectsView({
                 type="button"
                 aria-expanded={expanded}
                 data-project-group-toggle={bucket.key}
-                onClick={() => toggleProject(bucket.key)}
+                onClick={() => toggleProject(bucket)}
                 className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
               >
                 <ChevronRightIcon
@@ -599,6 +715,11 @@ export function ThreadSidebarProjectsView({
                 />
                 <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
+                {bucket.pathHint ? (
+                  <span data-project-path={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
+                    {bucket.pathHint}
+                  </span>
+                ) : null}
                 {bucket.machineName ? (
                   <span data-project-machine={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
                     {bucket.machineName}

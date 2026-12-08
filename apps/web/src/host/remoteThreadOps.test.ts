@@ -166,6 +166,22 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("gates remote memory and artifact searches on their own host capabilities", async () => {
+    const { transport, client } = connected();
+    const memory = { type: "memory_search", threadId: "t-remote", query: "term" } as const;
+    const artifacts = { type: "artifact_list", threadId: "t-remote" } as const;
+    expect((await client.command(memory)).ok).toBe(false);
+    expect((await client.command(artifacts)).ok).toBe(false);
+    hostStatus(transport, { remoteMemory: true, remoteArtifacts: true });
+    void client.command(memory);
+    void client.command(artifacts);
+    expect(transport.sent.filter(f => f.type === "memory_search" || f.type === "artifact_list")).toMatchObject([
+      { type: "memory_search", machine: { nodeId: "mbp-hub" } },
+      { type: "artifact_list", machine: { nodeId: "mbp-hub" } },
+    ]);
+    client.close();
+  });
+
   it("gates remote worktree removal and sends only the owner thread and requested flags", async () => {
     const { transport, client } = connected();
     const refused = await client.command({ type: "remove_worktree", threadId: "t-remote", force: true });
@@ -174,6 +190,17 @@ describe("HostClient remote thread guard", () => {
     hostStatus(transport, { remoteRemoveWorktree: true });
     void client.command({ type: "remove_worktree", threadId: "t-remote", force: true, deleteBranch: true, deleteUnsavedBranch: false });
     expect(transport.sent.filter(f => f.type === "remove_worktree")).toMatchObject([{ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, force: true, deleteBranch: true, deleteUnsavedBranch: false }]);
+    client.close();
+  });
+
+  it("promotes a remote thread's file to an artifact on its machine only on a host that forwards artifacts", async () => {
+    const { transport, client } = connected();
+    const promote = { type: "artifact_promote", threadId: "t-remote", path: "notes.md" } as const;
+    expect(await client.command(promote)).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.filter(f => f.type === "artifact_promote")).toHaveLength(0);
+    hostStatus(transport, { remoteArtifacts: true });
+    void client.command(promote);
+    expect(transport.sent.filter(f => f.type === "artifact_promote")).toMatchObject([{ threadId: "t-remote", path: "notes.md", machine: { nodeId: "mbp-hub" } }]);
     client.close();
   });
 

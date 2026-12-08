@@ -484,7 +484,7 @@ impl AntigravityAccounts {
     }
 
     /// Test seam: hear each [CatalogHold::start_run] answer.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn watch_check_starts(
         &self,
         seen: tokio::sync::mpsc::UnboundedSender<(CatalogClaim, bool)>,

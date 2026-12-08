@@ -59,7 +59,7 @@ adapted:apps/web/src/components/device/deviceStreamSession.ts d7c240c56505dc6ee6
 adapted:apps/web/src/components/device/mountDeviceViewer.ts aa1cd56536d2bbd4bcfe87c1b86d7d1ea0a01782ce092b96203aac933cc2c482  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring + touch cancel phase and cancel() on blur/teardown
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
 adapted:apps/web/src/components/device/DeviceStreamView.tsx e321f55cd29282d0312b9680e034824a19338ad9b9e27253f6a244e3ecbca04d  # 3D default, framed flat bezel, viewer preload, cached pointer rect, zero-rect guard, 9022 unmount-safe reset, useDocumentVisible reclamation, cancel on pointercancel/lostpointercapture/disconnect cleanup, Escape yield (PD-204), stable ref callbacks & effect-synced activeDeviceKeyRef
-adapted:apps/web/src/components/device/DeviceSetup.tsx 758740019a363ea19a5ff58e67a8448df24f64b7c1840f4c7f50137a1158144d  # Stage 1 Local Mac iOS Simulator setup
+adapted:apps/web/src/components/device/DeviceSetup.tsx de99a9845638871447733db902aea2ba69b3116a51d9969985d559cec57fd79d  # Stage 1 Local Mac iOS Simulator setup; retired external agent CLI readiness gate
 adapted:apps/web/src/components/device/DevicePanel.tsx f9eb89cb7cfc851ab0ad934ad987ef81d2287c45e8ac263c733b62faa2c75f90  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link, Android emergency-stop Resume
 
 adapted:packages/client-runtime/src/device/duoViewer.ts 2dc850d6617cc7876911c8b79dddac3aa477f42ce6595a355301bd0da835dc41  # reclaim duo scene materials, surface canvases & WEBGL_lose_context on disposal

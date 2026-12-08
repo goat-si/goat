@@ -32,6 +32,7 @@ pub(crate) mod test_hooks {
     fn key(path: &Path) -> PathBuf {
         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
+    #[cfg(unix)]
     pub fn install(path: &Path, point: &'static str, hook: Hook) {
         HOOKS.lock().unwrap().insert((key(path), point), hook);
     }

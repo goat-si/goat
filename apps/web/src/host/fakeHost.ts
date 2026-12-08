@@ -69,6 +69,7 @@ export interface FakeWorld {
     items: PullRequestSummary[];
     issues?: import("@goat2/contracts-rs").IssueDetail[];
     details?: Record<number, import("@goat2/contracts-rs").PullRequestDetail>;
+    issueComments?: Record<number, import("@goat2/contracts-rs").IssueCommentPage>;
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
     assignees?: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
@@ -640,7 +641,7 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues || this.world.forgePullRequests.issueComments
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
@@ -652,6 +653,8 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                     ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
                     "pull_request_list_filters",
+                    ...(this.world.forgePullRequests.issueComments ? ["issue_comments"] : []),
+                    ...(this.world.forgePullRequests.issues ? ["issue_search"] : []),
                     ...(this.world.forgePullRequests.milestones ? ["pull_request_milestone_candidates", "pull_request_set_milestone"] : []),
                   ],
                 }
@@ -2301,6 +2304,23 @@ export class FakeHost implements Transport {
         const issue = this.world.forgePullRequests?.issues?.find((item) => item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase() && item.number === frame.issue.number);
         return issue ? this.ok({ issue }) : this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
+      case "issue_comments": {
+        const scene = this.world.forgePullRequests;
+        const issue = scene?.issues?.find((item) => item.number === frame.issue.number && item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase());
+        const comments = scene?.issueComments?.[frame.issue.number];
+        if (!issue || !comments || (frame.page !== 0 && frame.page !== 1)) return this.fail("not_available", "Issue comments are not available in this demo.");
+        return this.ok({ issueComments: comments });
+      }
+      case "issue_search": {
+        const scene = this.world.forgePullRequests;
+        if (!scene?.issues || (scene.cwd && scene.cwd !== frame.cwd)) return this.fail("not_available", "Issue search is not available in this demo.");
+        const input = frame.input;
+        const items = scene.issues.filter((issue) => issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        const start = (input.page - 1) * 30 + (input.offset ?? 0);
+        const rows = items.slice(start, input.page * 30).map(({ body: _body, bodyTruncated: _truncated, ...item }) => ({ ...item, updatedAt: this.opts.now() }));
+        const hasMore = items.length > input.page * 30;
+        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: false, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
+      }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
         if (frame.includeWorkflows) return this.ok({ pullRequestWorkflowRuns: { runs: [], jobs: [], truncated: false, workflows: [{ id: 11, name: "Deploy", inputs: [{ name: "target", description: "Target", type: "choice", required: true, options: ["staging", "production"] }, { name: "dry_run", description: "Dry run", type: "boolean", required: false, defaultValue: "false" }] }] } });
@@ -2534,6 +2554,9 @@ export class FakeHost implements Transport {
       case "device_settings":
         // Settings > Devices on another machine: the demo has none.
         return this.fail("not_available", "device settings are not available in the demo");
+      case "list_bots":
+        // Settings > Bots & Channels on another machine: the demo has none.
+        return this.fail("not_available", "another machine's bots are not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });

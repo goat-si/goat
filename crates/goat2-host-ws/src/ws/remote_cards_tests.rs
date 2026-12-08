@@ -499,3 +499,46 @@ async fn include_remote_false_is_the_old_path() {
     write(&mut again, json!({"type":"subscribe_cards","subId":"c","includeRemote":false})).await;
     assert_eq!(until_caught_up(&mut again).await, before);
 }
+
+/// P0-B over the wire: 1,000 policy evictions (the hub detaches the machine, its link reattaches and the machine
+/// finishes one more thread) send no cards_reset to an includeRemote subscription, and a new subscription still gets
+/// every completed card.
+#[tokio::test]
+async fn thousand_detach_cycles_send_no_cards_reset_and_keep_every_card() {
+    const CYCLES: u64 = 1_000;
+    let (_dir, host, url) = setup().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(2_000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut a = hub.attach(machine("a")).unwrap();
+    sync(&mut a, &[], 0);
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    until_caught_up(&mut ws).await;
+    let mut resets = 0u64;
+    for i in 1..=CYCLES {
+        assert!(hub.detach("a"));
+        drop(a);
+        a = hub.attach(machine("a")).unwrap();
+        change(&mut a, &format!("done-{i}"), i);
+        let want = format!("done-{i}");
+        loop {
+            let frame = read(&mut ws).await;
+            if frame["type"] == "cards_reset" {
+                resets += 1;
+            }
+            if frame["type"] == "card_changed" && frame["card"]["id"] == want.as_str() {
+                break;
+            }
+        }
+    }
+    assert_eq!(resets, 0, "no spurious cards_reset");
+    let mut fresh = connect(&url).await;
+    write(&mut fresh, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    let frames = until_caught_up(&mut fresh).await;
+    let remote = frames
+        .iter()
+        .filter(|f| f["type"] == "card_changed" && f["card"]["machine"]["nodeId"] == "a")
+        .count() as u64;
+    assert_eq!(remote, CYCLES, "0 completed cards lost");
+    assert!(!short(&frames).iter().any(|f| f.starts_with("reset")));
+}

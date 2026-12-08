@@ -5,6 +5,12 @@ import {
   type MobileFleetSnapshot,
 } from "@goat/client-runtime/goat2/fleet-interest";
 import { useSyncExternalStore } from "react";
+import {
+  createMachineCounterStore,
+  machineCountsOfWork,
+  type MachineCounterStore,
+  type MachineThreadCounts,
+} from "@goat2/client";
 import { presentThreadShell } from "@goat/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type {
@@ -29,6 +35,7 @@ import {
   mergeFleetEnvironmentInputs,
   type FleetActivityInput,
   type FleetEnvironmentInput,
+  type FleetHostCounts,
   type FleetMachineSummary,
   type FleetThreadActivityLike,
 } from "./fleetModel";
@@ -232,7 +239,7 @@ export function applyHotShellSummariesToNonLiveMachines(
   let changed = false;
   const merged = summaries.map((summary) => {
     const id = String(summary.environmentId);
-    if (options.liveMachineIds.has(id)) {
+    if (options.liveMachineIds.has(id) || summary.hostCounted) {
       return summary;
     }
     const cached = cachedById.get(id);
@@ -295,29 +302,96 @@ export interface UseFleetMachinesOptions {
   readonly hotShellSnapshot?: HotShellSnapshot | null;
 }
 
+/**
+ * Plane ① counters for the session's fleet machines (FLEET-P1-CLIENT-MONOTONIC-COUNTERS): each host work update goes
+ * through the monotonic reducer, so an out-of-order frame never regresses a machine's counts. `applied` holds the
+ * work objects already reduced, so a re-render does not count as a new arrival.
+ */
+export interface FleetHostCounters {
+  readonly store: MachineCounterStore;
+  readonly applied: WeakSet<object>;
+}
+
+export function createFleetHostCounters(): FleetHostCounters {
+  return { store: createMachineCounterStore(), applied: new WeakSet() };
+}
+
+const sessionFleetHostCounters = createFleetHostCounters();
+
+function hostCountsOf(counts: MachineThreadCounts): FleetHostCounts {
+  const { attention, ...rest } = counts;
+  return { ...rest, waiting: attention };
+}
+
+/**
+ * Lists the fleet's remote machines as environments and gives each machine the host counts from its `work`, the
+ * paired host's own row included. Every work update passes the monotonic reducer once; keys of machines no snapshot
+ * lists any more are dropped from the counter store.
+ */
 export function fleetSnapshotEnvironments(
   environments: ReadonlyArray<FleetEnvironmentInput>,
   fleetSnapshots: ReadonlyArray<MobileFleetSnapshot>,
+  counters: FleetHostCounters = sessionFleetHostCounters,
+  nowMs: number = Date.now(),
 ): ReadonlyArray<FleetEnvironmentInput> {
+  const listedKeys = new Set<string>();
+  for (const snapshot of fleetSnapshots) {
+    for (const { status } of snapshot.machines) {
+      listedKeys.add(
+        status.machine.nodeId === snapshot.localNodeId
+          ? snapshot.environmentId
+          : String(remoteMachineKey(snapshot.environmentId as EnvironmentId, status.machine.nodeId)),
+      );
+    }
+  }
+  for (const [key] of [...counters.store.entries()]) {
+    if (!listedKeys.has(key)) counters.store.delete(key);
+  }
+  const hostCountsFor = (key: string, machine: MobileFleetSnapshot["machines"][number]): FleetHostCounts | undefined => {
+    const { status, work } = machine;
+    if (!work) return undefined;
+    const held = counters.applied.has(work) ? counters.store.get(key) : undefined;
+    const entry =
+      held ??
+      counters.store.apply(key, {
+        nodeId: status.machine.nodeId,
+        counts: machineCountsOfWork(work),
+        receivedAtMs: nowMs,
+        offline: status.state !== "online",
+      });
+    counters.applied.add(work);
+    return hostCountsOf(entry.counts);
+  };
   const remoteEnvironments: FleetEnvironmentInput[] = [];
+  const localHostCounts = new Map<string, FleetHostCounts>();
   for (const snapshot of fleetSnapshots) {
     const transport = environments.find((env) => String(env.environmentId) === snapshot.environmentId);
     if (!transport) continue;
-    for (const { status, work } of snapshot.machines) {
-      if (status.machine.nodeId === snapshot.localNodeId) continue;
+    for (const machine of snapshot.machines) {
+      const { status } = machine;
+      if (status.machine.nodeId === snapshot.localNodeId) {
+        const own = hostCountsFor(snapshot.environmentId, machine);
+        if (own) localHostCounts.set(snapshot.environmentId, own);
+        continue;
+      }
+      const environmentId = remoteMachineKey(transport.environmentId, status.machine.nodeId);
+      const hostCounts = hostCountsFor(String(environmentId), machine);
       remoteEnvironments.push({
-        environmentId: remoteMachineKey(transport.environmentId, status.machine.nodeId),
+        environmentId,
         label: status.machine.name,
         connectionState: status.state === "online" ? "connected" : "disconnected",
         isEnabled: transport.isEnabled,
-        ...(work ? { hostCounts: { running: work.running, waiting: work.attention } } : {}),
+        ...(hostCounts ? { hostCounts } : {}),
       });
     }
   }
   const fleetById = new Map(remoteEnvironments.map((env) => [env.environmentId, env]));
-  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map(
-    (env) => fleetById.get(env.environmentId) ?? env,
-  );
+  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map((env) => {
+    const remote = fleetById.get(env.environmentId);
+    if (remote) return remote;
+    const own = localHostCounts.get(String(env.environmentId));
+    return own ? { ...env, hostCounts: own } : env;
+  });
 }
 
 /**

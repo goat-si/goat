@@ -782,16 +782,20 @@ async fn pull_request_watch_rate_limit_and_eight_failures() {
     );
     let path = host.options().data_dir.join("pr-watches.json");
     backend.mode.store(2, Ordering::SeqCst);
-    let _ = crate::core::pr_watch::sweep(&host).await;
+    let start = chrono::Utc::now().timestamp_millis();
+    let _ = crate::core::pr_watch::sweep_at(&host, start).await;
     let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(watches[0]["failures"], 0);
     assert!(watches[0]["retry_at_ms"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
     backend.mode.store(1, Ordering::SeqCst);
     end_turn(&host, &codex, &tid).await;
+    // The rate limit also paused every sweep (in memory) until one sweep interval later, so the
+    // failing sweeps run after that pause; clearing retry_at_ms skips each watch's own back-off.
+    let after_pause = start + 3 * 60_000;
     for failure in 1..=8 {
         watches[0]["retry_at_ms"] = json!(0);
         std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
-        let _ = crate::core::pr_watch::sweep(&host).await;
+        let _ = crate::core::pr_watch::sweep_at(&host, after_pause).await;
         watches = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if failure < 8 {
             assert_eq!(watches[0]["failures"], failure);
@@ -1994,6 +1998,7 @@ async fn bot_thread_caller(
 ) -> (ThreadId, Caller) {
     let reply = host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("cid-{key}"),
             name: format!("Bot {key}"),

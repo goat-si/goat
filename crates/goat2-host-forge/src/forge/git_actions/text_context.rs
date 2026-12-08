@@ -320,7 +320,11 @@ pub(super) async fn read_range_context(
 
 // v1 packages/source-control-github/src/server/gitHubChangeRequestTemplate.ts:8-32, 35-208
 // @ 064e2b2814d: inspect committed regular blobs, never follow worktree symlinks.
-pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Option<String> {
+pub(super) async fn list_pr_templates(
+    git: &Git,
+    cwd: &Path,
+    base: &str,
+) -> Result<Vec<(String, String)>, GitActionError> {
     let paths = [
         ".github/pull_request_template.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
@@ -374,27 +378,24 @@ pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Optio
             },
         )
         .await
-        .map_err(context_git_error)
-        .ok();
+        .map_err(context_git_error)?;
+    if found.stdout_truncated || found.stdout_unfinished || !matches!(found.exit_code, Some(0 | 1))
+    {
+        return Err(GitActionError::GitFailed(
+            "Could not list pull request templates.".into(),
+        ));
+    }
     let extra: Vec<String> = found
-        .as_ref()
-        .filter(|output| output.success() && !output.stdout_truncated && !output.stdout_unfinished)
-        .map(|output| {
-            output
-                .stdout
-                .split('\0')
-                .filter_map(|entry| entry.strip_prefix(&format!("{base}:")))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+        .stdout
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix(&format!("{base}:")))
+        .map(str::to_owned)
+        .collect();
     let mut command = args(&["ls-tree", "-r", "-z", "--full-tree", base, "--"]);
     command.extend(paths.iter().map(|s| (*s).to_owned()));
     command.extend(extra);
     command.extend(dirs.iter().map(|s| (*s).to_owned()));
-    let tree = run_limited(git, cwd, &command, &[], 100_000, false)
-        .await
-        .ok()?;
+    let tree = run_limited(git, cwd, &command, &[], 100_000, false).await?;
     let entries: Vec<(&str, &str)> = tree
         .split('\0')
         .filter_map(|record| {
@@ -413,47 +414,121 @@ pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Optio
             Some((path, oid))
         })
         .collect();
-    for group in paths.chunks(4) {
-        let mut candidates: Vec<_> = group
+    let mut choices = Vec::new();
+    let mut candidate_count = 0;
+    for (path, oid) in entries {
+        let regular = paths.iter().any(|name| path.eq_ignore_ascii_case(name));
+        let in_directory = dirs.iter().any(|dir| {
+            path.strip_prefix(&format!("{dir}/")).is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.contains('/')
+                    && !rest.contains('\\')
+                    && (rest.to_ascii_lowercase().ends_with(".md")
+                        || rest.to_ascii_lowercase().ends_with(".txt"))
+            })
+        });
+        if !regular && !in_directory {
+            continue;
+        }
+        candidate_count += 1;
+        if candidate_count > 64 {
+            return Err(GitActionError::Precondition(
+                "Too many pull request templates.".into(),
+            ));
+        }
+        let output = git
+            .run(
+                "git_actions.pr_template_blob",
+                cwd,
+                &args(&["cat-file", "blob", oid]),
+                GitOptions {
+                    raw_stdout: true,
+                    max_stdout: Some(8000),
+                    env: non_interactive_env(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(context_git_error)?;
+        if output.stdout_truncated {
+            return Err(GitActionError::Precondition(
+                "A pull request template exceeds the 8000-byte limit.".into(),
+            ));
+        }
+        if output.stdout_unfinished {
+            return Err(GitActionError::GitFailed(
+                "Could not read a complete pull request template.".into(),
+            ));
+        }
+        if output
+            .stdout_bytes
             .iter()
-            .flat_map(|path| entries.iter().filter(move |(entry, _)| entry == path))
-            .collect();
-        candidates.extend(entries.iter().filter(|(entry, _)| {
-            !group.iter().any(|path| entry == path)
-                && group.iter().any(|path| entry.eq_ignore_ascii_case(path))
-        }));
-        for (_, oid) in candidates {
-            let content = run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
-                .await
-                .ok()?;
-            if !content.trim().is_empty() {
-                return Some(content.trim().to_owned());
-            }
+            .any(|byte| *byte == 0 || (*byte < 0x20 && !matches!(*byte, b'\n' | b'\r' | b'\t')))
+        {
+            continue;
+        }
+        let Ok(content) = std::str::from_utf8(&output.stdout_bytes) else {
+            continue;
+        };
+        if !content.trim().is_empty() {
+            choices.push((path.to_owned(), content.trim().to_owned()));
         }
     }
-    for dir in dirs {
-        let prefix = format!("{dir}/");
-        let mut found = None;
-        for (path, oid) in &entries {
-            let Some(rest) = path.strip_prefix(&prefix) else {
-                continue;
-            };
-            let lower = rest.to_ascii_lowercase();
-            if rest.contains('/') || !(lower.ends_with(".md") || lower.ends_with(".txt")) {
-                continue;
-            }
-            let content = run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
-                .await
-                .ok()?;
-            if !content.trim().is_empty() {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(content.trim().to_owned());
+    Ok(choices)
+}
+
+pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Option<String> {
+    let choices = list_pr_templates(git, cwd, base).await.ok()?;
+    let groups: &[&[&str]] = &[
+        &[
+            ".github/pull_request_template.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".github/pull_request_template.txt",
+            ".github/PULL_REQUEST_TEMPLATE.txt",
+        ],
+        &[
+            "pull_request_template.md",
+            "PULL_REQUEST_TEMPLATE.md",
+            "pull_request_template.txt",
+            "PULL_REQUEST_TEMPLATE.txt",
+        ],
+        &[
+            "docs/pull_request_template.md",
+            "docs/PULL_REQUEST_TEMPLATE.md",
+            "docs/pull_request_template.txt",
+            "docs/PULL_REQUEST_TEMPLATE.txt",
+        ],
+    ];
+    for group in groups {
+        for name in *group {
+            if let Some((_, content)) = choices.iter().find(|(path, _)| path.as_str() == *name) {
+                return Some(content.clone());
             }
         }
-        if found.is_some() {
-            return found;
+        if let Some((_, content)) = choices
+            .iter()
+            .find(|(path, _)| group.iter().any(|name| path.eq_ignore_ascii_case(name)))
+        {
+            return Some(content.clone());
+        }
+    }
+    for dir in [
+        ".github/PULL_REQUEST_TEMPLATE",
+        ".github/pull_request_template",
+        "PULL_REQUEST_TEMPLATE",
+        "pull_request_template",
+        "docs/PULL_REQUEST_TEMPLATE",
+        "docs/pull_request_template",
+    ] {
+        let prefix = format!("{dir}/");
+        let mut matching = choices.iter().filter(|(path, _)| path.starts_with(&prefix));
+        let first = matching.next();
+        if first.is_some() {
+            return if matching.next().is_none() {
+                first.map(|(_, content)| content.clone())
+            } else {
+                None
+            };
         }
     }
     None

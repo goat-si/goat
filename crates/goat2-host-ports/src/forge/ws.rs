@@ -493,6 +493,7 @@ pub enum ForgeReadRequest {
         include_pr: bool,
         include_branch_changes: bool,
         refresh_upstream: bool,
+        pr_templates_base: Option<String>,
     },
     VcsRefreshUpstream {
         cwd: PathBuf,
@@ -558,6 +559,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestAssigneeCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
             | ClientFrame::IssueGet { .. }
+            | ClientFrame::IssueComments { .. }
+            | ClientFrame::IssueSearch { .. }
             | ClientFrame::PullRequestWorkflowRuns { .. }
             | ClientFrame::PullRequestDeployments { .. }
             | ClientFrame::PullRequestTimeline { .. }
@@ -586,6 +589,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             include_pr,
             include_branch_changes,
             refresh_upstream,
+            pr_templates_base,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -597,6 +601,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 include_pr: include_pr == Some(true),
                 include_branch_changes: include_branch_changes == Some(true),
                 refresh_upstream: refresh_upstream == Some(true),
+                pr_templates_base,
             },
         }),
         ClientFrame::VcsRefreshUpstream {
@@ -881,9 +886,10 @@ pub async fn execute_read_scoped(
             include_pr,
             include_branch_changes,
             refresh_upstream,
+            pr_templates_base,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
-            let status = forge
+            let mut status = forge
                 .git_status_with_options(
                     &cwd,
                     thread_id.as_ref(),
@@ -895,6 +901,14 @@ pub async fn execute_read_scoped(
                 )
                 .await
                 .map_err(map_forge_error)?;
+            if let Some(base) = pr_templates_base {
+                status.pr_templates = Some(
+                    forge
+                        .git_pr_templates(&cwd, (!base.is_empty()).then_some(base.as_str()))
+                        .await
+                        .map_err(map_forge_error)?,
+                );
+            }
             Ok(CommandValue {
                 git_status: Some(Box::new(status)),
                 ..Default::default()

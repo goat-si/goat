@@ -19,3 +19,4 @@ include!("tests/refusal_evidence_tests.rs");
 include!("tests/readiness_redaction_tests.rs");
 include!("tests/session_revival_batch_tests.rs");
 include!("tests/recycle_press_key_batch_tests.rs");
+include!("tests/cua_issues_tests.rs");

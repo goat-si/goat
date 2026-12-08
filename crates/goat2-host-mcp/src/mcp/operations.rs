@@ -305,7 +305,7 @@ impl OperationRegistry {
         });
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn expire_records_for_test(&self, issued_at: i64, now: i64) -> usize {
         let mut records = self.records.lock().expect("operation registry");
         for record in records.values_mut() {

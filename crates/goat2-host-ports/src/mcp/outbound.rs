@@ -576,4 +576,40 @@ mod tests {
         assert_eq!(tight_val["afterSequence"], 99);
         assert_eq!(tight_val["cursor"], "cur_page_1");
     }
+
+    #[test]
+    fn screen_run_images_emit_mcp_image_blocks_under_antigravity_cap() {
+        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        let result = SurfaceResult::Ok {
+            value: json!({
+                "status": "completed",
+                "value": {
+                    "imageRef": "shot-acp-1",
+                    "tree": "x".repeat(20 * 1024),
+                },
+            }),
+            meta: None,
+            images: vec![goat2_host_api::app_image::AppImage {
+                image_ref: "shot-acp-1".into(),
+                mime_type: "image/png",
+                bytes: png.clone(),
+            }],
+        };
+        let out = tool_result_with_policy(result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES, false).unwrap();
+        let content = serde_json::to_value(&out.content).unwrap();
+        let blocks = content.as_array().expect("content blocks");
+        assert_eq!(blocks.len(), 2, "{content}");
+        assert_eq!(blocks[0]["type"], "text");
+        assert!(
+            blocks[0]["text"].as_str().unwrap().len() <= ANTIGRAVITY_MCP_RESULT_MAX_BYTES,
+            "text block stays within Antigravity 8 KiB cap"
+        );
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["mimeType"], "image/png");
+        use base64::Engine as _;
+        assert_eq!(
+            blocks[1]["data"],
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+    }
 }

@@ -8563,6 +8563,7 @@ async fn every_start_without_a_mode_is_full_access() {
     let member = t
         .host
         .command(ClientFrame::CreateBot {
+            machine: None,
             req_id: "r-fa-member".into(),
             client_request_id: "fa-member".into(),
             name: "Member".into(),

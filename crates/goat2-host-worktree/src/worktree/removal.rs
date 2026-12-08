@@ -332,6 +332,7 @@ async fn tree_of(
     let tmp = tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&scratch).ok()?;
         let tmp = scratch.join(uuid::Uuid::new_v4().simple().to_string());
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

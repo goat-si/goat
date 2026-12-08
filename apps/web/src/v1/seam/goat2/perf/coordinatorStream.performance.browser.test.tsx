@@ -19,6 +19,9 @@ import { buildLiveStreamingScript, makeLongThreadHostDouble, type LiveStreamingS
 import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
 import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
 import { rememberTimelinePosition } from '../../../components/chat/timelineScrollAnchoring'
+import { scopedThreadKey, scopeThreadRef } from '@goat/client-runtime/environment'
+import { ThreadId } from '@goat/contracts'
+import { GOAT2_ENVIRONMENT_ID } from '../environment.ts'
 
 vi.setConfig({ testTimeout: 180_000 })
 
@@ -104,7 +107,8 @@ it('measures card-only, full stream, and idle against the same coordinator histo
     localStorage.removeItem(key)
     localStorage.removeItem(key + '.refused')
     // Clear any module-level remembered scroll position from an earlier phase sharing the same fixture threadId.
-    rememberTimelinePosition(fixture.log.threadId, { rowId: '', offsetWithinRow: 0, scrollOffset: 0, atEnd: true }, true)
+    // The timeline remembers it under the scoped thread key (V1ThreadTimeline), not the raw id.
+    rememberTimelinePosition(scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(fixture.log.threadId))), { rowId: '', offsetWithinRow: 0, scrollOffset: 0, atEnd: true }, true)
     const realCache = localStorageCache(key)
     let saveRequests = 0
     let cachePagehide: EventListenerOrEventListenerObject | null = null

@@ -459,8 +459,7 @@ async fn run_official_grok_login_with_timeout(
 ) -> Result<(), String> {
     let (resolved, lead_args) = crate::process::resolve_launch(
         program,
-        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
-        crate::probe::support::env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
         None,
     )
     .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;

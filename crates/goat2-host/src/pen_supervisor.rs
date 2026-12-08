@@ -437,6 +437,7 @@ impl ProcessSpawner for RealProcessSpawner {
         let stderr_task = spawn_stderr_drain(child.stderr.take(), Arc::clone(&stderr_buf));
         Ok(Box::new(RealPenProcess {
             child,
+            #[cfg(unix)]
             graceful_stop_timeout: config.graceful_stop_timeout,
             stderr_buf,
             stderr_task,
@@ -472,6 +473,7 @@ fn spawn_stderr_drain(
 
 struct RealPenProcess {
     child: goat2_engine_api::spawn_guard::OwnedChild,
+    #[cfg(unix)]
     graceful_stop_timeout: Duration,
     stderr_buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,

@@ -9,8 +9,18 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useEnvironmentServerConfig, useProject, useQuietThreadShell } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2-item-support";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
-import { FORK_RESPONSE_PICKER, forkChoices, responseForkChoice } from "./threadForkChoices";
-import { mobileThreadForkAvailability, threadRunsInCloud, useForkThread } from "./useForkThread";
+import {
+  FORK_RESPONSE_PICKER,
+  forkChoices,
+  remoteThreadForkAllowed,
+  responseForkChoice,
+} from "./threadForkChoices";
+import {
+  mobileThreadForkAvailability,
+  threadRunsInCloud,
+  useForkThread,
+  useRemoteThreadForkSupported,
+} from "./useForkThread";
 
 export function AssistantForkButton(props: {
   readonly environmentId: EnvironmentId;
@@ -30,6 +40,7 @@ export function AssistantForkButton(props: {
   const project = useProject(shell ? scopeProjectRef(props.environmentId, shell.projectId) : null);
   const serverConfig = useEnvironmentServerConfig(props.environmentId);
   const { start } = useForkThread();
+  const remoteForkSupported = useRemoteThreadForkSupported(props.environmentId);
   const [busy, setBusy] = useState(false);
   const canFork = canForkProjectedAssistantItem({
     projectedItem: props.projectedItem,
@@ -37,10 +48,12 @@ export function AssistantForkButton(props: {
   });
   const runId = props.projectedItem.item.runId;
 
-  // A reply on another Mac's thread cannot be forked from the phone (the paired host does not own it).
+  // A reply on another Mac's thread forks on that Mac through a paired host with remoteSideChatFork; an older host
+  // does not own the thread, so the button stays hidden there.
   const remote =
     sourceThreadId.startsWith("goat2-remote:") || (shell !== null && isRemoteMachineThread(shell));
-  if (!canFork || runId === null || remote) return null;
+  const forkHere = remoteThreadForkAllowed({ remote, threadId: sourceThreadId, remoteForkSupported });
+  if (!canFork || runId === null || !forkHere) return null;
 
   const onPress = () => {
     const serverForks = serverConfig?.environment.capabilities.threadForkWorkspace === true;

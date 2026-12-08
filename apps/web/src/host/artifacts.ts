@@ -4,6 +4,7 @@
 // and kept current from artifact_updated (metadata only). An artifacts_resync error means the feed fell behind: the
 // scope lists and subscribes again. Nothing is sent before host_status says the host has the store (artifacts/1).
 import type { ArtifactRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { extractRemoteHostCapabilities } from "@goat2/client";
 import type { HostStatus, HostStatusEvent } from "./hostStatus.ts";
 import type { ClientFrame, CommandResult } from "./wire.ts";
 
@@ -247,7 +248,7 @@ export class ArtifactsFeedController {
     this.stopStatus = this.statusFeed.watch((status, event) => {
       if (status === null && event !== "error") return;
       const available = status?.artifacts === true;
-      const remote = (status as { readonly remoteArtifacts?: boolean } | null)?.remoteArtifacts === true;
+      const remote = extractRemoteHostCapabilities(status).remoteArtifacts;
       const changed = !this.feed.known || available !== this.feed.available || remote !== this.feed.remote;
       this.feed = { ...this.feed, known: true, available, remote };
       if (changed) for (const scope of this.scopes.values()) this.start(scope);

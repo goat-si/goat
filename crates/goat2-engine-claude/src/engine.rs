@@ -3733,7 +3733,6 @@ mod api_retry_tests {
 #[cfg(test)]
 mod parity_2026_12_06_tests {
     use super::*;
-    use crate::protocol::ContextUsageDetail;
 
     /// `#49438` parity + `track_background_commands` bugfix:
     /// - active background commands/subagents pin idle cleanup even past 4 hours because closing
@@ -3913,7 +3912,7 @@ for line in sys.stdin:
 
         // 3. get_context_usage (with detail + session bearer token redaction)
         let usage = session
-            .get_context_usage(Some(ContextUsageDetail::Full))
+            .get_context_usage(Some(protocol::ContextUsageDetail::Full))
             .await
             .expect("get_context_usage");
         assert_eq!(usage["rawMaxTokens"], json!(200000));

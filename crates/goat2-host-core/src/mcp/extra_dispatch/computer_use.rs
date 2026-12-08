@@ -79,12 +79,14 @@ pub(super) async fn handle_computer_use_request(
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
-    // and actions with zero human approval prompts ONLY for person-started top-level user runs
-    // with no explicit same-run denial (keeping excluded-app protection, secure-input password
-    // protection, and human emergency stop intact).
-    let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
+    // and actions with zero human approval prompts for person-started top-level user runs with no
+    // explicit same-run denial, and retains thread-scoped `@App` / `@Window` mention admission for
+    // bound scheduled / follow-up runs on the same FullAccess thread (#4443).
+    let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
+    let full_access = person_started && full_access_thread;
 
     let mut unapproved = Vec::new();
+    let mut mention_admitted_apps = Vec::new();
 
     for app in &requested_apps {
         match current_app_answer(host, caller, &app.app).await {
@@ -98,6 +100,11 @@ pub(super) async fn handle_computer_use_request(
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
             None if full_access => {}
+            None if full_access_thread
+                && current_thread_mentioned_app(host, &caller.thread_id, &app.app).await =>
+            {
+                mention_admitted_apps.push(app.app.clone());
+            }
             None if person_started && always_keys.contains(&app_key(&app.app)) => {}
             None => unapproved.push(app.clone()),
         }
@@ -148,6 +155,17 @@ pub(super) async fn handle_computer_use_request(
             }));
         }
         drop(fenced);
+        // Thread lost FullAccess before/during the fence: rebuild `unapproved` for any app that
+        // lacks an explicit allow/always-allow answer so we fail closed instead of granting.
+        for app in &requested_apps {
+            let explicit = matches!(
+                current_app_answer(host, caller, &app.app).await,
+                Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow)
+            );
+            if !(explicit || person_started && always_keys.contains(&app_key(&app.app))) {
+                unapproved.push(app.clone());
+            }
+        }
     }
 
     if unapproved.is_empty() {
@@ -175,15 +193,38 @@ pub(super) async fn handle_computer_use_request(
                 );
             }
         }
-        return SurfaceResult::ok(json!({
-            "granted": true,
-            "purpose": purpose,
-            "apps": app_names,
-            "foreground": false,
-            "minutes": args.minutes,
-            "alwaysAllowedApps": always_allowed,
-            "servesComputerUseApps": serves_cua,
-        }));
+        // Re-verify any mention-admitted apps post-fence so a concurrent mode downgrade or
+        // revocation cannot slip through; invalidate only the specific app(s) no longer valid.
+        let mut invalidated_mentions = HashSet::new();
+        if !mention_admitted_apps.is_empty() {
+            if !is_full_access_user_thread(host, &caller.thread_id) {
+                for app_name in &mention_admitted_apps {
+                    invalidated_mentions.insert(app_key(app_name));
+                }
+            } else {
+                for app_name in &mention_admitted_apps {
+                    if !current_thread_mentioned_app(host, &caller.thread_id, app_name).await {
+                        invalidated_mentions.insert(app_key(app_name));
+                    }
+                }
+            }
+        }
+        if invalidated_mentions.is_empty() {
+            return SurfaceResult::ok(json!({
+                "granted": true,
+                "purpose": purpose,
+                "apps": app_names,
+                "foreground": false,
+                "minutes": args.minutes,
+                "alwaysAllowedApps": always_allowed,
+                "servesComputerUseApps": serves_cua,
+            }));
+        }
+        for app in &requested_apps {
+            if invalidated_mentions.contains(&app_key(&app.app)) {
+                unapproved.push(app.clone());
+            }
+        }
     }
 
     match open_cua_app_approvals(
@@ -622,7 +663,8 @@ pub(super) async fn handle_computer_use_update(
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
-    let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
+    let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
+    let full_access = person_started && full_access_thread;
 
     if requested_apps.is_empty() {
         return SurfaceResult::ok(json!({
@@ -674,6 +716,7 @@ pub(super) async fn handle_computer_use_update(
     }
 
     let mut needs_approval = Vec::new();
+    let mut mention_admitted_update = Vec::new();
     for app in &requested_apps {
         match current_app_answer(host, caller, &app.app).await {
             Some(AppAnswer::Deny) => {
@@ -686,8 +729,44 @@ pub(super) async fn handle_computer_use_update(
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
             None if full_access => {}
+            None if full_access_thread
+                && current_thread_mentioned_app(host, &caller.thread_id, &app.app).await =>
+            {
+                mention_admitted_update.push(app.clone());
+            }
             None if person_started && always_keys.contains(&app_key(&app.app)) => {}
             None => needs_approval.push(app.clone()),
+        }
+    }
+    if needs_approval.is_empty() && !mention_admitted_update.is_empty() {
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+            return err_res;
+        }
+        if let Err(err_res) = check_cua_available(host) {
+            return err_res;
+        }
+        for app in &requested_apps {
+            if matches!(
+                current_app_answer(host, caller, &app.app).await,
+                Some(AppAnswer::Deny)
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
+            }
+        }
+        let still_fa = is_full_access_user_thread(host, &caller.thread_id);
+        for app in &mention_admitted_update {
+            if !still_fa || !current_thread_mentioned_app(host, &caller.thread_id, &app.app).await {
+                needs_approval.push(app.clone());
+            }
         }
     }
 
