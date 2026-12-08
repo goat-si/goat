@@ -118,8 +118,6 @@ pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_vi
 /// advertises this; the sender answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_ADD_PROJECT: &str = "ui_remote_panels.add_project/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
-/// Capability advertised only when a live remote-update transport executor is configured.
-pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
@@ -694,9 +692,6 @@ pub const PEER_RPC_PATH: &str = "/mesh/rpc";
 
 /// The peer router's authenticated Pen 2 multi-device memory sync path (never on UI listener).
 pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
-
-/// The peer router's authenticated Pen 2 remote-update dispatch path (never on UI listener).
-pub const PEER_REMOTE_UPDATE_PATH: &str = "/mesh/remote_update";
 
 /// The peer router's authenticated Pen 2 local-only thread search path (never on UI listener).
 pub const PEER_SEARCH_PATH: &str = "/mesh/search";

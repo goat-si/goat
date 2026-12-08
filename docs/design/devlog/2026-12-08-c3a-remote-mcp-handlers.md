@@ -44,3 +44,19 @@ owner decision D1, 2026-12-08). Lane `goat2_c3a_remote_mcp_3_handlers`; design a
   `not_supported ... is not available yet`.
 - Green on the branch: those 6, `goat2-host-core` `remote_diagnostics_tests` (2) and the `goat2-host-peer` access
   test pass.
+
+## C-3c: what was removed
+
+The `remote_update.*` agent tools (status, pre_stage, apply_staged_restart, rollback) and everything behind them:
+`RemoteUpdateCoordinator` and the dispatcher (`crates/goat2-host-mesh/src/remote_update.rs`,
+`remote_update_dispatch.rs`), the fail-closed `DefaultRemoteUpdateExecutor` with `Host::set_remote_update_executor`
+(called only from a test), the local HTTP/WS router merged in `crates/goat2-host/src/server.rs` (no app called it), the
+Pen route `/mesh/remote_update` with `remote_update/1` (never advertised, since no executor was ever configured), the
+`WsHost::remote_update*` methods, the catalog entries (the engine allowlists regenerated with
+`node scripts/mcp-catalog-codegen.ts --write`), the policy, circuit and outside-client lists, and the
+`/ws/remote-update` HTTP guard label. Fleet updates keep working through `fleet_update_apply` /
+`fleet.update_report`, gated by `PeerCapability::RemoteUpdate`, which stays.
+
+`ssh.host_prepare`, `ssh.host_add` and `ssh.host_forget` borrowed the remote update authorization for "top-level owner
+thread only"; `authorize_ssh_host_write` now checks the same thing directly (same `PermissionDenied` / `not_allowed`).
+A host that ran the coordinator keeps its `remote-update-state.json` in the data dir; nothing reads it.

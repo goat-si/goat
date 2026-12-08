@@ -9,8 +9,8 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::peer::{MESH_CAPABILITIES, MESH_MIN_PROTOCOL, MESH_PROTOCOL};
 
-/// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live
-/// transport executor is configured via `hello_for_host` in goat2-host).
+/// This host's default `mesh_hello` (`hello_for_host` in goat2-host-ws adds the capabilities that
+/// depend on the host).
 pub fn this_hello() -> goat2_contracts::MeshHello {
     goat2_contracts::MeshHello {
         protocol_version: MESH_PROTOCOL,

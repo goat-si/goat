@@ -625,10 +625,6 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "ssh.host_add",
             "ssh.host_forget",
             "ssh.thread_launch",
-            "remote_update.status",
-            "remote_update.pre_stage",
-            "remote_update.apply_staged_restart",
-            "remote_update.rollback",
         ],
     },
     CatalogGroup {

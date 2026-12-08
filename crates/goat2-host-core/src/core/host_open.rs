@@ -432,16 +432,6 @@ impl Host {
                         pen_links,
                     ))),
                 ),
-                remote_update: Arc::new(crate::remote_update::RemoteUpdateCoordinator::open(
-                    opts.data_dir.join("remote-update-state.json"),
-                    std::num::NonZeroUsize::new(
-                        crate::remote_update::DEFAULT_HOST_PUSH_CONCURRENCY,
-                    )
-                    .expect("default host push concurrency is > 0"),
-                )),
-                remote_update_executor: Mutex::new(Arc::new(
-                    crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
-                )),
                 ssh_transport: Mutex::new(Arc::new(
                     crate::ssh::host_prepare::ProcessSshTransport::default(),
                 )),

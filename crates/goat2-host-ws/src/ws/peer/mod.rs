@@ -46,13 +46,10 @@ pub use goat2_host_peer::peer::*;
 pub use goat2_host_peer::access::{DrainSource, PeerAccess};
 pub use goat2_host_peer::hello::this_hello;
 
-/// Builds `mesh_hello` for `host`, advertising [MESH_CAP_REMOTE_UPDATE] only when both the
-/// coordinator and a live remote-update transport executor are configured.
+/// Builds `mesh_hello` for `host`: this host's capabilities plus the bot model policy one when
+/// the host serves it.
 pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     let mut hello = this_hello();
-    if host.remote_update().is_some() && host.remote_update_executor().is_configured() {
-        hello.capabilities.push(MESH_CAP_REMOTE_UPDATE.to_owned());
-    }
     if host.bot_model_policy() {
         hello
             .capabilities
@@ -157,10 +154,6 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
         .route(PEER_SEARCH_PATH, axum::routing::get(upgrade_search))
-        .route(
-            PEER_REMOTE_UPDATE_PATH,
-            axum::routing::get(upgrade_remote_update),
-        )
         .with_state(PeerApp {
             host,
             access,
