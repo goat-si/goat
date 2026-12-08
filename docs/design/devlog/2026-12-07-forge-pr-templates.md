@@ -137,3 +137,8 @@ host-core and host on `8d524eb7b6`; the refreshed host wiring suite is running.
 The refreshed host wiring suite passed all 71 tests on `8d524eb7b6`.
 The template-specific peer-frame guard and remote-options handshake tests passed on the
 refreshed integration. Full host-core and host-mesh test suites remain NOT RUN as noted above.
+
+Rebased onto integration `4ff50f2b10`, preserving both deployment and template peer guards.
+Contract generation passed six tests, round trips passed 44, fake-host/port unit tests passed
+55, both picker browser suites passed 14, and formatting passed. Other gates below were run
+on `8d524eb7b6` and need refreshing against this integration.
