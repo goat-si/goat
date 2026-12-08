@@ -1347,7 +1347,7 @@ impl McpHost for Host {
                 "limit must be between 1 and 100.",
             );
         }
-        let assets = self.inner.assets.clone();
+        let assets = self.inner.files.assets().clone();
         let thread = caller.thread_id.clone();
         match tokio::task::spawn_blocking(move || {
             assets.list_html(&thread, args.cursor.as_deref(), args.limit.unwrap_or(20))
@@ -1505,7 +1505,7 @@ impl McpHost for Host {
         caller: &Caller,
         _: crate::api::AttachmentPendingListArgs,
     ) -> SurfaceResult {
-        let uploads = self.inner.uploads.clone();
+        let uploads = self.inner.files.uploads().clone();
         let thread = caller.thread_id.clone();
         let pending =
             match tokio::task::spawn_blocking(move || uploads.pending(&thread, &thread)).await {

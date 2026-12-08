@@ -392,7 +392,14 @@ impl Actor {
         if !self.tui_check_needed {
             return Ok(());
         }
-        match self.host.inner.terminals.tui_holds(self.id.as_str()).await {
+        match self
+            .host
+            .inner
+            .files
+            .terminals()
+            .tui_holds(self.id.as_str())
+            .await
+        {
             Ok(false) => {
                 self.tui_check_needed = false;
                 Ok(())
@@ -522,7 +529,8 @@ impl Actor {
         self.tui_check_needed = true;
         self.host
             .inner
-            .terminals
+            .files
+            .terminals()
             .open_tui(self.id.as_str(), &tui_cwd, size, launch)
             .await
             .map_err(|_| Refusal::new(Reason::NotAvailable, TUI_OPEN_FAILED))

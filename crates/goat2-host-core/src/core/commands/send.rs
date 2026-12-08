@@ -37,7 +37,7 @@ pub(super) async fn create_attachment_upload(
     {
         return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
     }
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let made = tokio::task::spawn_blocking(move || {
         uploads.create(thread_id.as_ref(), &client_request_id, attachment)
     })
@@ -88,10 +88,10 @@ pub(super) fn resolve_attachments_in_place(
             *bound = (resolved.bound, resolved.attempt);
             *marked = (resolved.marked, resolved.marked_at);
             if !marked.0.is_empty() {
-                host.inner.uploads.run_after_mark_for_tests();
+                host.inner.files.uploads().run_after_mark_for_tests();
             }
             // Tests: an input refused (passing) right after its drafts were bound.
-            if !bound.0.is_empty() && host.inner.uploads.take_refusal_for_tests() {
+            if !bound.0.is_empty() && host.inner.files.uploads().take_refusal_for_tests() {
                 settle_binding(host, thread_id, bound, key, false);
                 bound.0.clear();
                 return Some(Box::new(Refused::passing(
@@ -122,9 +122,13 @@ pub(super) fn settle_binding(
         return;
     }
     if accepted {
-        host.inner
-            .uploads
-            .settle_binding(thread_id, bound, client_request_id, attempt, true);
+        host.inner.files.uploads().settle_binding(
+            thread_id,
+            bound,
+            client_request_id,
+            attempt,
+            true,
+        );
         return;
     }
     let owned = host.clone();
@@ -136,7 +140,8 @@ pub(super) fn settle_binding(
             let written = input_written(&owned, &thread_id, &key);
             owned
                 .inner
-                .uploads
+                .files
+                .uploads()
                 .settle_binding(&thread_id, &bound, &key, attempt, written);
         })
         .await;
@@ -171,7 +176,7 @@ pub(crate) fn input_written(host: &Host, thread_id: &ThreadId, key: &str) -> boo
 /// at least `older_than_ms` old, settled from the thread logs (startup: any age; the sweep: an
 /// hour). Off the command lock.
 pub(crate) async fn settle_tentative_bindings(host: &Host, older_than_ms: Option<u64>) {
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let pending = tokio::task::spawn_blocking(move || uploads.tentative_bindings(older_than_ms))
         .await
         .unwrap_or_default();
@@ -182,7 +187,8 @@ pub(crate) async fn settle_tentative_bindings(host: &Host, older_than_ms: Option
             let written = host.inner.store.card(&thread_id).is_some()
                 && input_written(&host, &thread_id, &key);
             host.inner
-                .uploads
+                .files
+                .uploads()
                 .settle_binding(&thread_id, &ids, &key, attempt, written);
         })
         .await;
@@ -226,7 +232,8 @@ pub(super) fn resolve_attachments(
     }
     let resolved = host
         .inner
-        .uploads
+        .files
+        .uploads()
         .resolve_for_send(thread_id, &sent, mark, key);
     resolved.map_err(|e| match e {
         ResolveError::NotUploaded => {
@@ -397,7 +404,8 @@ pub(super) async fn send_with_attachments(
         && refused.passing
     {
         host.inner
-            .uploads
+            .files
+            .uploads()
             .undo_sent(&thread_id, &marked.0, &key, marked.1);
     }
     reply
@@ -446,7 +454,8 @@ where
         && !marked.0.is_empty()
     {
         host.inner
-            .uploads
+            .files
+            .uploads()
             .undo_sent(thread_id, &marked.0, key, marked.1);
     }
     reply.map_err(AgentSendError::Refused)

@@ -184,16 +184,13 @@ async fn committed<T: Send + 'static>(
 ) -> Result<T, SurfaceResult> {
     let host = host.clone();
     blocking(move || {
-        let _order = host
-            .inner
-            .artifact_write_order
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let out = write().map_err(store_refusal)?;
-        if let Some((artifact, deleted)) = announce(&out) {
-            host.publish_artifact_update(artifact, deleted);
-        }
-        Ok(out)
+        host.inner.files.with_artifact_write_order(|| {
+            let out = write().map_err(store_refusal)?;
+            if let Some((artifact, deleted)) = announce(&out) {
+                host.publish_artifact_update(artifact, deleted);
+            }
+            Ok(out)
+        })
     })
     .await
 }

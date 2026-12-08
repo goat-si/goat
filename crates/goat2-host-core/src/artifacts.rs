@@ -70,7 +70,7 @@ pub(crate) fn start_maintenance(host: &Host) {
         loop {
             tokio::time::sleep(MAINTENANCE_EVERY).await;
             let Some(inner) = weak.upgrade() else { return };
-            let Some(store) = inner.artifacts.clone() else {
+            let Some(store) = inner.files.artifacts().clone() else {
                 return;
             };
             drop(inner);
@@ -105,7 +105,7 @@ impl Host {
                 "not an artifact render request",
             ));
         };
-        let Some(svc) = self.inner.artifact_render.clone() else {
+        let Some(svc) = self.inner.files.artifact_render().clone() else {
             return Err(crate::api::command_error(
                 crate::api::Reason::NotAvailable,
                 "Artifacts are not turned on on this machine",
@@ -158,7 +158,7 @@ impl Host {
 
     /// A UI connection closed: its frame URLs and bridge handles end.
     pub(crate) fn artifact_render_disconnect(&self, conn_id: u64) {
-        if let Some(svc) = &self.inner.artifact_render {
+        if let Some(svc) = self.inner.files.artifact_render() {
             svc.disconnect(conn_id);
         }
     }
@@ -166,7 +166,7 @@ impl Host {
     /// `/api/artifacts/render/...` and `/api/artifacts/storage/...` (GOAT Artifacts P1-C): 404 for
     /// every path while the store is off.
     pub fn artifact_render_router(&self) -> axum::Router {
-        goat2_host_assets::artifact_render::router(self.inner.artifact_render.clone())
+        goat2_host_assets::artifact_render::router(self.inner.files.artifact_render().clone())
     }
 
     /// Tells `subscribe_artifacts` clients about a committed artifact change (none listening is fine).
@@ -177,13 +177,14 @@ impl Host {
     ) {
         let _ = self
             .inner
-            .artifact_updates
+            .files
+            .artifact_updates()
             .send(crate::api::ArtifactUpdate { artifact, deleted });
     }
 
     /// The artifact store, when the switch is on and it opened.
     pub fn artifact_store(&self) -> Option<&ArtifactStore> {
-        self.inner.artifacts.as_ref()
+        self.inner.files.artifacts().as_ref()
     }
 
     /// Detaches (`thread_id = NULL`) artifacts whose thread is gone for good: no live card and no

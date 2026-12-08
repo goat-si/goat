@@ -297,8 +297,12 @@ impl Host {
         let held = std::mem::take(&mut *held_images.lock().unwrap());
         let held_count = held.len();
         let images = attached_images(status.clone(), frame.get("value"), held);
-        let thumbnails =
-            keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
+        let thumbnails = keep_screen_thumbnails(
+            self.inner.files.assets(),
+            &caller.thread_id,
+            &cell_id,
+            &images,
+        );
         let completed_at = crate::util::now_rfc3339();
         let (action_kind, action_count, steps, raw_targets, calls) = {
             let actions = cell_actions.lock().unwrap();

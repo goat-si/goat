@@ -517,7 +517,8 @@ async fn host_remove_worktree_with_path_inner(
         // Reap any lingering terminals pointing into the pruned worktree path.
         if let Err(err) = host
             .inner
-            .terminals
+            .files
+            .terminals()
             .close_under_path(&facts.entry.path)
             .await
         {
@@ -663,7 +664,7 @@ async fn host_remove_worktree_with_path_inner(
                 // Under the exclusive workspace lease and after snapshot/verify + holder_now +
                 // pending receipt all succeeded: reap active host-owned terminals inside `path`
                 // right before `move_aside` so refused removals never kill terminals.
-                if let Err(err) = host.inner.terminals.close_under_path(&path).await {
+                if let Err(err) = host.inner.files.terminals().close_under_path(&path).await {
                     tracing::warn!(
                         path = %path.display(),
                         error = %err,

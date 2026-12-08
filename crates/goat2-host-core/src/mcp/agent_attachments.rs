@@ -311,7 +311,7 @@ async fn upload_one(
     file: AdmittedFile,
     base: &str,
 ) -> Result<ChatAttachment, SurfaceResult> {
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let request = file.upload_request();
     let target: Option<ThreadId> = target.cloned();
     // Where the upload's record lives: the thread, or the draft area.

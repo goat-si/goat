@@ -107,7 +107,7 @@ impl Host {
         self.track(&cleanup);
         let should_reap_terminals = had_prior_threads
             || !settled.is_empty()
-            || self.inner.terminals.has_persisted_sessions();
+            || self.inner.files.terminals().has_persisted_sessions();
         if should_reap_terminals {
             let host = self.clone();
             let reap_terminals = tokio::spawn(async move {
@@ -116,7 +116,8 @@ impl Host {
                 let index_complete = store.index_complete();
                 if let Err(err) = host
                     .inner
-                    .terminals
+                    .files
+                    .terminals()
                     .reap_orphan_terminals(|tid| match store.card(&ThreadId::from(tid)) {
                         Some(card) => card.archived_at.is_none(),
                         None => {

@@ -70,7 +70,7 @@ pub(crate) async fn forward(
     thread_id: &ThreadId,
     attachments: Vec<ChatAttachment>,
 ) -> Result<Vec<ChatAttachment>, CommandError> {
-    let uploads = host.inner.uploads.clone();
+    let uploads = host.inner.files.uploads().clone();
     let sources = tokio::task::spawn_blocking(move || uploads.forward_sources(&attachments))
         .await
         .map_err(|_| {

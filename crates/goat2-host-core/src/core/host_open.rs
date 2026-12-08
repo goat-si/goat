@@ -534,21 +534,6 @@ impl Host {
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::with_model_policy(bot_model_policy),
-                artifact_render: artifacts.as_ref().map(|store| {
-                    Arc::new(
-                        goat2_host_assets::artifact_render::ArtifactRenderService::new(
-                            store.clone(),
-                            // The same rule as the HTTP guard's default dev origins.
-                            cfg!(debug_assertions),
-                        ),
-                    )
-                }),
-                artifacts,
-                artifact_updates: tokio::sync::broadcast::channel(
-                    crate::artifacts::UPDATES_CAPACITY,
-                )
-                .0,
-                artifact_write_order: std::sync::Mutex::new(()),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -557,8 +542,6 @@ impl Host {
                 command_lock: command_lock::CommandLock::default(),
                 bot_reconcile_lock: tokio::sync::Mutex::new(()),
                 change_fences: Mutex::new(HashMap::new()),
-                terminals,
-                terminal_token_secret,
                 checkpoints,
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
@@ -566,9 +549,13 @@ impl Host {
                 pr_watch_cache: Mutex::new(pr_watch_cache),
                 pr_watch_reads: Mutex::new(pr_watch::ReadState::default()),
                 pr_watch_flushing: Mutex::new(HashMap::new()),
-                assets,
-                uploads,
-                html_renders: Default::default(),
+                files: host_files::FilesState::new(
+                    artifacts,
+                    terminals,
+                    terminal_token_secret,
+                    assets,
+                    uploads,
+                ),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -625,7 +612,7 @@ impl Host {
         card_forward::spawn(&host.inner);
         host.start_worktree_adoption();
         // Files of a thread on another machine are read from it over the peer link (H3).
-        host.inner.assets.set_remote_reader(Arc::new(
+        host.inner.files.assets().set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {
                 svc: host.inner.remote_dispatch.clone(),
             },

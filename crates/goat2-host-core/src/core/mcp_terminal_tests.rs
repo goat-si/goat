@@ -328,7 +328,8 @@ async fn terminal_cross_thread_and_person_owned_isolation() {
     // Person opens a drawer terminal on thread A (no goat2.agent_owner label).
     let person_term = host
         .inner
-        .terminals
+        .files
+        .terminals()
         .open(id_a.as_str(), &cwd, vec![], 80, 24)
         .await
         .unwrap();
@@ -593,7 +594,13 @@ async fn terminal_lifecycle_write_read_cap_clear_restart_close() {
 
     // Output capping: emit 40 KiB of invalid UTF-8 (0xFF expands 3x under lossy UTF-8) and confirm
     // both default (8 KiB) and max (32 KiB) reads strictly honor UTF-8 byte limits!
-    let terms = host.inner.terminals.list(id.as_str()).await.unwrap();
+    let terms = host
+        .inner
+        .files
+        .terminals()
+        .list(id.as_str())
+        .await
+        .unwrap();
     let addr = terms[0].address.clone();
     let invalid_blob = vec![0xFFu8; 40 * 1024];
     core.emit(&addr, &invalid_blob);
@@ -740,7 +747,8 @@ async fn terminal_list_caps_at_100_and_sets_truncated() {
 
     for _ in 0..101 {
         host.inner
-            .terminals
+            .files
+            .terminals()
             .open(id.as_str(), &cwd, vec![], 80, 24)
             .await
             .unwrap();

@@ -229,7 +229,7 @@ pub(crate) async fn mint_peer_workspace_asset(
         .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
     let canonical = ws.canonical_cwd;
     let internal = host.files_internal_dir();
-    let assets = host.inner.assets.clone();
+    let assets = host.inner.files.assets().clone();
     let thread_id = thread_id.clone();
     // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
     tokio::task::spawn_blocking(move || {
