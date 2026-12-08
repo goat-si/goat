@@ -239,7 +239,9 @@ function NativeSourceFileSurface(
         appearanceScheme={themeAppearance}
         contentResetKey={props.path}
         contentWidth={contentWidth}
-        contentInsetTop={props.embedded ? 0 : (props.headerInsetTop ?? safeArea.top)}
+        contentInsetTop={
+          props.embedded || Platform.OS !== "ios" ? 0 : (props.headerInsetTop ?? safeArea.top)
+        }
         contentInsetBottom={props.embedded ? 0 : safeArea.bottom + 8}
         initialRowIndex={targetIndex ?? -1}
         rowHeight={nativeSourceStyle.rowHeight ?? codeSurface.rowHeight}
@@ -268,7 +270,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const appTheme = useUniwindTheme();
   const foreground = appTheme["--color-foreground"];
   const { codeSurface, codeWordBreak } = useAppearanceCodeSurface();
-  const { normalizedContents, lines, status, targetIndex, tokens } = useSourceFileModel(props);
+  const { normalizedContents, lines, status, targetIndex, theme, tokens } = useSourceFileModel(props);
   const selectableTokens = props.selectable ? boundedSelectableSourceTokens(tokens) : null;
   const listRef = useRef<FlatList<string>>(null);
   const [lineScroll] = useState(createSourceLineScroll);
@@ -394,6 +396,8 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
           fontSize: codeSurface.fontSize,
           rowHeight: codeSurface.rowHeight,
           wordBreak: codeWordBreak,
+          colorScheme: theme,
+          tokens: selectableTokens,
         }),
       }}
       originWhitelist={["*"]}

@@ -668,9 +668,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const handleRetryPreview = () => {
     void assetPreview.refresh().finally(() => setPreviewRevision((current) => current + 1));
   };
-  // iOS only: Android lays out a whole-file selectable TextView on the UI thread, which stalls.
-  const canSelectText =
-    Platform.OS === "ios" && resolvedActiveMode === "source" && fileData?.contents != null;
+  // iOS uses GoatSourceText; Android uses selectable WebView so whole-file selection never stalls.
+  const canSelectText = resolvedActiveMode === "source" && fileData?.contents != null;
   const selectingText = canSelectText && textSelectionPath === relativePath;
 
   const handleSelectFile = (path: string) => {
