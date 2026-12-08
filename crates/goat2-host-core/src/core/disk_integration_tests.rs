@@ -31,6 +31,7 @@ fn saturated_disk_tracking_respects_disabled_hard_policy() {
     host.apply_disk_read_at(&extra, None, interval, now, Some(17));
     assert!(!host.new_run_pressure_held());
     host.inner
+        .pressure
         .disk_sequence_floor
         .store(18, std::sync::atomic::Ordering::Relaxed);
     host.apply_disk_read_at(
@@ -74,6 +75,7 @@ fn saturated_disk_tracking_holds_and_recovers_when_enabled() {
     host.apply_disk_read_at(&extra, None, interval, now, Some(17));
     assert!(!host.new_run_pressure_held());
     host.inner
+        .pressure
         .disk_sequence_floor
         .store(18, std::sync::atomic::Ordering::Relaxed);
     host.apply_disk_read_at(
@@ -146,7 +148,7 @@ fn default_policy_does_not_hard_hold_first_critical_sample() {
     assert!(!host.new_run_pressure_held());
     assert!(!host.pressure().hard_hold);
     assert_eq!(host.pressure().level, crate::pressure::Level::Ok);
-    let snapshot = host.inner.pressure.feed_resources(
+    let snapshot = host.inner.pressure.monitor.feed_resources(
         &sample,
         Duration::from_secs(300),
         std::time::SystemTime::now() + host.inner.opts.pressure_settings.sustain,
@@ -388,7 +390,7 @@ fn disk_updates_keep_resource_cache_and_share_volume_identity() {
     assert_eq!(reading.cpu_utilization, Some(0.25));
     assert_eq!(reading.memory_available_bytes, Some(75));
     assert_eq!(reading.disk_available_bytes, Some(10));
-    assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 1);
+    assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 1);
     feed(&host, &home, None, interval);
     assert_eq!(
         host.latest_fleet_reading().unwrap().disk_available_bytes,
@@ -421,7 +423,7 @@ fn a_new_critical_volume_displaces_healthy_tracked_volume() {
         Some((DiskVolumeKey::Device(99), 1 << 30, total)),
         interval,
     );
-    let volumes = host.inner.disk_volumes.lock().unwrap();
+    let volumes = host.inner.pressure.disk_volumes.lock().unwrap();
     assert_eq!(volumes.len(), 16);
     assert!(volumes.contains_key(&DiskVolumeKey::Device(0)));
     assert!(volumes.contains_key(&DiskVolumeKey::Device(99)));
@@ -557,7 +559,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
     assert!(host.pressure().hard_hold);
     assert!(!host.admits_new_run());
     assert_eq!(
-        host.inner.pressure.snapshot().disk_level,
+        host.inner.pressure.monitor.snapshot().disk_level,
         crate::pressure::Level::Critical
     );
     let other = dir.path().join("another-critical");
@@ -569,7 +571,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
         None,
     );
     assert!(host.disk_overflow_active());
-    assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 16);
+    assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 16);
     let alias = dir.path().join("same-device");
     host.apply_disk_read_at(
         &alias,
@@ -580,6 +582,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
     );
     assert_eq!(
         host.inner
+            .pressure
             .disk_overflow
             .lock()
             .unwrap()
@@ -626,9 +629,9 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
         "maintenance hold survives overflow recovery"
     );
     drop(maintenance);
-    assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 16);
+    assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 16);
     assert_eq!(
-        host.inner.pressure.snapshot().disk_level,
+        host.inner.pressure.monitor.snapshot().disk_level,
         crate::pressure::Level::Elevated
     );
     host.apply_disk_read_at(
@@ -690,7 +693,7 @@ async fn overflow_reads_share_the_bounded_service_and_recover() {
     }
     assert!(host.disk_overflow_active());
     assert_eq!(
-        host.inner.pressure.snapshot().disk_level,
+        host.inner.pressure.monitor.snapshot().disk_level,
         crate::pressure::Level::Critical
     );
     healthy.store(true, Ordering::SeqCst);
@@ -714,7 +717,7 @@ async fn overflow_reads_share_the_bounded_service_and_recover() {
         Some(old_sequence),
     );
     assert!(!host.disk_overflow_active());
-    assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 16);
+    assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 16);
     let other = dir.path().join("other");
     host.apply_disk_read_at(
         &other,
@@ -765,6 +768,7 @@ fn full_table_does_not_hold_for_unknown_elevated_or_stale_reading() {
     );
     assert!(!host.disk_overflow_active());
     host.inner
+        .pressure
         .disk_sequence_floor
         .store(5, std::sync::atomic::Ordering::Relaxed);
     host.apply_disk_read_at(
@@ -1024,10 +1028,10 @@ fn unknown_overflow_read_does_not_supersede_later_arriving_valid_sample() {
     );
     host.apply_disk_read_at(&path, None, interval, now, Some(3));
     host.apply_disk_read_at(&path, Some((key, 1 << 30, total)), interval, now, Some(2));
-    let overflow = host.inner.disk_overflow.lock().unwrap();
+    let overflow = host.inner.pressure.disk_overflow.lock().unwrap();
     assert_eq!(overflow.as_ref().unwrap().sequence, Some(2));
     assert_eq!(
-        host.inner.pressure.snapshot().disk_available_bytes,
+        host.inner.pressure.monitor.snapshot().disk_available_bytes,
         Some(1 << 30)
     );
 }
