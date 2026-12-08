@@ -28,8 +28,8 @@ What Pen 2 offers to carry fleet data today:
 - **Transport (shortest payload-blind path):** no Pen 2 or relay change. A machine sends a `LiveHeadPoke`
   (`nodeId`, `storeEpoch`, `digestSeq`, 32-byte `contentHash`; 159 B as JSON per machine in the 60-machine
   run) over the `goat2` service stream it already has to the hub (or that the hub's fleet feed opens briefly), on
-  change and every 30 s. The hub pulls a `LiveHeadDigest` only when `LiveHeadDirectory::needs_pull_poke` says the
-  hash differs, and afterwards takes `LiveHeadDelta`s in order. Everything travels inside Noise sessions, so the relay
+  change and every 30 s. The hub pulls a `LiveHeadDigest` only when `LiveHeadDirectory::observe_poke` says the
+  hash differs (a newer poke with the held hash only moves the held version up), and afterwards takes `LiveHeadDelta`s in order. Everything travels inside Noise sessions, so the relay
   stays blind. Opaque mesh records were rejected (readable by every member, capped, permanent).
 - **Projection** (`crates/goat2-mesh/src/live_heads.rs`): a card is live when `status` is `needs_you` or
   `running`, or it has `activeRunId`; a fenced card is not live (clients show it stopped). `titleShort` keeps 48
@@ -58,12 +58,23 @@ types into `crates/goat2-contracts`; those paths belong to the parallel lane FLE
 Until then nothing in the app calls this code.
 
 ## Verification (observed 2026-12-08 on this branch)
-- `cargo test --locked -p goat2-mesh --lib live_heads -- --nocapture`: 8 passed. Fleet run: 60 machines,
+- `cargo test --locked -p goat2-mesh --lib live_heads -- --nocapture`: 10 passed (after review fixes). Fleet run: 60 machines,
   1,000 heads, 239,692 B of raw digest JSON (239 B/head), 9,540 B of pokes; 0 digest changes over 1,000
   token updates; 60/60 busy machines visible with 0 card links; 60 pulls once, then none.
-- `pnpm exec vitest run` in `packages/goat2-client`: 14 files, 97 tests passed; the fleet run measured
+- `pnpm exec vitest run` in `packages/goat2-client`: 14 files, 98 tests passed (after review fixes); the fleet run measured
   239,896 B raw and 20,566 B gzipped (its synthetic titles come from a 12-word vocabulary, so real titles compress
   less; the ~60 KB estimate stands for real text).
 - `cargo clippy --locked -p goat2-mesh --lib --tests -- -D warnings`, `cargo fmt --check`,
   `pnpm run typecheck` (`@goat2/client`): clean.
 
+
+## Review (round 1, Codex gpt-6.1-terra xhigh, on 68d4b87057)
+- P1 fixed: a newer poke carrying the held hash (restart with the same heads, or A -> B -> A missed) left the
+  receiver on its old version, so the next delta read as a gap. `LiveHeadDirectory::observe_poke` (Rust) and
+  `liveHeadsNeedPull` (TS) now move the held `(storeEpoch, digestSeq)` up to the poke's; tests cover both cases.
+- P2 fixed: a delta is bounded before it is applied (each list at most 256 entries, ids at most 256 bytes, no
+  thread named twice across both lists); test covers refusal without state change.
+- Reviewer confirmed the Pen 2 transport conclusion. No round 2 (no P0/P1 remains).
+
+NOT RUN: full workspace `cargo test`, repo-wide `pnpm -r typecheck`, GOAT 1 comparison (no v1 equivalent of a
+cross-machine live-heads plane found; the reviewer had no pinned `origin/dev`).

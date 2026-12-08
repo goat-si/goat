@@ -461,6 +461,32 @@ pub struct MachineLiveHeads {
     pub content_hash: [u8; 32],
 }
 
+/// Bounds a delta before it touches anything: each list at most [MAX_LIVE_HEADS_PER_MACHINE] entries (a tracker
+/// never adds or removes more than its cap), valid heads and ids, and no thread named twice.
+fn validate_delta_entries(d: &LiveHeadDelta) -> Result<(), LiveHeadError> {
+    if d.added_or_updated.len() > MAX_LIVE_HEADS_PER_MACHINE
+        || d.removed_ids.len() > MAX_LIVE_HEADS_PER_MACHINE
+    {
+        return Err(LiveHeadError::TooManyHeads);
+    }
+    let mut seen = HashSet::with_capacity(d.added_or_updated.len() + d.removed_ids.len());
+    for id in &d.removed_ids {
+        if id.is_empty() || id.len() > MAX_LIVE_HEAD_ID_BYTES {
+            return Err(LiveHeadError::InvalidHead(String::new()));
+        }
+        if !seen.insert(id.as_str()) {
+            return Err(LiveHeadError::DuplicateHead(id.clone()));
+        }
+    }
+    for head in &d.added_or_updated {
+        head.validate()?;
+        if !seen.insert(head.thread_id.as_str()) {
+            return Err(LiveHeadError::DuplicateHead(head.thread_id.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// The hub's live heads across remote machines (module docs).
 pub struct LiveHeadDirectory {
     machines: BTreeMap<String, MachineLiveHeads>,
@@ -534,12 +560,12 @@ impl LiveHeadDirectory {
         if d.store_epoch != cur.store_epoch || d.digest_seq != cur.digest_seq + 1 {
             return Err(LiveHeadError::Gap);
         }
+        validate_delta_entries(d)?;
         let mut heads = cur.heads.clone();
         for id in &d.removed_ids {
             heads.remove(id);
         }
         for head in &d.added_or_updated {
-            head.validate()?;
             heads.insert(head.thread_id.clone(), head.clone());
         }
         if heads.len() > MAX_LIVE_HEADS_PER_MACHINE {
@@ -562,13 +588,27 @@ impl LiveHeadDirectory {
             .is_none_or(|m| &m.content_hash != announced_hash)
     }
 
-    /// [Self::needs_pull] for a poke, which is also ignored when older than what the hub holds.
-    pub fn needs_pull_poke(&self, poke: &LiveHeadPoke) -> bool {
-        match self.machines.get(&poke.node_id) {
-            None => true,
-            Some(m) if (poke.store_epoch, poke.digest_seq) < (m.store_epoch, m.digest_seq) => false,
-            Some(m) => m.content_hash != poke.content_hash,
+    /// Takes a machine's poke; true when the hub must pull its digest. A poke older than what the hub holds is
+    /// ignored. A newer poke whose hash matches what the hub holds (the machine restarted with the same heads, or
+    /// went A -> B -> A while the hub missed both changes) moves the held version up to the poke's, so the next
+    /// delta follows on instead of reading as a gap.
+    pub fn observe_poke(&mut self, poke: &LiveHeadPoke) -> bool {
+        let Some(m) = self.machines.get_mut(&poke.node_id) else {
+            return true;
+        };
+        let (held, announced) = (
+            (m.store_epoch, m.digest_seq),
+            (poke.store_epoch, poke.digest_seq),
+        );
+        if announced < held {
+            return false;
         }
+        if m.content_hash != poke.content_hash {
+            return true;
+        }
+        m.store_epoch = poke.store_epoch;
+        m.digest_seq = poke.digest_seq;
+        false
     }
 
     /// Forgets a machine (it left the mesh); true when it was held.

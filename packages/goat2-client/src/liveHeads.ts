@@ -134,14 +134,20 @@ export function applyLiveHeadsFrame(state: LiveHeadsState, frame: LiveHeadsFrame
 
 /**
  * True when the client should pull the machine's digest: unknown machine, or a poke at least as new as what is
- * held with another hash. A poke matching what is held refreshes the machine's freshness.
+ * held with another hash. A poke with the held hash refreshes freshness and moves the held version up to the
+ * poke's (a restart with the same heads, or A -> B -> A missed), so the next delta follows on.
  */
 export function liveHeadsNeedPull(state: LiveHeadsState, poke: LiveHeadPoke, nowMs: number): boolean {
   const cur = state.byNode.get(poke.nodeId);
   if (cur === undefined) return true;
   if (compareVersion(poke.storeEpoch, poke.digestSeq, cur.storeEpoch, cur.digestSeq) < 0) return false;
   if (poke.contentHash !== cur.contentHash) return true;
-  state.byNode.set(poke.nodeId, { ...cur, receivedAtMs: nowMs });
+  state.byNode.set(poke.nodeId, {
+    ...cur,
+    storeEpoch: poke.storeEpoch,
+    digestSeq: poke.digestSeq,
+    receivedAtMs: nowMs,
+  });
   return false;
 }
 

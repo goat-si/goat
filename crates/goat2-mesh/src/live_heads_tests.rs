@@ -148,19 +148,19 @@ fn the_directory_applies_strictly_in_order_and_refuses_what_does_not_hash() {
     assert!(dir.needs_pull("m1", &t.content_hash()));
     dir.apply_digest(t.digest()).unwrap();
     assert!(!dir.needs_pull("m1", &t.content_hash()));
-    assert!(!dir.needs_pull_poke(&t.poke()));
+    assert!(!dir.observe_poke(&t.poke()));
 
     let d1 = t.card_changed(&card("a", "running", "a", T0)).unwrap();
     let d2 = t.card_changed(&card("b", "needs_you", "b", T0)).unwrap();
     let d3 = t.card_removed(&ThreadId::new("a")).unwrap();
-    assert!(dir.needs_pull_poke(&t.poke()));
+    assert!(dir.observe_poke(&t.poke()));
     dir.apply_delta(&d1).unwrap();
     assert_eq!(dir.apply_delta(&d3), Err(LiveHeadError::Gap));
     dir.apply_delta(&d2).unwrap();
     assert_eq!(dir.apply_delta(&d1), Err(LiveHeadError::Stale));
     assert_eq!(dir.apply_delta(&d2), Err(LiveHeadError::Stale));
     dir.apply_delta(&d3).unwrap();
-    assert!(!dir.needs_pull_poke(&t.poke()));
+    assert!(!dir.observe_poke(&t.poke()));
     assert_eq!(
         dir.machine("m1").unwrap().heads,
         t.digest()
@@ -174,7 +174,7 @@ fn the_directory_applies_strictly_in_order_and_refuses_what_does_not_hash() {
     let mut old = t.poke();
     old.digest_seq = 1;
     old.content_hash = [9; 32];
-    assert!(!dir.needs_pull_poke(&old));
+    assert!(!dir.observe_poke(&old));
 
     // Tampered delta: refused, nothing changes.
     let before = dir.machine("m1").unwrap().clone();
@@ -380,13 +380,13 @@ fn sixty_busy_machines_with_a_thousand_live_threads() {
     let mut dir = LiveHeadDirectory::new(crate::MAX_FLEET_MACHINES);
     let mut pulls = 0;
     for t in &trackers {
-        if dir.needs_pull_poke(&t.poke()) {
+        if dir.observe_poke(&t.poke()) {
             dir.apply_digest(t.digest()).unwrap();
             pulls += 1;
         }
     }
     assert_eq!(pulls, MACHINES);
-    assert!(trackers.iter().all(|t| !dir.needs_pull_poke(&t.poke())));
+    assert!(trackers.iter().all(|t| !dir.observe_poke(&t.poke())));
     let running_machines: BTreeSet<&str> = dir
         .rows()
         .filter(|(_, h)| h.status == LiveHeadStatus::Running)
@@ -404,5 +404,70 @@ fn sixty_busy_machines_with_a_thousand_live_threads() {
     c.updated_at = at(T0 + 31);
     let delta = trackers[*m].card_changed(c).unwrap();
     apply_all(&mut dir, &[delta]);
-    assert!(trackers.iter().all(|t| !dir.needs_pull_poke(&t.poke())));
+    assert!(trackers.iter().all(|t| !dir.observe_poke(&t.poke())));
+}
+
+#[test]
+fn a_newer_poke_with_the_held_hash_moves_the_version_up_so_deltas_follow_on() {
+    // Restart with the same published content: same hash, new epoch.
+    let mut t = LiveHeadTracker::new("m1", 1, 8);
+    t.card_changed(&card("a", "running", "a", T0));
+    let mut dir = LiveHeadDirectory::new(4);
+    dir.apply_digest(t.digest()).unwrap();
+    let mut restarted = LiveHeadTracker::new("m1", 2, 8);
+    restarted.card_changed(&card("a", "running", "a", T0));
+    assert_eq!(restarted.content_hash(), t.content_hash());
+    assert!(!dir.observe_poke(&restarted.poke()));
+    assert_eq!(dir.machine("m1").unwrap().store_epoch, 2);
+    let next = restarted
+        .card_changed(&card("b", "needs_you", "b", T0))
+        .unwrap();
+    dir.apply_delta(&next).unwrap();
+    assert!(!dir.observe_poke(&restarted.poke()));
+
+    // A -> B -> A while the hub missed both changes.
+    let mut t = LiveHeadTracker::new("m2", 1, 8);
+    t.card_changed(&card("a", "running", "a", T0));
+    dir.apply_digest(t.digest()).unwrap();
+    t.card_changed(&card("a", "needs_you", "a", T0)).unwrap();
+    t.card_changed(&card("a", "running", "a", T0)).unwrap();
+    assert!(!dir.observe_poke(&t.poke()));
+    assert_eq!(dir.machine("m2").unwrap().digest_seq, t.digest_seq());
+    let d = t.card_changed(&card("c", "running", "c", T0)).unwrap();
+    dir.apply_delta(&d).unwrap();
+}
+
+#[test]
+fn oversized_or_duplicated_deltas_are_refused_before_anything_changes() {
+    let mut t = LiveHeadTracker::new("m1", 1, 8);
+    let mut dir = LiveHeadDirectory::new(4);
+    dir.apply_digest(t.digest()).unwrap();
+    let good = t.card_changed(&card("a", "running", "a", T0)).unwrap();
+    let before = dir.machine("m1").unwrap().clone();
+
+    let mut many = good.clone();
+    many.removed_ids = (0..=MAX_LIVE_HEADS_PER_MACHINE)
+        .map(|i| format!("x{i}"))
+        .collect();
+    assert_eq!(dir.apply_delta(&many), Err(LiveHeadError::TooManyHeads));
+    let mut long = good.clone();
+    long.removed_ids = vec!["x".repeat(MAX_LIVE_HEAD_ID_BYTES + 1)];
+    assert!(matches!(
+        dir.apply_delta(&long),
+        Err(LiveHeadError::InvalidHead(_))
+    ));
+    let mut dup = good.clone();
+    dup.added_or_updated.push(dup.added_or_updated[0].clone());
+    assert!(matches!(
+        dir.apply_delta(&dup),
+        Err(LiveHeadError::DuplicateHead(_))
+    ));
+    let mut both = good.clone();
+    both.removed_ids = vec!["a".into()];
+    assert!(matches!(
+        dir.apply_delta(&both),
+        Err(LiveHeadError::DuplicateHead(_))
+    ));
+    assert_eq!(dir.machine("m1").unwrap(), &before);
+    dir.apply_delta(&good).unwrap();
 }

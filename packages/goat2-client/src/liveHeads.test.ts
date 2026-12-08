@@ -74,6 +74,20 @@ describe("live heads reducer", () => {
     expect(liveHeadsNeedPull(s, { ...poke, digestSeq: 3, contentHash: hash(3) }, 0)).toBe(true);
   });
 
+  it("a newer poke with the held hash moves the version up so the next delta follows on", () => {
+    const s = createLiveHeadsState();
+    applyLiveHeadsFrame(s, { type: "live_heads_digest", digest: digest("m1", 1, 1, [head("a", "running")], hash(7)) }, 0);
+    // Restart with the same heads: new epoch, same hash.
+    expect(liveHeadsNeedPull(s, { nodeId: "m1", storeEpoch: 2, digestSeq: 1, contentHash: hash(7) }, 10)).toBe(false);
+    const next = { nodeId: "m1", storeEpoch: 2, digestSeq: 2, addedOrUpdated: [head("b", "running")], overflow: 0, contentHash: hash(8) };
+    expect(applyLiveHeadsFrame(s, { type: "live_heads_delta", delta: next }, 20)).toBe("applied");
+    // A -> B -> A missed: seq jumps, hash is the held one.
+    expect(liveHeadsNeedPull(s, { nodeId: "m1", storeEpoch: 2, digestSeq: 4, contentHash: hash(8) }, 30)).toBe(false);
+    const after = { nodeId: "m1", storeEpoch: 2, digestSeq: 5, removedIds: ["a"], overflow: 0, contentHash: hash(9) };
+    expect(applyLiveHeadsFrame(s, { type: "live_heads_delta", delta: after }, 40)).toBe("applied");
+    expect([...(s.byNode.get("m1")?.heads.keys() ?? [])]).toEqual(["b"]);
+  });
+
   it("selects rows deterministically and leaves out hydrated cards", () => {
     const s = createLiveHeadsState();
     applyLiveHeadsFrame(s, { type: "live_heads_digest", digest: digest("m2", 1, 1, [head("x", "running", 5), head("y", "needs_you", 1)]) }, 0);
