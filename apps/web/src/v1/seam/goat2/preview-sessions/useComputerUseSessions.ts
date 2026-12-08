@@ -84,7 +84,12 @@ interface ActiveProjection {
 const NO_ACTIVE: ActiveProjection = { cards: [], state: { cards: {}, threads: {} }, ids: "", runs: "" };
 const readNoActive = () => NO_ACTIVE;
 
-/** A mounted session consumer indexes local keys in store order. Its results hold only active local cards and views. */
+/**
+ * A mounted session consumer indexes local keys in store order. Its results hold only active local cards and views.
+ * PERF-P0-05: a result changes only with what its readers use from a card (id, title, run, archive, fence, machine)
+ * or with a view, so a running thread's routine frame (updatedAt, seqs, latest answer, context usage) keeps the result
+ * and its cards as they were when it was made.
+ */
 export function createActiveProjection() {
   let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
   let lastCards: HostState["cards"] | undefined;
@@ -149,7 +154,7 @@ export function createActiveProjection() {
       const card = cards[key];
       if (!card) continue;
       const view = snapshot.state.threads[card.id];
-      nextInputs.push(key, card, card.id, card.activeRunId, card.title, view, view?.running, view?.lines);
+      nextInputs.push(key, card.id, card.activeRunId, card.title, card.archivedAt, card.fenced ?? null, card.machine ?? null, view, view?.running, view?.lines);
     }
     if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
     inputs = nextInputs;

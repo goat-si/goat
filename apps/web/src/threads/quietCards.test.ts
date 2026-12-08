@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { quietCardsEqual, sameApartFromStreaming } from "./quietCards.ts";
+import { quietCardsEqual, quietForSidebar, sameApartFromStreaming } from "./quietCards.ts";
 import { listCardsOf } from "./ThreadMode.tsx";
 import { excerptKey } from "./readState.ts";
 
@@ -38,6 +38,21 @@ describe("quiet cards (sidebar keeps a running thread's card while only its stre
     expect(quietCardsEqual({ t: a }, { t: a, u: b })).toBe(false);
     expect(quietCardsEqual({ t: a, u: b }, { t: a })).toBe(false);
     expect(quietCardsEqual({ t: a, u: b }, { t: a, v: b })).toBe(false);
+  });
+
+  // PERF-P0-05: a running thread the list folds out of sight may also move its context usage, unless the same frame
+  // moves what read state reads (readState.ts isThreadUnread: the answer, a later applied seq).
+  it("holds a folded thread's context usage unless the frame moves its read state", () => {
+    const before = running({ contextUsage: { usedTokens: 1 } as NonNullable<ThreadCard["contextUsage"]> });
+    const usage = (patch: Partial<ThreadCard>) => wire({ ...before, contextUsage: { usedTokens: 2 } as NonNullable<ThreadCard["contextUsage"]>, cardSeq: 11, ...patch });
+    expect(quietForSidebar(before, usage({}), true)).toBe(true);
+    expect(quietForSidebar(before, usage({ appliedSeq: 3 }), true)).toBe(true);
+    expect(quietForSidebar(before, usage({}), false)).toBe(false);
+    expect(quietForSidebar(before, usage({ latestAnswerExcerpt: "Second answer." }), true)).toBe(false);
+    expect(quietForSidebar(before, usage({ appliedSeq: 5 }), true)).toBe(false);
+    expect(quietForSidebar(before, usage({ status: "needs_you" }), true)).toBe(false);
+    expect(quietCardsEqual({ t: before }, { t: usage({}) }, new Set(["t"]))).toBe(true);
+    expect(quietCardsEqual({ t: before }, { t: usage({}) })).toBe(false);
   });
 });
 

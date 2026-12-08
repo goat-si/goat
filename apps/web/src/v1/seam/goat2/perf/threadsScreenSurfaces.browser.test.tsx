@@ -7,7 +7,7 @@ import '../../../index.css'
 import '../../v1-entry.css'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { cdp, page } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { V1I18n } from '@v1/surfaces'
 import { App } from '../../../../App'
 import { HostProvider } from '../../../../host/HostProvider'
@@ -48,7 +48,16 @@ function surfaces() {
     return !target.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth
   })
   const name = (a: Animation) => ((a as CSSAnimation).animationName ?? 'transition') + '@' + describeElement((a.effect as KeyframeEffect).target as Element)
-  return { elements: all.length, willChange, willChangeButtons, backdrop, running: running.map(name), hidden: hidden.map(name) }
+  // An opacity below 1 on an ancestor of a running (composited) animation makes the compositor draw that whole subtree
+  // through an offscreen surface every frame (PERF-P0-04: the dimmed working rows' spinners, 20 IOSurfaces on macOS).
+  const translucentOverAnimation = new Set<string>()
+  for (const a of running) {
+    const target = (a.effect as KeyframeEffect | null)?.target
+    for (let el = target instanceof Element ? target.parentElement : null; el && el !== document.body; el = el.parentElement) {
+      if (Number(getComputedStyle(el).opacity) < 1) translucentOverAnimation.add(describeElement(el) + ' over ' + name(a))
+    }
+  }
+  return { elements: all.length, willChange, willChangeButtons, backdrop, running: running.map(name), hidden: hidden.map(name), translucentOverAnimation: [...translucentOverAnimation] }
 }
 
 async function layers(): Promise<number> {
@@ -126,5 +135,58 @@ it('measures compositor work on the threads screen while the open thread streams
   expect(during.willChangeButtons).toEqual([])
   // Nothing animates where it cannot be seen (v1 visibleAnimation pauses off-screen and hidden-window spinners).
   expect(during.hidden).toEqual([])
+  // goat2 124cbe6f24: the 5 receding working rows (v1 opacity-70 on the whole row) held a running spinner each.
+  expect(during.translucentOverAnimation).toEqual([])
+})
+
+/** Decodes a PNG screenshot into RGBA pixels. */
+async function pixels(base64: string): Promise<ImageData> {
+  const img = new Image()
+  img.src = 'data:image/png;base64,' + base64
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = img.naturalWidth; canvas.height = img.naturalHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  return ctx.getImageData(0, 0, canvas.width, canvas.height)
+}
+
+// PERF-P0-04 (docs/parity/sidebar-row-recede.md): a receding working row dims its parts, not the whole row. On its
+// transparent surface that draws what v1's whole-row opacity-70 draws, and hover or focus still brings it to full ink.
+it('draws a receding working row as v1 does and brings it to full ink on hover', async () => {
+  const recedes = (el: HTMLElement) => getComputedStyle(el).getPropertyValue('--sidebar-row-recede').trim() === '0.7'
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-card"]')].filter(recedes)
+  expect(rows.length).toBeGreaterThan(0)
+  const row = rows[0]!
+  for (const a of document.getAnimations()) { a.pause(); a.currentTime = 0 }
+  await frames(3)
+  // Each part fades its opacity over 150 ms (v1's transition-opacity): capture once every started transition finished.
+  const settled = async () => { await frames(2); await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)); await frames(2) }
+  const shot = async () => { await settled(); return pixels((await page.screenshot({ element: page.elementLocator(row), base64: true, save: false })) as unknown as string) }
+  const parts = await shot()
+  // v1: every part at full ink, the whole row at 0.7.
+  row.style.setProperty('--sidebar-row-recede', '1', 'important')
+  row.style.setProperty('opacity', '0.7', 'important')
+  await frames(3)
+  const whole = await shot()
+  row.style.removeProperty('--sidebar-row-recede')
+  row.style.removeProperty('opacity')
+  expect([parts.width, parts.height]).toEqual([whole.width, whole.height])
+  let worst = 0
+  let differing = 0
+  for (let i = 0; i < parts.data.length; i += 4) {
+    let d = 0
+    for (let c = 0; c < 4; c++) d = Math.max(d, Math.abs(parts.data[i + c]! - whole.data[i + c]!))
+    if (d > 0) differing++
+    worst = Math.max(worst, d)
+  }
+  console.log('RECEDE pixels ' + parts.width + 'x' + parts.height + ' differing ' + differing + ' worst channel difference ' + worst)
+  expect(worst).toBeLessThanOrEqual(2)
+  for (const a of document.getAnimations()) a.play()
+  const dimmed = () => [...row.querySelectorAll<Element>('*')].filter((el) => Number(getComputedStyle(el).opacity) === 0.7)
+  await vi.waitFor(() => expect(dimmed().length).toBeGreaterThan(0))
+  await userEvent.hover(row)
+  await vi.waitFor(() => expect(dimmed()).toEqual([]))
+  await userEvent.unhover(row)
 })
 

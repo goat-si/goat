@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 adapted:apps/web/src/components/threadSidebarWidth.ts 46aaabf11d1fc39859336c145f6e2c5ab209277f367495beafc5d1af3de067dc  # GOAT 2 desktop redesign adaptation
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 749ab7a0a80de13797121859dadc2fcef5dc401f282a1a2869f1883f24881458  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 6100a829ed0568f60872ee2bc6eb5e1e85049fd7a247d727b8863d01ad97cca4  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row; PERF-P0-04 a receding working card row dims by parts (docs/parity/sidebar-row-recede.md)
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
 apps/web/src/components/Sidebar.pointer.ts  # P5-T: v1's pointer sensor for the pinned drag (owner audit at 7c22c93)

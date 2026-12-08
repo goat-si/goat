@@ -484,6 +484,12 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
   140 cards: 31 layers while streaming, 22 without it). Pinned as adapted in timeline.txt;
   seam/goat2/perf/buttonAdaptation.test.ts puts the class back and checks v1's hash. See docs/parity/button-will-change.md.
+- `components/sidebar/SidebarThreadRow.tsx` (owner backlog row PERF-P0-04; lane R4-PERF-IOSURFACE): a receding working card
+  row that draws only its text lines and status icons dims its parts (leading cluster in one flex box, the spinner's `<g>`,
+  the worktree mark, the second line) through `--sidebar-row-recede` instead of v1's whole-row `opacity-70`, and its
+  status icon box gets `contain: paint`. Same pixels (at most 1 of 255 per channel against v1's markup); the threads
+  screen's GPU IOSurface regions on macOS fall from 83 to 63. Pinned as adapted in sidebar.txt. See
+  docs/parity/sidebar-row-recede.md.
 - \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
   and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
   \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
