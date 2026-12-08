@@ -44,7 +44,7 @@ import { INITIAL_COMPUTER_USE_STATE } from "../../host/client.ts";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
-import { parseStandaloneComposerSlashCommand } from "../../v1/seam/composer-logic.ts";
+import { parseStandaloneComposerSlashCommand } from "@v1/surfaces";
 import { forkOperation } from "@v1/surfaces";
 import { waitForRemoteThread } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";

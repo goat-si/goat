@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { isBrowserSurfaceFocused } from "../v1/lib/previewFocus.ts";
+import { isBrowserSurfaceFocused } from "@v1/ui-helpers";
 import {
   handlePreviewFindShortcut,
   hasActiveBrowserPreview,

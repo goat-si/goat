@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.ts";
+import { parseStandaloneComposerSlashCommand } from "@v1/surfaces";
 import { interactionModeAvailable, PLAN_MODE_ENABLED } from "./planMode.ts";
 
 describe("standalone interaction mode commands", () => {

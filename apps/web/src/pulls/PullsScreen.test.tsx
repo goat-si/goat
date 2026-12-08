@@ -17,7 +17,7 @@ import type { OutboxEntry } from "../host/outbox.ts";
 import { UiStore } from "../ui-state/uiState.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { installForgePort } from "@v1/surfaces";
-import type { ForgePort } from "../v1/seam/goat2/forge/forgePort.ts";
+import type { ForgePort } from "@v1/surfaces";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -1,14 +1,13 @@
-import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewerCandidateList, PullRequestLabelCandidateList, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestReviewerCandidateList, PullRequestLabelCandidateList, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { webT } from "../../../../i18n/index.ts";
 import type { HostClient } from "../../../../host/client.ts";
+import type { MilestoneCandidates, PrActionScope } from "../../../../host/forgePrActionTypes.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 import type { PullRequestAssigneeCandidateList } from "@goat2/contracts-rs";
 export type { PullRequestAssigneeCandidate as AssigneeCandidate, PullRequestAssigneeCandidateList as AssigneeCandidates } from "@goat2/contracts-rs";
+export type { Milestone, MilestoneCandidates, PrActionScope } from "../../../../host/forgePrActionTypes.ts";
 
 export type PrActionMethod = "pull_request_capabilities" | "pull_request_viewed_files" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_set_file_viewed" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_base_candidates" | "pull_request_set_labels" | "pull_request_assignee_candidates" | "pull_request_set_assignees" | "pull_request_milestone_candidates" | "pull_request_set_milestone" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
-export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
-export type Milestone = { number: number; title: string; description: string | null; dueOn: string | null };
-export type MilestoneCandidates = { candidates: Array<Milestone & { isCurrent: boolean }>; truncated: boolean };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;
   getPrCapabilities?(scope: PrActionScope): Promise<PullRequestPermissionsResult>;

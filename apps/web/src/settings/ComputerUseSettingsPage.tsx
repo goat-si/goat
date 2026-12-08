@@ -16,7 +16,7 @@ import {
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
-import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
+import { syncHostAgentCursorSettings } from "@v1/surfaces";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import {

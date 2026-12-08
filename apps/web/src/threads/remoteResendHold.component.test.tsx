@@ -3,7 +3,7 @@
 // engine could not start. Retry or drop?"). What a person sees in this Mac's view of it: the hold in the composer's
 // dock with Resend and Drop, and the answer goes to the thread's machine.
 import { act, forwardRef } from "react";
-import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
+import type { V1ComposerEditorHandle } from "@v1/surfaces";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
 
 vi.mock("@legendapp/list/react", () => ({
