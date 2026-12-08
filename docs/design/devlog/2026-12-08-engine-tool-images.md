@@ -56,6 +56,12 @@ text: their rows already carry the preview and the path.
   structured copy so they travel once.
 - Helper engines (TypeScript): bytes arrive inline, so no file is read there; base64 is checked and the type comes from
   the bytes (`apps/engine-helper/src/toolImages.ts`). Remote URLs and paths in attachments are never fetched.
+- Review R1 (Codex gpt-6.1-terra xhigh), two P1s fixed with regressions that fail on the R1 head:
+  screen and code-run rows keep their own output rules, so no image is attached to them (ACP and Claude); the
+  workspace's canonical path is pinned when the ACP session starts and walked as given, so a workspace later
+  replaced by a link reads nothing (the reader no longer resolves the root on each read). P2 fixed: OpenCode
+  attachments are checked one at a time within 8 images and 32 MiB, so the text is never lost to them. P2 left open:
+  the helper's deep redaction runs over image base64 too (gap 4).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -80,4 +86,6 @@ build (reads nothing there by design); mobile simulator (mobile reads the same s
    the image bytes; then show them the same way.
 2. ACP agents that answer a read with an image outside the workspace (their own cache) stay text until one is seen.
 3. Command and file-change rows still cannot carry images (no image field in their contract).
-
+4. The engine helper's output redaction also walks image base64 (`apps/engine-helper/src/redact.ts`); a configured
+   secret that happens to occur inside an image's base64 would corrupt that image. Rare; fix forward by skipping
+   validated image blocks there.

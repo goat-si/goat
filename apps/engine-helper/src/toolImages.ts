@@ -6,6 +6,8 @@ import type { JsonValue } from "@goat2/contracts-rs";
 export const MAX_TOOL_IMAGES = 8;
 /** Longest base64 kept for one image: 10 MiB decoded (the host's MAX_TOOL_OUTPUT_IMAGE_BYTES). */
 const MAX_IMAGE_BASE64 = Math.ceil((10 * 1024 * 1024) / 3) * 4;
+/** Most base64 one row keeps: 32 MiB decoded (the host's MAX_TOOL_OUTPUT_IMAGES_TOTAL_BYTES). */
+const MAX_ROW_BASE64 = Math.ceil((32 * 1024 * 1024) / 3) * 4;
 
 export interface ToolImageBlock {
   readonly type: "image";
@@ -34,9 +36,23 @@ export function imageBlockFromBase64(value: unknown): ToolImageBlock | undefined
   return mimeType ? { type: "image", mimeType, data } : undefined;
 }
 
+/** The image blocks of `values` (base64 or data URLs), checked one at a time and kept while the
+ * row has room: at most {@link MAX_TOOL_IMAGES} images and 32 MiB, so later ones are never decoded. */
+export function boundedImageBlocks(values: Iterable<unknown>): ToolImageBlock[] {
+  const images: ToolImageBlock[] = [];
+  let chars = 0;
+  for (const value of values) {
+    if (images.length >= MAX_TOOL_IMAGES) break;
+    const image = imageBlockFromBase64(value);
+    if (!image || chars + image.data.length > MAX_ROW_BASE64) continue;
+    chars += image.data.length;
+    images.push(image);
+  }
+  return images;
+}
+
 /** A tool's text followed by its images, or the text alone when there are none. */
 export function withToolImages(text: string | undefined, images: ReadonlyArray<ToolImageBlock>): string | JsonValue[] | undefined {
   if (images.length === 0) return text;
   return [...(text ? [{ type: "text", text }] : []), ...images.slice(0, MAX_TOOL_IMAGES).map((image) => ({ ...image }))];
 }
-

@@ -1359,10 +1359,11 @@ pub fn inline_result_images(state: &ToolState) -> Vec<Value> {
 /// The image a finished `read` row names in the thread's workspace (lane ENG-MEDIA): agents such
 /// as Copilot answer a read of an image with text only (`Viewed image file successfully.`) and
 /// name the file in `locations` or `rawInput`. Read with goat2-engine-api
-/// `tool_media::image_block_below` (only below `workspace`, link-free, one link, at most 10 MiB,
-/// sniffed), as GOAT 1 showed a workspace image a read row named (`viewedImagePath`,
+/// `tool_media::image_block_below` (only below the workspace, `written` or its `canonical` form
+/// pinned when the session started, link-free, one link, at most 10 MiB, sniffed), as GOAT 1
+/// showed a workspace image a read row named (`viewedImagePath`,
 /// packages/provider-acp/src/server/subagentTranscript.ts:183-198).
-pub fn workspace_read_image(state: &ToolState, workspace: &Path) -> Option<Value> {
+pub fn workspace_read_image(state: &ToolState, written: &Path, canonical: &Path) -> Option<Value> {
     if state.kind.as_deref() != Some("read") || state.status.as_deref() != Some("completed") {
         return None;
     }
@@ -1395,7 +1396,7 @@ pub fn workspace_read_image(state: &ToolState, workspace: &Path) -> Option<Value
         }
         tried.push(path);
         if let Some((block, _)) =
-            tool_media::image_block_below(workspace, path, tool_media::MAX_IMAGE_BYTES)
+            tool_media::image_block_below(written, canonical, path, tool_media::MAX_IMAGE_BYTES)
         {
             return Some(block);
         }
@@ -1743,9 +1744,10 @@ pub struct TurnProjector {
     tool_ordinals: HashMap<String, u32>,
     /// The session's GOAT MCP token and private home, kept out of MCP rows.
     redaction: Arc<crate::tool_redaction::ToolRedaction>,
-    /// The thread's workspace (the session's `cwd`): the only folder a read row's image is
-    /// read from ([workspace_read_image]).
-    workspace: Option<PathBuf>,
+    /// The thread's workspace (the session's `cwd`) as written and its canonical form pinned when
+    /// the session started: the only folder a read row's image is read from
+    /// ([workspace_read_image]).
+    workspace: Option<(PathBuf, PathBuf)>,
     /// [TOOL_OUTPUT_READ_MAX_BYTES]; tests set a smaller one to keep their memory small.
     output_read_max_bytes: usize,
 }
@@ -1801,10 +1803,17 @@ impl TurnProjector {
         self
     }
 
-    /// The thread's workspace, whose images a finished read row may show ([workspace_read_image]).
-    pub fn with_workspace(mut self, workspace: impl Into<PathBuf>) -> Self {
-        let workspace = workspace.into();
-        self.workspace = workspace.is_absolute().then_some(workspace);
+    /// The thread's workspace as written and its canonical form pinned at session start, whose
+    /// images a finished read row may show ([workspace_read_image]). No canonical form, no reads.
+    pub fn with_workspace(
+        mut self,
+        written: impl Into<PathBuf>,
+        canonical: Option<PathBuf>,
+    ) -> Self {
+        let written = written.into();
+        self.workspace = canonical
+            .filter(|c| c.is_absolute() && written.is_absolute())
+            .map(|c| (written, c));
         self
     }
 
@@ -2223,8 +2232,11 @@ impl TurnProjector {
         // Images join the output after redaction, so the credential rules never rewrite image
         // bytes (the host stores them as thread blobs): the ones the flavor read from its own
         // folder, else the ones the result holds inline but the row dropped, else the workspace
-        // image a read row names. A row already showing an image is left as it is.
+        // image a read row names. A row already showing an image is left as it is, and screen and
+        // code-run rows keep their own output rules (screen output is never kept).
         if state.is_terminal()
+            && !state.is_screen
+            && !state.is_code_run
             && let TurnItemBody::DynamicTool {
                 output,
                 output_omitted: None | Some(false),
@@ -2240,8 +2252,8 @@ impl TurnProjector {
                 images = inline_result_images(&state);
             }
             if images.is_empty()
-                && let Some(workspace) = &self.workspace
-                && let Some(image) = workspace_read_image(&state, workspace)
+                && let Some((written, canonical)) = &self.workspace
+                && let Some(image) = workspace_read_image(&state, written, canonical)
             {
                 images.push(image);
             }

@@ -331,8 +331,13 @@ impl Inner {
                 let stored = items::stored_output(content, structured);
                 *output_meta = self.output_meta(stored);
                 // Images the result block shows but the stored output lacks join it after
-                // redaction, so the credential rules never rewrite image bytes.
-                images = items::result_block_images(content, stored);
+                // redaction, so the credential rules never rewrite image bytes. Screen and
+                // code-run rows keep their own output rules.
+                if !goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input)
+                    && !goat2_contracts::is_code_run_tool_call(tool_name.as_deref(), input)
+                {
+                    images = items::result_block_images(content, stored);
+                }
                 *output = stored.cloned().map(|value| {
                     let value = if images.is_empty() {
                         value

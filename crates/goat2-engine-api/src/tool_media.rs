@@ -140,25 +140,20 @@ pub fn is_plain_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case(".git"))
 }
 
-/// The names below `root` that `path` (absolute, or relative to `root`) names, when every one is
-/// a plain name ([is_plain_name]) and the last names an image. An absolute path must start with
-/// `root` as written or as its canonical form; nothing is resolved on disk here.
-pub fn image_parts_below(root: &Path, path: &str) -> Option<Vec<String>> {
+/// The names below a root that `path` (absolute, or relative to the root) names, when every one
+/// is a plain name ([is_plain_name]) and the last names an image. An absolute path must start with
+/// the root as `written` or as its pinned `canonical` form; nothing is resolved on disk here.
+pub fn image_parts_below(written: &Path, canonical: &Path, path: &str) -> Option<Vec<String>> {
     let path = path.trim();
     if path.is_empty() || path.len() > MAX_PARTS * (MAX_NAME_BYTES + 1) || path.contains('\0') {
         return None;
     }
     let requested = Path::new(path);
     let relative = if requested.is_absolute() {
-        if !root.is_absolute() {
-            return None;
-        }
-        let canonical = root.canonicalize().ok();
-        requested.strip_prefix(root).ok().or_else(|| {
-            canonical
-                .as_deref()
-                .and_then(|c| requested.strip_prefix(c).ok())
-        })?
+        [written, canonical]
+            .into_iter()
+            .filter(|root| root.is_absolute())
+            .find_map(|root| requested.strip_prefix(root).ok())?
     } else {
         requested
     };
@@ -180,19 +175,25 @@ pub fn image_parts_below(root: &Path, path: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-/// The image `path` names below `root` ([image_parts_below]), read with [read_image_below] and
-/// given as the Codex block, at most `limit` bytes.
-pub fn image_block_below(root: &Path, path: &str, limit: u64) -> Option<(Value, u64)> {
-    let parts = image_parts_below(root, path)?;
+/// The image `path` names below a root ([image_parts_below]), read under its pinned `canonical`
+/// form with [read_image_below] and given as the Codex block, at most `limit` bytes.
+pub fn image_block_below(
+    written: &Path,
+    canonical: &Path,
+    path: &str,
+    limit: u64,
+) -> Option<(Value, u64)> {
+    let parts = image_parts_below(written, canonical, path)?;
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let (mime, bytes) = read_image_below(root, &names, limit)?;
+    let (mime, bytes) = read_image_below(canonical, &names, limit)?;
     Some((image_block(mime, &bytes), bytes.len() as u64))
 }
 
 /// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
-/// extension; read without following a link anywhere below `/` (the root's canonical form is
-/// walked), a regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose
-/// bytes sniff as the type its extension names. None on Windows.
+/// extension; read without following a link anywhere below `/` (`root` is the canonical path the
+/// caller pinned and is walked as given, so a root since replaced by a link reads nothing), a
+/// regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose bytes sniff
+/// as the type its extension names. None on Windows.
 #[cfg(not(unix))]
 pub fn read_image_below(
     _root: &Path,
@@ -203,9 +204,10 @@ pub fn read_image_below(
 }
 
 /// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
-/// extension; read without following a link anywhere below `/` (the root's canonical form is
-/// walked), a regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose
-/// bytes sniff as the type its extension names. None on Windows.
+/// extension; read without following a link anywhere below `/` (`root` is the canonical path the
+/// caller pinned and is walked as given, so a root since replaced by a link reads nothing), a
+/// regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose bytes sniff
+/// as the type its extension names. None on Windows.
 #[cfg(unix)]
 pub fn read_image_below(
     root: &Path,
@@ -221,8 +223,7 @@ pub fn read_image_below(
         return None;
     }
     let mime = image_mime_for_name(name)?;
-    let canonical = root.canonicalize().ok()?;
-    let mut dir = anchored::open_root(&canonical).ok()?;
+    let mut dir = anchored::open_root(root).ok()?;
     for segment in folders {
         dir = anchored::open_dir_at(&dir, segment).ok()?;
     }
@@ -431,13 +432,18 @@ mod tests {
         }
         assert!(is_plain_name("shot 1.png"));
         let root = Path::new("/w/s");
+        let canonical = Path::new("/private/w/s");
         assert_eq!(
-            image_parts_below(root, "/w/s/a/b.png"),
+            image_parts_below(root, canonical, "/w/s/a/b.png"),
             Some(vec!["a".to_owned(), "b.png".to_owned()])
         );
         assert_eq!(
-            image_parts_below(root, "img/b.JPG"),
+            image_parts_below(root, canonical, "img/b.JPG"),
             Some(vec!["img".to_owned(), "b.JPG".to_owned()])
+        );
+        assert_eq!(
+            image_parts_below(root, canonical, "/private/w/s/b.gif"),
+            Some(vec!["b.gif".to_owned()])
         );
         for bad in [
             "/w/other/b.png",
@@ -448,7 +454,7 @@ mod tests {
             "/w/s/.png",
             "/w/s",
         ] {
-            assert_eq!(image_parts_below(root, bad), None, "{bad}");
+            assert_eq!(image_parts_below(root, canonical, bad), None, "{bad}");
         }
     }
 
@@ -476,7 +482,8 @@ mod tests {
     #[test]
     fn reads_only_plain_unlinked_images_below_the_root() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("root");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/ok.png"), PNG).unwrap();
         std::fs::write(root.join("wrong.jpg"), PNG).unwrap();
@@ -484,7 +491,7 @@ mod tests {
         std::fs::write(&outside, PNG).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link.png")).unwrap();
         std::fs::hard_link(&outside, root.join("hard.png")).unwrap();
-        std::os::unix::fs::symlink(dir.path(), root.join("up")).unwrap();
+        std::os::unix::fs::symlink(&base, root.join("up")).unwrap();
         let read = |parts: &[&str]| read_image_below(&root, parts, MAX_IMAGE_BYTES);
         assert_eq!(read(&["sub", "ok.png"]).unwrap().0, "image/png");
         for parts in [
@@ -498,15 +505,24 @@ mod tests {
             assert!(read(parts).is_none(), "{parts:?}");
         }
         assert!(read_image_below(&root, &["sub", "ok.png"], 4).is_none());
-        // A root reached through a link is walked as its canonical form.
-        let alias = dir.path().join("alias");
+        // A root written through a link is matched in both forms and read under the pinned one.
+        let alias = base.join("alias");
         std::os::unix::fs::symlink(&root, &alias).unwrap();
-        let path = format!("{}/sub/ok.png", alias.to_str().unwrap());
-        assert!(image_block_below(&alias, &path, MAX_IMAGE_BYTES).is_some());
-        let canonical = format!(
-            "{}/sub/ok.png",
-            root.canonicalize().unwrap().to_str().unwrap()
-        );
-        assert!(image_block_below(&alias, &canonical, MAX_IMAGE_BYTES).is_some());
+        for written in [alias.join("sub/ok.png"), root.join("sub/ok.png")] {
+            let path = written.to_str().unwrap();
+            assert!(
+                image_block_below(&alias, &root, path, MAX_IMAGE_BYTES).is_some(),
+                "{path}"
+            );
+        }
+        // A root that is not canonical (a link on the way) reads nothing.
+        assert!(read_image_below(&alias, &["sub", "ok.png"], MAX_IMAGE_BYTES).is_none());
+        // The pinned root replaced by a link to another folder reads nothing (review R1).
+        let victim = base.join("victim");
+        std::fs::create_dir_all(victim.join("sub")).unwrap();
+        std::fs::write(victim.join("sub/ok.png"), PNG).unwrap();
+        std::fs::rename(&root, base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&victim, &root).unwrap();
+        assert!(image_block_below(&root, &root, "sub/ok.png", MAX_IMAGE_BYTES).is_none());
     }
 }

@@ -154,6 +154,7 @@ impl AcpEngineFactory {
                 })
                 .flatten(),
             cwd: spec.engine.cwd.clone(),
+            workspace_root: std::path::Path::new(&spec.engine.cwd).canonicalize().ok(),
             program: launch.program.clone(),
             tool_redaction: Arc::new(
                 crate::tool_redaction::ToolRedaction::new(

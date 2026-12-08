@@ -2,7 +2,7 @@ import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineHost } from "../../engine.ts";
 import { item, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
-import { imageBlockFromBase64, MAX_TOOL_IMAGES, withToolImages } from "../../toolImages.ts";
+import { boundedImageBlocks, withToolImages } from "../../toolImages.ts";
 
 /** v1 toolItems.ts:63-70: a completed tool's output, a failed tool's error text. */
 function toolOutput(part: ToolPart): string | undefined {
@@ -18,9 +18,8 @@ function toolOutput(part: ToolPart): string | undefined {
  */
 function attachmentImages(part: ToolPart) {
   if (part.state.status !== "completed") return [];
-  return (part.state.attachments ?? [])
-    .flatMap((file) => (typeof file.url === "string" && file.url.startsWith("data:") ? imageBlockFromBase64(file.url) ?? [] : []))
-    .slice(0, MAX_TOOL_IMAGES);
+  return boundedImageBlocks((part.state.attachments ?? [])
+    .map((file) => (typeof file.url === "string" && file.url.startsWith("data:") ? file.url : undefined)));
 }
 
 // Adapted from toolItems.ts:96-135, 200-250 at 916b5ccc1b2.

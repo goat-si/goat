@@ -269,6 +269,7 @@ describe("tool image output in timeline", () => {
   const engineRows: ReadonlyArray<{
     readonly engine: string;
     readonly toolName: string;
+    readonly input: unknown;
     readonly output: (image: Record<string, unknown>) => unknown;
     readonly text: string;
   }> = [
@@ -276,6 +277,7 @@ describe("tool image output in timeline", () => {
       // Claude Code Read of an image: the structured result without its bytes, the image beside it.
       engine: "claude",
       toolName: "Read",
+      input: { file_path: "/Users/jun/Developer/goat2/docs/shots/sidebar.png" },
       output: (image) => ({
         content: [image],
         structuredContent: { type: "image", file: { type: "image/png", originalSize: 68, dimensions: { originalWidth: 1 } } },
@@ -286,6 +288,7 @@ describe("tool image output in timeline", () => {
       // Copilot (ACP) read of a workspace image: its text answer, then the image read from the workspace.
       engine: "acpRegistry",
       toolName: "Viewing .../shots/blue.png",
+      input: { path: "/Users/jun/Developer/goat2/shots/blue.png" },
       output: (image) => [{ type: "text", text: "Viewed image file successfully." }, image],
       text: "Viewed image file successfully.",
     },
@@ -293,6 +296,7 @@ describe("tool image output in timeline", () => {
       // OpenCode 1 read of an image: "Image read successfully" and its attached data URL.
       engine: "opencode",
       toolName: "read",
+      input: null,
       output: (image) => [{ type: "text", text: "Image read successfully" }, image],
       text: "Image read successfully",
     },
@@ -300,6 +304,7 @@ describe("tool image output in timeline", () => {
       // Cursor generateImage: the saved path and the generated image.
       engine: "cursor",
       toolName: "generateImage",
+      input: { description: "a blue square", filePath: "art/blue.png" },
       output: (image) => [{ type: "text", text: "art/blue.png" }, image],
       text: "art/blue.png",
     },
@@ -316,7 +321,7 @@ describe("tool image output in timeline", () => {
           ...makeItem(threadId, "r-1", "engine-image-1", AT, {
             type: "dynamic_tool",
             toolName: row.toolName,
-            input: null,
+            input: row.input as never,
             ...(output === null ? { outputOmitted: true } : { output }),
           }),
           title: row.toolName,
@@ -375,4 +380,3 @@ describe("tool image output in timeline", () => {
     });
   }
 });
-

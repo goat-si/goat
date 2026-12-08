@@ -857,6 +857,10 @@ struct Shared {
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
+    /// The workspace's canonical path, pinned when the session started: a read row's image is
+    /// read below it without resolving the path again, so a workspace later replaced by a link
+    /// reads nothing (items::workspace_read_image).
+    workspace_root: Option<PathBuf>,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
     /// The session's GOAT MCP token and the instance's private home, kept out of MCP rows.
@@ -1424,7 +1428,7 @@ impl AcpSession {
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
             let projector = projector
                 .with_redaction(Arc::clone(&shared.tool_redaction))
-                .with_workspace(shared.cwd.as_str());
+                .with_workspace(shared.cwd.as_str(), shared.workspace_root.clone());
             let outgoing_prompt = outgoing_v2_prompt(shared.init.get(), &blocks);
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
@@ -1589,7 +1593,7 @@ impl EngineSession for AcpSession {
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
             let projector = projector
                 .with_redaction(Arc::clone(&shared.tool_redaction))
-                .with_workspace(shared.cwd.as_str());
+                .with_workspace(shared.cwd.as_str(), shared.workspace_root.clone());
             let outgoing_prompt = None;
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
@@ -3443,6 +3447,7 @@ mod protocol_v2_tests {
             idle_turn_settlement: None,
             transcript_settlement: None,
             cwd: String::new(),
+            workspace_root: None,
             program: PathBuf::new(),
             tool_redaction: Arc::new(crate::tool_redaction::ToolRedaction::new("", None)),
             extra_secrets: Vec::new(),

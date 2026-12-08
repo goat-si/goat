@@ -114,6 +114,10 @@ async fn read_and_mcp_rows_show_the_result_block_image() {
     assert_eq!(data_of(&images[0]), PNG_B64);
     assert_eq!(shot[1]["text"], "Screenshot size: 2x2", "{shot:#}");
 
+    // A screen cell keeps its own output rules: its screenshot is not attached (review R1).
+    let screen = row("mcp__goat__goat_screen_run");
+    assert!(images_of(&screen).is_empty(), "{screen:#}");
+
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }

@@ -36,6 +36,13 @@ test("OpenCode attached images follow the tool's text as image blocks", () => {
   const plain = projectTool(openCodeTool("read", "file text", []), "turn", host as never, "opencode");
   assert.equal(plain.type, "dynamic_tool"); if (plain.type !== "dynamic_tool") return;
   assert.equal(plain.output, "file text");
+
+  // At most 8 images a row, checked one at a time (review R1): the text is never lost to them.
+  const many = projectTool(openCodeTool("mcp__snap__burst", "burst", Array.from({ length: 12 }, () => "data:image/png;base64," + PNG)), "turn", host as never, "opencode");
+  assert.equal(many.type, "dynamic_tool"); if (many.type !== "dynamic_tool") return;
+  assert.ok(Array.isArray(many.output));
+  assert.equal((many.output as unknown[]).length, 9);
+  assert.deepEqual((many.output as unknown[])[0], { type: "text", text: "burst" });
 });
 
 test("Cursor generateImage shows the generated image with its path", () => {
@@ -55,4 +62,3 @@ test("Cursor generateImage shows the generated image with its path", () => {
   assert.equal(bad.type, "file_change");
   assert.equal(failed.type, "file_change");
 });
-

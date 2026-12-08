@@ -80,6 +80,16 @@ async fn tool_rows(
     cwd: &std::path::Path,
     steps: &[Value],
 ) -> Vec<(String, Value)> {
+    tool_rows_after(dir, cwd, steps, || {}).await
+}
+
+/// [tool_rows] with `before_turn` run once the session has started, before the turn.
+async fn tool_rows_after(
+    dir: &std::path::Path,
+    cwd: &std::path::Path,
+    steps: &[Value],
+    before_turn: impl FnOnce(),
+) -> Vec<(String, Value)> {
     let script = dir.join("steps.jsonl");
     let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
     std::fs::write(&script, lines.join("\n")).unwrap();
@@ -112,6 +122,7 @@ async fn tool_rows(
     .start(spec)
     .await
     .expect("start");
+    before_turn();
     handle
         .session
         .start_turn(
@@ -313,4 +324,58 @@ async fn read_rows_show_the_workspace_image_they_name() {
             "{id} keeps its text as it was: {output:#}"
         );
     }
+}
+
+/// Screen rows never keep their output (the screen privacy rule): an image in a screen cell's
+/// result is not attached either (review R1).
+#[tokio::test]
+async fn screen_rows_keep_no_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let data = b64(PNG);
+    let steps = [
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "screen", "name": "goat_screen_run",
+            "title": "screen", "kind": "other", "status": "in_progress", "rawInput": {"code": "return 1"}}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "screen", "status": "completed",
+            "rawOutput": {"content": [{"type": "text", "text": "shot"}, {"type": "image", "mimeType": "image/png", "data": data}]},
+            "content": [{"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": data}}]}}),
+    ];
+    let rows = tool_rows(dir.path(), &cwd, &steps).await;
+    let (_, output) = rows
+        .iter()
+        .find(|(name, _)| name == "goat_screen_run")
+        .unwrap_or_else(|| panic!("screen row in {rows:#?}"));
+    assert_eq!(output, &Value::Null, "{output:#}");
+}
+
+/// The workspace is pinned when the session starts: replaced by a link to another folder later,
+/// a read row's image is not read through it (review R1).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_workspace_replaced_by_a_link_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let victim = dir.path().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("victim.png"), PNG).unwrap();
+    let steps: Vec<Value> = tool(
+        "swapped",
+        "read",
+        json!({"path": "victim.png"}),
+        json!({"status": "completed", "rawOutput": "Viewed image file successfully."}),
+    )
+    .into();
+    let moved = dir.path().join("moved");
+    let rows = tool_rows_after(dir.path(), &cwd, &steps, || {
+        std::fs::rename(&cwd, &moved).unwrap();
+        std::os::unix::fs::symlink(&victim, &cwd).unwrap();
+    })
+    .await;
+    let (_, output) = rows
+        .iter()
+        .find(|(name, _)| name == "swapped")
+        .unwrap_or_else(|| panic!("swapped in {rows:#?}"));
+    assert_eq!(output, &json!("Viewed image file successfully."));
 }
