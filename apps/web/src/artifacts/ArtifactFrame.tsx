@@ -196,8 +196,14 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
     const detachDocument = hosted
       ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
       : null;
-    const loaded = () => onLoadedRef.current(slot.key);
-    iframe.addEventListener("load", loaded, { once: true });
+    // The frame is shown once its document has loaded: the route's first load, or on the hosted web the document the
+    // frame page wrote (its second load), so a new version never fades in over the blank frame page (review P2).
+    let loads = 0;
+    const loaded = () => {
+      loads += 1;
+      if (loads === (hosted ? HOSTED_DOCUMENT_LOADS : 1)) onLoadedRef.current(slot.key);
+    };
+    iframe.addEventListener("load", loaded);
     return () => {
       iframe.removeEventListener("load", loaded);
       detachDocument?.();
