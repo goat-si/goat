@@ -1,8 +1,9 @@
 import {
-  WORKSPACE_TAB_LABELS,
   NAVIGATION_TAB_ICONS,
   useEnabledNavigationTabs,
 } from "./navigation-tabs";
+import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   memo,
   useCallback,
@@ -177,6 +178,7 @@ export function WorkspaceNativeTabs(props: {
   readonly children: RenderTab;
   readonly hidden: boolean;
 }) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
   const primaryTabs = order.slice(0, 4);
@@ -276,7 +278,9 @@ export function WorkspaceNativeTabs(props: {
               screenKey={slot}
               preventNativeSelection={!compactTabs && !ready && slot !== visibleScreenKey}
               title=""
-              tabBarItemAccessibilityLabel={settings ? "Settings" : WORKSPACE_TAB_LABELS[tab]}
+              tabBarItemAccessibilityLabel={
+                settings ? gt("Settings") : localizedWorkspaceTabLabel(tab, gt)
+              }
               ios={{
                 icon: settings
                   ? { type: "sfSymbol", name: "gearshape" }

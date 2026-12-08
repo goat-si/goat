@@ -2,7 +2,6 @@ import type { FleetConnection } from "@goat/client-runtime/state/fleet-connectio
 import type { FleetCloudRun } from "@goat/client-runtime/state/fleet-cloud-agents";
 import type { FleetMachine, FleetThread } from "@goat/client-runtime/state/fleet";
 import {
-  fleetIdleBillingLabel,
   fleetMachineSubtitle,
   fleetMachineWork,
 } from "@goat/client-runtime/state/fleet-machine-description";
@@ -13,19 +12,19 @@ import { View } from "react-native";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { RowPressable } from "../../../components/ui/RowPressable";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { cn } from "../../../lib/cn";
+import {
+  localizedFleetCloudRunState,
+  localizedFleetConnectionLabel,
+  localizedFleetThreadState,
+} from "./fleetLocalization";
 import {
   ConnectionStatusDot,
   type ConnectionStatusDotState,
 } from "../../connection/ConnectionStatusDot";
 import { useOfflineSnapshotAge } from "../../connection/useOfflineSnapshotAge";
 import { ThreadListV2WorkingSpinner } from "../../threads/thread-list-v2-row-meta";
-
-const STATE_LABEL: Record<FleetThread["state"], string> = {
-  running: "Running",
-  attention: "Needs you",
-  reported: "Reported",
-};
 
 const DOT_STATE: Record<FleetConnection["state"], ConnectionStatusDotState> = {
   connected: "connected",
@@ -112,14 +111,17 @@ export function FleetThreadRow(props: {
   readonly bordered: boolean;
   readonly onOpen: (ref: ScopedThreadRef) => void;
 }) {
+  const gt = useSafeGT();
   const { thread } = props;
   const subagents = thread.subagents.length;
   const meta = [
-    STATE_LABEL[thread.state],
+    localizedFleetThreadState(thread.state, gt),
     thread.ref === null && thread.reportedBy !== null
-      ? "Last reported by " + thread.reportedBy
+      ? gt("Last reported by {host}", { host: thread.reportedBy })
       : thread.agentLabel,
-    subagents === 0 ? null : subagents + (subagents === 1 ? " subagent" : " subagents"),
+    subagents === 0
+      ? null
+      : gt("{count, plural, one {# subagent} other {# subagents}}", { count: subagents }),
   ]
     .filter((part) => part !== null)
     .join(" · ");
@@ -136,19 +138,18 @@ export function FleetThreadRow(props: {
   );
 }
 
-const RUN_LABEL: Record<FleetCloudRun["state"], string> = {
-  running: "Running",
-  finished: "Finished",
-  "link-only": "Link only",
-};
-
 export function FleetCloudRunRow(props: {
   readonly run: FleetCloudRun;
   readonly bordered: boolean;
   readonly onOpen: (ref: ScopedThreadRef) => void;
 }) {
+  const gt = useSafeGT();
   const { run } = props;
-  const meta = [RUN_LABEL[run.state], run.holder, "by " + run.launchedBy].join(" · ");
+  const meta = [
+    localizedFleetCloudRunState(run.state, gt),
+    run.holder,
+    gt("by {launcher}", { launcher: run.launchedBy }),
+  ].join(" · ");
   return (
     <FleetRow
       icon={<StateIcon state={run.state === "running" ? "running" : "finished"} />}
@@ -189,17 +190,21 @@ function AwayMachineRow(props: QuietMachineProps & { readonly environmentId: Env
 }
 
 function QuietMachineRow(props: QuietMachineProps & { readonly age: string | null }) {
+  const gt = useSafeGT();
   const { machine, connection, age } = props;
   const away = machine.environmentId !== null && !machine.answering;
+  const connectionLabel = connection ? localizedFleetConnectionLabel(connection.label, gt) : null;
+  const subtitle = fleetMachineSubtitle(machine, gt);
   const status = machine.answering
-    ? fleetMachineWork(machine)
-    : [connection?.label ?? fleetMachineSubtitle(machine) ?? "Not connected", age]
+    ? fleetMachineWork(machine, gt)
+    : [connectionLabel ?? subtitle ?? gt("Not connected"), age]
         .filter((part) => part !== null)
         .join(" · ");
-  const subtitle = fleetMachineSubtitle(machine);
   const meta = [
     machine.answering && subtitle !== null ? status + " · " + subtitle : status,
-    props.idleBillingOwner === null ? null : fleetIdleBillingLabel(props.idleBillingOwner),
+    props.idleBillingOwner === null
+      ? null
+      : gt("Billing while idle · stop it from {owner}", { owner: props.idleBillingOwner }),
   ]
     .filter((part) => part !== null)
     .join(" · ");

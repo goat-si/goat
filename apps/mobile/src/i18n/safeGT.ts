@@ -6,15 +6,171 @@ export type SafeGTFn = (
   options?: Readonly<Record<string, unknown>>,
 ) => string;
 
+const EN_PLURAL_RULES = new Intl.PluralRules("en");
+
+function isIcuSyntaxChar(ch: string): boolean {
+  return ch === "{" || ch === "}" || ch === "#";
+}
+
+function findMatchingBrace(source: string, openIndex: number): number {
+  let depth = 0;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const ch = source.charAt(index);
+    if (ch === "'") {
+      const next = source.charAt(index + 1);
+      if (next === "'") {
+        index += 1;
+        continue;
+      }
+      if (isIcuSyntaxChar(next)) {
+        const closeQuote = source.indexOf("'", index + 1);
+        if (closeQuote === -1) break;
+        index = closeQuote;
+        continue;
+      }
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function parsePluralBranches(body: string): Map<string, string> {
+  const branches = new Map<string, string>();
+  let index = 0;
+  while (index < body.length) {
+    while (index < body.length && /\s/.test(body.charAt(index))) index += 1;
+    if (index >= body.length) break;
+    const keyStart = index;
+    while (index < body.length && !/[\s{]/.test(body.charAt(index))) index += 1;
+    const selector = body.slice(keyStart, index);
+    while (index < body.length && /\s/.test(body.charAt(index))) index += 1;
+    if (body.charAt(index) !== "{") break;
+    const closeIndex = findMatchingBrace(body, index);
+    if (closeIndex === -1) break;
+    branches.set(selector, body.slice(index + 1, closeIndex));
+    index = closeIndex + 1;
+  }
+  return branches;
+}
+
+function replaceIcuPound(template: string, countText: string): string {
+  let out = "";
+  let depth = 0;
+  for (let index = 0; index < template.length; index += 1) {
+    const ch = template.charAt(index);
+    if (ch === "'") {
+      const next = template.charAt(index + 1);
+      if (next === "'") {
+        out += "''";
+        index += 1;
+        continue;
+      }
+      if (isIcuSyntaxChar(next)) {
+        const closeQuote = template.indexOf("'", index + 1);
+        if (closeQuote === -1) {
+          out += template.slice(index);
+          break;
+        }
+        out += template.slice(index, closeQuote + 1);
+        index = closeQuote;
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "#" && depth === 0) {
+      out += countText;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parsePluralCount(rawValue: unknown): number | null {
+  if (typeof rawValue === "number") {
+    return Number.isFinite(rawValue) ? rawValue : null;
+  }
+  if (typeof rawValue === "string" && rawValue.trim() !== "") {
+    const numeric = Number(rawValue);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  return null;
+}
+
 export function fallbackTranslate(
   source: string,
   options?: Readonly<Record<string, unknown>>,
 ): string {
   if (!options) return source;
-  return source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
-    const value = options[key];
-    return value === undefined || value === null ? match : String(value);
-  });
+  let out = "";
+  let index = 0;
+  while (index < source.length) {
+    const ch = source.charAt(index);
+    if (ch === "'") {
+      const next = source.charAt(index + 1);
+      if (next === "'") {
+        out += "'";
+        index += 2;
+        continue;
+      }
+      if (isIcuSyntaxChar(next)) {
+        const closeQuote = source.indexOf("'", index + 1);
+        if (closeQuote !== -1) {
+          out += source.slice(index + 1, closeQuote);
+          index = closeQuote + 1;
+          continue;
+        }
+      }
+      out += ch;
+      index += 1;
+      continue;
+    }
+    if (ch !== "{") {
+      out += ch;
+      index += 1;
+      continue;
+    }
+    const closeIndex = findMatchingBrace(source, index);
+    if (closeIndex === -1) {
+      out += source.slice(index);
+      break;
+    }
+    const inner = source.slice(index + 1, closeIndex);
+    const simpleMatch = /^([a-zA-Z0-9_]+)$/.exec(inner);
+    if (simpleMatch?.[1] !== undefined) {
+      const value = options[simpleMatch[1]];
+      out +=
+        value === undefined || value === null ? source.slice(index, closeIndex + 1) : String(value);
+      index = closeIndex + 1;
+      continue;
+    }
+    const pluralMatch = /^([a-zA-Z0-9_]+)\s*,\s*plural\s*,([\s\S]+)$/.exec(inner);
+    if (pluralMatch?.[1] !== undefined && pluralMatch[2] !== undefined) {
+      const numeric = parsePluralCount(options[pluralMatch[1]]);
+      if (numeric !== null) {
+        const branches = parsePluralBranches(pluralMatch[2]);
+        const category = EN_PLURAL_RULES.select(numeric);
+        const branch =
+          branches.get(`=${numeric}`) ?? branches.get(category) ?? branches.get("other");
+        if (branch !== undefined) {
+          out += fallbackTranslate(replaceIcuPound(branch, String(numeric)), options);
+          index = closeIndex + 1;
+          continue;
+        }
+      }
+    }
+    out += source.slice(index, closeIndex + 1);
+    index = closeIndex + 1;
+  }
+  return out;
 }
 
 export const SafeGTContext = createContext<SafeGTFn>(fallbackTranslate);

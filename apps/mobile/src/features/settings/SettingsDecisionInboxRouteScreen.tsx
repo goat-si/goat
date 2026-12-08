@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { EnvironmentId } from "@goat/contracts";
+import type { DecisionItem, EnvironmentId } from "@goat/contracts";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -18,6 +18,20 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useGT } from "../../i18n/I18nProvider";
+import { useFormattingLocale, type SafeGTFn } from "../../i18n/safeGT";
+
+function decisionStatusLabel(status: DecisionItem["status"], gt: SafeGTFn): string {
+  switch (status) {
+    case "open":
+      return gt("Open");
+    case "answered":
+      return gt("Answered");
+    case "expired":
+      return gt("Expired");
+    case "withdrawn":
+      return gt("Withdrawn");
+  }
+}
 
 export function SettingsDecisionInboxRouteScreen() {
   const gt = useGT();
@@ -88,6 +102,7 @@ function EnvironmentDecisions({
   readonly includeClosed: boolean;
 }) {
   const gt = useGT();
+  const formattingLocale = useFormattingLocale();
   const query = useEnvironmentQuery(
     serverEnvironment.decisionItems({
       environmentId,
@@ -133,8 +148,8 @@ function EnvironmentDecisions({
               <Text className="text-lg font-goat-medium text-foreground">{item.title}</Text>
               <Text className="text-sm text-foreground-muted">{item.context}</Text>
               <Text className="text-sm text-foreground-muted">
-                {item.status} · {item.requiredProfile}
-                {item.humanRequired ? " · Human response required" : ""}
+                {decisionStatusLabel(item.status, gt)} · {item.requiredProfile}
+                {item.humanRequired ? ` · ${gt("Human response required")}` : ""}
                 {item.from.host ? ` · ${item.from.host}` : ""}
               </Text>
               {item.pending?.questions.map((question) => (
@@ -154,15 +169,18 @@ function EnvironmentDecisions({
                 ? null
                 : item.options.map((option) => (
                     <Text key={option.id} className="text-sm text-foreground-muted">
-                      {option.label}
-                      {item.recommended === option.id ? " (recommended)" : ""}
+                      {item.recommended === option.id
+                        ? gt("{label} (recommended)", { label: option.label })
+                        : option.label}
                       {option.consequence ? `: ${option.consequence}` : ""}
                     </Text>
                   ))}
               {item.answer ? (
                 <Text className="text-base text-foreground">
-                  Answered:{" "}
-                  {item.options.find((option) => option.id === item.answer)?.label ?? item.answer}
+                  {gt("Answered: {answer}", {
+                    answer:
+                      item.options.find((option) => option.id === item.answer)?.label ?? item.answer,
+                  })}
                   {(item.answeredByLabel ?? item.answeredBy)
                     ? ` · ${item.answeredByLabel ?? item.answeredBy}`
                     : ""}
@@ -170,7 +188,9 @@ function EnvironmentDecisions({
               ) : null}
               {item.expiresAt ? (
                 <Text className="text-sm text-foreground-muted">
-                  Expires {new Date(item.expiresAt).toLocaleString()}
+                  {gt("Expires {date}", {
+                    date: new Date(item.expiresAt).toLocaleString(formattingLocale),
+                  })}
                 </Text>
               ) : null}
             </View>

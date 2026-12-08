@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { formatMessage } from "generaltranslation";
 import { hashSource } from "generaltranslation/id";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,8 +8,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import ko from "../../i18n/translations/ko.json";
 
 // Every string these pages render, looked up in the Korean catalog; a missing one comes back marked.
-const translate = (source: string) =>
-  (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })] ?? `[missing: ${source}]`;
+const translate = (source: string, vars?: Record<string, unknown>) => {
+  const translated = (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })];
+  if (!translated) return `[missing: ${source}]`;
+  return vars
+    ? formatMessage(translated, { locales: "ko", variables: vars as Record<string, string | number> })
+    : translated;
+};
 
 // What the Decision inbox reads: the machines chosen in the filter and the decision list answer.
 const decisions = vi.hoisted(() => ({
@@ -17,7 +23,10 @@ const decisions = vi.hoisted(() => ({
 }));
 
 vi.mock("../../i18n/I18nProvider", () => ({ useGT: () => translate }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => translate }));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => translate,
+  useFormattingLocale: () => "ko",
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
@@ -134,13 +143,47 @@ describe("Decision inbox with a connected machine reads in Korean", () => {
   it.each([
     ["loading", null],
     ["empty", { items: [], unavailableHosts: [], truncated: true }],
+    [
+      "populated item",
+      {
+        items: [
+          {
+            id: "dec-1",
+            source: "decision",
+            title: "배포 승인",
+            context: "프로덕션 반영",
+            from: { host: "studio", environmentId: "env" },
+            status: "answered",
+            requiredProfile: "maintainer",
+            humanRequired: true,
+            options: [{ id: "ship", label: "지금 배포", consequence: "즉시 반영" }],
+            recommended: "ship",
+            answer: "ship",
+            answeredBy: "jun",
+            answeredByLabel: "Jun",
+            expiresAt: "2026-12-09T00:00:00.000Z",
+          },
+        ],
+        unavailableHosts: [],
+        truncated: false,
+      },
+    ],
   ])("%s", (_state, data) => {
     decisions.targets = [{ environmentId: "env", label: "Studio" }];
     decisions.data = data;
     try {
       const screen = korean(() => <SettingsDecisionInboxRouteScreen />);
       expect(screen.text).not.toContain("[missing:");
-      expect(screen.text).not.toMatch(/Refresh|Loading|decisions|Show answered/);
+      expect(screen.text).not.toMatch(
+        /Refresh|Loading|decisions|Show answered|Human response required|\(recommended\)|Answered:|Expires/,
+      );
+      if (_state === "populated item") {
+        expect(screen.text).toContain("응답됨");
+        expect(screen.text).toContain("사람의 응답 필요");
+        expect(screen.text).toContain("지금 배포 (권장)");
+        expect(screen.text).toContain("응답: 지금 배포");
+        expect(screen.text).toContain("만료:");
+      }
     } finally {
       decisions.targets = [];
       decisions.data = null;
