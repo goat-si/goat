@@ -11,8 +11,16 @@ export const VISIBLE_IDLE_MACHINES = 8;
 /** Upper bound on visible holds, one ref-counted hold each; the host admits links by its own budget. */
 export const VISIBLE_MACHINES_MAX = 128;
 
-/** Projects a compact `FleetMachineSummary` into the `FleetMachine` shape read by fleet consumers. */
+/**
+ * Projects a compact `FleetMachineSummary` into the `FleetMachine` shape read by fleet consumers.
+ * The host's `running`/`waiting` counts become `work` so busy machines rank first in
+ * `visibleFleetMachines` and phone rows show them; with neither count on the wire `work` stays omitted, never a
+ * fabricated measured 0. The host sends both counts or neither (feeds_fleet.rs `project_fleet_summary`); a lone count
+ * from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
+ * holds no rows.
+ */
 export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
+  const workKnown = summary.running !== undefined || summary.waiting !== undefined;
   return {
     status: {
       machine: summary.machine,
@@ -22,6 +30,7 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
       ...(summary.version !== undefined ? { version: summary.version } : {}),
     },
     ...(summary.cached === true ? { cached: true } : {}),
+    ...(workKnown ? { work: { running: summary.running ?? 0, attention: summary.waiting ?? 0, agents: [] } } : {}),
   };
 }
 
