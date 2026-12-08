@@ -494,6 +494,84 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
       { name: "No project", machine: null, rows: ["cursor-home", "here-codex", "here-home", "old-host-home"] },
     ]);
   });
+
+  // Audit P1-5 (AUDIT-SAME-PEN-UNIFIED-UX): the Projects view listed "goat cc-01" twice, one row for a card whose host
+  // reported its main checkout and one for a card from before it did (its folder is a worktree), though both name the
+  // same repository. GOAT 1 groups a machine's folders by repository (projectGrouping.ts:120-167 @916b5ccc1b2).
+  describe("folder buckets of one machine", () => {
+    const cc01 = { nodeId: "node-cc01", name: "cc-01" };
+    const folderCard = (id: string, cwd: string, options: { mainRoot?: string | null; repositoryKey?: string; machine?: { nodeId: string; name: string } } = {}) =>
+      makeCard(id, {
+        projectId: null,
+        machine: options.machine ?? cc01,
+        engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd },
+        ...(options.mainRoot === undefined ? {} : { checkout: options.mainRoot === null ? {} : { mainRoot: options.mainRoot } }),
+        ...(options.repositoryKey ? { repositoryKey: options.repositoryKey } : {}),
+      });
+    const groupsOf = (host: HTMLElement) =>
+      [...host.querySelectorAll<HTMLElement>("[data-project-group]")].map((group) => ({
+        key: group.dataset.projectGroup!,
+        name: group.querySelector("[data-project-group-toggle] span.truncate")?.textContent ?? "",
+        path: group.querySelector("[data-project-path]")?.textContent ?? null,
+        machine: group.querySelector("[data-project-machine]")?.textContent ?? null,
+        rows: rowsOf(host, group.dataset.projectGroup!).sort(),
+      }));
+
+    it("lists one row for cards of one repository, with or without the checkout their host reported", () => {
+      const host = render(
+        [
+          folderCard("main", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),
+          folderCard("older", "/home/ubuntu/.goat2/worktrees/goat/goat_lane-1a2b", { repositoryKey: "github.com/lidge-jun/goat" }),
+          folderCard("clone", "/srv/checkouts/goat", { mainRoot: "/srv/checkouts/goat", repositoryKey: "github.com/lidge-jun/goat" }),
+          // The same folder before its host knew the repository key.
+          folderCard("unkeyed", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat" }),
+        ],
+        [],
+      );
+      expect(groupsOf(host)).toEqual([
+        { key: "folder:@node-cc01:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "cc-01", rows: ["clone", "main", "older", "unkeyed"] },
+      ]);
+    });
+
+    it("names the parent folders of two repositories of one machine that share a folder name", () => {
+      const host = render(
+        [
+          folderCard("ours", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),
+          folderCard("fork", "/home/ubuntu/forks/goat", { mainRoot: "/home/ubuntu/forks/goat", repositoryKey: "github.com/someone/goat" }),
+          // Another machine's goat keeps its plain name: the machine tells it apart.
+          folderCard("lidge", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat", machine: { nodeId: "node-lidge", name: "lidge" } }),
+        ],
+        [],
+      );
+      expect(groupsOf(host)).toEqual([
+        { key: "folder:@node-cc01:repo:github.com/lidge-jun/goat", name: "goat", path: "Developer", machine: "cc-01", rows: ["ours"] },
+        { key: "folder:@node-cc01:repo:github.com/someone/goat", name: "goat", path: "forks", machine: "cc-01", rows: ["fork"] },
+        { key: "folder:@node-lidge:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "lidge", rows: ["lidge"] },
+      ]);
+      expect(host.querySelector<HTMLElement>('[data-project-path="folder:@node-cc01:repo:github.com/someone/goat"]')?.title).toBe("/home/ubuntu/forks/goat");
+    });
+
+    it("collapses the merged row, keeps it collapsed across a remount, and Expand all opens it", () => {
+      const cards = [
+        folderCard("main", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),
+        folderCard("older", "/home/ubuntu/.goat2/worktrees/goat/goat_lane-1a2b", { repositoryKey: "github.com/lidge-jun/goat" }),
+        folderCard("other", "/home/ubuntu/Developer/beta", { mainRoot: "/home/ubuntu/Developer/beta" }),
+      ];
+      const merged = "folder:@node-cc01:repo:github.com/lidge-jun/goat";
+      const first = render(cards, []);
+      act(() => first.querySelector<HTMLButtonElement>(`[data-project-group-toggle="${merged}"]`)!.click());
+      expect(rowsOf(first, merged)).toEqual([]);
+      expect(JSON.parse(window.localStorage.getItem("goat2:sidebar:collapsed-projects") ?? "[]")).toEqual([merged]);
+      for (const fn of cleanups.splice(0).reverse()) fn();
+
+      const again = render(cards, []);
+      expect(again.querySelector(`[data-project-group-toggle="${merged}"]`)?.getAttribute("aria-expanded")).toBe("false");
+      act(() => again.querySelector<HTMLButtonElement>('[data-projects-toggle-all="collapse"]')!.click());
+      act(() => again.querySelector<HTMLButtonElement>('[data-projects-toggle-all="expand"]')!.click());
+      expect(rowsOf(again, merged).sort()).toEqual(["main", "older"]);
+      expect(window.localStorage.getItem("goat2:sidebar:collapsed-projects")).toBeNull();
+    });
+  });
 });
 
 

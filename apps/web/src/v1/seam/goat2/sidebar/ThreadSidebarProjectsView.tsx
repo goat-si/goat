@@ -131,6 +131,10 @@ interface ProjectFolderBucket {
   readonly displayName: string;
   /** The machine a folder bucket of another machine's threads is on (GOAT 1 ProjectEnvironmentBadge "On <machine>"). */
   readonly machineName?: string | undefined;
+  /** A folder bucket's parent folders, shown when another folder bucket of the same machine has the same name. */
+  readonly pathHint?: string | undefined;
+  /** A folder bucket's folder (its tooltip). */
+  readonly folderRoot?: string | undefined;
   readonly groupedProjectCount: number;
   readonly primaryProjectRef: ScopedProjectRef | null;
   readonly primaryProjectId: string | null;
@@ -138,6 +142,86 @@ interface ProjectFolderBucket {
   readonly threads: EnvironmentThreadShell[];
   /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
   readonly localProjectIds?: readonly string[];
+}
+
+/** A project-less card's place among the folder buckets: its machine ("" here), repository key and folder. */
+interface FolderMember {
+  readonly thread: EnvironmentThreadShell;
+  readonly scope: string;
+  readonly machineName: string | undefined;
+  readonly repositoryKey: string | null;
+  readonly root: string;
+  readonly title: string;
+  readonly exact: boolean;
+}
+
+/**
+ * Folder buckets of project-less cards, one per repository per machine (audit P1-5): cards of one machine join when
+ * they name the same repository key (ThreadCard.repositoryKey, GOAT 1's repository grouping key, projectGrouping.ts
+ * :120-167 @916b5ccc1b2) or the same folder, so a checkout the host reported and a worktree card from before it did
+ * list once. A bucket's key is its machine and its repository key (the least one), else its folder; its name is the
+ * main checkout its host reported, else its shortest folder. Same-named buckets of one machine show their parent
+ * folders, as few as tell them apart.
+ */
+function folderBucketsOf(members: readonly FolderMember[]): ProjectFolderBucket[] {
+  const parent = members.map((_, index) => index);
+  const find = (index: number): number => {
+    let at = index;
+    while (parent[at]! !== at) {
+      parent[at] = parent[parent[at]!]!;
+      at = parent[at]!;
+    }
+    return at;
+  };
+  const firstBy = new Map<string, number>();
+  members.forEach((member, index) => {
+    const links = [`root\0${member.scope}\0${member.root}`];
+    if (member.repositoryKey !== null) links.push(`repo\0${member.scope}\0${member.repositoryKey}`);
+    for (const link of links) {
+      const first = firstBy.get(link);
+      if (first === undefined) firstBy.set(link, index);
+      else parent[find(index)] = find(first);
+    }
+  });
+  const groups = new Map<number, FolderMember[]>();
+  members.forEach((member, index) => {
+    const root = find(index);
+    const group = groups.get(root);
+    if (group) group.push(member);
+    else groups.set(root, [member]);
+  });
+  const buckets = [...groups.values()].map((group) => {
+    const named = group.toSorted((a, b) => Number(b.exact) - Number(a.exact) || a.root.length - b.root.length || a.root.localeCompare(b.root))[0]!;
+    const repositoryKey = group.flatMap((member) => (member.repositoryKey === null ? [] : [member.repositoryKey])).toSorted()[0];
+    const scope = named.scope === "" ? "" : `@${named.scope}:`;
+    return {
+      key: repositoryKey === undefined ? `folder:${scope}${named.root}` : `folder:${scope}repo:${repositoryKey}`,
+      scope: named.scope,
+      displayName: named.title,
+      machineName: named.machineName,
+      folderRoot: named.root,
+      groupedProjectCount: 1,
+      primaryProjectRef: null,
+      primaryProjectId: null,
+      workspaceRoot: null,
+      threads: group.map((member) => member.thread),
+    };
+  });
+  const sameName = new Map<string, typeof buckets>();
+  for (const bucket of buckets) {
+    const name = `${bucket.scope}\0${bucket.displayName}`;
+    sameName.set(name, [...(sameName.get(name) ?? []), bucket]);
+  }
+  const hints = new Map<string, string>();
+  for (const clash of sameName.values()) {
+    if (clash.length < 2) continue;
+    const parents = clash.map((bucket) => bucket.folderRoot.split(/[\\/]/).filter(Boolean).slice(0, -1));
+    const longest = Math.max(...parents.map((segments) => segments.length));
+    let depth = 1;
+    while (depth < longest && new Set(parents.map((segments) => segments.slice(-depth).join("/"))).size < clash.length) depth += 1;
+    clash.forEach((bucket, index) => hints.set(bucket.key, parents[index]!.slice(-depth).join("/") || "/"));
+  }
+  return buckets.map(({ scope: _scope, ...bucket }) => ({ ...bucket, pathHint: hints.get(bucket.key) }));
 }
 
 export interface ThreadSidebarProjectsViewProps {
@@ -335,7 +419,8 @@ export function ThreadSidebarProjectsView({
     }
   }
 
-  const fallbackBuckets = new Map<string, ProjectFolderBucket>();
+  const noProjectThreads: EnvironmentThreadShell[] = [];
+  const folderMembers: FolderMember[] = [];
   // This machine's project roots, by group: a project-less card here shows under the project holding its checkout,
   // as the host's Projects::containing files a new thread and the phone shell places it (folderPlacement.ts).
   const localGroupRoots = [...bucketsByKey.keys()].flatMap((groupKey) => {
@@ -373,30 +458,35 @@ export function ThreadSidebarProjectsView({
       continue;
     }
     // A thread without a project here: under the checkout it works in, per machine (a linked worktree counts as its
-    // main checkout), or in "No project" outside every repository (@goat2/contracts-rs folderPlacement.ts).
+    // main checkout) and repository (folderBucketsOf), or in "No project" outside every repository
+    // (@goat2/contracts-rs folderPlacement.ts).
     const placement = card ? folderPlacementOf(card) : ({ kind: "none" } as const);
-    const machine = card?.machine?.nodeId.trim() ? card.machine : null;
-    const fallbackKey =
-      placement.kind === "none"
-        ? "folder:none"
-        : machine
-          ? `folder:@${machine.nodeId}:${placement.root}`
-          : `folder:${placement.root}`;
-    const existing = fallbackBuckets.get(fallbackKey);
-    if (existing) {
-      existing.threads.push(thread);
-    } else {
-      fallbackBuckets.set(fallbackKey, {
-        key: fallbackKey,
-        displayName: placement.kind === "none" ? webT("sidebar.projects.noProject") : placement.title,
-        machineName: placement.kind === "none" ? undefined : (machine?.name.trim() || machine?.nodeId),
-        groupedProjectCount: 1,
-        primaryProjectRef: null,
-        primaryProjectId: null,
-        workspaceRoot: null,
-        threads: [thread],
-      });
+    if (placement.kind === "none") {
+      noProjectThreads.push(thread);
+      continue;
     }
+    const machine = card?.machine?.nodeId.trim() ? card.machine : null;
+    folderMembers.push({
+      thread,
+      scope: machine?.nodeId ?? "",
+      machineName: machine ? machine.name.trim() || machine.nodeId : undefined,
+      repositoryKey: card?.repositoryKey?.trim() || null,
+      root: placement.root,
+      title: placement.title,
+      exact: placement.exact,
+    });
+  }
+  const fallbackBuckets: ProjectFolderBucket[] = folderBucketsOf(folderMembers);
+  if (noProjectThreads.length > 0) {
+    fallbackBuckets.push({
+      key: "folder:none",
+      displayName: webT("sidebar.projects.noProject"),
+      groupedProjectCount: 1,
+      primaryProjectRef: null,
+      primaryProjectId: null,
+      workspaceRoot: null,
+      threads: noProjectThreads,
+    });
   }
 
   const snoozedList: ReadonlyArray<EnvironmentThreadShell> =
@@ -410,11 +500,12 @@ export function ThreadSidebarProjectsView({
   const orderedBuckets: ProjectFolderBucket[] = [
     ...bucketsByKey.values(),
     // Folder buckets by name, a machine's own before other machines'; "No project" last, as GOAT 1 lists Scratch.
-    ...[...fallbackBuckets.values()].sort(
+    ...fallbackBuckets.sort(
       (a, b) =>
         Number(a.key === "folder:none") - Number(b.key === "folder:none") ||
         a.displayName.localeCompare(b.displayName) ||
-        (a.machineName ?? "").localeCompare(b.machineName ?? ""),
+        (a.machineName ?? "").localeCompare(b.machineName ?? "") ||
+        (a.pathHint ?? "").localeCompare(b.pathHint ?? ""),
     ),
   ];
 
@@ -599,6 +690,11 @@ export function ThreadSidebarProjectsView({
                 />
                 <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
+                {bucket.pathHint ? (
+                  <span data-project-path={bucket.key} title={bucket.folderRoot} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
+                    {bucket.pathHint}
+                  </span>
+                ) : null}
                 {bucket.machineName ? (
                   <span data-project-machine={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
                     {bucket.machineName}
