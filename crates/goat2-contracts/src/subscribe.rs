@@ -982,8 +982,13 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestSearchResult")]
     pub pull_request_search: Option<Box<crate::PullRequestSearchResult>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
-    #[ts(optional)] #[schemars(with = "crate::IssueDetail")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IssueDetail")]
     pub issue: Option<Box<crate::IssueDetail>>,
     /// Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
     #[serde(
