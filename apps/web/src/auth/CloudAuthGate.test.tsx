@@ -837,7 +837,7 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
   async function tapGoogle(container: HTMLElement) {
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
-      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
     });
   }
 
@@ -852,7 +852,7 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
     expect(opened, "a mobile browser only allows a new tab during the tap itself").toHaveLength(1);
     await act(async () => {
       answer(jsonResponse(loginBody));
-      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
     });
     expect(opened).toHaveLength(1);
     expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();

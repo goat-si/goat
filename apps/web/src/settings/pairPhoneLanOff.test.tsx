@@ -38,7 +38,7 @@ afterEach(() => {
 async function settle() {
   for (let i = 0; i < 10; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the fake host's queued frames reach React, no fake child
     });
   }
 }
