@@ -133,6 +133,17 @@ pub trait ForgePrDriver: Send + Sync + 'static {
     /// Preflight check run BEFORE mutating the repository when an action will create/open a PR.
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError>;
 
+    /// Preflight for a PR action whose pull request will target `base_remote`, run before any commit
+    /// or push. A driver that cannot create pull requests where that remote lives refuses here, so the
+    /// action never commits and pushes only to fail at the create step.
+    async fn check_ready_for_base(
+        &self,
+        cwd: &Path,
+        _base_remote: &str,
+    ) -> Result<(), GitActionError> {
+        self.check_ready(cwd).await
+    }
+
     async fn find_open_pr(
         &self,
         cwd: &Path,
@@ -1344,7 +1355,7 @@ pub async fn run_stacked_action_with_text_options(
             }
         }
         pr_driver
-            .check_ready(&repo_root)
+            .check_ready_for_base(&repo_root, &remote)
             .await
             .map_err(GitActionFailure::pre_mutation)?;
         Some((base_branch, remote))

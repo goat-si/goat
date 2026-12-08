@@ -37,7 +37,10 @@ fn repo(origin_url: &str) -> Repo {
     let bare = dir.path().join("bare.git");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    git(dir.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(
+        dir.path(),
+        &["init", "-q", "--bare", bare.to_str().unwrap()],
+    );
     git(&work, &["init", "-q", "-b", "main"]);
     git(&work, &["config", "user.name", "Test"]);
     git(&work, &["config", "user.email", "test@example.invalid"]);
@@ -45,9 +48,15 @@ fn repo(origin_url: &str) -> Repo {
     git(&work, &["add", "a.txt"]);
     git(&work, &["commit", "-q", "-m", "init"]);
     git(&work, &["remote", "add", "origin", origin_url]);
-    git(&work, &["config", "remote.origin.pushurl", bare.to_str().unwrap()]);
+    git(
+        &work,
+        &["config", "remote.origin.pushurl", bare.to_str().unwrap()],
+    );
     git(&work, &["push", "-q", "-u", "origin", "main"]);
-    git(&work, &["checkout", "-q", "-b", "feat/x", "--track", "origin/main"]);
+    git(
+        &work,
+        &["checkout", "-q", "-b", "feat/x", "--track", "origin/main"],
+    );
     std::fs::write(work.join("b.txt"), "b\n").unwrap();
     let log = dir.path().join("gh.log");
     let gh = dir.path().join("gh");
@@ -116,7 +125,10 @@ async fn pr_action_on_a_non_github_base_stops_before_commit_or_push() {
         .await
         .expect_err("a PR action on a non-GitHub base must fail");
         let message = failure.error.to_string();
-        assert!(!failure.mutated, "{origin}: the refusal must come before any mutation");
+        assert!(
+            !failure.mutated,
+            "{origin}: the refusal must come before any mutation"
+        );
         assert!(
             message.contains(forge_name),
             "{origin}: the refusal must name {forge_name}: {message}"

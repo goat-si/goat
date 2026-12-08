@@ -222,7 +222,10 @@ impl ForgeHost {
         });
         let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
             Arc::new(GhCliPrDriver {
-                program: cfg.gh_program.clone().unwrap_or_else(|| PathBuf::from("gh")),
+                program: cfg
+                    .gh_program
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("gh")),
                 credentials: cli_credentials.clone(),
             })
         });
