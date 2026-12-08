@@ -51,10 +51,10 @@ describe("addProject (v1 CommandPalette.tsx:1870-1975 over open_project_folder)"
     expect(missingPickerCalls[0]?.[2]).toBe(
       "Choosing a folder needs the GOAT app. Typing a folder path comes with a later update.",
     );
-    expect(await run({ openProjectFolder: async () => ({ error: "Projects are not available yet." }) })).toEqual([["toast", "Failed to add project", "Projects are not available yet."]]);
+    expect(await run({ openProjectFolder: async () => ({ error: "Projects are unavailable." }) })).toEqual([["toast", "Failed to add project", "Projects are unavailable."]]);
     // The host refuses projects: the reason shows before any folder dialog (review P3-3).
     let picked = false;
-    expect(await run({ projectsUnavailable: () => "the projects module is not on this host yet", pickFolder: async () => { picked = true; return "/w/app"; } })).toEqual([["toast", "Failed to add project", "Projects are not available yet: the projects module is not on this host yet"]]);
+    expect(await run({ projectsUnavailable: () => "projects.json is already open in another GOAT host", pickFolder: async () => { picked = true; return "/w/app"; } })).toEqual([["toast", "Failed to add project", "Projects are unavailable: projects.json is already open in another GOAT host"]]);
     expect(picked).toBe(false);
   });
 });

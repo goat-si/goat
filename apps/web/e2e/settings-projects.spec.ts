@@ -51,7 +51,7 @@ test('host refusal is shown and the original name remains', async ({ page }) => 
   await page.evaluate(() => { (window as unknown as { __goat2Fake: { world: { projectsRefused: string } } }).__goat2Fake.world.projectsRefused = 'offline'; });
   await page.getByLabel('Project name').fill('New name');
   await page.getByLabel('Project name').press('Enter');
-  await expect(page.getByText('Projects are not available yet.')).toBeVisible();
+  await expect(page.getByText('Projects are unavailable.')).toBeVisible();
   await expect(page.getByLabel('Project name')).toHaveValue('web-dashboard');
 });
 

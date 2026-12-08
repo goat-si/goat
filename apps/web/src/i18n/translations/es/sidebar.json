@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "Reintentar",
   "sidebar.deleted.sectionAria": "Hilos eliminados recientemente",
   "sidebar.deleted.untitled": "Hilo sin título",
-  "sidebar.header.projectsUnavailable": "Los proyectos aún no están disponibles: {reason}",
+  "sidebar.header.projectsUnavailable": "Los proyectos no están disponibles: {reason}",
   "sidebar.header.projectsUnavailableAria": "Filtrar hilos por proyecto (no disponible: {reason})",
   "sidebar.launch.color.amber": "ámbar",
   "sidebar.launch.color.blue": "azul",

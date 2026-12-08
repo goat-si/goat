@@ -18,6 +18,7 @@ import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 import "./botSidebarHeader.css";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 const DRAG_TYPE = "text/x-goat2-bot";
 /** About three rows of 44 px tiles with their names and gaps. */
@@ -195,15 +196,19 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     const selected = isSelected(r.botId);
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
-      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you" title={state ?? undefined}>
-        <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
-        <span className="bh-chip-label">{state}</span>
-      </span>
+      <HintTooltip label={state ?? undefined}>
+        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you">
+          <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
+          <span className="bh-chip-label">{state}</span>
+        </span>
+      </HintTooltip>
     ) : r.state === "working" ? (
-      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="" title={state ?? undefined}>
-        <WorkingPulseIcon size={12} />
-        <span className="bh-chip-label">{state}</span>
-      </span>
+      <HintTooltip label={state ?? undefined}>
+        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="">
+          <WorkingPulseIcon size={12} />
+          <span className="bh-chip-label">{state}</span>
+        </span>
+      </HintTooltip>
     ) : (
       <span className="bh-row-meta bh-tabular">{shortTime(r.updatedAt, now())}</span>
     );
@@ -282,16 +287,17 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
             </button>
           ) : null}
         </div>
-        <button
-          type="button"
-          className="bh-header-icon-btn"
-          data-new-bot-button=""
-          aria-label={copy.newBotLabel}
-          title={copy.newBotLabel}
-          onClick={onNewBot}
-        >
-          <ComposeBotIcon size={15} />
-        </button>
+        <HintTooltip label={copy.newBotLabel}>
+          <button
+            type="button"
+            className="bh-header-icon-btn"
+            data-new-bot-button=""
+            aria-label={copy.newBotLabel}
+            onClick={onNewBot}
+          >
+            <ComposeBotIcon size={15} />
+          </button>
+        </HintTooltip>
       </div>
       {pinOffer}
       {pinnedCount > 0 ? (

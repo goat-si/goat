@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { MessageId, RunId, ThreadId } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
 import type { TurnDiffSummary } from "../../../types.ts";
@@ -99,10 +99,10 @@ function sameHistoryAddresses(a: ReadonlyMap<string, HistoryAddress>, b: Readonl
 }
 
 export function useHistoryAddresses(client: HostClient | null, threadId: string, composed: ReturnType<ReturnType<typeof createForkHistoryProjection>["combine"]>) {
-  const addressesRef = useRef<ReadonlyMap<string, HistoryAddress> | null>(null);
-  if (composed === null) addressesRef.current = null;
-  else if (addressesRef.current === null || !sameHistoryAddresses(addressesRef.current, composed.addresses)) addressesRef.current = composed.addresses;
-  const addresses = addressesRef.current;
+  const [previousAddresses, setPreviousAddresses] = useState<ReadonlyMap<string, HistoryAddress> | null>(null);
+  const nextAddresses = composed?.addresses ?? null;
+  const addresses = previousAddresses && nextAddresses && sameHistoryAddresses(previousAddresses, nextAddresses) ? previousAddresses : nextAddresses;
+  if (addresses !== previousAddresses) setPreviousAddresses(addresses);
   // ratchet-allow react-effect-hooks -- register and clean up source addresses used by host item reads
   useLayoutEffect(() => client && addresses ? installHistoryAddresses(client, threadId, addresses) : undefined, [client, threadId, addresses]);
 }

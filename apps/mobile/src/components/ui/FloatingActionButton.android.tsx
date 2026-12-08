@@ -7,7 +7,7 @@ import {
   LargeFloatingActionButton,
   Text,
 } from "@expo/ui/jetpack-compose";
-import { defaultMinSize, height, size, width } from "@expo/ui/jetpack-compose/modifiers";
+import { defaultMinSize, height, semantics, size, width } from "@expo/ui/jetpack-compose/modifiers";
 import { View } from "react-native";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
@@ -31,22 +31,17 @@ export function FloatingActionButton(props: FloatingActionButtonProps) {
         : ComposeFloatingActionButton;
   const iconSize = props.variant === "large" ? Math.round(36 * scale) : standardIconSize;
   return (
-    <View
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      accessibilityActions={[{ name: "activate" }]}
-      onAccessibilityAction={props.onPress}
-      className={props.className}
-      style={props.style}
-    >
-      <View importantForAccessibility="no-hide-descendants">
+    // The Compose button publishes its own button node, which a hidden parent view does not
+    // remove, so it is the one accessible button and carries the label.
+    <View className={props.className} style={props.style}>
+      <View>
         <NativeThemeHost matchContents ignoreSafeAreaKeyboardInsets>
           <Component
             modifiers={[
               defaultMinSize({ minWidth: buttonSize }),
               height(buttonSize),
               ...(props.variant === "extended" ? [] : [width(buttonSize)]),
+              semantics({ contentDescription: props.label }),
             ]}
             containerColor={containerColor}
             onClick={props.onPress}

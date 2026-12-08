@@ -24,7 +24,7 @@
   "deviceAuth.pairedControlEnabled": "Gekoppelt. Die Agentensteuerung ist auf diesem Gerät derzeit aktiviert.",
   "deviceAuth.pairing": "Koppeln…",
   "deviceAuth.penHint": "iOS blockiert direkte VPN-/Cloud-Tunnel zum Telefon, sodass Remote-/Cloud-Maschinen es über einen LAN-verbundenen GOAT 2-Host (Pen 2) erreichen.",
-  "deviceAuth.readOnly": "Physische iPhones und iPads starten schreibgeschützt, bis Sie die Gerätesteuerung ausdrücklich erlauben. Android folgt Ihrer Einstellung für den Agentenzugriff.",
+  "deviceAuth.readOnly": "Physische iPhones, iPads und Android-Telefone starten schreibgeschützt, bis Sie die Steuerung ausdrücklich erlauben.",
   "deviceAuth.reason": "Grund:",
   "deviceAuth.resume": "Wieder aufnehmen",
   "deviceAuth.resuming": "Fortsetzung...",

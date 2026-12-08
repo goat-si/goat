@@ -25,6 +25,7 @@ import type {
   UsageLedgerBucket,
   UsageLedgerSnapshot,
 } from "@goat2/contracts-rs";
+import { trimNonEmpty } from "@goat2/client";
 import { buildSnapshotUsageSummary, ledgerProviderToUsageProviderKind } from "@goat2/usage-model";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -81,11 +82,6 @@ const NOOP_USAGE_PRICING: UsagePricingType = Schema.decodeUnknownSync(UsagePrici
   knownModels: 0,
 });
 
-const trimNonEmpty = (value: string | null | undefined): string | undefined => {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-};
 
 const formatWireErrorDetail = (error: unknown, fallback: string): string => {
   if (error instanceof Goat2SubscriptionError) {

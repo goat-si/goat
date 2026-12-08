@@ -44,7 +44,7 @@ use crate::api::{
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
-use crate::core::commands::{NewThread, ask, create_thread_with_workspace, start_runtime_mode};
+use crate::core::commands::{NewThread, create_thread_with_workspace, start_runtime_mode};
 use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
@@ -147,7 +147,16 @@ pub struct RemoteDispatchService {
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
     child_refresh: Mutex<()>,
+    /// Per launcher, the lock that orders `thread.unwatch` against its completed run-end wakes
+    /// ([Self::wake_admission]).
+    wake_admission: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// Tests only: named points where a test holds an unwatch or a wake ([Self::pause_at]).
+    #[cfg(test)]
+    pauses: Mutex<PausePoints>,
 }
+
+#[cfg(test)]
+type PausePoints = HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>;
 
 mod service;
 
@@ -462,6 +471,9 @@ use completion_gate::{
 mod completion;
 use completion::*;
 
+mod unwatch;
+pub(crate) use unwatch::thread_unwatch;
+
 #[cfg(test)]
 mod unit_tests;
 
@@ -478,6 +490,14 @@ mod launch_recovery_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "remote_dispatch_unwatch_tests.rs"]
+mod unwatch_tests;
+
+#[cfg(test)]
+#[path = "remote_dispatch_cancel_pending_start_tests.rs"]
+mod cancel_pending_start_tests;
 
 /// Why this machine cannot run `selection`'s model, when its provider lists models and that one
 /// is not among them (slug or alias). A remote launch may carry the sender's own selection

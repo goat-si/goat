@@ -2,7 +2,54 @@
 
 use super::*;
 
+/// The refusal a privacy verdict calls for, with the overlay suppression reason it carries.
+/// Screenshots and accessibility tree reads share it, so both refuse with the same codes.
+fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppError)> {
+    match verdict {
+        CapturePrivacyVerdict::Allowed => None,
+        CapturePrivacyVerdict::Refused {
+            code: "appNotApproved",
+            ..
+        } => Some((
+            "app_excluded",
+            not_sent(
+                "app_excluded",
+                "This window is excluded from screen capture by privacy mask policy.",
+                "Capture only approved, non-excluded application windows.",
+            ),
+        )),
+        CapturePrivacyVerdict::Refused { .. } => Some(("secure_input", secure_refusal())),
+    }
+}
+
 impl CuaAppEngine {
+    /// What a privacy refusal of the bound window does, before or after a driver read: every read
+    /// the window keeps is forgotten (nothing may be paged, searched or acted on later), a window
+    /// refused for what it is (private or excluded, apart from secure input) leaves live view so
+    /// no stale title can admit its frames, and the overlay is hidden.
+    fn refuse_bound_window(
+        &self,
+        thread: &ThreadId,
+        bound: &mut BoundWindow,
+        observations: &mut crate::cua::desktop::observations::ScreenObservations,
+        mask_policy: &DisplayMaskPolicy,
+        window_title: Option<&str>,
+        reason: &'static str,
+    ) {
+        forget_reads(bound, observations);
+        let window_refused = evaluate_capture_privacy(
+            mask_policy,
+            bound.pid,
+            bound.bundle_id.as_deref(),
+            window_title,
+            false,
+        ) != CapturePrivacyVerdict::Allowed;
+        if window_refused && let Ok(pid32) = u32::try_from(bound.pid) {
+            self.remove_live_target(thread, pid32, bound.window_id);
+        }
+        self.suppress_overlay_for_privacy(reason);
+    }
+
     pub(super) async fn observe(
         &self,
         inner: &mut Inner,
@@ -55,6 +102,19 @@ impl CuaAppEngine {
                     .get(&(ctx.thread.clone(), target_pid))
                     .map(|(_, w)| w.clone())
             });
+        // What the host already knows the bound window is called (its listing, or the title a
+        // previous read saw), so a tree read of a window known to be private is refused before
+        // the driver is asked for it.
+        let known_title = known_windows
+            .as_deref()
+            .and_then(|windows| windows.iter().find(|w| w.window_id == target_window_id))
+            .map(|w| w.title.clone())
+            .filter(|title| !title.is_empty())
+            .or_else(|| {
+                u32::try_from(target_pid)
+                    .ok()
+                    .and_then(|pid32| self.live_target_title(&ctx.thread, pid32, target_window_id))
+            });
         let Inner {
             driver,
             bound,
@@ -74,35 +134,36 @@ impl CuaAppEngine {
         }
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
             .with_allowed_pids(u32::try_from(overlay_pid).ok());
-        if capture {
-            match evaluate_capture_privacy(
+        // Admission before the driver is asked: an excluded app or secure input refuses both a
+        // screenshot and a tree read, and a tree read of a window known to be private refuses too.
+        // The refusal also retires what earlier admitted reads of the window kept.
+        let admission_title = if capture {
+            None
+        } else {
+            known_title.as_deref()
+        };
+        if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
+            &mask_policy,
+            overlay_pid,
+            bound_bundle_id.as_deref(),
+            admission_title,
+            self.is_secure_input_active(),
+        )) {
+            self.refuse_bound_window(
+                &ctx.thread,
+                bound,
+                observations.entry(ctx.thread.clone()).or_default(),
                 &mask_policy,
-                overlay_pid,
-                bound_bundle_id.as_deref(),
-                None,
-                self.is_secure_input_active(),
-            ) {
-                CapturePrivacyVerdict::Allowed => {}
-                CapturePrivacyVerdict::Refused {
-                    code: "appNotApproved",
-                    ..
-                } => {
-                    self.suppress_overlay_for_privacy("app_excluded");
-                    return Err(not_sent(
-                        "app_excluded",
-                        "This window is excluded from screen capture by privacy mask policy.",
-                        "Capture only approved, non-excluded application windows.",
-                    ));
-                }
-                CapturePrivacyVerdict::Refused { .. } => {
-                    self.suppress_overlay_for_privacy("secure_input");
-                    return Err(secure_refusal());
-                }
-            }
+                admission_title,
+                reason,
+            );
+            return Err(error);
         }
         let restore_cursor =
             capture && !driver.helper_owns_overlay() && self.cursor_config().effective_enabled();
-        let mut watch = capture.then(|| self.start_secure_watch());
+        // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
+        // on while the driver works refuses the result once it is back.
+        let mut watch = Some(self.start_secure_watch());
         let call = ObserveCall {
             capture,
             call_id: ctx.call_id,
@@ -385,6 +446,46 @@ impl CuaAppEngine {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 });
+                if !capture {
+                    // The tree is back: judge it before any of it leaves or is kept. Refuse when
+                    // secure input was on at any point of the read, or the window it came from is
+                    // private/excluded by the title it was read under.
+                    let saw_secure = watch
+                        .take()
+                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                    let tree_title = observed_title.as_deref().or(known_title.as_deref());
+                    if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
+                        &mask_policy,
+                        overlay_pid,
+                        bound_bundle_id.as_deref(),
+                        tree_title,
+                        saw_secure,
+                    )) {
+                        // Nothing the refused read produced stays, and its title is never
+                        // recorded.
+                        if let Some(b) = inner.bound.get_mut(&key) {
+                            self.refuse_bound_window(
+                                &ctx.thread,
+                                b,
+                                inner.observations.entry(ctx.thread.clone()).or_default(),
+                                &mask_policy,
+                                tree_title,
+                                reason,
+                            );
+                        } else {
+                            self.suppress_overlay_for_privacy(reason);
+                        }
+                        return Err(error);
+                    }
+                    // Admitted: a window a refusal took out of live view comes back.
+                    if let Some(b) = inner.bound.get(&key) {
+                        self.restore_live_target_if_missing(
+                            &ctx.thread,
+                            b,
+                            observed_title.as_deref(),
+                        );
+                    }
+                }
                 let active_window_id = inner
                     .bound
                     .get(&key)
@@ -495,33 +596,21 @@ impl CuaAppEngine {
                     || watch
                         .take()
                         .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
-                match evaluate_capture_privacy(
+                if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
                     &mask_policy,
                     overlay_pid,
                     bound_bundle_id.as_deref(),
                     observed_title.as_deref(),
                     saw_secure,
-                ) {
-                    CapturePrivacyVerdict::Allowed => {}
-                    CapturePrivacyVerdict::Refused {
-                        code: "appNotApproved",
-                        ..
-                    } => {
-                        if let Some(guard) = capture_overlay.take() {
-                            guard.suppress("app_excluded");
-                        }
-                        return Err(not_sent(
-                            "app_excluded",
-                            "This window is excluded from screen capture by privacy mask policy.",
-                            "Capture only approved, non-excluded application windows.",
-                        ));
+                )) {
+                    if let Some(guard) = capture_overlay.take() {
+                        guard.suppress(reason);
                     }
-                    CapturePrivacyVerdict::Refused { .. } => {
-                        if let Some(guard) = capture_overlay.take() {
-                            guard.suppress("secure_input");
-                        }
-                        return Err(secure_refusal());
-                    }
+                    return Err(error);
+                }
+                // Admitted: a window a refused tree read took out of live view comes back.
+                if let Some(b) = inner.bound.get(&key) {
+                    self.restore_live_target_if_missing(&ctx.thread, b, observed_title.as_deref());
                 }
                 let image = if let Some((picture, metadata)) = outcome.image.as_ref() {
                     let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES

@@ -10,13 +10,18 @@ import {
   type DecisionListInput,
   type DecisionListResult,
   type OrchestratorMcpFailureCode,
-  type ProviderRequestKind,
 } from "@goat/contracts";
+import {
+  approvalRequestKind,
+  decisionItemCommonFields,
+  sanitizeDecisionOptions,
+  sanitizeUserInputQuestion,
+  trimNonEmpty,
+} from "@goat2/client";
 import type {
   DecisionItem as Goat2DecisionItem,
   InboxUnreadable,
   JsonValue,
-  UserInputQuestion,
 } from "@goat2/contracts-rs";
 import { Data, Effect, Option, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
@@ -48,24 +53,7 @@ const FOREIGN_HOST_MESSAGE = "Host is not connected on this GOAT 2 session.";
 
 const wireInboxCache = new WeakMap<Wire, InboxSnapshotCache>();
 
-const trimNonEmpty = (value: unknown): string | undefined => {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-};
 
-const clampApprovalKind = (kind: string): ProviderRequestKind => {
-  switch (kind) {
-    case "command":
-    case "file-read":
-    case "file-change":
-    case "mcp-elicitation":
-    case "permission":
-      return kind;
-    default:
-      return "permission";
-  }
-};
 
 const SIGNIN_DECISION_OPTIONS = [
   { id: "accept", label: "Continue", consequence: "" },
@@ -200,38 +188,6 @@ const foreignHostFailure = (host: string) =>
     message: `Host ${host} is not connected on this GOAT 2 session.`,
   });
 
-const sanitizeQuestion = (question: UserInputQuestion, index: number) => {
-  const id = trimNonEmpty(question.id) ?? `question-${index + 1}`;
-  const headerText = trimNonEmpty(question.header);
-  const questionText = trimNonEmpty(question.question);
-  const options = Array.isArray(question.options)
-    ? question.options.flatMap((option) => {
-        const label =
-          trimNonEmpty(option.label) ?? trimNonEmpty(option.value) ?? trimNonEmpty(option.description);
-        if (label === undefined) return [];
-        const description = trimNonEmpty(option.description) ?? label;
-        return [
-          {
-            label,
-            description,
-            ...(typeof option.value === "string" ? { value: option.value } : {}),
-            ...(typeof option.preview === "string" ? { preview: option.preview } : {}),
-          },
-        ];
-      })
-    : [];
-  return {
-    id,
-    header: headerText ?? questionText ?? "Question",
-    question: questionText ?? headerText ?? "Question",
-    options,
-    ...(typeof question.multiSelect === "boolean" ? { multiSelect: question.multiSelect } : {}),
-    ...(typeof question.allowCustomAnswer === "boolean" ? { allowCustomAnswer: question.allowCustomAnswer } : {}),
-    ...(typeof question.initialAnswer === "string" ? { initialAnswer: question.initialAnswer } : {}),
-    ...(typeof question.required === "boolean" ? { required: question.required } : {}),
-  };
-};
-
 export function projectGoat2DecisionItem(
   item: Goat2DecisionItem,
   environmentId: string,
@@ -250,19 +206,11 @@ export function projectGoat2DecisionItem(
       ...(parentThreadId !== undefined ? { parentThreadId } : {}),
       ...(typeof rawFrom.parentThreadTitle === "string" ? { parentThreadTitle: rawFrom.parentThreadTitle } : {}),
     };
-    const rawOptions = Array.isArray(item.options)
-      ? item.options.flatMap((option) => {
-          const id = trimNonEmpty(option.id);
-          const label = trimNonEmpty(option.label);
-          if (id === undefined || label === undefined) return [];
-          return [{ id, label, consequence: typeof option.consequence === "string" ? option.consequence : "" }];
-        })
-      : [];
-    const options = normalizePendingRequestOptions(item, rawOptions);
+    const options = normalizePendingRequestOptions(item, sanitizeDecisionOptions(item.options));
     const pendingApproval =
       item.pending?.approval !== undefined
         ? {
-            kind: clampApprovalKind(item.pending.approval.kind),
+            kind: approvalRequestKind(item.pending.approval.kind),
             ...(typeof item.pending.approval.prompt === "string"
               ? { prompt: item.pending.approval.prompt }
               : {}),
@@ -280,7 +228,7 @@ export function projectGoat2DecisionItem(
             threadId: item.pending.threadId,
             requestId: item.pending.requestId,
             questions: Array.isArray(item.pending.questions)
-              ? item.pending.questions.map((question, index) => sanitizeQuestion(question, index))
+              ? item.pending.questions.map((question, index) => sanitizeUserInputQuestion(question, index))
               : [],
             ...(pendingApproval !== undefined ? { approval: pendingApproval } : {}),
           };
@@ -289,21 +237,10 @@ export function projectGoat2DecisionItem(
       id: item.id,
       source: item.source,
       from,
-      title: trimNonEmpty(item.title) ?? "Request",
-      context: typeof item.context === "string" ? item.context : "",
+      ...decisionItemCommonFields(item),
       options,
-      recommended: typeof item.recommended === "string" ? item.recommended : null,
-      requiredProfile: item.humanRequired ? "person" : "agent",
-      expiresAt: typeof item.expiresAt === "string" ? item.expiresAt : null,
       status: item.status,
-      answer: typeof item.answer === "string" ? item.answer : null,
-      answeredBy: typeof item.answeredBy === "string" ? item.answeredBy : null,
-      ...(typeof item.answeredByLabel === "string" ? { answeredByLabel: item.answeredByLabel } : {}),
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      humanRequired: Boolean(item.humanRequired),
       ...(item.routedTo === "parent" || item.routedTo === "person" ? { routedTo: item.routedTo } : {}),
-      ...(item.escalation !== undefined ? { escalation: item.escalation } : {}),
       ...(pending !== undefined ? { pending } : {}),
     });
   } catch (error) {

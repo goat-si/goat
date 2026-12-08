@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -114,7 +114,7 @@ export function WorkspaceTabHeaderButton(props: {
         accessibilityRole="button"
         accessibilityLabel={props.accessibilityLabel}
         onPress={props.onPress}
-        hitSlop={3}
+        hitSlop={Platform.OS === "android" ? 5 : 3}
         className="flex-1 items-center justify-center active:opacity-75"
       >
         <SymbolView

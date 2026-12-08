@@ -33,7 +33,7 @@ impl CuaDriver {
             manifest_text,
             DriverCallbacks {
                 on_emergency_stop,
-                on_human_input: None,
+                ..DriverCallbacks::default()
             },
         )
         .await
@@ -52,7 +52,7 @@ impl CuaDriver {
             manifest_text,
             DriverCallbacks {
                 on_emergency_stop,
-                on_human_input: None,
+                ..DriverCallbacks::default()
             },
             extra_env,
         )
@@ -153,10 +153,6 @@ impl CuaDriver {
                 "shared helper session requires a configured helper app".into(),
             ));
         };
-        let DriverCallbacks {
-            on_emergency_stop,
-            on_human_input,
-        } = callbacks;
         let manifest_path = write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let active_helper = ActiveHelperGuard::acquire(Some(helper_app));
@@ -178,12 +174,9 @@ impl CuaDriver {
         )
         .await
         {
-            Ok((overlay_stream, _)) => attach_overlay_tokio_stream(
-                overlay_stream,
-                on_emergency_stop,
-                on_human_input,
-                &overlay_acks,
-            ),
+            Ok((overlay_stream, _)) => {
+                attach_overlay_tokio_stream(overlay_stream, callbacks, &overlay_acks)
+            }
             Err(err) => {
                 tracing::debug!(
                     target: "goat2_host::cua::driver",
@@ -209,6 +202,7 @@ impl CuaDriver {
                 .bundle_id
                 .unwrap_or_else(|| descriptor.bundle_id.clone()),
             features: descriptor.features.clone(),
+            input_monitoring: None,
         };
         if let Err(why) = crate::cua::helper::require_goat2_helper_features(&helper_hello) {
             drop(overlay_tasks);

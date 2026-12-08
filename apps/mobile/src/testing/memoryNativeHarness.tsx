@@ -319,33 +319,41 @@ vi.mock("../features/settings/components/SettingsSwitchRow", () => ({
     </div>
   ),
 }));
-vi.mock("../components/ui/Menu", () => ({
-  Menu: function Menu(props: Pick<MenuProps, "actions" | "onPressAction" | "children">) {
-    const [open, setOpen] = React.useState(false);
-    const trigger = React.isValidElement<{ onPress?: () => void }>(props.children)
-      ? React.cloneElement(props.children, { onPress: () => setOpen(true) })
-      : props.children;
-    return (
-      <div>
-        {trigger}
-        {open
-          ? props.actions.map((action) => (
-              <button
-                key={action.id}
-                disabled={action.attributes?.disabled}
-                onClick={() => {
-                  setOpen(false);
-                  if (action.id) props.onPressAction?.({ nativeEvent: { event: action.id } });
-                }}
-              >
-                {action.title}
-              </button>
-            ))
-          : null}
-      </div>
-    );
+// A menu opens from its trigger: the function form's `open`, or a press on the wrapped element.
+function MockMenu(
+  props: Pick<MenuProps, "actions" | "onPressAction"> & {
+    readonly children: React.ReactNode | ((open: () => void) => React.ReactNode);
   },
-}));
+) {
+  const [open, setOpen] = React.useState(false);
+  const trigger =
+    typeof props.children === "function"
+      ? props.children(() => setOpen(true))
+      : React.isValidElement<{ onPress?: () => void }>(props.children)
+        ? React.cloneElement(props.children, { onPress: () => setOpen(true) })
+        : props.children;
+  return (
+    <div>
+      {trigger}
+      {open
+        ? props.actions.map((action) => (
+            <button
+              key={action.id}
+              disabled={action.attributes?.disabled}
+              onClick={() => {
+                setOpen(false);
+                if (action.id) props.onPressAction?.({ nativeEvent: { event: action.id } });
+              }}
+            >
+              {action.title}
+            </button>
+          ))
+        : null}
+    </div>
+  );
+}
+vi.mock("../components/ui/Menu", () => ({ Menu: MockMenu }));
+vi.mock("../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: MockMenu }));
 vi.mock("../features/settings/components/SettingsRow", () => ({
   SettingsRow: (props: {
     label: string;

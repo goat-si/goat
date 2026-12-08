@@ -9,13 +9,18 @@ import {
   SourceControlProviderKind,
   type EnvironmentId,
   type PullRequestCheck,
-  type PullRequestChecksState,
   type PullRequestDetail,
-  type PullRequestMergeability,
-  type PullRequestReviewDecision,
-  type PullRequestState,
   type PullRequestSummary,
 } from "@goat/contracts";
+import {
+  normalizePullRequestCheckStatus,
+  normalizePullRequestChecksState,
+  normalizePullRequestMergeability,
+  normalizePullRequestReviewDecision,
+  normalizePullRequestState,
+  readOnlyPullRequestCapabilities,
+  readOnlyPullRequestViewerPermissions,
+} from "@goat2/client";
 import type {
   PullRequestDetail as WirePullRequestDetail,
   PullRequestRef as WirePullRequestRef,
@@ -156,51 +161,6 @@ export function resolveForgeCwd(
   return null;
 }
 
-function normalizePrState(state: string): PullRequestState {
-  if (state === "open" || state === "closed" || state === "merged") return state;
-  return "open";
-}
-
-function normalizeReviewDecision(
-  decision: string | undefined,
-): PullRequestReviewDecision | undefined {
-  if (
-    decision === "approved" ||
-    decision === "changes-requested" ||
-    decision === "review-required"
-  ) {
-    return decision;
-  }
-  return undefined;
-}
-
-function normalizeChecksState(state: string | undefined): PullRequestChecksState | undefined {
-  if (state === "passing" || state === "failing" || state === "pending") return state;
-  return undefined;
-}
-
-function normalizeMergeability(mergeability: string | undefined): PullRequestMergeability {
-  if (mergeability === "mergeable" || mergeability === "conflicting" || mergeability === "unknown") {
-    return mergeability;
-  }
-  return "unknown";
-}
-
-function normalizeCheckStatus(status: string): PullRequestCheck["status"] {
-  if (
-    status === "pending" ||
-    status === "action-required" ||
-    status === "success" ||
-    status === "failure" ||
-    status === "skipped" ||
-    status === "neutral" ||
-    status === "cancelled"
-  ) {
-    return status;
-  }
-  return "neutral";
-}
-
 function inferProviderKind(host: string, url: string): SourceControlProviderKind {
   const fromUrl = sourceControlClients.findByChangeRequestUrl(url)?.kind;
   if (fromUrl !== undefined) return fromUrl;
@@ -214,8 +174,8 @@ function toV1PullRequestSummary(
   projectId: ProjectId,
 ): PullRequestSummary {
   const syncedMs = Date.parse(wire.syncedAt);
-  const reviewDecision = normalizeReviewDecision(wire.reviewDecision);
-  const checksState = normalizeChecksState(wire.checksState);
+  const reviewDecision = normalizePullRequestReviewDecision(wire.reviewDecision);
+  const checksState = normalizePullRequestChecksState(wire.checksState);
   return {
     provider: inferProviderKind(wire.host, wire.url),
     projectId,
@@ -223,7 +183,7 @@ function toV1PullRequestSummary(
     number: wire.number,
     title: wire.title,
     url: wire.url,
-    state: normalizePrState(wire.state),
+    state: normalizePullRequestState(wire.state),
     isDraft: wire.isDraft,
     headBranch: wire.headBranch,
     baseBranch: wire.baseBranch,
@@ -235,7 +195,7 @@ function toV1PullRequestSummary(
     ...(wire.changedFiles === undefined ? {} : { changedFiles: wire.changedFiles }),
     ...(reviewDecision === undefined ? {} : { reviewDecision }),
     ...(checksState === undefined ? {} : { checksState }),
-    ...(wire.mergeability === undefined ? {} : { mergeability: normalizeMergeability(wire.mergeability) }),
+    ...(wire.mergeability === undefined ? {} : { mergeability: normalizePullRequestMergeability(wire.mergeability) }),
     ...(wire.rebaseRequired === undefined ? {} : { rebaseRequired: wire.rebaseRequired }),
   };
 }
@@ -249,7 +209,7 @@ function toV1PullRequestDetail(
   const v1Summary = toV1PullRequestSummary(summary, projectId);
   const checks: PullRequestCheck[] = (detail?.checks ?? []).map((check) => ({
     name: check.name,
-    status: normalizeCheckStatus(check.status),
+    status: normalizePullRequestCheckStatus(check.status),
     description: check.description,
     url: check.url,
     ...(check.required === undefined ? {} : { required: check.required }),
@@ -262,22 +222,8 @@ function toV1PullRequestDetail(
   };
   return {
     provider: v1Summary.provider,
-    capabilities: {
-      diff: false,
-      comment: false,
-      actions: [],
-      mergeMethods: [],
-      search: false,
-      review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
-      reviewers: { request: false, listCandidates: false },
-    },
-    viewerPermissions: {
-      actions: [],
-      comment: false,
-      resolve: false,
-      verdicts: [],
-      requestReviewers: false,
-    },
+    capabilities: readOnlyPullRequestCapabilities(),
+    viewerPermissions: readOnlyPullRequestViewerPermissions(),
     projectId: v1Summary.projectId,
     projectTitle: summary.repository,
     workspaceRoot: cwd,
@@ -289,7 +235,7 @@ function toV1PullRequestDetail(
     author: summary.author ?? null,
     state: v1Summary.state,
     isDraft: summary.isDraft,
-    mergeability: normalizeMergeability(summary.mergeability),
+    mergeability: normalizePullRequestMergeability(summary.mergeability),
     ...(summary.rebaseRequired === undefined ? {} : { rebaseRequired: summary.rebaseRequired }),
     additions: summary.additions ?? 0,
     deletions: summary.deletions ?? 0,

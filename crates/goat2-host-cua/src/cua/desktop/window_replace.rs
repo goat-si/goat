@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 
 use super::bound::BoundWindow;
 use super::gone_hint::candidate_windows_from;
-use super::windows::WindowEntry;
+use super::windows::{WindowEntry, is_live_app_window, sort_front_first};
 use crate::cua::screen_error::{ScreenRunError, fail};
 
 /// Structured metadata returned in read-only `observe()` when an implicit handle safely rebinds
@@ -100,31 +100,37 @@ pub enum GhostWindowResolution {
     WindowGone { candidates: Vec<WindowEntry> },
 }
 
-/// Filters `windows` to live on-screen layer-0 non-sliver windows belonging to `bound.pid` other
-/// than `bound.window_id`, preferring non-sheet main windows when any exist.
+/// Filters `windows` to live on-screen non-sliver app windows (layer 0 or a modal panel)
+/// belonging to `bound.pid` other than `bound.window_id`, front first, preferring non-sheet main
+/// windows when any exist.
 pub fn live_replacement_candidates(
     bound_pid: u64,
     exclude_window_id: u64,
     windows: &[WindowEntry],
 ) -> Vec<WindowEntry> {
-    let all: Vec<WindowEntry> = windows
-        .iter()
-        .filter(|w| {
-            w.window_id != exclude_window_id
-                && w.pid == bound_pid
-                && w.is_on_screen
-                && w.layer.unwrap_or(0) == 0
-                && w.width.unwrap_or(2.0) > 1.0
-                && w.height.unwrap_or(2.0) > 1.0
-        })
-        .cloned()
-        .collect();
+    let all = on_screen_alternatives(bound_pid, exclude_window_id, windows);
     let main_only: Vec<WindowEntry> = all
         .iter()
         .filter(|w| !w.sheet && !w.goto_sheet)
         .cloned()
         .collect();
     if main_only.is_empty() { all } else { main_only }
+}
+
+/// Every other live on-screen app window of `bound_pid` (sheets and modal panels included), front
+/// first: what a caller refused because its still-visible window is not key can bind instead.
+pub fn on_screen_alternatives(
+    bound_pid: u64,
+    exclude_window_id: u64,
+    windows: &[WindowEntry],
+) -> Vec<WindowEntry> {
+    let mut all: Vec<WindowEntry> = windows
+        .iter()
+        .filter(|w| w.window_id != exclude_window_id && w.pid == bound_pid && is_live_app_window(w))
+        .cloned()
+        .collect();
+    sort_front_first(&mut all);
+    all
 }
 
 /// Bounded backoff steps (600ms total) used by read-only `observe()` to re-poll `list_windows`
@@ -233,6 +239,7 @@ mod tests {
             is_on_screen,
             on_current_space: Some(Some(true)),
             layer: Some(0),
+            z_index: None,
             goto_sheet: false,
             sheet: false,
             panel_candidate: false,

@@ -83,6 +83,9 @@ futures-util = "0.3"
 hmac = "0.12"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
 ignore = "0.4"
+# Phone screenshots (goat2-host-screen): decode a PNG and re-encode it as a smaller JPEG when it would
+# not fit the cell's remaining image budget. Pure Rust, MIT OR Apache-2.0; PNG and JPEG codecs only.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"
 # Release updates (lane R4-PQ-1): FIPS 204 ML-DSA-65 verification of SHA256SUMS.mldsa65.sig beside the

@@ -24,6 +24,7 @@ import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsDragHandle } from "./components/SettingsDragHandle";
+import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { VoiceEnvironmentSettings, VoiceModelManagementSettings } from "./VoiceEnvironmentSettings";
 
@@ -109,7 +110,7 @@ function VoiceInputUnavailable() {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
+    <SettingsScreen title={gt("Microphone")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -127,7 +128,7 @@ function VoiceInputUnavailable() {
         </Text>
         <VoiceModelManagementSettings />
       </ScrollView>
-    </View>
+    </SettingsScreen>
   );
 }
 
@@ -182,7 +183,7 @@ function MicrophoneSettings() {
   const dragTo = drag === null ? -1 : dragFrom + dropSteps(dragFrom, drag.translation);
 
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
+    <SettingsScreen title={gt("Microphone")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -265,7 +266,7 @@ function MicrophoneSettings() {
           )}
         </Text>
       </ScrollView>
-    </View>
+    </SettingsScreen>
   );
 }
 

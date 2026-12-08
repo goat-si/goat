@@ -43,6 +43,15 @@ impl CuaAppEngine {
         } else {
             Self::host_escape_tap_available()
         };
+        // A configured helper decides at once. A host that resolves its driver per call (a data
+        // dir) runs through the helper on macOS whenever the app bundles one, so it starts in
+        // helper mode there (never claiming a tap before a channel reports one); readiness and
+        // each driver start correct it from the launch they resolve.
+        let helper_escape_tap = super::callbacks::HelperEscapeTap::new(
+            launch.as_ref().is_some_and(|l| l.helper.is_some())
+                || probe.as_ref().is_some_and(|l| l.helper.is_some())
+                || (data_dir.is_some() && cfg!(target_os = "macos")),
+        );
         let live_frames_signal = crate::cua::live_frames::LiveStateSignal::new();
         let live_control_state =
             crate::cua::live_control::DesktopLiveControlState::new(live_frames_signal.clone());
@@ -66,6 +75,7 @@ impl CuaAppEngine {
                 zero_rt_consecutive_crashes: 0,
                 crash_loop_cooldown_until: None,
                 respawn_timestamps: VecDeque::new(),
+                reconfigure_restart_pending: false,
                 last_ended_turn_rank: HashMap::new(),
                 unconfirmed_stops: Vec::new(),
                 approvals: AppApprovals::default(),
@@ -90,6 +100,7 @@ impl CuaAppEngine {
             active_kill: Arc::new(std::sync::Mutex::new(None)),
             capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             driver_secure_input_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
@@ -118,6 +129,7 @@ impl CuaAppEngine {
             strict_input_guards_default: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             session_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
+            helper_escape_tap: Arc::new(helper_escape_tap),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,
@@ -680,7 +692,16 @@ impl CuaAppEngine {
     /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
     /// Transitioning `false -> true` flags a clean driver restart/rebind so the helper/driver
     /// picks up the newly granted tap (`DF-705`).
+    ///
+    /// Through a helper this is a permission probe (the hello's or `check_permissions`'
+    /// `inputMonitoring`), which says nothing about a running tap, so it goes to
+    /// [Self::note_helper_input_monitoring] and never sets `escape_tap_available` true; only the
+    /// helper's overlay channel does ([Self::helper_escape_tap_reporter]).
     pub fn update_escape_tap_available(&self, available: bool) {
+        if self.helper_escape_tap.helper_mode() {
+            self.note_helper_input_monitoring(available);
+            return;
+        }
         let prev = self
             .escape_tap_available
             .swap(available, std::sync::atomic::Ordering::SeqCst);

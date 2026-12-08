@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { beginIssueCreate, finishIssueCreate, issueCreateState, subscribeIssueCreates } from "./issueCreateGuard.ts";
@@ -113,9 +114,8 @@ export function IssueDetailActions({ target, state, execute, onChanged, issue, b
   const [options, setOptions] = useState<Extract<IssueResult, { kind: "candidates" }> | null>(null);
   const [editQuery, setEditQuery] = useState("");
   const editSequence = useRef(0);
-  const editSnapshot = useRef<{ title: string; body: string; labels: string[]; assignees: string[] } | null>(null);
-  const executeRef = useRef(execute);
-  executeRef.current = execute;
+  const [snapshot, setSnapshot] = useState<{ title: string; body: string; labels: string[]; assignees: string[] } | null>(null);
+  const executeRef = useLatestRef(execute);
   // ratchet-allow react-effect-hooks -- issue capabilities are fetched when this preview opens, and stale results are discarded.
   useEffect(() => {
     let cancelled = false;
@@ -128,7 +128,6 @@ export function IssueDetailActions({ target, state, execute, onChanged, issue, b
     void execute({ ...target, expectedAccountId: caps.accountId }, input).then((result) => { if (result.kind !== "applied") throw Object.assign(new Error("invalid result"), { code: "unknown_outcome" }); setComment(""); setConfirm(false); setEditing(false); onChanged(); }).catch((error: unknown) => { const isUnknown = unknown(error); setUncertain(isUnknown); if (isUnknown) onUncertain?.(); setMessage(t(isUnknown ? "pullRequestPanel.issueUnknown" : "pullRequestPanel.issueWriteFailed")); }).finally(() => { writing.current = false; onPendingChange?.(false); setBusy(false); });
   };
   if (!caps) return null;
-  const snapshot = editSnapshot.current;
   const labelsDirty = !!snapshot && JSON.stringify([...editLabels].sort()) !== JSON.stringify([...snapshot.labels].sort());
   const assigneesDirty = !!snapshot && JSON.stringify([...editAssignees].sort()) !== JSON.stringify([...snapshot.assignees].sort());
   const titleDirty = !!snapshot && editTitle !== snapshot.title;
@@ -140,7 +139,7 @@ export function IssueDetailActions({ target, state, execute, onChanged, issue, b
     {caps.comment ? <Button size="xs" variant="outline" disabled={busy || uncertain || blocked || !comment.trim()} onClick={() => submit({ kind: "comment", body: comment })}>{t("pullRequestPanel.issuePostComment")}</Button> : null}
     {caps.update && issue ? <Button size="xs" variant="outline" disabled={busy || uncertain || blocked} onClick={() => {
       const sequence = ++editSequence.current;
-      editSnapshot.current = { ...issue, labels: [...issue.labels], assignees: [...issue.assignees] };
+      setSnapshot({ ...issue, labels: [...issue.labels], assignees: [...issue.assignees] });
       setEditTitle(issue.title); setEditBody(issue.body); setEditLabels(issue.labels); setEditAssignees(issue.assignees); setEditQuery(""); setOptions(null); setMessage(null); setEditing(true);
       if (caps.metadata && allowMetadata) void execute({ ...target, expectedAccountId: caps.accountId }, { kind: "candidates" }).then((result) => { if (sequence === editSequence.current && result.kind === "candidates") setOptions(result); }, () => { if (sequence === editSequence.current) setMessage(t("pullRequestPanel.issueLoadFailed")); });
     }}>{t("pullRequestPanel.issueEdit")}</Button> : null}

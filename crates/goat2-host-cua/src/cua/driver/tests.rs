@@ -180,6 +180,7 @@ fn a_helper_hello_names_its_pid_and_bundle() {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
+            input_monitoring: None,
         })
     );
     assert_eq!(
@@ -198,6 +199,27 @@ fn a_helper_hello_names_its_pid_and_bundle() {
     ] {
         assert_eq!(HelperHello::parse(line), None, "{line}");
     }
+}
+
+#[test]
+fn a_helper_hello_keeps_its_input_monitoring_preflight() {
+    let hello = |extra: &str| {
+        HelperHello::parse(&format!(
+            r#"{{"type":"hello","protocol":1,"pid":7,"bundleId":"b","features":["watch","sessions","overlayAck"]{extra}}}"#
+        ))
+        .expect("a valid hello")
+    };
+    assert_eq!(
+        hello(r#","inputMonitoring":true"#).input_monitoring,
+        Some(true)
+    );
+    assert_eq!(
+        hello(r#","inputMonitoring":false"#).input_monitoring,
+        Some(false)
+    );
+    // An older helper says nothing, and a value that is not a boolean says nothing either.
+    assert_eq!(hello("").input_monitoring, None);
+    assert_eq!(hello(r#","inputMonitoring":"yes""#).input_monitoring, None);
 }
 
 #[test]
@@ -814,10 +836,7 @@ for raw in sys.stdin:
     let err = match CuaDriver::start_with_driver_callbacks(
         &launch,
         &manifest_text,
-        DriverCallbacks {
-            on_emergency_stop: None,
-            on_human_input: None,
-        },
+        DriverCallbacks::default(),
     )
     .await
     {
@@ -920,6 +939,7 @@ for raw in sys.stdin:
             on_human_input: Some(std::sync::Arc::new(move |at, kind| {
                 seen_clone.lock().unwrap().push((at, kind));
             })),
+            on_escape_tap: None,
         },
     )
     .await

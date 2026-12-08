@@ -16,7 +16,7 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { GuideOutline } from "./GuideOutline";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
-import { Menu } from "../../../components/ui/Menu";
+import { AndroidAnchoredMenu } from "../../../components/ui/AndroidAnchoredMenu";
 import { IconButton } from "../../../components/ui/IconButton";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
@@ -157,7 +157,7 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
           title={gt("Stop {number}", { number: route.params.position + 1 })}
           onBack={() => navigation.goBack()}
           trailing={
-            <Menu
+            <AndroidAnchoredMenu
               actions={[
                 {
                   id: "word-wrap",
@@ -168,10 +168,14 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
               ]}
               onPressAction={() => setCodeWordBreak(!appearance.codeWordBreak)}
             >
-              <View pointerEvents="none">
-                <IconButton icon="ellipsis" accessibilityLabel={gt("Guide options")} />
-              </View>
-            </Menu>
+              {(open) => (
+                <IconButton
+                  icon="ellipsis"
+                  accessibilityLabel={gt("Guide options")}
+                  onPress={open}
+                />
+              )}
+            </AndroidAnchoredMenu>
           }
         />
       ) : null}

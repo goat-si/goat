@@ -245,7 +245,7 @@ export function withMinimapTurns(w: FakeWorld): FakeWorld {
 
 /** P3-T project scripts (not Paper boards): the demo threads' projects as the host serves them, web-dashboard with two v1
  * project scripts and api-server with none (withProjectScripts), or the projects feed refused as goat2-host refuses it
- * until lane P5-P's projects module lands (withRefusedProjects; ws/mod.rs not_available). Used by
+ * when its projects store cannot open (withRefusedProjects; the store's reason as not_available). Used by
  * seam/goat2/terminal/projectScripts.browser.test.tsx; no scene serves them yet (the control mounts with P3-W's ≡). */
 export function withProjectScripts(w: FakeWorld): FakeWorld {
   const project = (id: string, title: string, scripts: Project["scripts"]): Project => ({
@@ -263,7 +263,7 @@ export function withProjectScripts(w: FakeWorld): FakeWorld {
 }
 
 export function withRefusedProjects(w: FakeWorld): FakeWorld {
-  w.projectsRefused = "this feed is not available yet";
+  w.projectsRefused = "projects.json is already open in another GOAT host";
   return w;
 }
 

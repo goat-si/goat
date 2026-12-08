@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // Dedicated Settings > Computer use page:
 // Wires HostSettings computer-use & cursor options, ComputerUsePermissions helper readiness,
 // macOS permission setup guidance, and per-thread Allowed Apps management.
@@ -88,13 +89,10 @@ export function ComputerUseSettingsMain({
   const [copiedCommandId, setCopiedCommandId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const mountedClientRef = useRef(client);
-  mountedClientRef.current = client;
+  const mountedClientRef = useLatestRef(client);
   const saveSeqRef = useRef(0);
-  const permissionsCapabilityRef = useRef(permissionsCapability);
-  permissionsCapabilityRef.current = permissionsCapability;
-  const permissionsRef = useRef<ComputerUsePermissions | null>(null);
-  permissionsRef.current = permissions;
+  const permissionsCapabilityRef = useLatestRef(permissionsCapability);
+  const permissionsRef = useLatestRef(permissions);
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
   const pollEpochRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
@@ -127,15 +125,13 @@ export function ComputerUseSettingsMain({
       setToggleError(null);
     },
   });
-  const isRemoteScopeRef = useRef(isRemoteScope);
-  isRemoteScopeRef.current = isRemoteScope;
+  const isRemoteScopeRef = useLatestRef(isRemoteScope);
   // Another machine: its permissions, helper, readiness and threads' allowed apps are read there when this home
   // host forwards them (host_status remoteComputerUse). Granting OS permissions still happens at its own screen.
   const remoteComputerUse = useHostCapability(client, "remoteComputerUse") === true;
   const remoteTarget = isRemoteScope && !isAllEnvironments && remoteComputerUse ? remoteMachine : null;
   const remoteBlocked = isRemoteScope && !remoteTarget;
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const scopeGenRef = useLatestRef(scopeGeneration);
   const hostSettings: HostSettingsWithCursor | null = liveSettings;
   const setHostSettings = (next: HostSettingsWithCursor) => setLiveSettings(next);
 

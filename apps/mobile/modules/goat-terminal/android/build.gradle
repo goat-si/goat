@@ -41,6 +41,7 @@ android {
 
 dependencies {
   implementation project(':expo-modules-core')
+  testImplementation project(':goat-native-controls')
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'
 }

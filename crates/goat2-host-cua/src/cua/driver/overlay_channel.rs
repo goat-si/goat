@@ -36,34 +36,58 @@ pub(super) fn overlay_channel_pair() -> std::io::Result<(
 #[cfg(unix)]
 pub(super) fn attach_overlay_channel(
     host_stream: std::os::unix::net::UnixStream,
-    on_emergency_stop: Option<EmergencyStopCallback>,
-    on_human_input: Option<HumanInputCallback>,
+    callbacks: DriverCallbacks,
     overlay_acks: &PendingOverlayAcks,
 ) -> (
     Option<tokio::sync::mpsc::UnboundedSender<String>>,
     OverlayTaskGuard,
 ) {
     let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) else {
+        // No channel, so no tap the host can hear.
+        if let Some(cb) = callbacks.on_escape_tap.as_ref() {
+            cb(false);
+        }
         return (None, OverlayTaskGuard(Vec::new()));
     };
-    attach_overlay_tokio_stream(
-        tokio_stream,
-        on_emergency_stop,
-        on_human_input,
-        overlay_acks,
-    )
+    attach_overlay_tokio_stream(tokio_stream, callbacks, overlay_acks)
+}
+
+/// Reports the helper's Esc tap as gone when the channel reader ends however it ends: EOF, a read
+/// error, or the task aborted because the driver that owned the channel was dropped.
+#[cfg(unix)]
+struct EscapeTapGoneOnClose(Option<EscapeTapCallback>);
+
+#[cfg(unix)]
+impl Drop for EscapeTapGoneOnClose {
+    fn drop(&mut self) {
+        if let Some(cb) = self.0.take() {
+            cb(false);
+        }
+    }
+}
+
+/// The live tap state in an overlay channel frame: `{"escapeTap": true}` once the helper's
+/// listen-only tap that tells a person's physical Esc from the driver's is running, `false`
+/// when it could not be made or was lost.
+#[cfg(unix)]
+pub(super) fn parse_escape_tap_frame(msg: &Value) -> Option<bool> {
+    msg.get("escapeTap").and_then(Value::as_bool)
 }
 
 #[cfg(unix)]
 pub(super) fn attach_overlay_tokio_stream(
     tokio_stream: tokio::net::UnixStream,
-    on_emergency_stop: Option<EmergencyStopCallback>,
-    on_human_input: Option<HumanInputCallback>,
+    callbacks: DriverCallbacks,
     overlay_acks: &PendingOverlayAcks,
 ) -> (
     Option<tokio::sync::mpsc::UnboundedSender<String>>,
     OverlayTaskGuard,
 ) {
+    let DriverCallbacks {
+        on_emergency_stop,
+        on_human_input,
+        on_escape_tap,
+    } = callbacks;
     let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let (read_half, mut write_half) = tokio_stream.into_split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -80,6 +104,7 @@ pub(super) fn attach_overlay_tokio_stream(
     }));
     let acks_reader = overlay_acks.clone();
     overlay_tasks.push(tokio::spawn(async move {
+        let escape_tap = EscapeTapGoneOnClose(on_escape_tap);
         let mut lines = tokio::io::BufReader::new(read_half).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
@@ -106,12 +131,18 @@ pub(super) fn attach_overlay_tokio_stream(
             {
                 cb(at, kind);
             }
+            if let Some(live) = parse_escape_tap_frame(&msg)
+                && let Some(cb) = escape_tap.0.as_ref()
+            {
+                cb(live);
+            }
         }
         // Channel closed (EOF/error): wake every pending ack waiter immediately.
         acks_reader
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        drop(escape_tap);
     }));
     (Some(tx), OverlayTaskGuard(overlay_tasks))
 }

@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
@@ -24,8 +25,8 @@ import { Button } from "../../../components/ui/button";
 import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
-import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { useOptionalHostClient, useOptionalHostSelector } from "../../../../host/HostProvider.tsx";
+import { findThreadCard, machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
@@ -63,7 +64,7 @@ import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
 import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { Deployments } from "./Deployments.tsx";
-import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
+import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort, usePortSupport } from "./forgePort.ts";
 import {
   PullRequestLabelChip,
   V1PullRequestDetailMenu,
@@ -168,9 +169,22 @@ export function V1PullRequestDetailSurface({
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<{ scope: string; issue: { host: string; repository: string; number: number } } | null>(null);
   const refKey = pullRequestKey(reference);
-  const resolvedMachine = resolveScopeMachineNodeId(client, threadId);
+  // Cards and capabilities are read through their stores: plain reads in render would be cached by the client's and the
+  // port's identity once compiled, so a card that arrives later or a capability the host adds would never show.
+  const threadMachine = useOptionalHostSelector(client, (snapshot) => (threadId ? findThreadCard(snapshot.state.cards, threadId)?.machine : undefined), undefined);
+  const resolvedMachine = resolveScopeMachineNodeId(client, threadId && threadMachine ? { threadId, machine: threadMachine } : threadId);
   const machineNodeId = resolvedMachine.machineNodeId ?? null;
-  const machine = resolvedMachine.scopeObj?.machine ?? (resolvedMachine.machineNodeId && client ? machineForNode(client.getSnapshot().state.cards, resolvedMachine.machineNodeId) : undefined);
+  const nodeMachine = useOptionalHostSelector(client, (snapshot) => (machineNodeId ? machineForNode(snapshot.state.cards, machineNodeId) : undefined), undefined);
+  const machine = resolvedMachine.scopeObj?.machine ?? nodeMachine;
+  const supportsViewedFiles = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_viewed_files"));
+  const supportsCapabilities = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_capabilities"));
+  const supportsRunAction = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_run_action"));
+  const supportsUpdate = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_update"));
+  const supportsDiff = usePortSupport(port, (current) => current.supportsPullRequestDiff?.());
+  const supportsTimeline = usePortSupport(port, (current) => current.supportsPullRequestTimeline?.());
+  const supportsWorkflowRuns = usePortSupport(port, (current) => current.supportsPullRequestWorkflowRuns?.());
+  const supportsDeployments = usePortSupport(port, (current) => current.supportsPullRequestDeployments?.());
+  const supportsIssueGet = usePortSupport(port, (current) => current.supportsIssueGet?.());
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
   const mergeMethod = mergeSelection?.scope === actionScopeKey ? mergeSelection.method : "merge";
   const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
@@ -179,8 +193,7 @@ export function V1PullRequestDetailSurface({
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
-  const onDetailLoadedRef = useRef(onDetailLoaded);
-  onDetailLoadedRef.current = onDetailLoaded;
+  const onDetailLoadedRef = useLatestRef(onDetailLoaded);
 
   // ratchet-allow react-effect-hooks -- opens the Code tab when the right-panel store delivers a linked diff destination.
   useEffect(() => {
@@ -286,9 +299,9 @@ export function V1PullRequestDetailSurface({
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
   const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
   const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
-  const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true;
+  const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && supportsViewedFiles;
   const viewed = useViewedFiles(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, prActions.permissions?.accountId, viewedEnabled, version, refreshTick);
-  const localViewedKey = activeDetail?.headSha && (capabilities?.viewedFiles === undefined || capabilities.viewedFiles === "environment") && (prActions.permissions !== null || !prActions.canLoad) && port.supportsPullRequestDiff?.() ? JSON.stringify([machineNodeId, reference.host ?? null, reference.repository, reference.number, activeDetail.headSha]) : null;
+  const localViewedKey = activeDetail?.headSha && (capabilities?.viewedFiles === undefined || capabilities.viewedFiles === "environment") && (prActions.permissions !== null || !prActions.canLoad) && supportsDiff ? JSON.stringify([machineNodeId, reference.host ?? null, reference.repository, reference.number, activeDetail.headSha]) : null;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
   const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
@@ -446,9 +459,9 @@ export function V1PullRequestDetailSurface({
         {people.labelError ? <div role="alert" className="text-xs text-destructive">{people.labelError} {!people.labelUnavailable ? <Button size="xs" variant="outline" onClick={() => void people.retryLabels()}>{webT("pullRequestPanel.retryLabels")}</Button> : null}</div> : null}
         {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
         {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>{webT("pullRequestPanel.retryPermissions")}</Button> : null}</div> : null}
-        {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.permissionsUnavailable")}</p> : null}
-        {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.actionsUnavailable")}</p> : null}
-        {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.editingUnavailable")}</p> : null}
+        {activeDetail && !supportsCapabilities ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.permissionsUnavailable")}</p> : null}
+        {activeDetail && !supportsRunAction ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.actionsUnavailable")}</p> : null}
+        {activeDetail && !supportsUpdate ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.editingUnavailable")}</p> : null}
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
         {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && (!machine || machineWorktree === "yes") && !checkout.worktreeUnavailable && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} worktreeUnavailableOn={machine && (machineWorktree === "no" || checkout.worktreeUnavailable) ? machine.name || machine.nodeId : undefined} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
@@ -477,7 +490,7 @@ export function V1PullRequestDetailSurface({
       </div>
 
       {/* Tab Body */}
-      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
+      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && supportsDiff && port.getPullRequestDiff ? (
         <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
@@ -536,7 +549,7 @@ export function V1PullRequestDetailSurface({
                   <p className="text-muted-foreground text-xs">{webT("pullRequest.noDescription")}</p>
                 )}
                 <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
-                {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
+                {enabled && visible && cwd && supportsTimeline ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
 
               <div className="space-y-2 border-t border-border/60 pt-3">
@@ -551,7 +564,7 @@ export function V1PullRequestDetailSurface({
                         const url = safeHttpUrl(issue.url);
                         const label = `${issue.repository.toLowerCase() === reference.repository.toLowerCase() ? "" : `${issue.repository} `}#${issue.number} ${issue.title}`;
                         return <div key={`${issue.repository}#${issue.number}`}>
-                          {url && port.supportsIssueGet?.() && port.getIssue && cwd ? <button type="button" className="text-left text-foreground underline" onClick={() => setSelectedIssue({ scope: actionScopeKey, issue: { host: reference.host, repository: issue.repository, number: issue.number } })}>{label}</button> : url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
+                          {url && supportsIssueGet && port.getIssue && cwd ? <button type="button" className="text-left text-foreground underline" onClick={() => setSelectedIssue({ scope: actionScopeKey, issue: { host: reference.host, repository: issue.repository, number: issue.number } })}>{label}</button> : url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
                           <span className="text-muted-foreground"> {webT(issue.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}</span>
                         </div>;
                       })}
@@ -622,8 +635,8 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={effectiveChecks} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
-                {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} loadWorkflows={async () => { const result = await port.getPullRequestWorkflowRuns!({ cwd, pullRequest: reference, includeWorkflows: true, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result.workflows) throw new Error("Workflow definitions unavailable"); return { workflows: result.workflows, truncated: result.truncated }; }} dispatch={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("dispatch-workflow") ? (workflowId, workflowInputs) => prActions.perform("action", { action: "dispatch-workflow", headSha: activeDetail.headSha ?? "", workflowId, workflowInputs }) : undefined} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
-                {cwd && (provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com") && port.supportsPullRequestDeployments?.() && port.getPullRequestDeployments ? <Deployments key={`deployments:${actionScopeKey}:${activeDetail.headSha ?? ""}:${refreshTick}`} load={async () => { const result = await port.getPullRequestDeployments?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result || !activeDetail.headSha || result.headSha !== activeDetail.headSha) throw new Error("stale deployment data"); return result; }} disabled={prActions.pending} uncertain={prActions.uncertain} message={prActions.message} review={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("approve-deployment") && actionPolicy(activeDetail, prActions, port).action("reject-deployment") ? (runId, environmentIds, state, message) => prActions.perform("action", { action: state === "approved" ? "approve-deployment" : "reject-deployment", headSha: activeDetail.headSha ?? "", runId, environmentIds, message }) : undefined} /> : null}
+                {cwd && capabilities?.workflowRuns === true && supportsWorkflowRuns && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} loadWorkflows={async () => { const result = await port.getPullRequestWorkflowRuns!({ cwd, pullRequest: reference, includeWorkflows: true, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result.workflows) throw new Error("Workflow definitions unavailable"); return { workflows: result.workflows, truncated: result.truncated }; }} dispatch={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("dispatch-workflow") ? (workflowId, workflowInputs) => prActions.perform("action", { action: "dispatch-workflow", headSha: activeDetail.headSha ?? "", workflowId, workflowInputs }) : undefined} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
+                {cwd && (provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com") && supportsDeployments && port.getPullRequestDeployments ? <Deployments key={`deployments:${actionScopeKey}:${activeDetail.headSha ?? ""}:${refreshTick}`} load={async () => { const result = await port.getPullRequestDeployments?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result || !activeDetail.headSha || result.headSha !== activeDetail.headSha) throw new Error("stale deployment data"); return result; }} disabled={prActions.pending} uncertain={prActions.uncertain} message={prActions.message} review={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("approve-deployment") && actionPolicy(activeDetail, prActions, port).action("reject-deployment") ? (runId, environmentIds, state, message) => prActions.perform("action", { action: state === "approved" ? "approve-deployment" : "reject-deployment", headSha: activeDetail.headSha ?? "", runId, environmentIds, message }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrMergeQueue key={`queue:${confirmScopeKey}:${activeDetail.headSha ?? ""}:${activeDetail.mergeQueue?.entryState ?? ""}`} detail={activeDetail} state={prActions} port={port} onRefresh={() => setRefreshTick((value) => value + 1)} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
@@ -633,8 +646,8 @@ export function V1PullRequestDetailSurface({
                 </div>
               </section>
             </>
-          ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
-            <V1PullRequestTimeline key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={port.supportsPullRequestDiff?.() ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
+          ) : effectiveTab === "timeline" && supportsTimeline && port.getPullRequestTimeline && cwd ? (
+            <V1PullRequestTimeline key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={supportsDiff ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">

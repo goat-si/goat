@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // Unified Allowed Apps & Revoke card for Settings > Computer use (C5-47).
 // Strictly gated on `host_status.computerUseApps`: sends zero commands when false/null,
 // scans all non-archived local conversations with bounded concurrency,
@@ -77,9 +78,8 @@ export function ComputerUseAllowedAppsCard({
 
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
-  const capabilityRef = useRef<boolean | null>(capability);
+  const capabilityRef = useLatestRef(capability);
   const inFlightRevokeRef = useRef(new Set<string>());
-  capabilityRef.current = capability;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Tracks unmount so late async C5-47 replies never write state after teardown.
   useEffect(() => {
@@ -132,10 +132,10 @@ export function ComputerUseAllowedAppsCard({
         | { readonly ok: true; readonly entry: ThreadAppsEntry | null }
         | { readonly ok: false; readonly error: string };
       const results: ScanOutcome[] = new Array(snapshotTargets.length);
-      let cursor = 0;
+      const cursor = { value: 0 };
       const worker = async () => {
-        while (cursor < snapshotTargets.length && !cancelled) {
-          const idx = cursor++;
+        while (cursor.value < snapshotTargets.length && !cancelled) {
+          const idx = cursor.value++;
           const target = snapshotTargets[idx];
           if (!target) continue;
           try {
@@ -185,8 +185,7 @@ export function ComputerUseAllowedAppsCard({
     inFlightRevokeRef.current.add(key);
     setRevokingKey(key);
     setRevokeError(null);
-    try {
-      const updated = await revokeComputerUseApp(true, threadId, app, (body, id) => send(body, id));
+    await revokeComputerUseApp(true, threadId, app, (body, id) => send(body, id)).then((updated) => {
       if (!mountedRef.current || capabilityRef.current !== true || loadSeqRef.current !== startedSeq) {
         return;
       }
@@ -199,15 +198,15 @@ export function ComputerUseAllowedAppsCard({
           )
           .filter((entry) => entry.apps.length > 0),
       );
-    } catch (err: unknown) {
+    }).catch((err: unknown) => {
       if (!mountedRef.current || loadSeqRef.current !== startedSeq) return;
       setRevokeError(err instanceof Error ? err.message : webT("settings.computerUse.allowedApps.revokeError"));
-    } finally {
+    }).finally(() => {
       inFlightRevokeRef.current.delete(key);
       if (mountedRef.current) {
         setRevokingKey((current) => (current === key ? null : current));
       }
-    }
+    });
   };
 
   return (

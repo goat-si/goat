@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "Retry",
   "sidebar.deleted.sectionAria": "Recently deleted threads",
   "sidebar.deleted.untitled": "Untitled thread",
-  "sidebar.header.projectsUnavailable": "Projects are not available yet: {reason}",
+  "sidebar.header.projectsUnavailable": "Projects are unavailable: {reason}",
   "sidebar.header.projectsUnavailableAria": "Filter threads by project (unavailable: {reason})",
   "sidebar.launch.color.amber": "amber",
   "sidebar.launch.color.blue": "blue",

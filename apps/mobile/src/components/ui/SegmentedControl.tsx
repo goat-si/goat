@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { I18nManager, Platform, Pressable, View } from "react-native";
+import { I18nManager, Platform, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useReducedMotion, withTiming } from "react-native-reanimated";
 
 import { themeColorWithContrast } from "../../lib/mobileTheme";
@@ -17,7 +17,7 @@ export function SegmentedControl<Value extends string | number>(
   const { width } = layout;
   const reduceMotion = useReducedMotion();
   const selectedIndex = props.options.findIndex((option) => option.value === props.selected);
-  const segmentWidth = props.options.length ? Math.max(0, width - 6) / props.options.length : 0;
+  const segmentWidth = props.options.length ? Math.max(0, width - 8) / props.options.length : 0;
   const selectionOffset = selectedIndex * segmentWidth * (I18nManager.isRTL ? -1 : 1);
   const selectionStyle = useAnimatedStyle(() => ({
     width: segmentWidth,
@@ -41,6 +41,8 @@ export function SegmentedControl<Value extends string | number>(
         style={{
           minHeight,
           backgroundColor: trackColor,
+          borderWidth: 1,
+          borderColor: colors["--color-border"],
         }}
       >
         {selectedIndex >= 0 && width > 0 ? (
@@ -50,6 +52,8 @@ export function SegmentedControl<Value extends string | number>(
             style={[
               {
                 backgroundColor: selectedColor,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: colors["--color-input-border"],
               },
               selectionStyle,
             ]}

@@ -77,6 +77,41 @@ struct PolledKind {
   }
 }
 
+/// The overlay-channel line that tells the host whether this channel's physical Esc tap runs.
+/// The host lets the desktop drop its bare global Escape (which cannot tell a person's Esc from
+/// the driver's) only after it reads true on the channel of the driver it runs; Input Monitoring
+/// alone is no tap, since CGEvent.tapCreate can still fail. A host that reads nothing (an older
+/// helper) keeps the desktop's Escape.
+enum EscapeTapReport {
+  static func line(live: Bool) -> String { "{\"escapeTap\":\(live)}\n" }
+}
+
+/// Whether the Esc tap runs, as the system's notices about it arrive; kept free of the system so
+/// it can be tested. Returns the new state only when it changes, so the host hears each change once.
+struct EscapeTapLiveness {
+  private(set) var live: Bool
+
+  init(live: Bool) { self.live = live }
+
+  /// After the system turned the tap off and it was enabled again: is it on now?
+  mutating func reenabled(isEnabled: Bool) -> Bool? { set(isEnabled) }
+
+  /// The tap's thread finished setting it up: it runs only with its run loop source attached to
+  /// that thread's loop and the tap enabled there. Until then it counts as not running.
+  mutating func attached(sourceAdded: Bool, isEnabled: Bool) -> Bool? {
+    set(sourceAdded && isEnabled)
+  }
+
+  /// An event came through the tap, so it runs.
+  mutating func received() -> Bool? { set(true) }
+
+  private mutating func set(_ now: Bool) -> Bool? {
+    guard now != live else { return nil }
+    live = now
+    return now
+  }
+}
+
 /// Reports activity as kind and time, and emits an immediate high-priority signal on physical Esc.
 /// What the human-input watcher listens with, kept free of the system so it can be tested.
 struct InputListening: Equatable {
@@ -104,7 +139,9 @@ final class InputActivity {
   private let onEscape: () -> Void
   private let isActive: () -> Bool
   private let isDriverPid: (Int64) -> Bool
-  private(set) var escapeAvailable = false
+  private let onEscapeAvailability: (Bool) -> Void
+  /// Guarded by stopLock: written on the tap's thread, read by the overlay channel's writer.
+  private var liveness = EscapeTapLiveness(live: false)
   private let queue = DispatchQueue(label: "si.goat.goat2.computer-use.input")
   private let escapeQueue = DispatchQueue(
     label: "si.goat.goat2.computer-use.escape", qos: .userInteractive)
@@ -120,12 +157,31 @@ final class InputActivity {
     report: @escaping (_ source: String, _ at: Double) -> Void,
     isActive: @escaping () -> Bool = { false },
     isDriverPid: @escaping (Int64) -> Bool = { _ in false },
-    onEscape: @escaping () -> Void = {}
+    onEscape: @escaping () -> Void = {},
+    onEscapeAvailability: @escaping (Bool) -> Void = { _ in }
   ) {
     self.report = report
     self.isActive = isActive
     self.isDriverPid = isDriverPid
     self.onEscape = onEscape
+    self.onEscapeAvailability = onEscapeAvailability
+  }
+
+  /// Whether the physical Esc tap runs now: true once the tap's thread attached its run loop
+  /// source and the tap is enabled there, false before that, when CGEvent.tapCreate failed, was
+  /// never tried (no Input Monitoring) or the system left it turned off.
+  /// onEscapeAvailability hears each later change.
+  var escapeAvailable: Bool {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    return liveness.live
+  }
+
+  private func updateLiveness(_ change: (inout EscapeTapLiveness) -> Bool?) {
+    stopLock.lock()
+    let changed = stopped ? nil : change(&liveness)
+    stopLock.unlock()
+    if let changed { onEscapeAvailability(changed) }
   }
 
   private var isStopped: Bool {
@@ -192,19 +248,26 @@ final class InputActivity {
         userInfo: Unmanaged.passUnretained(self).toOpaque())
     else { return false }
     queue.sync { self.tap = tap }
-    escapeAvailable = true
     let thread = Thread {
       let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
       let loop = CFRunLoopGetCurrent()
+      var sourceAdded = false
       if let source, let loop {
         CFRunLoopAddSource(loop, source, .commonModes)
+        sourceAdded = true
       }
       CGEvent.tapEnable(tap: tap, enable: true)
+      // Report the tap live only now, from the thread that runs it: a missing source or an
+      // enable the system refused leaves it unavailable, so the desktop keeps its own Escape.
+      let enabled = sourceAdded && CGEvent.tapIsEnabled(tap: tap)
       let alreadyStopped: Bool = self.queue.sync {
         self.tapLoop = loop
         return self.isStopped
       }
-      if !alreadyStopped { CFRunLoopRun() }
+      if !alreadyStopped {
+        self.updateLiveness { $0.attached(sourceAdded: sourceAdded, isEnabled: enabled) }
+        if sourceAdded { CFRunLoopRun() }
+      }
       if let source, let loop {
         CFRunLoopRemoveSource(loop, source, .commonModes)
         CFRunLoopSourceInvalidate(source)
@@ -223,12 +286,18 @@ final class InputActivity {
     _ type: CGEventType, userData: Int64 = 0, sourcePid: Int64 = 0, keyCode: Int64 = -1
   ) {
     // The system turns off a tap it judges slow or during secure input; listening goes on.
+    // If it stays off, Esc no longer reaches it, and the host must hear that.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
       let currentTap: CFMachPort? = queue.sync { self.tap }
-      if !isStopped, let currentTap { CGEvent.tapEnable(tap: currentTap, enable: true) }
+      if !isStopped, let currentTap {
+        CGEvent.tapEnable(tap: currentTap, enable: true)
+        let enabled = CGEvent.tapIsEnabled(tap: currentTap)
+        updateLiveness { $0.reenabled(isEnabled: enabled) }
+      }
       return
     }
     guard !isStopped else { return }
+    updateLiveness { $0.received() }
     // Physical Esc bypasses pointer queueing so emergency stop fires immediately.
     if EscapeTap.shouldStop(
       type: type, keyCode: keyCode, userData: userData, sourcePid: sourcePid,

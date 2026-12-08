@@ -160,6 +160,13 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.last_tree = None;
 }
 
+/// Forget every read the bound window keeps (observation, pages, kept tree, element tokens),
+/// for a read the host refused: nothing it produced may be paged, searched or acted on later.
+pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
+    retire(bound, observations);
+    bound.within_pages = None;
+}
+
 /// v1 settleCaptureIfNeeded.
 async fn settle_capture_if_needed(
     driver: &dyn ObserveDriver,
@@ -289,6 +296,8 @@ fn observe_page(
     let started_at = driver.now_ms();
     let raw_budget = observation_reply_budget(call, 0);
     let basis = bound.frames_basis;
+    // The page is judged by the window its rows were read from, not by a later listing.
+    let window_title = bound.pages.as_ref().and_then(|p| p.window_title.clone());
     let observation = render_page_observation(
         deps.observations,
         bound.pages.as_mut(),
@@ -308,7 +317,7 @@ fn observe_page(
         value: with_timing(observation, &timing, raw_budget.min(128 * 1024)),
         receipt: read_receipt(reason),
         image: None,
-        window_title: None,
+        window_title,
     })
 }
 
@@ -958,14 +967,32 @@ pub async fn run_observe(
     } else {
         bound.window_bounds
     };
-    // The app's other windows on screen, such as a chat an input opened, as this cell listed them.
+    // The app's other windows on screen, such as a chat an input opened or an alert in front, as
+    // they stand at this read. The cell's own listing can be from before the window opened (a
+    // bind in an earlier cell, an input's after-list) or absent (a launch binds without one), so
+    // the read lists the app again while time allows and keeps the cell's listing as fallback.
     let other_windows: Vec<Value> = if capture {
         Vec::new()
     } else {
-        other_windows_of(deps.known_windows, &[bound.window_id, expected_window_id])
-            .into_iter()
-            .map(|(id, title)| json!({"window_id": id, "title": title}))
-            .collect()
+        // Optional: bounded so it never spends the reserve the rest of the cell needs.
+        let list_deadline_ms = call.deadline_ms - CELL_RESERVE_MS;
+        let fresh = if list_deadline_ms - driver.now_ms() >= MIN_CALL_MS {
+            listed_windows(driver, bound.pid, list_deadline_ms).await?
+        } else {
+            None
+        };
+        // A listing without the window this read just described is not trusted over the cell's.
+        let fresh = fresh.filter(|list| {
+            list.iter()
+                .any(|w| w.window_id == expected_window_id || w.window_id == bound.window_id)
+        });
+        other_windows_of(
+            fresh.as_deref().or(deps.known_windows),
+            &[bound.window_id, expected_window_id],
+        )
+        .into_iter()
+        .map(|(id, title)| json!({"window_id": id, "title": title}))
+        .collect()
     };
     let len = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len());
     let warning_bytes = if reader.warnings.is_empty() {
@@ -1354,6 +1381,9 @@ pub async fn run_observe(
                 origin,
                 dropped,
                 screen,
+                window_title: string(state.get("window_title"))
+                    .or_else(|| string(state.get("title")))
+                    .map(str::to_owned),
             });
             // Preserve `last_tree` cleanly (`DF-603`): any unfiltered whole read (including
             // unfiltered query/interactive/depth reads whose driver response already carries the

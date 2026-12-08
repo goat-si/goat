@@ -12,6 +12,7 @@ import { formatShortTimestamp } from "../../../timestampFormat";
 import { QuotaWindowRow } from "./QuotaWindowRow";
 import { staleReadingAge } from "./staleReading";
 import { asV1DriverKind } from "./usageData";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export interface RemainingViewProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
@@ -153,27 +154,28 @@ function QuietProviderItem({
     }
   };
   return (
-    <span
-      data-usage-quiet-item={item.instanceId}
-      title={translated(item.message) ?? undefined}
-      className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1"
-    >
-      {onOpenProviderSettings ? (
-        <InlineButton tone="default" onClick={() => onOpenProviderSettings(item.instanceId)}>
-          {item.title}
-        </InlineButton>
-      ) : (
-        <span className="text-foreground/80">{item.title}</span>
-      )}
-      {item.detail ? (
-        <>
-          {" "}
-          <span className="min-w-0 max-w-full break-words text-muted-foreground/80">
-            ({translated(item.detail)})
-          </span>
-        </>
-      ) : null}
-    </span>
+    <HintTooltip label={translated(item.message) ?? undefined} describe>
+      <span
+        data-usage-quiet-item={item.instanceId}
+        className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1"
+      >
+        {onOpenProviderSettings ? (
+          <InlineButton tone="default" onClick={() => onOpenProviderSettings(item.instanceId)}>
+            {item.title}
+          </InlineButton>
+        ) : (
+          <span className="text-foreground/80">{item.title}</span>
+        )}
+        {item.detail ? (
+          <>
+            {" "}
+            <span className="min-w-0 max-w-full break-words text-muted-foreground/80">
+              ({translated(item.detail)})
+            </span>
+          </>
+        ) : null}
+      </span>
+    </HintTooltip>
   );
 }
 

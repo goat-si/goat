@@ -156,6 +156,7 @@ pub(super) fn parse_greeting_line(
                 pid,
                 bundle_id: bundle_id.to_owned(),
                 features: hello_features(&value),
+                input_monitoring: value.get("inputMonitoring").and_then(Value::as_bool),
             })
         }
         other => Err(HelperProbeError::InvalidHello(format!(

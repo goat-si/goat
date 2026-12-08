@@ -13,6 +13,7 @@ export interface MachinePillProps {
   readonly needsYouCount?: number;
   readonly active?: boolean;
   readonly compact?: boolean;
+  readonly colorScheme?: "light" | "dark";
   readonly testID?: string;
   readonly onPress: () => void;
 }
@@ -67,6 +68,7 @@ export function MachinePill(props: MachinePillProps) {
         }
         trailingIcon="chevron.down"
         glass
+        colorScheme={props.colorScheme}
         maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
       />
     </Pressable>

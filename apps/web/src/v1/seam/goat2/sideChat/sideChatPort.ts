@@ -19,7 +19,6 @@ import {
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { useStore } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
 import { threadKey } from "../../../../host/threadIdentity.ts";
@@ -503,8 +502,8 @@ export function useSideChats(parentId: string | null, cards: Cards) {
     useRightPanelStore.getState().reconcileSideChatSurfaces(
       refOf(parentId), live.map((shell) => ({ threadId: shell.id, title: labels.get(shell.id) ?? shell.title })), gone);
   }, [client, parentId, key]);
-  const start = useStore(useSideChatStarts, (state) => (parentId === null ? undefined : state.byParent[parentId]));
-  const closeError = useStore(useSideChatClose, (state) => (state.error?.parentId === parentId ? state.error.message : null));
+  const start = useSideChatStarts((state) => (parentId === null ? undefined : state.byParent[parentId]));
+  const closeError = useSideChatClose((state) => (state.error?.parentId === parentId ? state.error.message : null));
   const notice = start?.state === "failed" ? start.message : closeError;
   return useMemo(() => ({
     notice,
@@ -565,7 +564,7 @@ export function composerTextIsLocal(prompt: string, sideChatAvailable: boolean):
 
 /** Whether the thread's right panel shows one of its side chats (v1 ChatView.tsx:921-925). */
 export function useSideChatOpen(threadId: string | null): boolean {
-  return useStore(useRightPanelStore, (state) =>
+  return useRightPanelStore((state) =>
     threadId !== null && selectActiveRightPanel(state.byThreadKey, refOf(threadId)) === "side-chat");
 }
 

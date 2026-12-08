@@ -42,10 +42,10 @@ describe("inspector hero header and 3-way segmented tabs", () => {
     expect(tabs.map((t) => t.dataset.inspectorTab)).toEqual(["activity", "library", "settings"]);
     expect(tabs[0]!.textContent).toBe("Activity");
     expect(tabs[1]!.textContent).toBe("Library");
-    // Settings tab is icon-only (no text) with accessible aria-label + title.
+    // Settings tab is icon-only (no text) with an aria-label; its hover hint is the app tooltip, not a native title.
     expect(tabs[2]!.textContent).toBe("");
     expect(tabs[2]!.getAttribute("aria-label")).toBe("Settings");
-    expect(tabs[2]!.getAttribute("title")).toBe("Settings");
+    expect(tabs[2]!.hasAttribute("title")).toBe(false);
     expect(tabs[2]!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
 
     expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);

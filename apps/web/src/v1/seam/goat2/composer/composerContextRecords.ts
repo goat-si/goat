@@ -3,6 +3,14 @@
 // using the generated `ComposerContextRecord` wire contract from `@goat2/contracts-rs`.
 // Intentionally pure TypeScript with zero React hooks so it can run from TipTap docs,
 // Markdown fallbacks, draft persistence, and submit pipelines alike.
+import {
+  CONTEXT_MENTION_ID_PATTERN,
+  MAX_COMPOSER_CONTEXT_RECORDS,
+  MAX_CONTEXT_MENTION_ID_CHARS,
+  sanitizeContextField,
+  sanitizeContextLabel,
+  stripControlChars,
+} from "@goat2/client";
 import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
 import { safeDecodeURIComponent } from "../../../../../../../packages/v1/shared/src/markdownLinks.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -12,10 +20,12 @@ import {
   unescapeReadableLinkLabel,
 } from "./composerChipNodes.tsx";
 
-export const MAX_COMPOSER_CONTEXT_RECORDS = 32;
-export const MAX_CONTEXT_ID_CHARS = 128;
-export const MAX_CONTEXT_LABEL_CHARS = 200;
-export const MAX_CONTEXT_FIELD_CHARS = 2048;
+export {
+  MAX_COMPOSER_CONTEXT_RECORDS,
+  MAX_CONTEXT_FIELD_CHARS,
+  MAX_CONTEXT_LABEL_CHARS,
+  MAX_CONTEXT_MENTION_ID_CHARS as MAX_CONTEXT_ID_CHARS,
+} from "@goat2/client";
 
 export interface ComposerTabSidecar {
   readonly tabId: string;
@@ -35,59 +45,18 @@ export interface ProseMirrorNodeLike {
 
 export type TabContextRecord = Extract<ComposerContextRecord, { readonly kind: "tab" }>;
 
-const MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MACHINE_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MAX_MACHINE_REF_CHARS = 256;
 const INLINE_CODE_SPAN_PATTERN = /(`[^`\n]+`)/g;
 const MARKDOWN_LINK_PATTERN = /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)/g;
-const WHITESPACE_CONTROL_PATTERN = /[\r\n\t]+/g;
-
-function stripControlChars(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      continue;
-    }
-    out += value[i];
-  }
-  return out;
-}
-
-function truncateCodePoints(value: string, maxChars: number): string {
-  const codePoints = Array.from(value);
-  if (codePoints.length <= maxChars) return value;
-  return codePoints.slice(0, maxChars).join("");
-}
 
 function isValidMentionId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    value.length <= MAX_CONTEXT_ID_CHARS &&
-    MENTION_ID_PATTERN.test(value)
+    value.length <= MAX_CONTEXT_MENTION_ID_CHARS &&
+    CONTEXT_MENTION_ID_PATTERN.test(value)
   );
-}
-
-function sanitizeOptionalLabel(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = stripControlChars(raw.replace(WHITESPACE_CONTROL_PATTERN, " "))
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length === 0) return undefined;
-  return truncateCodePoints(cleaned, MAX_CONTEXT_LABEL_CHARS);
-}
-
-function sanitizeRequiredField(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const cleaned = stripControlChars(raw).trim();
-  if (cleaned.length === 0) return null;
-  if (Array.from(cleaned).length > MAX_CONTEXT_FIELD_CHARS) return null;
-  return cleaned;
-}
-
-function sanitizeOptionalField(raw: unknown): string | undefined {
-  return sanitizeRequiredField(raw) ?? undefined;
 }
 
 function sanitizeMachineNodeId(raw: unknown): string | undefined {
@@ -172,17 +141,17 @@ class RecordCollector {
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
     if (input.isPullRequest === true) return;
-    const tabId = sanitizeRequiredField(input.tabId);
+    const tabId = sanitizeContextField(input.tabId);
     if (!tabId || isPullRequestTabId(tabId)) return;
     const key = `tab:${tabId}`;
     if (this.seenTargets.has(key)) return;
     this.seenTargets.add(key);
 
     const mentionId = this.allocateMentionId("tab", input.mentionId);
-    const title = sanitizeOptionalLabel(input.title);
-    const url = sanitizeOptionalField(input.url);
-    const environmentId = sanitizeOptionalField(input.environmentId);
-    const browserInstanceId = sanitizeOptionalField(input.browserInstanceId);
+    const title = sanitizeContextLabel(input.title);
+    const url = sanitizeContextField(input.url);
+    const environmentId = sanitizeContextField(input.environmentId);
+    const browserInstanceId = sanitizeContextField(input.browserInstanceId);
     this.records.push({
       kind: "tab",
       mentionId,
@@ -200,14 +169,14 @@ class RecordCollector {
     readonly mentionId?: unknown;
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
-    const appBundleId = sanitizeRequiredField(input.appBundleId);
+    const appBundleId = sanitizeContextField(input.appBundleId);
     if (!appBundleId) return;
     const key = `app:${appBundleId}`;
     if (this.seenTargets.has(key)) return;
     this.seenTargets.add(key);
 
     const mentionId = this.allocateMentionId("app", input.mentionId);
-    const name = sanitizeOptionalLabel(input.name);
+    const name = sanitizeContextLabel(input.name);
     this.records.push({
       kind: "app",
       mentionId,
@@ -224,16 +193,16 @@ class RecordCollector {
     readonly mentionId?: unknown;
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
-    const appBundleId = sanitizeRequiredField(input.appBundleId);
-    const windowId = sanitizeRequiredField(input.windowId);
+    const appBundleId = sanitizeContextField(input.appBundleId);
+    const windowId = sanitizeContextField(input.windowId);
     if (!appBundleId || !windowId) return;
     const key = `window:${appBundleId}:${windowId}`;
     if (this.seenTargets.has(key)) return;
     this.seenTargets.add(key);
 
     const mentionId = this.allocateMentionId("window", input.mentionId);
-    const appName = sanitizeOptionalLabel(input.appName);
-    const windowTitle = sanitizeOptionalLabel(input.windowTitle);
+    const appName = sanitizeContextLabel(input.appName);
+    const windowTitle = sanitizeContextLabel(input.windowTitle);
     this.records.push({
       kind: "window",
       mentionId,
@@ -253,7 +222,7 @@ class RecordCollector {
     readonly machineName?: unknown;
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
-    const threadId = sanitizeRequiredField(input.threadId);
+    const threadId = sanitizeContextField(input.threadId);
     if (!threadId) return;
     const machine = sanitizeMachineRef(input);
     const key = machine ? `thread:${machine.nodeId}:${threadId}` : `thread:${threadId}`;
@@ -261,7 +230,7 @@ class RecordCollector {
     this.seenTargets.add(key);
 
     const mentionId = this.allocateMentionId("thread", input.mentionId);
-    const title = sanitizeOptionalLabel(input.title);
+    const title = sanitizeContextLabel(input.title);
     this.records.push({
       kind: "thread",
       mentionId,
@@ -324,7 +293,7 @@ export function extractContextRecordsFromTipTapDoc(
           isPullRequest: attrs.isPullRequest,
         });
       } else if (type === "composer-app") {
-        const windowId = sanitizeOptionalField(attrs.windowId);
+        const windowId = sanitizeContextField(attrs.windowId);
         if (windowId !== undefined) {
           collector.addWindow({
             appBundleId: attrs.bundleId,
@@ -392,8 +361,8 @@ export function doesMarkdownLinkMatchTabRecord(
   if (encodeReadableLinkUrl(tab.url) !== href) {
     return false;
   }
-  const normalizedLabel = sanitizeOptionalLabel(unescapeReadableLinkLabel(rawLabel));
-  const expectedLabel = tab.title ?? sanitizeOptionalLabel(tab.url);
+  const normalizedLabel = sanitizeContextLabel(unescapeReadableLinkLabel(rawLabel));
+  const expectedLabel = tab.title ?? sanitizeContextLabel(tab.url);
   return normalizedLabel !== undefined && normalizedLabel === expectedLabel;
 }
 

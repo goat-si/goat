@@ -216,7 +216,9 @@ function AppContent() {
     if (Platform.OS !== "android") return;
     void requireNativeModule<{ setNavigationBarStyle(light: boolean): Promise<void> }>(
       "GoatNativeControls",
-    ).setNavigationBarStyle(themeAppearance === "light");
+    )
+      .setNavigationBarStyle(themeAppearance === "light")
+      .catch(() => {});
   }, [themeAppearance]);
 
   return (
@@ -224,7 +226,7 @@ function AppContent() {
       <SplashScreenCoordinator />
       <DeferredSubscriptionUsageCoordinator />
       <GestureHandlerRootView className="flex-1">
-        <KeyboardProvider statusBarTranslucent>
+        <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
           <SafeAreaProvider>
             <VoiceInputProvider>
               <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />

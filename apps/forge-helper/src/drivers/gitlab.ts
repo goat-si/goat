@@ -3,7 +3,7 @@ import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
 import { VcsProcessSpawnError } from "../../../../packages/v1/contracts/src/vcs.ts";
 import { driver } from "../../v1/packages/source-control-gitlab/src/server/driver.ts";
@@ -27,12 +27,12 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const cliFingerprint = (binary: GitLabBinary, host: string, token: string) => CLI_PREFIX +
   sha(JSON.stringify([binary.path, binary.version, binary.fingerprint, host, token]));
 
-async function cliToken(port: SourceControlHost.SourceControlHost["Service"]["process"], binary: GitLabBinary, host: string, cwd: string, signal?: AbortSignal): Promise<string> {
+async function cliToken(port: SourceControlHost.SourceControlHost["Service"]["process"], binary: GitLabBinary, host: string, cwd: string, signal?: AbortSignal, fence: Record<string, string> = {}): Promise<string> {
   try {
     const read = reserveGitLabCliTokenRead(host);
     try {
       const result = await Effect.runPromise(port.run({ operation: "glab auth token", command: binary.path,
-        args: ["auth", "token", "--hostname", host], cwd, env: { ...credentialFreeEnvironment(true), ...scrub, GITLAB_HOST: host },
+        args: ["auth", "token", "--hostname", host], cwd, env: { ...credentialFreeEnvironment(true), ...scrub, ...fence, GITLAB_HOST: host },
         timeoutMs: 5_000, maxOutputBytes: 16_384, outputMode: "error" }), { signal });
       const token = result.stdout.replace(/\r?\n$/, "");
       if (!token || /[\s\x00-\x1f\x7f]/u.test(token) || result.stdoutInvalidUtf8) throw new Error();
@@ -47,6 +47,8 @@ async function cliToken(port: SourceControlHost.SourceControlHost["Service"]["pr
 export async function readGitLabCliCredential(input: {
   readonly runtime: ProviderRuntime; readonly binary: GitLabBinary; readonly origin: string; readonly account: string | null;
   readonly cwd: string; readonly signal?: AbortSignal;
+  /** Extra environment for every glab child (the git discovery fence of a folder-free read). */
+  readonly fence?: Record<string, string>;
 }): Promise<CredentialSnapshot> {
   const host = normalizeDestination(input.origin);
   if (!host || !normalizedSecureOrigin(input.origin) || await binaryFingerprint(input.binary.path).catch(() => "") !== input.binary.fingerprint) throw new ForgeError("unavailable");
@@ -55,17 +57,18 @@ export async function readGitLabCliCredential(input: {
   const proof = await probeGitLabRedirects(input.binary, input.signal);
   if (!proof.passed) throw new ForgeError("unavailable");
   const port = await input.runtime.build(Effect.map(SourceControlHost.SourceControlHost, (host) => host.process));
-  const value = await cliToken(port, input.binary, host, input.cwd, input.signal);
+  const fence = input.fence ?? {};
+  const value = await cliToken(port, input.binary, host, input.cwd, input.signal, fence);
   let directory: string | undefined;
   try {
     const scratch = join(homedir(), ".cache", "goat2", "scratch", "forge");
     await mkdir(scratch, { recursive: true });
     directory = await mkdtemp(join(scratch, "glab-identity-"));
     if (await binaryFingerprint(input.binary.path) !== input.binary.fingerprint ||
-        await cliToken(port, input.binary, host, input.cwd, input.signal) !== value) throw new Error();
+        await cliToken(port, input.binary, host, input.cwd, input.signal, fence) !== value) throw new Error();
     const outcome = await Effect.runPromise(Effect.result(port.run({ operation: "glab account", command: input.binary.path,
       args: ["api", "user", "--hostname", host], cwd: input.cwd,
-      env: { ...credentialFreeEnvironment(), HOME: directory, USERPROFILE: directory, XDG_CONFIG_HOME: directory,
+      env: { ...credentialFreeEnvironment(), ...fence, HOME: directory, USERPROFILE: directory, XDG_CONFIG_HOME: directory,
         GLAB_CONFIG_DIR: directory, GITLAB_CONFIG_DIR: directory, GITLAB_API_HOST: "", GITLAB_HOST: host, GITLAB_TOKEN: value },
       timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error",
     })), { signal: input.signal });
@@ -109,6 +112,11 @@ function matchesPullRequestUrl(value: string, key: PullRequestKey, origin: strin
 function repository(value: string): boolean {
   return value === value.trim() && value.split("/").length >= 2 &&
     value.split("/").every((part) => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u.test(part) && part !== "." && part !== "..");
+}
+/** A folder-free read sends only literal API paths: no glab placeholder (`:id`, `:fullpath`,
+ * `:branch`), which glab would fill from whatever repository its folder belongs to. */
+function literalApiPath(args: readonly string[]): boolean {
+  return args[0] === "api" && /^[A-Za-z0-9%._/?=&,+~-]+$/u.test(args[1] ?? "");
 }
 function remoteDestination(raw: string): { host: string; repository: string } | null {
   try {
@@ -180,7 +188,14 @@ function validCommand(args: readonly string[], stdin: string | undefined, key: P
   return true;
 }
 
-export interface GitLabAdapterOptions { readonly executable?: string; readonly signal?: AbortSignal }
+export interface GitLabAdapterOptions {
+  readonly executable?: string;
+  readonly signal?: AbortSignal;
+  /** The host's credential context folder (its data folder). A read whose folder is exactly this
+   * one names its merge request by URL alone: it is bound to that URL's host and project and never
+   * looks for a checkout. Every other folder must be a checkout whose remotes match. */
+  readonly credentialContext?: string;
+}
 
 /** The real pinned driver is built once; every operation installs its own bound dispatcher. */
 export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLabAdapterOptions = {}): Promise<ProviderAdapter & {
@@ -212,17 +227,38 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     GLAB_CONFIG_DIR: isolatedDirectory, GITLAB_CONFIG_DIR: isolatedDirectory, GITLAB_API_HOST: "",
     HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "",
   } : {};
+  // Folder-free reads run glab in a private empty folder whose parent is a git ceiling, so neither
+  // glab nor git can find a repository (or a repository's glab configuration) around it.
+  let privateDirectory: string | undefined;
+  if (options.credentialContext !== undefined) {
+    try {
+      const scratch = join(homedir(), ".cache", "goat2", "scratch", "forge");
+      await mkdir(scratch, { recursive: true });
+      privateDirectory = await mkdtemp(join(scratch, "glab-cwd-"));
+      const directory = privateDirectory;
+      await runtime.build(Effect.addFinalizer(() => Effect.promise(() => rm(directory, { recursive: true, force: true }))));
+    } catch { privateDirectory = undefined; }
+  }
+  const fence: Record<string, string> = privateDirectory ? { GIT_CEILING_DIRECTORIES: dirname(privateDirectory) } : {};
+  /** Whether a request comes from the host's credential context folder (no checkout). */
+  const folderFree = (cwd: string | undefined) => options.credentialContext !== undefined && cwd === options.credentialContext;
+  /** Where glab runs for a request folder, and with which extra environment. */
+  const placement = (cwd: string): { cwd: string; fence: Record<string, string> } => {
+    if (!folderFree(cwd)) return { cwd, fence: {} };
+    if (!privateDirectory) throw new ForgeError("unavailable");
+    return { cwd: privateDirectory, fence };
+  };
   const instance = await runtime.build(driver.make);
   const hostProcess = await runtime.build(Effect.map(SourceControlHost.SourceControlHost, (host) => host.process));
   const installed = binary !== null;
   const enabled = proof?.passed === true && isolatedDirectory !== undefined;
 
-  const materialize = async (snapshot: CredentialSnapshot, cwd: string, signal: AbortSignal): Promise<CredentialSnapshot> => {
+  const materialize = async (snapshot: CredentialSnapshot, cwd: string, signal: AbortSignal, extra: Record<string, string> = {}): Promise<CredentialSnapshot> => {
     if (snapshot.source !== "glab-cli") return snapshot;
     const host = normalizeDestination(snapshot.origin);
     if (!enabled || !binary || !host || snapshot.provider !== "gitlab" || !snapshot.account ||
         !normalizedSecureOrigin(snapshot.origin) || await binaryFingerprint(binary.path).catch(() => "") !== binary.fingerprint) throw new ForgeError("unavailable");
-    const value = await cliToken(hostProcess, binary, host, cwd, signal);
+    const value = await cliToken(hostProcess, binary, host, cwd, signal, extra);
     if (cliFingerprint(binary, host, value) !== snapshot.sourceFingerprint) throw new ForgeError("unavailable");
     const local = { ...snapshot };
     Object.defineProperty(local, "value", { value, enumerable: false });
@@ -232,7 +268,11 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
   const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean,
     write?: { method: import("../pr-writes.ts").WriteMethod; input: Record<string, unknown> }, raw?: Effect.Effect<unknown, PullRequestProviderError>) => {
     if (!enabled || !binary || !instance.pullRequests) throw new ForgeError("unavailable");
-    const credential = await materialize(admitted, key.cwd, signal);
+    // A folder-free read is a read: writes and capability checks keep needing a checkout.
+    const unbound = folderFree(key.cwd);
+    if (unbound && write) throw new ForgeError("unavailable");
+    const place = placement(key.cwd);
+    const credential = await materialize(admitted, place.cwd, signal, place.fence);
     const host = normalizeDestination(key.host);
     if (!host || normalizeDestination(credential.origin) !== host || credential.provider !== "gitlab" ||
         !credential.value || !repository(key.repository) || !Number.isSafeInteger(key.number) || key.number < 1) throw new ForgeError("bad_request");
@@ -248,33 +288,38 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         const pipeline = input.args.length === 2 && input.args[0] === "api" && input.stdin === undefined
           ? /^projects\/([1-9][0-9]*)\/pipelines\/([1-9][0-9]*)\/bridges(?:\?[^#]*)?$/u.exec(input.args[1] ?? "") : null;
         if (!pipeline && !validCommand(input.args, input.stdin, key, host, write)) return yield* refuse("unavailable");
-        const remotes = yield* hostProcess.run({ operation: "git remotes", command: "git", args: ["remote", "-v"],
-          cwd: key.cwd, env: credentialFreeEnvironment(), timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error" }).pipe(
-          Effect.catch(() => refuse("unavailable")),
-        );
-        const fetches = remotes.stdout.split(/\r?\n/u).filter((line) => /\s\(fetch\)$/u.test(line));
-        if (fetches.length === 0 || fetches.some((line) => {
-          const match = /^([^\s]+)\s+(.+)\s+\(fetch\)$/u.exec(line);
-          const destination = match ? remoteDestination(match[2]!) : null;
-          return !destination || destination.host !== host || destination.repository !== key.repository;
-        })) return yield* refuse("bad_request");
+        if (unbound) {
+          // Bound to the URL's host and project by validCommand and --hostname; no folder is read.
+          if (!literalApiPath(input.args)) return yield* refuse("unavailable");
+        } else {
+          const remotes = yield* hostProcess.run({ operation: "git remotes", command: "git", args: ["remote", "-v"],
+            cwd: key.cwd, env: credentialFreeEnvironment(), timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error" }).pipe(
+            Effect.catch(() => refuse("unavailable")),
+          );
+          const fetches = remotes.stdout.split(/\r?\n/u).filter((line) => /\s\(fetch\)$/u.test(line));
+          if (fetches.length === 0 || fetches.some((line) => {
+            const match = /^([^\s]+)\s+(.+)\s+\(fetch\)$/u.exec(line);
+            const destination = match ? remoteDestination(match[2]!) : null;
+            return !destination || destination.host !== host || destination.repository !== key.repository;
+          })) return yield* refuse("bad_request");
+        }
         const validBinary = yield* Effect.tryPromise({ try: async () => await binaryFingerprint(binary.path) === binary.fingerprint, catch: () => safeSpawnFailure() }).pipe(
           Effect.catch(() => Effect.succeed(false)),
         );
         if (!validBinary) return yield* refuse("unavailable");
         if (credential.sourceFingerprint.startsWith(CLI_PREFIX)) {
-          const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, key.cwd, signal), catch: () => safeSpawnFailure() }).pipe(
+          const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, place.cwd, signal, place.fence), catch: () => safeSpawnFailure() }).pipe(
             Effect.catch(() => refuse("unavailable")),
           );
           if (cliFingerprint(binary, host, current) !== credential.sourceFingerprint || current !== credential.value) return yield* refuse("unavailable");
         }
         // Override v1's default-host scrubbing only after the admitted destination is proven.
-        const env = { ...credentialFreeEnvironment(), ...processInput.env, ...scrub, ...isolated, GITLAB_HOST: host, GITLAB_TOKEN: credential.value };
+        const env = { ...credentialFreeEnvironment(), ...processInput.env, ...scrub, ...isolated, ...place.fence, GITLAB_HOST: host, GITLAB_TOKEN: credential.value };
         if (pipeline) {
           // v1 can get a numeric project ID from a pipeline response. Resolve the admitted
           // repository itself first; never trust an ID from the merge-request response alone.
           const project = yield* hostProcess.run({ operation: "glab project identity", command: binary.path,
-            args: ["api", `projects/${encodeURIComponent(key.repository)}`, "--hostname", host], cwd: key.cwd,
+            args: ["api", `projects/${encodeURIComponent(key.repository)}`, "--hostname", host], cwd: place.cwd,
             env, timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error" }).pipe(
               Effect.catch(() => refuse("unavailable")),
             );
@@ -286,7 +331,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
           );
           if (!stillValid) return yield* refuse("unavailable");
           if (credential.sourceFingerprint.startsWith(CLI_PREFIX)) {
-            const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, key.cwd, signal), catch: () => safeSpawnFailure() }).pipe(
+            const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, place.cwd, signal, place.fence), catch: () => safeSpawnFailure() }).pipe(
               Effect.catch(() => refuse("unavailable")),
             );
             if (cliFingerprint(binary, host, current) !== credential.sourceFingerprint || current !== credential.value) return yield* refuse("unavailable");
@@ -307,7 +352,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
           });
           return { exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: output, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false };
         }
-        const output = yield* hostProcess.run({ ...processInput, command: binary.path,
+        const output = yield* hostProcess.run({ ...processInput, cwd: place.cwd, command: binary.path,
           args: [...input.args, "--hostname", host], env,
           maxOutputBytes: Math.min(processInput.maxOutputBytes ?? RAW_LIMIT, RAW_LIMIT), outputMode: "error",
         }).pipe(Effect.tapError((error) => {
@@ -417,7 +462,8 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     writePullRequest: (method, key, input, credential, signal) => call(key, credential, signal, false, { method, input }),
     resolveGitLabCliCredential: async (input, signal) => {
       if (!enabled || !binary) throw new ForgeError("unavailable");
-      const snapshot = await readGitLabCliCredential({ runtime, binary, ...input, signal });
+      const place = placement(input.cwd);
+      const snapshot = await readGitLabCliCredential({ runtime, binary, ...input, cwd: place.cwd, fence: place.fence, signal });
       if (snapshot.account === null) throw new ForgeError("unavailable");
       return { provider: "gitlab", origin: snapshot.origin, account: snapshot.account, sourceFingerprint: snapshot.sourceFingerprint };
     },
@@ -427,20 +473,24 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       let snapshot = request.credential;
       const host = snapshot ? normalizeDestination(snapshot.origin) : null;
       if (snapshot?.source === "glab-cli") {
-        try { snapshot = await materialize(snapshot, request.cwd ?? process.cwd(), signal); }
+        try {
+          const place = placement(request.cwd ?? process.cwd());
+          snapshot = await materialize(snapshot, place.cwd, signal, place.fence);
+        }
         catch { snapshot = undefined; }
       }
       if (active && binary && snapshot && host && snapshot.provider === "gitlab" && snapshot.value && normalizedSecureOrigin(snapshot.origin) && !signal.aborted) {
         try {
           if (await binaryFingerprint(binary.path) !== binary.fingerprint) throw new Error();
-          const cwd = request.cwd ?? process.cwd();
+          const place = placement(request.cwd ?? process.cwd());
+          const cwd = place.cwd;
           if (snapshot.sourceFingerprint.startsWith(CLI_PREFIX)) {
-            const current = await cliToken(hostProcess, binary, host, cwd, signal);
+            const current = await cliToken(hostProcess, binary, host, cwd, signal, place.fence);
             if (cliFingerprint(binary, host, current) !== snapshot.sourceFingerprint || current !== snapshot.value) throw new Error();
           }
           const result = await Effect.runPromise(Effect.result(hostProcess.run({ operation: "glab account", command: binary.path,
             args: ["api", "user", "--hostname", host], cwd,
-            env: { ...credentialFreeEnvironment(), ...scrub, ...isolated, GITLAB_HOST: host, GITLAB_TOKEN: snapshot.value },
+            env: { ...credentialFreeEnvironment(), ...scrub, ...isolated, ...place.fence, GITLAB_HOST: host, GITLAB_TOKEN: snapshot.value },
             timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error",
             classifyFailure: (stderr) => /invalid_grant|glab auth login/iu.test(stderr) ? "authentication" : null,
           })), { signal });

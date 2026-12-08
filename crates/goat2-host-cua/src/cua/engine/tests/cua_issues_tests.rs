@@ -579,3 +579,161 @@ async fn issue_4436_readback_stays_fail_closed_on_missing_baseline_incomplete_tr
     assert_eq!(stop_err.code(), "stopped_by_person");
     assert_eq!(stop_err.effect(), Effect::Unknown);
 }
+
+/// A background `type_text` that reports `window_not_key` with `keys_sent: false` makes the host
+/// read the window back once to decide between a clean refusal and an effect. When that readback
+/// already shows a change, the later `SuspectedNoop` tree confirmation must reuse it: a second
+/// whole-tree `get_window_state` only adds the wait of one more full read per refused action.
+#[cfg(unix)]
+#[tokio::test]
+async fn window_not_key_type_text_readback_is_reused_by_tree_confirmation() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-wnk-readback-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "get_window_state":
+            count = sum(1 for line in open(LOG_PATH) if '"get_window_state"' in line)
+            text_val = "mutated" if count >= 2 else ""
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Notes",
+                "window_bounds":{"x":0,"y":0,"width":800,"height":600},
+                "tree_markdown":f"- [0] AXWindow \"Notes\"\n  - [1] AXTextArea = \"{text_val}\" (Body)",
+                "elements_complete":True,"snapshot_id":f"snap-{count}",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Notes","frame":{"x":0,"y":0,"w":800,"h":600}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Body","value":text_val,"actions":["AXPress"],"frame":{"x":20,"y":500,"w":700,"h":60}}
+                ]
+            })})
+            handled = True
+        elif name == "type_text":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "code":"window_not_key",
+                "effect":"suspected_noop",
+                "keys_sent":False
+            })})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "wnk-readback-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    let obs = engine
+        .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("observe");
+    let body_ref = obs.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 1)
+        .unwrap()["ref"]
+        .clone();
+    let reads = |log: &std::path::Path| {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"get_window_state\""))
+            .count()
+    };
+    let reads_before = reads(&log);
+    // Long enough for both the readback (>= 1.5 s left) and tree confirmation (>= 5.5 s left).
+    let mut call_ctx = bound_ctx();
+    call_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let reply = engine
+        .call(
+            call_ctx,
+            AppMethod::TypeText,
+            json!({"text": "draft", "elementRef": body_ref}),
+        )
+        .await
+        .expect("type_text reply");
+    // The readback saw the change, so the tree confirms it; nothing is reported as refused.
+    assert_eq!(reply.value["category"], "confirmed", "{}", reply.value);
+    assert_eq!(
+        reads(&log) - reads_before,
+        1,
+        "one post-action window read, reused for tree confirmation"
+    );
+}
+
+/// A background `app.menu` on a window that is not key refuses with `window_not_key`, and the live
+/// driver attaches a read-first `next_call` (`get_window_state`). Re-reading the window does not
+/// make it key and another `app.menu` needs the key window too, so the refusal must point at
+/// `app.bringToFront()` (or another window) and never send the caller back to `app.menu`.
+#[cfg(unix)]
+#[tokio::test]
+async fn background_menu_window_not_key_guidance_is_not_circular() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-wnk-menu-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "invoke_menu":
+            send({"jsonrpc":"2.0","id":req_id,"result":err_result({"effect":"refused","code":"window_not_key","next_call":{"tool":"get_window_state","arguments":{"pid":42,"window_id":7}}},"window 7 is not key")})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "wnk-menu-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    let reply = engine
+        .call(
+            bound_ctx(),
+            AppMethod::InvokeMenu,
+            json!({"path": ["Window", "Untitled"]}),
+        )
+        .await
+        .expect("Tier 2 window_not_key pass-through refusal");
+    assert_eq!(reply.effect, Effect::NotSent);
+    let refusal = &reply.value["refusal"];
+    assert_eq!(refusal["refusalCode"], json!("window_not_key"), "{refusal}");
+    assert_eq!(
+        refusal["nextCall"],
+        json!("await app.bringToFront()"),
+        "{refusal}"
+    );
+    let next_step = refusal["nextStep"].as_str().unwrap_or_default();
+    assert!(next_step.contains("app.bringToFront()"), "{next_step}");
+    assert!(next_step.contains("app.endForeground()"), "{next_step}");
+    assert!(next_step.contains("candidateWindows"), "{next_step}");
+    assert!(
+        !next_step.contains("app.menu(["),
+        "window_not_key must not advise another app.menu call: {next_step}"
+    );
+    assert_eq!(refusal["recoveryAction"], json!("use_different_tool"));
+}

@@ -80,7 +80,8 @@ may emit the event.
 | Interrupt while children run | Stop holds the queue, stops wait-mode children, async children continue | same as v1, no demotion | same |
 | Restart with a run in flight | run `cancelled` with `server_restart` | `interrupted` (engine accepted or items exist) / `unknown` (nothing seen), never auto-resent | same; deliberate difference |
 | Queue edit / cancel / reorder / promote | UI and MCP | UI commands + log `input.changed`; MCP queue.* deferred | owner answer E1 |
-| thread.watch / unwatch / watch_list | MCP | deferred | owner answer E1 |
+| thread.watch / watch_list | MCP | deferred | owner answer E1 |
+| thread.unwatch | MCP | MCP for a `thread.launch` launcher: stops completed run-end wakes (failures and questions still wake); a `task.create` child keeps reporting to its parent | `crates/goat2-host-core/src/mcp/remote_dispatch/unwatch.rs` |
 | thread.report_result | MCP | MCP, outcome succeeded / failed / blocked / cancelled + summary -> parent `child.reported` | owner answer E1 |
 | Codex turn/steer RPC error | wrapped as ProviderAdapterSteerRunError, not re-queued | pending: outcome fixed by scenario steer_rpc_error_codex | follow-up-modes.md |
 

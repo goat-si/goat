@@ -313,6 +313,26 @@ impl CuaAppEngine {
             .and_then(|l| l.helper)
     }
 
+    /// After a driver start. Through a helper (it said hello) the Esc tap state comes from that
+    /// helper's overlay channel alone: [Self::helper_escape_tap_reporter] counted the tap as gone
+    /// before this start, and only the channel's `escapeTap: true` brings it back. The hello's
+    /// `inputMonitoring` is the helper's permission (a preflight, not a running tap); it is
+    /// recorded without arming a restart, since this helper just started with it. A driver
+    /// without a helper puts the host-process rules back in charge.
+    pub(super) fn apply_started_helper_escape_tap(
+        &self,
+        hello: Option<&crate::cua::driver::HelperHello>,
+    ) {
+        let Some(hello) = hello else {
+            self.helper_escape_tap.set_helper_mode(false);
+            return;
+        };
+        self.helper_escape_tap.set_helper_mode(true);
+        if let Some(granted) = hello.input_monitoring {
+            self.helper_escape_tap.record_permission(granted);
+        }
+    }
+
     /// Prompts as the grants' owner when helper grants are missing: opens the person-only
     /// request, has the helper raise macOS prompts once per run, and rechecks until grants
     /// arrive (restarting the driver so the call continues) or the cell deadline expires.
@@ -365,7 +385,7 @@ impl CuaAppEngine {
         let first = match read(false).await {
             Ok(g) => {
                 if let Some(avail) = g.input_monitoring {
-                    self.update_escape_tap_available(avail);
+                    self.note_helper_input_monitoring(avail);
                 }
                 g
             }
@@ -451,7 +471,7 @@ impl CuaAppEngine {
             };
         if should_raise_os_prompt && let Ok(g) = read(true).await {
             if let Some(avail) = g.input_monitoring {
-                self.update_escape_tap_available(avail);
+                self.note_helper_input_monitoring(avail);
             }
             if g.screen_recording {
                 let _ = self.screen_recording_guide_gate.evaluate(
@@ -547,7 +567,7 @@ impl CuaAppEngine {
             }
             if let Ok(g) = read(false).await {
                 if let Some(avail) = g.input_monitoring {
-                    self.update_escape_tap_available(avail);
+                    self.note_helper_input_monitoring(avail);
                 }
                 let complete = g.complete();
                 last = Some(g);

@@ -11,6 +11,7 @@ import { FolderIcon } from "../../components/solar";
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";
 import { V1Boundary } from "../V1Boundary";
+import { HintTooltip } from "./HintTooltip.tsx";
 
 export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }) {
   const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
@@ -37,14 +38,16 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
           {/* v1 ChatHeader.tsx:373-420 @ 916b5ccc1b2: navigate back through the parent crumb. */}
           {effectiveParent && onOpenThread ? <>
             <WorkspaceBreadcrumbItem className="min-w-0 shrink">
-              <button type="button" title={effectiveParent.title} className="min-w-0 truncate" onClick={() => onOpenThread(effectiveParent.threadId)}><WorkspaceBreadcrumbText>{effectiveParent.title}</WorkspaceBreadcrumbText></button>
+              <HintTooltip label={effectiveParent.title}><button type="button" className="min-w-0 truncate" onClick={() => onOpenThread(effectiveParent.threadId)}><WorkspaceBreadcrumbText>{effectiveParent.title}</WorkspaceBreadcrumbText></button></HintTooltip>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
           </> : null}
           <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
-            <h2 data-thread-header-title="" className="min-w-0" title={title}>
-              <WorkspaceBreadcrumbText>{title}</WorkspaceBreadcrumbText>
-            </h2>
+            <HintTooltip label={title}>
+              <h2 data-thread-header-title="" className="min-w-0">
+                <WorkspaceBreadcrumbText>{title}</WorkspaceBreadcrumbText>
+              </h2>
+            </HintTooltip>
           </WorkspaceBreadcrumbItem>
         </WorkspaceBreadcrumb>
       </div>

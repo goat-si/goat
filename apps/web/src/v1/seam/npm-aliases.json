@@ -1,5 +1,5 @@
 {
-  "//": "npm modules lifted v1 files import that GOAT 2 answers from the seam, plus v1 package modules GOAT 2 answers with a recorded delta (they win over src/v1/aliases.json); read by scripts/v1-lift.py (tsconfig.v1.paths.json) and apps/web/vite-plugin-v1.ts next to aliases.json",
+  "//": "npm modules lifted v1 files import that GOAT 2 answers from the seam, plus v1 package modules GOAT 2 answers with a recorded delta (they win over src/v1/aliases.json); read by scripts/v1-lift.py (tsconfig.v1.paths.json) and apps/web/vite-plugin-v1.ts next to aliases.json; @v1/hint-tooltip is the seam HintTooltip GOAT 2 files import outside @v1/surfaces (vite-plugin-v1.ts resolves it the same way)",
   "@tanstack/react-router": "apps/web/src/v1/seam/npm/tanstack-react-router.tsx",
   "vite-plus/test": "apps/web/src/v1/seam/npm/vite-plus-test.ts",
   "@goat/shared/goatMcpToolPresentation": "apps/web/src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts",
@@ -8,5 +8,6 @@
   "@goat/shared/chartJson": "packages/v1/shared/src/chartJson.ts",
   "@goat/shared/vizChartRuntime": "packages/v1/shared/src/vizChartRuntime.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/seam/packages/client-runtime/src/clock.ts",
-  "@noble/hashes/sha2": "apps/web/src/v1/seam/npm/noble-hashes-sha2.ts"
+  "@noble/hashes/sha2": "apps/web/src/v1/seam/npm/noble-hashes-sha2.ts",
+  "@v1/hint-tooltip": "apps/web/src/v1/seam/goat2/HintTooltip.tsx"
 }

@@ -7,12 +7,22 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   lastModalProps: null as Record<string, unknown> | null,
+  platform: "ios" as "ios" | "android",
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return mocks.platform;
+    },
+  },
+  KeyboardAvoidingView: (props: { children?: ReactNode; behavior?: string }) => (
+    <div data-testid="keyboard-avoiding-view" data-behavior={props.behavior}>
+      {props.children}
+    </div>
+  ),
   Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
     if (props.visible) {
       mocks.lastModalProps = props;
@@ -20,8 +30,10 @@ vi.mock("react-native", () => ({
     }
     return null;
   },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: {
     children?: ReactNode;
@@ -30,6 +42,7 @@ vi.mock("react-native", () => ({
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
@@ -37,6 +50,7 @@ vi.mock("react-native", () => ({
     <button
       type="button"
       data-testid={props.testID}
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
@@ -256,6 +270,56 @@ describe("ThreadListFilters project picker scaling", () => {
     expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
 
     act(() => root.unmount());
+  });
+
+  it("supports edge-to-edge backdrop dismissal and keyboard avoidance on Android", () => {
+    mocks.platform = "android";
+    const projects = Array.from({ length: PROJECT_PICKER_SHEET_THRESHOLD + 2 }, (_, i) => ({
+      key: `proj-${i + 1}`,
+      label: `Project ${i + 1}`,
+    }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <ThreadListFilters
+            gutter={16}
+            environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac Studio" }]}
+            projects={projects}
+            selectedEnvironmentId={null}
+            selectedProjectKey={null}
+            onEnvironmentChange={vi.fn()}
+            onProjectChange={vi.fn()}
+          />,
+        );
+      });
+
+      const trigger = host.querySelector(
+        '[data-testid="thread-filters-project-picker-trigger"]',
+      ) as HTMLButtonElement;
+      act(() => trigger.click());
+
+      expect(mocks.lastModalProps?.navigationBarTranslucent).toBe(true);
+      expect(host.querySelector('[data-testid="keyboard-avoiding-view"]')).not.toBeNull();
+
+      const backdrop = host.querySelector(
+        '[data-testid="project-picker-backdrop"]',
+      ) as HTMLButtonElement | null;
+      const sheet = host.querySelector('[data-testid="project-picker-sheet"]') as HTMLDivElement | null;
+      expect(backdrop).not.toBeNull();
+      expect(backdrop?.className).toContain("absolute");
+      expect(backdrop?.className).toContain("inset-0");
+      expect(backdrop?.className).not.toContain("flex-1");
+      expect(sheet?.className).toContain("h-[85%]");
+      expect(sheet?.className).toContain("max-h-[85%]");
+      expect(sheet?.className).not.toContain("flex-1");
+      act(() => backdrop?.click());
+      expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
+    } finally {
+      mocks.platform = "ios";
+      act(() => root.unmount());
+    }
   });
 });
 

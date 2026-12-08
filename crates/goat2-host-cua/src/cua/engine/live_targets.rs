@@ -66,6 +66,61 @@ impl CuaAppEngine {
         }
     }
 
+    /// The title a read last saw on this thread's live target window, if any.
+    pub(super) fn live_target_title(
+        &self,
+        thread: &ThreadId,
+        pid: u32,
+        window_id: u64,
+    ) -> Option<String> {
+        let map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(thread)?
+            .iter()
+            .find(|e| e.pid == pid && e.window_id == window_id)?
+            .window_title
+            .clone()
+    }
+
+    /// Records the bound window as a live target again when an admitted read finds it missing
+    /// (a privacy refusal removed it). Callers run this only after the read passed its privacy
+    /// check, never for a refused one.
+    pub(super) fn restore_live_target_if_missing(
+        &self,
+        thread: &ThreadId,
+        bound: &BoundWindow,
+        window_title: Option<&str>,
+    ) {
+        let Ok(pid) = u32::try_from(bound.pid) else {
+            return;
+        };
+        if bound.window_id == 0 {
+            return;
+        }
+        let present = self
+            .live_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.pid == pid && e.window_id == bound.window_id)
+            });
+        if present {
+            return;
+        }
+        self.record_live_target(crate::cua::live_frames::LiveTargetInfo {
+            thread_id: thread.clone(),
+            pid,
+            window_id: bound.window_id,
+            app_id: bound.app_id.clone(),
+            bundle_id: bound.bundle_id.clone(),
+            app_name: None,
+            window_title: window_title.map(str::to_owned),
+            updated_at_ms: now_ms(),
+        });
+    }
+
     pub(super) fn remove_live_target(&self, thread: &ThreadId, pid: u32, window_id: u64) {
         let mut changed = false;
         {

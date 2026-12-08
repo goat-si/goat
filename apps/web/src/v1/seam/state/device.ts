@@ -756,6 +756,24 @@ export async function deviceAndroidResume(input: { serial: string; hostId?: stri
   return result;
 }
 
+/** Operator grant or revoke of agent control on a physical Android phone (`POST /api/device/android/control-mode`). */
+export async function deviceAndroidControlMode(
+  input: { serial: string; allowControl: boolean; hostId?: string },
+  environmentId?: EnvironmentId,
+) {
+  const serial = input.serial.trim();
+  if (!serial) throw new Error("Device serial is required.");
+  const result = await deviceMutation<{ ok?: boolean; serial?: string; allowControl?: boolean; message?: unknown }>(
+    "/api/device/android/control-mode",
+    { serial, allowControl: input.allowControl, ...(input.hostId ? { hostId: input.hostId } : {}) },
+    environmentId,
+  );
+  if (result.ok === false) {
+    throw new Error(typeof result.message === "string" && result.message.trim() ? result.message : "The host did not change control of the device.");
+  }
+  return result;
+}
+
 export const deviceEnvironment = {
   adbPair: makeDeviceCommand("device.adbPair", (env, input: { address: string; pairingCode: string }) => deviceAdbPair(input, env)),
   adbConnect: makeDeviceCommand("device.adbConnect", (env, input: { address: string }) => deviceAdbConnect(input, env)),
@@ -768,6 +786,7 @@ export const deviceEnvironment = {
   pause: makeDeviceCommand("device.pause", (env, input: { deviceId: string; hostId?: string }) => devicePause(input, env)),
   resume: makeDeviceCommand("device.resume", (env, input: { deviceId: string; hostId?: string }) => deviceResume(input, env)),
   androidResume: makeDeviceCommand("device.androidResume", (env, input: { serial: string; hostId?: string }) => deviceAndroidResume(input, env)),
+  androidControlMode: makeDeviceCommand("device.androidControlMode", (env, input: { serial: string; allowControl: boolean; hostId?: string }) => deviceAndroidControlMode(input, env)),
   list: makeDeviceCommand<DeviceListInput, DeviceServiceState>("device.list", (envId, input) =>
     deviceList(input, envId),
   ),

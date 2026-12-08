@@ -576,6 +576,9 @@ impl CuaAppEngine {
             // CUA-N1: mutations NEVER auto-rebind to another window (100% fail-closed), but when
             // `window_not_key` / `window_id_not_found` hits a hidden or closed ghost window, attach
             // structured `candidateWindows` for the same PID so the caller can recover in 1 step.
+            // A `window_not_key` on a window still on screen usually means another window of the
+            // app holds key focus in front of it (an alert or app-modal dialog): name the app's
+            // other on-screen windows, front first, so that window is not invisible to the caller.
             let raw_code = driver_refusal_code(&envelope);
             let ghost_mutation_candidate =
                 matches!(raw_code, Some("window_not_key" | "window_id_not_found"))
@@ -601,18 +604,23 @@ impl CuaAppEngine {
                         .iter()
                         .find(|w| w.window_id == bound_wid)
                         .is_some_and(|w| w.is_on_screen);
-                    if !current_on_screen {
-                        let live_candidates =
-                            crate::cua::desktop::window_replace::live_replacement_candidates(
-                                bound_pid, bound_wid, &listed,
+                    let live_candidates = if !current_on_screen {
+                        crate::cua::desktop::window_replace::live_replacement_candidates(
+                            bound_pid, bound_wid, &listed,
+                        )
+                    } else if raw_code == Some("window_not_key") {
+                        crate::cua::desktop::window_replace::on_screen_alternatives(
+                            bound_pid, bound_wid, &listed,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    if !live_candidates.is_empty() {
+                        error.candidate_windows =
+                            crate::cua::desktop::gone_hint::candidate_windows_from(
+                                &live_candidates,
+                                bound_wid,
                             );
-                        if !live_candidates.is_empty() {
-                            error.candidate_windows =
-                                crate::cua::desktop::gone_hint::candidate_windows_from(
-                                    &live_candidates,
-                                    bound_wid,
-                                );
-                        }
                     }
                 }
             }

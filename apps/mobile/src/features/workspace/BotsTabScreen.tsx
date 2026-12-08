@@ -7,7 +7,7 @@ import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat/contracts
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { Alert, AppState, ScrollView, Pressable, View } from "react-native";
+import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -46,6 +46,7 @@ import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHead
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
+import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
 
 const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
 /** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
@@ -379,10 +380,17 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     };
   }, [mount]);
 
-  const bottomClearance = museDockBottomClearance({
-    bottomInset: insets.bottom,
-    showsComposer: true,
-  });
+  const bottomClearance =
+    Platform.OS === "android"
+      ? resolveWorkspaceTabBottomClearance({
+          platform: Platform.OS,
+          bottomInset: insets.bottom,
+          showsComposer: true,
+        })
+      : museDockBottomClearance({
+          bottomInset: insets.bottom,
+          showsComposer: true,
+        });
 
   const environmentLabelById = new Map<string, string>();
   for (const env of workspace.environments) {

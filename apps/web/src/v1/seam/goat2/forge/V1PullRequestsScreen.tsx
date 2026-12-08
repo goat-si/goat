@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
@@ -23,7 +24,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
-import { summaryToRef, useForgePort } from "./forgePort.ts";
+import { summaryToRef, useForgePort, usePortSupport } from "./forgePort.ts";
 import { usePullRequestPushRows } from "./pullRequestPushRows.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
@@ -155,21 +156,20 @@ export function V1PullRequestsScreen({
   const [detailMaximized, setDetailMaximized] = useState(false);
   const [enrichmentByKey, setEnrichmentByKey] = useState<Record<string, PullRequestRowEnrichment>>({});
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const externalSearchRefHolder = useRef(externalSearchInputRef);
-  externalSearchRefHolder.current = externalSearchInputRef;
+  const externalSearchRefHolder = useLatestRef(externalSearchInputRef);
   const requestSeqRef = useRef(0);
   const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
-  const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, port.supportsPullRequestListInvolvement?.() === true, search.scope === "github");
+  // Read through the port's store: a plain call in render would be cached by the port's identity once compiled.
+  const supportsListInvolvement = usePortSupport(port, (current) => current.supportsPullRequestListInvolvement?.());
+  const supportsIssueWrite = usePortSupport(port, (current) => current.supportsIssueWrite?.());
+  const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, supportsListInvolvement, search.scope === "github");
   if (availableInvolvement !== effectiveFilters.involvement) setFilters({ ...effectiveFilters, involvement: availableInvolvement });
   const userDismissedDetailRef = useRef(false);
-  const selectedEntryRef = useRef<ListedPullRequest | null>(null);
-  const detailMaximizedRef = useRef(false);
-  const orderedEntriesRef = useRef<ReadonlyArray<ListedPullRequest>>([]);
+  const selectedEntryRef = useLatestRef(selectedEntry);
+  const detailMaximizedRef = useLatestRef(detailMaximized);
   const prefetchedDetailKeysRef = useRef(new Set<string>());
   const prefetchedLabelKeysRef = useRef(new Set<string>());
   const intentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  selectedEntryRef.current = selectedEntry;
-  detailMaximizedRef.current = detailMaximized;
 
   const hydrateEntryEnrichment = (
     key: string,
@@ -274,8 +274,7 @@ export function V1PullRequestsScreen({
     prefetchEntryEnrichment(entry);
   };
 
-  const handleRowIntentRef = useRef(handleRowIntent);
-  handleRowIntentRef.current = handleRowIntent;
+  const handleRowIntentRef = useLatestRef(handleRowIntent);
 
   // ratchet-allow react-effect-hooks -- debounces search query changes before querying host pull_request_list
   useEffect(() => {
@@ -284,85 +283,6 @@ export function V1PullRequestsScreen({
     const timer = setTimeout(() => setSubmittedQuery(trimmed), 220);
     return () => clearTimeout(timer);
   }, [filters.query, submittedQuery]);
-
-  // ratchet-allow react-effect-hooks -- binds Cmd/Ctrl+F search focus, J/K/Arrow row triage, and Escape to close detail pane
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "f" &&
-        !detailMaximizedRef.current
-      ) {
-        event.preventDefault();
-        const searchTarget = externalSearchRefHolder.current?.current ?? searchInputRef.current;
-        searchTarget?.focus();
-        searchTarget?.select();
-        return;
-      }
-      if (
-        isCommandPaletteOpen() ||
-        document.querySelector('[role="dialog"], [data-command-palette-open="true"], [data-popup][data-open]')
-      ) {
-        return;
-      }
-      if (event.key === "Escape" && !event.repeat && selectedEntryRef.current !== null) {
-        event.preventDefault();
-        event.stopPropagation();
-        userDismissedDetailRef.current = true;
-        setSelectedEntry(null);
-        setDetailMaximized(false);
-        return;
-      }
-      if (
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !isEditableKeyboardTarget(event.target)
-      ) {
-        const key = event.key;
-        const delta =
-          key === "ArrowDown" || (!event.shiftKey && key.toLowerCase() === "j")
-            ? 1
-            : key === "ArrowUp" || (!event.shiftKey && key.toLowerCase() === "k")
-              ? -1
-              : 0;
-        if (delta !== 0) {
-          const ordered = orderedEntriesRef.current;
-          if (ordered.length === 0) return;
-          event.preventDefault();
-          const currentSelected = selectedEntryRef.current;
-          const currentIndex = currentSelected
-            ? ordered.findIndex((item) => item.key === currentSelected.key)
-            : -1;
-          const nextIndex =
-            currentIndex === -1
-              ? delta > 0
-                ? 0
-                : ordered.length - 1
-              : Math.max(0, Math.min(ordered.length - 1, currentIndex + delta));
-          const next = ordered[nextIndex];
-          if (next) {
-            userDismissedDetailRef.current = false;
-            selectedEntryRef.current = next;
-            setSelectedEntry(next);
-            handleRowIntentRef.current(next);
-            scrollPullRequestRowIntoView(next.key);
-          }
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      if (intentTimerRef.current !== null) {
-        clearTimeout(intentTimerRef.current);
-        intentTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // ratchet-allow react-effect-hooks -- queries host pull_request_list across registered workspace projects when scope or filters change
   useEffect(() => {
@@ -572,7 +492,7 @@ export function V1PullRequestsScreen({
     if (!listPullRequests || loadingMore || continuablePages.length === 0) return;
     setLoadingMore(true);
     const seq = requestSeqRef.current;
-    try {
+    await (async () => {
       const settled = await Promise.allSettled(
         continuablePages.map(async (page) => {
           const result = await listPullRequests({
@@ -641,9 +561,9 @@ export function V1PullRequestsScreen({
         );
         return [...kept, ...failedByProject.values()];
       });
-    } finally {
+    })().finally(() => {
       if (requestSeqRef.current === seq) setLoadingMore(false);
-    }
+    });
   };
 
   const enrichedEntries = entries.map((entry) => {
@@ -663,7 +583,87 @@ export function V1PullRequestsScreen({
     involvementKeys !== null && filters.involvement === "all"
       ? partitionPullRequestsByInvolvement(visibleEntries, involvementKeys)
       : groupPullRequests(visibleEntries);
-  orderedEntriesRef.current = displayGroups.flatMap((group) => group.entries);
+  const orderedEntriesRef = useLatestRef<ReadonlyArray<ListedPullRequest>>(displayGroups.flatMap((group) => group.entries));
+
+  // ratchet-allow react-effect-hooks -- binds Cmd/Ctrl+F search focus, J/K/Arrow row triage, and Escape to close detail pane
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f" &&
+        !detailMaximizedRef.current
+      ) {
+        event.preventDefault();
+        const searchTarget = externalSearchRefHolder.current?.current ?? searchInputRef.current;
+        searchTarget?.focus();
+        searchTarget?.select();
+        return;
+      }
+      if (
+        isCommandPaletteOpen() ||
+        document.querySelector('[role="dialog"], [data-command-palette-open="true"], [data-popup][data-open]')
+      ) {
+        return;
+      }
+      if (event.key === "Escape" && !event.repeat && selectedEntryRef.current !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        userDismissedDetailRef.current = true;
+        setSelectedEntry(null);
+        setDetailMaximized(false);
+        return;
+      }
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableKeyboardTarget(event.target)
+      ) {
+        const key = event.key;
+        const delta =
+          key === "ArrowDown" || (!event.shiftKey && key.toLowerCase() === "j")
+            ? 1
+            : key === "ArrowUp" || (!event.shiftKey && key.toLowerCase() === "k")
+              ? -1
+              : 0;
+        if (delta !== 0) {
+          const ordered = orderedEntriesRef.current;
+          if (ordered.length === 0) return;
+          event.preventDefault();
+          const currentSelected = selectedEntryRef.current;
+          const currentIndex = currentSelected
+            ? ordered.findIndex((item) => item.key === currentSelected.key)
+            : -1;
+          const nextIndex =
+            currentIndex === -1
+              ? delta > 0
+                ? 0
+                : ordered.length - 1
+              : Math.max(0, Math.min(ordered.length - 1, currentIndex + delta));
+          const next = ordered[nextIndex];
+          if (next) {
+            userDismissedDetailRef.current = false;
+            selectedEntryRef.current = next;
+            setSelectedEntry(next);
+            handleRowIntentRef.current(next);
+            scrollPullRequestRowIntoView(next.key);
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (intentTimerRef.current !== null) {
+        clearTimeout(intentTimerRef.current);
+        intentTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const availableHosts = extractPullRequestHosts(entries);
   const availableAuthors = extractPullRequestAuthors(entries);
   const anyNonDefaultFilter = hasAnyNonDefaultFilter(scopedFilters);
@@ -717,7 +717,7 @@ export function V1PullRequestsScreen({
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
             <div><Button size="xs" variant="outline" onClick={() => setShowIssues(true)}>{webT("pullRequestPanel.issues")}</Button></div>
             <V1PullRequestsToolbar
-              filters={scopedFilters} supportsListInvolvement={port.supportsPullRequestListInvolvement?.() === true}
+              filters={scopedFilters} supportsListInvolvement={supportsListInvolvement}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
               availableAuthors={availableAuthors}
@@ -731,7 +731,7 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
             />
-            {enabled && port.supportsIssueWrite?.() && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
+            {enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">

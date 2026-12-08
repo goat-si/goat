@@ -1,5 +1,6 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // GOAT 2 seam (G20): Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2).
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { CommandPalette } from "../../../components/CommandPalette";
 import { overlayModeForCommand } from "../../../components/CommandPalette.logic";
 import { resolveShortcutCommand } from "../../../keybindings";
@@ -15,8 +16,7 @@ import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
 export type V1CommandPaletteProps = PaletteHostPort;
 
 export function V1CommandPalette(props: V1CommandPaletteProps) {
-  const latestRef = useRef<PaletteHostPort>(props);
-  latestRef.current = props;
+  const latestRef = useLatestRef(props);
 
   // Keep a stable object identity while reactive fields are unchanged,
   // and update synchronously via useLayoutEffect so consumers subscribed to usePalettePort() see the port on render 1.

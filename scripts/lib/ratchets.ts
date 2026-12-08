@@ -15,6 +15,8 @@ import {
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
+import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
+import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
 
@@ -44,6 +46,8 @@ export const RATCHET_IDS = [
   "windows-split-paths",
   "os-side-effect-apis",
   "prompt-budget",
+  "react-compiler-bailouts",
+  "react-compiler-unlisted-bailouts",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -108,6 +112,10 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
   "prompt-budget":
     "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)",
+  "react-compiler-bailouts":
+    "apps/web/src components and hooks React Compiler leaves uncompiled (fresh identities every render; scripts/react-compiler-bailouts.ts)",
+  "react-compiler-unlisted-bailouts":
+    "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -634,6 +642,8 @@ export function measureRepoRatchets(
     "windows-split-paths": [],
     "os-side-effect-apis": [],
     "prompt-budget": [],
+    "react-compiler-bailouts": [],
+    "react-compiler-unlisted-bailouts": [],
   };
 
   for (const file of files) {
@@ -652,33 +662,11 @@ export function measureRepoRatchets(
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
+  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot));
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
   return byRatchet;
-}
-
-/** One finding per .rs file under crates/goat2-host/src, weighted by its line count. */
-export function measureHostFacadeLines(repoRoot: string): RatchetFinding[] {
-  const raw = NodeChildProcess.execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src"],
-    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const findings: RatchetFinding[] = [];
-  for (const entry of raw.split("\0")) {
-    if (!entry.endsWith(".rs")) continue;
-    let text: string;
-    try {
-      text = NodeFS.readFileSync(NodePath.join(repoRoot, entry), "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // a tracked deletion
-      throw error;
-    }
-    const lines = countLines(text);
-    findings.push({ ratchet: "goat2-host-src-lines", file: entry, line: lines, detail: `${lines} lines`, weight: lines });
-  }
-  return findings.sort((a, b) => b.line - a.line);
 }
 
 interface LayerReport {

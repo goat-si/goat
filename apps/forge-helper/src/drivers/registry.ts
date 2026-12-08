@@ -1,4 +1,5 @@
 import type { ServerSettings } from "../../../../packages/v1/contracts/src/settings.ts";
+import { isAbsolute } from "node:path";
 import { ForgeError, hasOnlyKeys, isObject, type ForgeDriver, type ForgeProviderStatus } from "../protocol.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
@@ -19,12 +20,18 @@ const destination = (value: unknown): value is string => {
 export interface V1Settings {
   readonly sourceControlHosts: Readonly<Record<string, Record<string, unknown>>>;
   readonly trustedHosts: Readonly<Record<string, readonly string[]>>;
+  /** The host's credential context folder (its data folder): a GitLab read from exactly this
+   * folder names its merge request by URL and is read without a checkout. */
+  readonly credentialContext?: string;
 }
 
 /** Closed and value-free settings boundary. Credentials can only enter on a request snapshot. */
 export function parseV1Settings(seed: unknown): V1Settings {
   if (seed === undefined) return { sourceControlHosts: {}, trustedHosts: {} };
-  if (!isObject(seed) || !hasOnlyKeys(seed, ["sourceControlHosts", "trustedHosts"])) return bad();
+  if (!isObject(seed) || !hasOnlyKeys(seed, ["sourceControlHosts", "trustedHosts", "credentialContext"])) return bad();
+  const context = seed.credentialContext;
+  if (context !== undefined && (typeof context !== "string" || context.length === 0 || context.length > 4096 ||
+      context !== context.trim() || /\p{Cc}/u.test(context) || !isAbsolute(context))) return bad();
   const hostsInput = seed.sourceControlHosts === undefined ? {} : seed.sourceControlHosts;
   const trustedInput = seed.trustedHosts === undefined ? {} : seed.trustedHosts;
   if (!isObject(hostsInput) || !isObject(trustedInput)) return bad();
@@ -55,7 +62,8 @@ export function parseV1Settings(seed: unknown): V1Settings {
     if (!kinds.has(kind) || !Array.isArray(value) || !value.every(destination)) return bad();
     trusted.push([kind, [...value]]);
   }
-  return { sourceControlHosts: Object.fromEntries(hosts), trustedHosts: Object.fromEntries(trusted) };
+  return { sourceControlHosts: Object.fromEntries(hosts), trustedHosts: Object.fromEntries(trusted),
+    ...(context === undefined ? {} : { credentialContext: context }) };
 }
 
 export interface V1Driver extends ForgeDriver { dispose(): Promise<void> }
@@ -77,7 +85,8 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
     "cursor-origin": async () => (await import("./cursor-origin.ts")).createCursorOriginAdapter,
     gitlab: async () => {
       const { makeGitLabAdapter } = await import("./gitlab.ts");
-      return (shared, signal) => makeGitLabAdapter(shared, signal ? { signal } : {});
+      const context = settings.credentialContext === undefined ? {} : { credentialContext: settings.credentialContext };
+      return (shared, signal) => makeGitLabAdapter(shared, { ...context, ...(signal ? { signal } : {}) });
     },
     gitcafe: async () => (await import("./gitcafe.ts")).createGitCafeAdapter,
     forgejo: async () => (await import("./forgejo.ts")).createForgejoAdapter,

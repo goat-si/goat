@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT 1 CuaSetupDialog.logic.ts:113-122 and CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2.
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
 // C5-44 identifies the app whose grants are reported; v1 passes a target to MacPermissions.ts:31-43 @ 916b5ccc1b2.
@@ -136,8 +137,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
-  const grantsRef = useRef<ComputerUsePermissions | null>(null);
-  grantsRef.current = grants;
+  const grantsRef = useLatestRef(grants);
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
   const pollEpochRef = useRef(0);
   useEffect(() => {

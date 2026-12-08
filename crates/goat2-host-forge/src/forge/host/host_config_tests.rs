@@ -393,6 +393,54 @@ fn a_headless_install_uses_the_forge_helper_and_node_beside_the_host() {
     );
 }
 
+// An explicit-URL read from a thread folder that is not on this host runs from the host's data
+// folder (credential_context_cwd); the helper must know that folder so it reads such a request
+// from the URL's own destination instead of looking for a checkout there.
+#[tokio::test]
+async fn the_production_helper_learns_the_host_credential_context_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, entry) = if cfg!(windows) {
+        (r"C:\node\node.exe", r"C:\goat\forge-helper\main.js")
+    } else {
+        ("/opt/node/bin/node", "/opt/goat/forge-helper/main.js")
+    };
+    let cfg = helper_config_from_vars(
+        Some(OsString::from(node)),
+        Some(OsString::from(entry)),
+        None,
+        None,
+    )
+    .expect("helper config");
+    let cfg = helper_config_with_credential_context(cfg, dir.path());
+    assert_eq!(cfg.initialize["protocol"], json!(1));
+    assert_eq!(cfg.initialize["driver"], json!("v1"));
+    assert_eq!(
+        cfg.initialize["settings"]["credentialContext"],
+        json!(dir.path().to_str().unwrap()),
+        "{}",
+        cfg.initialize
+    );
+    let host = ForgeHost::open(
+        dir.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    assert_eq!(
+        host.credential_context_cwd(Path::new("repo/x")).await,
+        dir.path(),
+        "reads from a foreign folder run from the folder the helper was told about"
+    );
+    let absent = dir.path().join("elsewhere").join("repo");
+    assert_eq!(
+        host.credential_context_cwd(&absent).await,
+        dir.path(),
+        "an absolute folder that does not exist here is another machine's"
+    );
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    assert_eq!(host.credential_context_cwd(&checkout).await, checkout);
+}
+
 #[test]
 fn helper_config_from_vars_parses_run_as_node_and_serves_forge() {
     let node_path = if cfg!(windows) {

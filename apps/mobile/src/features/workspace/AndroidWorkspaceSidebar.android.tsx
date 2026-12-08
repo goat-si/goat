@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { AccountMenuPopover } from "./AccountMenuPopover";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
@@ -15,6 +16,8 @@ export function AndroidWorkspaceSidebar(props: {
 }) {
   const workspace = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
+  const { themeAppearance, themeId, systemColorsActive } = useAppearancePreferences();
+  const themeResetKey = `${themeAppearance}:${themeId}:${systemColorsActive ? "1" : "0"}`;
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const openAccountMenu = () => setAccountMenuOpen(true);
   const closeAccountMenu = () => setAccountMenuOpen(false);
@@ -24,6 +27,7 @@ export function AndroidWorkspaceSidebar(props: {
       <WorkspaceTabPanes
         tabs={NAVIGATION_TAB_ORDER}
         selected={workspace.state.selectedTab}
+        resetKey={themeResetKey}
         renderTab={(tab) =>
           tab === "bots" ? (
             (props.bots ?? props.children)

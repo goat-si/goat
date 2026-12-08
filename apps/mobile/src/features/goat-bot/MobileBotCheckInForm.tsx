@@ -133,11 +133,12 @@ export function MobileBotCheckInForm(props: {
           mode="time"
           display={Platform.OS === "ios" ? "spinner" : "default"}
           onDismiss={() => setPickingTime(false)}
-          onValueChange={(_, selected) =>
+          onValueChange={(_, selected) => {
+            if (Platform.OS === "android") setPickingTime(false);
             setTimeOfDay(
               `${String(selected.getHours()).padStart(2, "0")}:${String(selected.getMinutes()).padStart(2, "0")}`,
-            )
-          }
+            );
+          }}
         />
       ) : null}
       <View className="flex-row flex-wrap gap-2">

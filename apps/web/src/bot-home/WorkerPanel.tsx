@@ -13,6 +13,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
 import { WorkFold } from "../threads/ThreadMode.tsx";
 import { V1BotMarkdown } from "@v1/surfaces";
+import { HintTooltip } from "@v1/hint-tooltip";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { taskListState } from "./taskListState.ts";
 
@@ -156,18 +157,19 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
 
   const header = (
     <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", justifyContent: "space-between" }}>
-      <button
-        type="button"
-        aria-label={copy.peekBack}
-        title={copy.peekBack}
-        onClick={onBack}
-        style={{ ...iconButtonStyle, height: 28, width: 28 }}
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-          <path d="m12 19-7-7 7-7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M19 12H5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
+      <HintTooltip label={copy.peekBack}>
+        <button
+          type="button"
+          aria-label={copy.peekBack}
+          onClick={onBack}
+          style={{ ...iconButtonStyle, height: 28, width: 28 }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+            <path d="m12 19-7-7 7-7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M19 12H5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </HintTooltip>
       <div style={{ boxSizing: "border-box", display: "flex", gap: 2 }}>
         {card ? (
           <button
@@ -185,18 +187,19 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
             {copy.peekOpenInThreads}
           </button>
         ) : null}
-        <button
-          type="button"
-          aria-label={copy.peekCloseThread}
-          title={copy.peekCloseThread}
-          onClick={onBack}
-          style={iconButtonStyle}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <path d="M18 6 6 18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="m6 6 12 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
+        <HintTooltip label={copy.peekCloseThread}>
+          <button
+            type="button"
+            aria-label={copy.peekCloseThread}
+            onClick={onBack}
+            style={iconButtonStyle}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+              <path d="M18 6 6 18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m6 6 12 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </HintTooltip>
       </div>
     </div>
   );

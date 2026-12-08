@@ -18,6 +18,7 @@ const DIALOG_BACKGROUND_DRAWABLE = `<?xml version="1.0" encoding="utf-8"?>
     android:insetBottom="16dp">
   <shape android:shape="rectangle">
     <solid android:color="@color/alert_dialog_background" />
+    <stroke android:width="1dp" android:color="@color/alert_dialog_border" />
     <corners android:radius="24dp" />
   </shape>
 </inset>
@@ -27,6 +28,7 @@ const colorsFor = (appearance) => {
   const variables = themeVariables[appearance];
   return {
     background: variables["--color-card"],
+    border: variables["--color-border"],
     text: variables["--color-foreground"],
     secondaryText: variables["--color-foreground-secondary"],
     buttonText: variables["--color-primary-text"],
@@ -70,6 +72,10 @@ function withAlertDialogStyles(config) {
           { _: "@drawable/alert_dialog_background", $: { name: "android:windowBackground" } },
           { _: "@color/alert_dialog_secondary_text", $: { name: "android:textColorPrimary" } },
           { _: "@color/alert_dialog_secondary_text", $: { name: "android:textColorSecondary" } },
+          { _: "@color/alert_dialog_text", $: { name: "textColorAlertDialogListItem" } },
+          { _: "@color/alert_dialog_text", $: { name: "android:textColorAlertDialogListItem" } },
+          { _: "@color/alert_dialog_button_text", $: { name: "colorAccent" } },
+          { _: "@color/alert_dialog_button_text", $: { name: "android:colorAccent" } },
           // Theme fontFamily covers text views without their own font, including the message body.
           { _: "sans-serif", $: { name: "android:fontFamily" } },
           // AppCompat titles use android:windowTitleStyle; there is no unprefixed equivalent.
@@ -109,6 +115,10 @@ function assignColors(colorsResource, palette) {
   result = AndroidConfig.Colors.assignColorValue(result, {
     name: "alert_dialog_background",
     value: palette.background,
+  });
+  result = AndroidConfig.Colors.assignColorValue(result, {
+    name: "alert_dialog_border",
+    value: palette.border,
   });
   result = AndroidConfig.Colors.assignColorValue(result, {
     name: "alert_dialog_text",

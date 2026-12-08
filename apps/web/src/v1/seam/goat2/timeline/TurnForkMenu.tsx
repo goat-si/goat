@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { GitBranchIcon, GitForkIcon } from "../../../components/solar";
 import { useWebT } from "../../../../i18n/index.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 
 export interface TurnForkMenuState {
   readonly sourceThreadId: string;
@@ -32,6 +33,9 @@ export function TurnForkMenu({
 }: TurnForkMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const t = useWebT();
+  // Read through a ref: the parent passes `onClose` inline, and keying the effect on it re-ran the initial focus on
+  // every parent render, pulling keyboard focus back to the first item while a reply streamed.
+  const onCloseRef = useLatestRef(onClose);
 
   // ratchet-allow react-effect-hooks -- manages menu initial focus and window Escape/outside-click dismissal listeners
   useEffect(() => {
@@ -41,7 +45,7 @@ export function TurnForkMenu({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -57,7 +61,7 @@ export function TurnForkMenu({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Node && menuRef.current?.contains(target)) return;
-      onClose();
+      onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -65,7 +69,7 @@ export function TurnForkMenu({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [onClose, state]);
+  }, [onCloseRef, state]);
 
   const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1024;
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 768;
