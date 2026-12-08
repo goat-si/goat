@@ -1617,6 +1617,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
         | Command::DeviceSettings { .. }
+        | Command::FleetRouting { .. }
         | Command::ListBots { .. }
         | Command::ListDesktopApps { .. }
         | Command::RevokeComputerUseApp { .. }

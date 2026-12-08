@@ -1057,6 +1057,126 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "FleetRoutingRequest": {
+      "description": "One Fleet > Routing step on the machine named by the frame.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Remote MCP Connect status and its client tokens (`GET /api/fleet/remote-mcp/status`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect on or off, or change its default scope\n(`POST /api/fleet/remote-mcp/settings`).",
+          "properties": {
+            "defaultScope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpSettings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create one client token (`POST /api/fleet/remote-mcp/grants`). The answer carries the token\nonce, for the person to paste into their MCP client.",
+          "properties": {
+            "confirmAutonomous": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpGrant",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "scope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "ttlDays": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "scope",
+            "ttlDays"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Revoke one client token (`POST /api/fleet/remote-mcp/revoke`).",
+          "properties": {
+            "grantId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "remoteMcpRevoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grantId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect off and revoke every client token\n(`POST /api/fleet/remote-mcp/revoke-all`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpRevokeAll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FollowUpModeKnown": {
       "enum": [
         "steer",
@@ -12620,6 +12740,39 @@
         "clientRequestId",
         "penNodeId",
         "deviceId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Fleet > Routing on another Pen-linked machine (only sent with `machine`, when\n`host_status.remoteFleetRouting`): one Remote MCP Connect step of that machine, the same as its\nlocal `/api/fleet/remote-mcp/*` route of that name. Answer: `command_result` with `fleetRouting`\n(that route's JSON; a new client token once, never kept). Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/FleetRoutingRequest"
+        },
+        "type": {
+          "const": "fleet_routing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },

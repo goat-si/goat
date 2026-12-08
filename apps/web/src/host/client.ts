@@ -619,6 +619,8 @@ export class HostClient {
   private remoteArtifacts = false;
   /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
   private remoteBots = false;
+  /** host_status.remoteFleetRouting: this host runs Fleet > Routing's Remote MCP Connect on another machine (fleet_routing with machine). */
+  private remoteFleetRouting = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -833,6 +835,7 @@ export class HostClient {
       this.remoteSecrets = caps?.remoteSecrets === true;
       this.remoteArtifacts = caps?.remoteArtifacts === true;
       this.remoteBots = caps?.remoteBots === true;
+      this.remoteFleetRouting = caps?.remoteFleetRouting === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2243,6 +2246,10 @@ export class HostClient {
     if (body.type.startsWith("memory_") && body.type !== "memory_turn_receipt") {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteMemory ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (body.type === "fleet_routing") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteFleetRouting ? remoteSettingsOutdatedError(target) : null;
     }
     if (HostClient.REMOTE_BOT_COMMAND_TYPES.has(body.type)) {
       const target = (body as { machine?: MachineRef }).machine;

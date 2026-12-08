@@ -2592,6 +2592,9 @@ export class FakeHost implements Transport {
       case "list_bots":
         // Settings > Bots & Channels on another machine: the demo has none.
         return this.fail("not_available", "another machine's bots are not available in the demo");
+      case "fleet_routing":
+        // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
+        return this.fail("not_available", "another machine's Remote MCP Connect is not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });

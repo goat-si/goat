@@ -1748,6 +1748,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_computer_use: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES].
     supports_ui_remote_devices: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING].
+    supports_ui_remote_fleet_routing: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY].
     supports_ui_remote_memory: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS].
@@ -2190,6 +2192,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
+        supports_ui_remote_fleet_routing: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
         supports_ui_remote_memory: hello
             .hello
             .capabilities

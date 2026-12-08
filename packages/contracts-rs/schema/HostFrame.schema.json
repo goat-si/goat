@@ -2641,6 +2641,9 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "fleetRouting": {
+          "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
+        },
         "fleetUpdateApply": {
           "$ref": "#/$defs/FleetUpdateApplyResult",
           "description": "Result of `fleet_update_apply`."
@@ -29006,6 +29009,10 @@
         },
         "remoteDevices": {
           "description": "This host also routes `device_settings` with `machine` to the named Pen peer (Settings >\nDevices for another machine). Clients send it only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteFleetRouting": {
+          "description": "This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's\nRemote MCP Connect for another machine). Clients send it only when this is true.",
           "type": "boolean"
         },
         "remoteMarkRead": {
