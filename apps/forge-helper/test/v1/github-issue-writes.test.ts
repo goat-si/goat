@@ -34,6 +34,18 @@ test("the real adapter refuses an unpermitted issue comment before posting", asy
   } finally { await h.runtime.dispose(); }
 });
 
+test("the real adapter refuses before writing when permissions cannot be read", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("IssueWritePermissions")) return { status: 403, body: {} };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("issue.comment", key, { body: "hello" }, credential("fixture"), signal()));
+    assert.equal(h.requests.filter((request) => !request.url.endsWith("/graphql")).length, 0);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("a failed issue comment response is unknown and never replayed by the real adapter", async () => {
   const h = harness((request) => {
     if (request.query.includes("IssueWritePermissions")) return { body: { data: { repository: caps, viewer: { id: "viewer-1" } } } };

@@ -58,6 +58,39 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "update"
+          }
+        }
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "title"
+            ]
+          },
+          {
+            "required": [
+              "body"
+            ]
+          },
+          {
+            "required": [
+              "labels"
+            ]
+          },
+          {
+            "required": [
+              "assignees"
+            ]
+          }
+        ]
+      }
     }
   ],
   "oneOf": [
@@ -120,6 +153,7 @@
         "title": {
           "maxLength": 1024,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         }
       },
@@ -136,6 +170,7 @@
         "body": {
           "maxLength": 65536,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "kind": {
@@ -177,6 +212,7 @@
         "title": {
           "maxLength": 1024,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         }
       },
