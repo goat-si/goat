@@ -143,3 +143,5 @@ Contract generation passed six tests, round trips passed 44, fake-host/port unit
 55, both picker browser suites passed 14, and formatting passed. Other gates below were run
 on `8d524eb7b6` and need refreshing against this integration.
 Workspace typecheck, ratchets and v1-lift passed on `4ff50f2b10`.
+The refreshed host-core/host test-target check passed; the subsequent clippy start was held
+by the load gate at 17.12. Earlier full clippy and Rust suites passed on `8d524eb7b6`.
