@@ -1255,8 +1255,8 @@ fn refuse_hidden_bot_overwrite(
     };
     let Some(current) = host
         .inner
-        .bots
-        .lock()
+        .bot
+        .lock_bots()
         .expect("bots")
         .iter()
         .find(|b| &b.bot_id == bot_id)

@@ -291,7 +291,7 @@ fn check_task_scope_and_ceiling(
         .as_ref()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_else(|| "default".to_owned());
-    let existing = match host.inner.scheduled_tasks.get_task(task_id) {
+    let existing = match host.inner.bot.scheduled_tasks().get_task(task_id) {
         Ok(Some(task)) => task,
         Ok(None) => return Ok(()),
         Err(_) => return Ok(()),
@@ -462,7 +462,8 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     if matches!(path, "schedule.create" | "schedule.run") {
         match host
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
             .await
         {

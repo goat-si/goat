@@ -323,7 +323,7 @@ impl Host {
             creator_runtime_mode,
             creator_cwd,
         };
-        match self.inner.scheduled_tasks.create_task(req) {
+        match self.inner.bot.scheduled_tasks().create_task(req) {
             Ok(view) => {
                 if caller.kind == ThreadKind::Bot {
                     crate::bot::guards::schedule_created(self, &caller.run_id);
@@ -393,7 +393,12 @@ impl Host {
 
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
-        let existing = match self.inner.scheduled_tasks.get_task(&args.scheduled_task_id) {
+        let existing = match self
+            .inner
+            .bot
+            .scheduled_tasks()
+            .get_task(&args.scheduled_task_id)
+        {
             Ok(Some(task)) => task,
             Ok(None) => {
                 return err(
@@ -527,7 +532,7 @@ impl Host {
             webhook_signature_secret_ref,
             creator_runtime_mode: updated_creator_runtime_mode,
         };
-        match self.inner.scheduled_tasks.update_task(req) {
+        match self.inner.bot.scheduled_tasks().update_task(req) {
             Ok(view) => SurfaceResult::ok(view),
             Err(e) => schedule_error_to_surface(e),
         }
@@ -564,7 +569,8 @@ impl Host {
 
         match self
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .delete_task(&args.scheduled_task_id, Some(&caller_project_id))
         {
             Ok(true) => SurfaceResult::ok(json!({
@@ -630,7 +636,8 @@ impl Host {
 
         match self
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .run_now(self, &args.task_id, Some(&caller_project_id))
             .await
         {

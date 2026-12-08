@@ -348,7 +348,7 @@ type Computed = (
 );
 
 fn compute(host: &Host, read_cards: bool) -> Computed {
-    let feed = &host.inner.inbox_feed;
+    let feed = host.inner.bot.inbox_feed();
     feed.computes_started.fetch_add(1, Ordering::SeqCst);
     // Always on a blocking thread (spawn_blocking), where a blocking read is allowed.
     let _held = feed.hold.blocking_read();
@@ -373,7 +373,8 @@ fn compute(host: &Host, read_cards: bool) -> Computed {
         item.clamp_for_wire();
     }
     host.inner
-        .inbox_feed
+        .bot
+        .inbox_feed()
         .recomputes
         .fetch_add(1, Ordering::SeqCst);
     tracing::debug!(
@@ -410,10 +411,10 @@ pub(crate) async fn start(host: &Host) {
     let cards = host.inner.cards_tx.subscribe();
     let mut routes = crate::bot::decisions::watch(host);
     let generation = *routes.borrow_and_update();
-    let mut pokes = host.inner.inbox_feed.poke.subscribe();
+    let mut pokes = host.inner.bot.inbox_feed().poke.subscribe();
     let poked = *pokes.borrow_and_update();
     let h = host.clone();
-    let feed = &host.inner.inbox_feed;
+    let feed = host.inner.bot.inbox_feed();
     // A failed first read is published as the failure, never as an empty inbox: the feed reads
     // again after RETRY, and every subscriber is told until a list is read.
     let (seen, first) = match tokio::task::spawn_blocking(move || compute(&h, true)).await {
@@ -484,7 +485,7 @@ async fn run(
     let mut job_reads_cards = false;
     // Test probes' progress (the newest relayed cardSeq, pokes and route generation taken in),
     // written with the idle state in one locked step at the end of each turn.
-    let feed = &host.inner.inbox_feed;
+    let feed = host.inner.bot.inbox_feed();
     let (mut card_hw, mut pokes_hw, mut routes_hw) = (0u64, 0u64, 0u64);
     loop {
         tokio::select! {
@@ -533,12 +534,12 @@ async fn run(
                 job_reads_cards = read_cards;
                 let h = host.clone();
                 let handle = tokio::task::spawn_blocking(move || compute(&h, read_cards));
-                *host.inner.inbox_feed.job.lock().expect("inbox job") = Some(handle.abort_handle());
+                *host.inner.bot.inbox_feed().job.lock().expect("inbox job") = Some(handle.abort_handle());
                 job = Some(handle);
             }
             done = wait(&mut job) => {
                 job = None;
-                host.inner.inbox_feed.job.lock().expect("inbox job").take();
+                host.inner.bot.inbox_feed().job.lock().expect("inbox job").take();
                 let read = match done {
                     Ok((read, items)) => {
                         if let Some((read, newest)) = read {
@@ -661,7 +662,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = host(dir.path());
         host.inner
-            .inbox_feed
+            .bot
+            .inbox_feed()
             .compute_delay_ms
             .store(300, Ordering::SeqCst);
         let starting = tokio::spawn({
@@ -671,7 +673,8 @@ mod tests {
         let start = Instant::now();
         while host
             .inner
-            .inbox_feed
+            .bot
+            .inbox_feed()
             .computes_started
             .load(Ordering::SeqCst)
             == 0
@@ -682,10 +685,11 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        host.inner.bot.inbox_gen.send_modify(|g| *g += 1);
+        host.inner.bot.state().inbox_gen.send_modify(|g| *g += 1);
         starting.await.unwrap();
         host.inner
-            .inbox_feed
+            .bot
+            .inbox_feed()
             .compute_delay_ms
             .store(0, Ordering::SeqCst);
         let start = Instant::now();
@@ -707,12 +711,13 @@ mod tests {
         let host = host(dir.path());
         host.start(&[]).await.unwrap();
         host.inner
-            .inbox_feed
+            .bot
+            .inbox_feed()
             .compute_delay_ms
             .store(400, Ordering::SeqCst);
-        host.inner.inbox_feed.poke();
+        host.inner.bot.inbox_feed().poke();
         let start = Instant::now();
-        while host.inner.inbox_feed.job.lock().unwrap().is_none() {
+        while host.inner.bot.inbox_feed().job.lock().unwrap().is_none() {
             assert!(
                 start.elapsed() < Duration::from_secs(2),
                 "no recompute started"

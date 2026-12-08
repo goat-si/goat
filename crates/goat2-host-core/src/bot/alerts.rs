@@ -270,7 +270,15 @@ pub fn read_store(
 
 /// Wait (at most 2 s) until every queued event is on disk (host shutdown).
 pub fn flush(host: &Host) {
-    let writer = host.inner.bot.alerts.lock().expect("alerts").writer.clone();
+    let writer = host
+        .inner
+        .bot
+        .state()
+        .alerts
+        .lock()
+        .expect("alerts")
+        .writer
+        .clone();
     let Some(writer) = writer else { return };
     let (done, wait) = std::sync::mpsc::channel();
     if writer.send(FileWrite::Flush(done)).is_ok()
@@ -289,8 +297,8 @@ pub(crate) fn preload(host: &Host) {
     if let Err(err) = ensure_loaded(host) {
         tracing::warn!(%err, "attention events not loaded; retried every 2 s while events wait");
     }
-    let newest = host.inner.bot.alerts.lock().expect("alerts").newest;
-    host.inner.bot.alerts_seq.send_replace(newest);
+    let newest = host.inner.bot.state().alerts.lock().expect("alerts").newest;
+    host.inner.bot.state().alerts_seq.send_replace(newest);
     let h = host.clone();
     let task = tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(2));
@@ -307,7 +315,7 @@ pub(crate) fn preload(host: &Host) {
 
 /// Whether events wait for a sequence.
 fn waiting(host: &Host) -> bool {
-    let a = host.inner.bot.alerts.lock().expect("alerts");
+    let a = host.inner.bot.state().alerts.lock().expect("alerts");
     !a.queue.is_empty() || a.lost > 0
 }
 
@@ -317,7 +325,7 @@ pub fn settle(host: &Host) {
         tracing::warn!(%err, "attention events still wait: the event store cannot be read");
         return;
     }
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     let writer = writer_of(host, &mut a);
     let written = drain(&mut a, writer.as_ref());
     commit(host, a, writer, written);
@@ -327,7 +335,7 @@ pub fn settle(host: &Host) {
 /// so with each event id (a restart would not know about it).
 pub(crate) fn settle_for_shutdown(host: &Host) {
     settle(host);
-    let a = host.inner.bot.alerts.lock().expect("alerts");
+    let a = host.inner.bot.state().alerts.lock().expect("alerts");
     if a.queue.is_empty() {
         return;
     }
@@ -365,11 +373,11 @@ struct Loaded {
 /// Load the store if it is not loaded. The disk work runs outside the alerts lock, so a publish
 /// never waits on it; on an error nothing changes and the next call tries again.
 fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
-    if host.inner.bot.alerts.lock().expect("alerts").loaded {
+    if host.inner.bot.state().alerts.lock().expect("alerts").loaded {
         return Ok(());
     }
     let loaded = read_loaded(host)?;
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     if !a.loaded {
         a.ids = loaded.events.iter().map(|e| e.event_id.clone()).collect();
         a.events = loaded.events;
@@ -385,7 +393,7 @@ fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
     // event (a feed waiting for an all-aged-out gap reads it from here).
     let newest = a.newest;
     drop(a);
-    host.inner.bot.alerts_seq.send_if_modified(|seq| {
+    host.inner.bot.state().alerts_seq.send_if_modified(|seq| {
         if newest > *seq {
             *seq = newest;
             true
@@ -595,7 +603,7 @@ fn commit(
     drop(a);
     // Only forward: two commits finish out of order after the lock (publish and the settle
     // timer), and the watch must never go back.
-    host.inner.bot.alerts_seq.send_if_modified(|seq| {
+    host.inner.bot.state().alerts_seq.send_if_modified(|seq| {
         if newest > *seq {
             *seq = newest;
             true
@@ -796,7 +804,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
         .collect();
     // Memory only: events that cannot be numbered yet (store not loaded, reservation used up)
     // wait in the queue for [settle]; nothing here reads the disk or waits.
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     let writer = writer_of(host, &mut a);
     let written = admit(&mut a, writer.as_ref(), incoming);
     commit(host, a, writer, written);
@@ -809,7 +817,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 pub fn events_after(host: &Host, sequence: u64) -> Result<Vec<ChannelAttentionEvent>, AlertsError> {
     ensure_loaded(host)?;
     settle(host);
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     prune(&mut a);
     Ok(a.events
         .iter()
@@ -828,7 +836,7 @@ pub fn events_after(host: &Host, sequence: u64) -> Result<Vec<ChannelAttentionEv
 pub fn page_after(host: &Host, sequence: u64) -> Result<AttentionPage, AlertsError> {
     ensure_loaded(host)?;
     settle(host);
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     prune(&mut a);
     Ok(page_of(&a, sequence))
 }
@@ -868,7 +876,7 @@ fn page_of(a: &Alerts, sequence: u64) -> AttentionPage {
 pub fn bounds(host: &Host) -> Result<AlertBounds, AlertsError> {
     ensure_loaded(host)?;
     settle(host);
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
     prune(&mut a);
     Ok(AlertBounds {
         oldest_kept: a.events.first().map(|e| e.sequence),
@@ -880,7 +888,7 @@ pub fn bounds(host: &Host) -> Result<AlertBounds, AlertsError> {
 /// The newest handed-out sequence: set from the store at host start (0 only when the store has
 /// none or could not be read), then on every new event (lane E's feed watches it).
 pub fn watch(host: &Host) -> tokio::sync::watch::Receiver<u64> {
-    host.inner.bot.alerts_seq.subscribe()
+    host.inner.bot.state().alerts_seq.subscribe()
 }
 
 /// `goatBotAlerts` (default needs_you, owner O-5), from the host settings store

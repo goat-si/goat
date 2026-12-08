@@ -1130,7 +1130,8 @@ impl McpHost for Host {
 
         match self
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .list_tasks(Some(filter_project.as_str()))
         {
             Ok(tasks) => SurfaceResult::ok(json!({ "tasks": tasks })),
@@ -1180,7 +1181,8 @@ impl McpHost for Host {
 
         match self
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .list_deliveries(&args.scheduled_task_id, Some(&caller_project_id))
         {
             Ok(deliveries) => SurfaceResult::ok(json!({ "deliveries": deliveries })),

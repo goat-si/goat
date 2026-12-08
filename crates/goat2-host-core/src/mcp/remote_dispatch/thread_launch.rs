@@ -586,13 +586,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         if host
             .inner
-            .scheduled_tasks
+            .bot
+            .scheduled_tasks()
             .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
             .await
             .unwrap_or(false)
         {
             host.inner
-                .scheduled_tasks
+                .bot
+                .scheduled_tasks()
                 .mark_scheduled_descendant(card.id.clone());
         }
         // Watched whatever the launch asked: completion wakes are its choice, failures,

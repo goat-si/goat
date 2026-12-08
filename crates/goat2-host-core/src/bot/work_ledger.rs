@@ -1450,7 +1450,7 @@ pub fn path(host: &Host) -> PathBuf {
 /// Run `f` on the host's ledger (loaded on first use). A ledger file that cannot be read is
 /// kept aside as `bot-work-ledger.json.bad` and the ledger starts empty.
 fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
-    let mut book = host.inner.bot.work.lock().expect("work ledger");
+    let mut book = host.inner.bot.state().work.lock().expect("work ledger");
     if !book.loaded {
         book.loaded = true;
         let file = path(host);
@@ -1472,7 +1472,7 @@ pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
 /// Write the host's ledger now.
 pub fn save(host: &Host) -> std::io::Result<()> {
     let file = path(host);
-    let mut book = host.inner.bot.work.lock().expect("work ledger");
+    let mut book = host.inner.bot.state().work.lock().expect("work ledger");
     if !book.loaded {
         return Ok(());
     }

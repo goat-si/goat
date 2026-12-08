@@ -613,7 +613,7 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
 
 /// Bumped when routing changes what [inbox] returns without a card change.
 pub fn watch(host: &Host) -> tokio::sync::watch::Receiver<u64> {
-    host.inner.bot.inbox_gen.subscribe()
+    host.inner.bot.state().inbox_gen.subscribe()
 }
 
 pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -> SurfaceResult {

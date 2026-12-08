@@ -30,7 +30,7 @@ fn register_bot_fixture(host: &Host, thread: &ThreadId) {
         "defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}
     }))
     .unwrap();
-    host.inner.bots.lock().unwrap().push(bot);
+    host.inner.bot.lock_bots().unwrap().push(bot);
 }
 
 #[tokio::test]

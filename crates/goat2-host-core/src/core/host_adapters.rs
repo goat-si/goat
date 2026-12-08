@@ -31,7 +31,7 @@ impl crate::memory::MemoryLabelResolver for HostMemoryLabels {
 
     fn bot_name(&self, bot_id: &str) -> Option<String> {
         let inner = self.0.upgrade()?;
-        let bots = inner.bots.lock().unwrap_or_else(|p| p.into_inner());
+        let bots = inner.bot.lock_bots().unwrap_or_else(|p| p.into_inner());
         bots.iter()
             .find(|bot| bot.bot_id.as_str() == bot_id)
             .map(|bot| bot.name.clone())

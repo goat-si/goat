@@ -722,7 +722,7 @@ pub(crate) fn deferred_selection(
 /// the switch and rechecks the decision when it reaches the mailbox. A pass with nothing to do
 /// never takes the command lock.
 async fn reconcile_locked(host: &Host) {
-    let _pass = host.inner.bot_reconcile_lock.lock().await;
+    let _pass = host.inner.bot.reconcile_pass().await;
     if host.is_shutting_down() {
         return;
     }

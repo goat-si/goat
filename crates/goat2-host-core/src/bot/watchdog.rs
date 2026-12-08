@@ -923,10 +923,22 @@ fn persist(host: &Host, now: bool) {
     if now {
         if let Err(err) = work_ledger::save(host) {
             tracing::warn!(%err, "bot work ledger not written");
-            host.inner.bot.work.lock().expect("work ledger").dirty = true;
+            host.inner
+                .bot
+                .state()
+                .work
+                .lock()
+                .expect("work ledger")
+                .dirty = true;
         }
     } else {
-        host.inner.bot.work.lock().expect("work ledger").dirty = true;
+        host.inner
+            .bot
+            .state()
+            .work
+            .lock()
+            .expect("work ledger")
+            .dirty = true;
     }
 }
 
@@ -1267,7 +1279,14 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         l.prune(now_ms);
         alerts
     });
-    let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
+    let dirty = host
+        .inner
+        .bot
+        .state()
+        .work
+        .lock()
+        .expect("work ledger")
+        .dirty;
     persist(host, dirty || !alerts.is_empty());
     publish_rows(host);
     alerts
@@ -1632,7 +1651,14 @@ pub(crate) fn start_supervisor(host: &Host) {
 
 /// Hook (host shutdown): progress clocks reach the disk.
 pub(crate) fn shutdown(host: &Host) {
-    let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
+    let dirty = host
+        .inner
+        .bot
+        .state()
+        .work
+        .lock()
+        .expect("work ledger")
+        .dirty;
     if dirty && let Err(err) = work_ledger::save(host) {
         tracing::warn!(%err, "bot work ledger not written at shutdown");
     }
@@ -1802,7 +1828,13 @@ pub(crate) fn publish_rows(host: &Host) {
     let mut bots: std::collections::BTreeSet<BotId> = work_ledger::with(host, |l| {
         l.entries.iter().map(|e| e.bot_id.clone()).collect()
     });
-    let mut sent = host.inner.bot.work_rows_sent.lock().expect("work rows");
+    let mut sent = host
+        .inner
+        .bot
+        .state()
+        .work_rows_sent
+        .lock()
+        .expect("work rows");
     bots.extend(sent.keys().cloned());
     for bot in bots {
         let rows = work_rows(host, &bot);

@@ -112,7 +112,11 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
         },
     )
     .unwrap();
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     set_permit(
         &host,
         &thread,
@@ -263,7 +267,11 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         },
     )
     .unwrap();
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     let outcome = crate::core::ChildOutcome {
         child_thread_id: ThreadId::new("child"),
@@ -657,12 +665,16 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
         },
     )
     .unwrap();
-    assert!(!host.inner.bot.pool_on.load(Ordering::Relaxed));
+    assert!(!host.inner.bot.state().pool_on.load(Ordering::Relaxed));
     assert_eq!(output_allowed(&host, &thread).await, Ok(()));
     assert_eq!(crate::bot::output_allowed(&host, &thread).await, Ok(()));
     assert_eq!(output_still_valid(&host, &thread), Ok(()));
 
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     assert!(matches!(
         output_allowed(&host, &thread).await,
         Err(BrainRefusal::Unconfirmed(_))
@@ -800,7 +812,11 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
     // On the host: the write is refused once the permit its fence check gave has ended.
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     let main = host
         .bots_snapshot()
         .into_iter()
@@ -1004,7 +1020,11 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     .unwrap();
     assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
     // The Pool on, the join run here (no background keeper races the test's own ticks).
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {
         machine: "m-solo".into(),
@@ -1187,7 +1207,11 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
 async fn a_lost_journal_with_a_record_that_is_not_running_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     let thread = host
         .bots_snapshot()
         .into_iter()
@@ -1326,7 +1350,11 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     .await
     .unwrap();
     assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {
         machine: "m-solo".into(),
@@ -1501,7 +1529,11 @@ async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread()
                 .is_ok()
         );
     }
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     for thread in [&main.session_thread_id, &slack] {
         assert!(matches!(
             output_allowed(&host, thread).await,
@@ -1562,7 +1594,11 @@ async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
     // The Pool off: no fence, whatever is held.
     assert_eq!(dispatch_fence(&host, &thread), Ok(None));
 
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     assert_eq!(
         dispatch_fence(&host, &thread),
         Ok(Some(PeerBrainFence {
@@ -1776,7 +1812,11 @@ async fn a_gated_write_gets_the_permit_its_gate_confirmed_as_its_deadline() {
     set_permit(&host, &thread, Some(Some(permit)));
     // The Pool off: not gated.
     assert_eq!(output_permit(&host, &thread), Ok(None));
-    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .pool_on
+        .store(true, Ordering::Relaxed);
     assert_eq!(output_permit(&host, &thread), Ok(Some(permit)));
     set_permit(&host, &thread, Some(None));
     assert_eq!(output_permit(&host, &thread), Ok(None));

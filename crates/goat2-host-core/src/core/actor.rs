@@ -1434,8 +1434,8 @@ pub(crate) enum OwningBotResolution {
 pub(crate) fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotResolution {
     let lookup_by_bot_id = |bot_id: &goat2_contracts::BotId| {
         host.inner
-            .bots
-            .lock()
+            .bot
+            .lock_bots()
             .expect("bots")
             .iter()
             .find(|b| &b.bot_id == bot_id)

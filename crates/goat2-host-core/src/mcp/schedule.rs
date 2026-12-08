@@ -402,7 +402,8 @@ pub(crate) async fn execute_scheduler_status(
         }
     }
 
-    let controller_enabled = host.inner.scheduled_tasks.is_running() && !host.is_shutting_down();
+    let controller_enabled =
+        host.inner.bot.scheduled_tasks().is_running() && !host.is_shutting_down();
 
     SurfaceResult::ok(json!({
         "controllerEnabled": controller_enabled,

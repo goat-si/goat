@@ -147,7 +147,7 @@ pub(crate) fn begin_timer_wake(
     expected_seq: u64,
     at: &str,
 ) -> (bool, Option<TimerWake>) {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     load(host, &mut a);
     if a.acked_expired_snooze
         .get(thread)
@@ -169,7 +169,7 @@ pub(crate) fn begin_timer_wake(
 /// Returns `false` if `mark_read` acknowledged this exact expired snooze while the append was in
 /// flight (clearing the tentative wake instead of committing it).
 pub(crate) fn commit_timer_wake(host: &Host, thread: &ThreadId, actual_seq: u64, at: &str) -> bool {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     load(host, &mut a);
     let read = a.read.get(thread).copied().unwrap_or(0);
     if a.acked_expired_snooze.remove(thread).as_deref() == Some(at) || read >= actual_seq {
@@ -191,13 +191,13 @@ pub(crate) fn commit_timer_wake(host: &Host, thread: &ThreadId, actual_seq: u64,
 
 /// Clears any pending expired-snooze acknowledgement after a suppressed timer wake commits.
 pub(crate) fn clear_acked_expired_snooze(host: &Host, thread: &ThreadId) {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     a.acked_expired_snooze.remove(thread);
 }
 
 /// Restores prior wake state if the conditional timer-wake write raced or failed.
 pub(crate) fn rollback_timer_wake(host: &Host, thread: &ThreadId, previous: Option<TimerWake>) {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     match previous {
         Some(prev) => {
             a.wakes.insert(thread.clone(), prev);
@@ -210,7 +210,7 @@ pub(crate) fn rollback_timer_wake(host: &Host, thread: &ThreadId, previous: Opti
 
 /// Drops read and wake UI state when a thread is deleted.
 pub(crate) fn forget(host: &Host, thread: &ThreadId) {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     load(host, &mut a);
     let removed_read = a.read.remove(thread).is_some();
     let removed_wake = a.wakes.remove(thread).is_some();
@@ -271,7 +271,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     if news_seq.is_none() && clear_wake_seq.is_none() && !clears_acked_snooze {
         return;
     }
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     if let Some(seq) = news_seq {
         if let Some(known) = a.news.get_mut(thread) {
             *known = (*known).max(seq);
@@ -298,7 +298,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 /// another lock (Host::publish_refreshed under the publish-order lock) serve once before taking
 /// it.
 pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     load(host, &mut a);
     let read = a.read.get(&card.id).copied().unwrap_or(0);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
@@ -315,7 +315,7 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
             let scanned = scan_news(host, &card.id);
-            let mut a = host.inner.bot.attention.lock().expect("attention");
+            let mut a = host.inner.bot.state().attention.lock().expect("attention");
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
@@ -332,7 +332,7 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
 
 /// Memory-only overlay for a snapshot; unknown history is resolved after the answer.
 pub(crate) fn serve_snapshot(host: &Host, mut card: ThreadCard) -> (ThreadCard, bool) {
-    let a = host.inner.bot.attention.lock().expect("attention");
+    let a = host.inner.bot.state().attention.lock().expect("attention");
     let read = a.read.get(&card.id).copied().unwrap_or(0);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     let known = read >= card.applied_seq || card.applied_seq <= 1;
@@ -343,7 +343,7 @@ pub(crate) fn serve_snapshot(host: &Host, mut card: ThreadCard) -> (ThreadCard, 
 
 /// One host-wide worker coalesces subscriptions and performs at most one scan at a time.
 pub(crate) fn refresh_snapshots(host: &Host, threads: Vec<ThreadId>) {
-    let mut a = host.inner.bot.attention.lock().expect("attention");
+    let mut a = host.inner.bot.state().attention.lock().expect("attention");
     a.pending.extend(threads);
     a.pending_notify.notify_one();
 }
@@ -354,6 +354,7 @@ fn start_snapshot_worker(host: &Host) {
         let notify = h
             .inner
             .bot
+            .state()
             .attention
             .lock()
             .expect("attention")
@@ -361,7 +362,7 @@ fn start_snapshot_worker(host: &Host) {
             .clone();
         loop {
             let id = {
-                let mut a = h.inner.bot.attention.lock().expect("attention");
+                let mut a = h.inner.bot.state().attention.lock().expect("attention");
                 match a.pending.iter().next().cloned() {
                     Some(id) => {
                         a.pending.remove(&id);
@@ -394,7 +395,7 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
     let card = host.store().card(thread)?;
     let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);
     {
-        let mut a = host.inner.bot.attention.lock().expect("attention");
+        let mut a = host.inner.bot.state().attention.lock().expect("attention");
         load(host, &mut a);
         let mark = a.read.entry(thread.clone()).or_insert(0);
         let next = (*mark).max(seq.min(last));
@@ -426,11 +427,12 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
     let _flush_guard = host
         .inner
         .bot
+        .state()
         .attention_flush
         .lock()
         .expect("attention flush");
     let bytes = {
-        let mut a = host.inner.bot.attention.lock().expect("attention");
+        let mut a = host.inner.bot.state().attention.lock().expect("attention");
         if !a.dirty {
             return Ok(());
         }
@@ -469,7 +471,7 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
 pub(crate) fn start(host: &Host) {
     load(
         host,
-        &mut host.inner.bot.attention.lock().expect("attention"),
+        &mut host.inner.bot.state().attention.lock().expect("attention"),
     );
     start_snapshot_worker(host);
     let h = host.clone();
@@ -481,7 +483,13 @@ pub(crate) fn start(host: &Host) {
             match tokio::task::spawn_blocking(move || flush(&h2)).await {
                 Ok(Err(err)) => {
                     tracing::warn!(%err, "ui-state.json not written");
-                    h.inner.bot.attention.lock().expect("attention").dirty = true;
+                    h.inner
+                        .bot
+                        .state()
+                        .attention
+                        .lock()
+                        .expect("attention")
+                        .dirty = true;
                 }
                 Err(err) => tracing::warn!(%err, "ui-state flush task failed"),
                 Ok(Ok(())) => {}
@@ -534,7 +542,14 @@ mod tests {
                 })],
             )
             .unwrap();
-        host.inner.bot.attention.lock().unwrap().news.remove(&id);
+        host.inner
+            .bot
+            .state()
+            .attention
+            .lock()
+            .unwrap()
+            .news
+            .remove(&id);
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);

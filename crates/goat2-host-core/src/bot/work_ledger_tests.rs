@@ -2667,7 +2667,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     let mut hold = admit("Orphan start", "k4").unwrap().expect("a lane");
     hold.bind(&orphan.id);
     std::mem::forget(hold);
-    host.inner.bot.work.lock().unwrap().starting.clear();
+    host.inner.bot.state().work.lock().unwrap().starting.clear();
     let later = watchdog::now_ms();
     watchdog::tick(&host, later + MIN);
     assert_eq!(

@@ -89,7 +89,7 @@ impl Host {
             .start_if_enabled(Arc::new(self.clone()));
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
-        self.inner.scheduled_tasks.start_background(self);
+        self.inner.bot.scheduled_tasks().start_background(self);
         if let Some(service) = self.inner.opts.auto_update_service {
             crate::auto_update::start(self, service);
             crate::runtime_locations::start(self);
@@ -305,7 +305,7 @@ impl Host {
                 .collect();
             (sessions.drain().collect(), retiring)
         };
-        self.inner.scheduled_tasks.notify_shutdown();
+        self.inner.bot.scheduled_tasks().notify_shutdown();
         #[cfg(test)]
         self.inner.merge_shutdown.notify_waiters();
         // Workspace preparations stop with the host: their git and setup children are killed
@@ -457,7 +457,7 @@ impl Host {
         // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
         // holds a Host clone while it reads the store; its task has ended above, so no new one
         // starts. Wait for it within the same budget.
-        if let Some(job) = self.inner.inbox_feed.take_job() {
+        if let Some(job) = self.inner.bot.inbox_feed().take_job() {
             while !job.is_finished() && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }

@@ -50,13 +50,21 @@ pub(crate) fn enabled_from_env() -> bool {
 
 /// Whether the bot model policy is on for this host.
 pub fn enabled(host: &Host) -> bool {
-    host.inner.bot.model_policy_on.load(Ordering::Relaxed)
+    host.inner
+        .bot
+        .state()
+        .model_policy_on
+        .load(Ordering::Relaxed)
 }
 
 /// Turns the policy on or off (tests; production reads [SWITCH_ENV] once).
 #[cfg(test)]
 pub(crate) fn set_enabled(host: &Host, on: bool) {
-    host.inner.bot.model_policy_on.store(on, Ordering::Relaxed);
+    host.inner
+        .bot
+        .state()
+        .model_policy_on
+        .store(on, Ordering::Relaxed);
 }
 
 fn refusal(
