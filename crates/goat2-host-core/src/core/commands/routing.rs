@@ -73,6 +73,9 @@ pub(super) fn box_handle_merge_back_inner<'a>(
                     "artifact commands require a UI connection",
                 ));
             }
+            if is_remote_control(host, &frame) {
+                return forward_thread_command(host, frame, false).await;
+            }
             crate::mcp::artifacts::ui_command(host, frame).await
         });
     }

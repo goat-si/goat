@@ -353,7 +353,7 @@ pub(super) async fn host_status(
                         ),
                         // GOAT Artifacts P1-B: capability artifacts/1 (the store is open).
                         artifacts: host.watch_artifacts().is_some(),
-                        remote_artifacts: false,
+                        remote_artifacts: host.watch_artifacts().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

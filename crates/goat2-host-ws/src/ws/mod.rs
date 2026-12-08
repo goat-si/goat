@@ -15,6 +15,7 @@ pub mod phone;
 mod preview;
 mod push;
 mod push_fold;
+mod remote_artifacts;
 pub mod remote_panel;
 mod remote_projects;
 pub mod remote_settings;
@@ -1919,7 +1920,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ClientFrame::SubscribeArtifacts { sub_id, machine } => {
                                 subs.remove(&sub_id);
                                 if remote_thread::is_remote(app.host.as_ref(), machine.as_ref()) {
-                                    error(&tx, Some(sub_id), None, "not_available", "remote artifacts are not supported yet");
+                                    let tx = tx.for_subscription(); let live = tx.live.clone();
+                                    let host = app.host.clone(); let id = sub_id.clone();
+                                    let machine = machine.expect("remote subscription has a machine");
+                                    let handle = tokio::spawn(async move { remote_artifacts::forward(host, tx, machine, id).await });
+                                    subs.insert(sub_id, Sub::new(handle, None, live));
                                     continue;
                                 }
                                 match app.host.watch_artifacts() {

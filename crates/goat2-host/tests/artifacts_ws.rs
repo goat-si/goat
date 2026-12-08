@@ -112,7 +112,10 @@ async fn host_status_advertises_artifacts_only_with_the_store_open() {
         let (url, server) = serve(&host).await;
         let mut ws = connect(&url).await;
         let status = host_status(&mut ws).await;
-        assert!(status.get("remoteArtifacts").is_none());
+        assert_eq!(
+            status.get("remoteArtifacts").cloned(),
+            on.then_some(json!(true))
+        );
         assert_eq!(
             status.get("artifacts").cloned(),
             on.then_some(json!(true)),
@@ -300,7 +303,7 @@ async fn ui_artifact_commands_use_the_store_ledger_and_publish_commits() {
             .all(|f| f["type"] != "artifact_updated")
     );
     let remote = command(&mut ws, json!({"type":"artifact_list","reqId":"remote","clientRequestId":"remote","machine":{"nodeId":"other","name":"Other"}})).await;
-    assert_eq!(remote["error"]["reason"], "remote_unsupported", "{remote}");
+    assert_eq!(remote["error"]["reason"], "not_available", "{remote}");
     send(&mut feed, json!({"type":"subscribe_artifacts","subId":"remote","machine":{"nodeId":"other","name":"Other"}})).await;
     let refused = next_where(&mut feed, |f| {
         f["type"] == "error" && f["subId"] == "remote"
