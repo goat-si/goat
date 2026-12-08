@@ -13,7 +13,7 @@ packages/contracts/src/agentSurface/entries/cloud_machine.ts
 packages/contracts/src/agentSurface/entries/computer_use.ts
 packages/contracts/src/agentSurface/entries/connection.ts
 packages/contracts/src/agentSurface/entries/decision.ts
-packages/contracts/src/agentSurface/entries/device.ts
+adapted:packages/contracts/src/agentSurface/entries/device.ts 37a81bff7a356a95552d3d78a3aa50ed13188e342a66f9affa8640bc514ffccb  # screen.phone() guidance after retiring external agent CLI
 packages/contracts/src/agentSurface/entries/docs.ts
 packages/contracts/src/agentSurface/entries/environment.ts
 packages/contracts/src/agentSurface/entries/fallback_chain.ts

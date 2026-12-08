@@ -3,7 +3,6 @@
 //! Port of GOAT 1 `DeviceService.ts` (`916b5ccc1b2`). Re-exports all wire types from `types.rs`.
 
 pub mod agent;
-pub mod agent_proxy;
 pub mod android_adb;
 mod android_keep_awake;
 mod android_routes;
@@ -53,16 +52,12 @@ use self::config::{
 };
 
 use self::agent::{
-    AgentCloseResult, AgentSessionReleaser, AgentSessionTarget, agent_device_config_path_for,
-    agent_device_quick_start, agent_device_session, agent_device_target_args,
-    ensure_agent_device_shim, reconcile_agent_device_configs, remove_all_agent_device_configs,
-    write_agent_device_config_for,
+    AgentCloseResult, AgentSessionReleaser, AgentSessionTarget, agent_device_session,
+    cleanup_legacy_agent_device_artifacts, device_quick_start,
 };
 use self::host::DeviceHost;
-use self::local_host::{LocalDeviceHost, LocalHostAgentReady, LocalHostReady};
-use self::toolchain::{
-    DeviceToolKind, inspect_tool_versions, is_agent_device_installed, is_device_hub_installed,
-};
+use self::local_host::{LocalDeviceHost, LocalHostReady};
+use self::toolchain::{DeviceToolKind, inspect_tool_versions, is_device_hub_installed};
 
 const DEFAULT_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_HUB_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -75,8 +70,8 @@ enum ShutdownPolicy {
 
 /// Idle reclamation thresholds for unused GOAT-owned device helper processes.
 ///
-/// Only GOAT-owned daemons/hubs (`agent-device` + retained XCTest runners, `expo-device-hub`)
-/// are ever reclaimed; running simulators/emulators are never shut down automatically.
+/// Only GOAT-owned helper hubs (`expo-device-hub`) and physical iOS streams are ever reclaimed;
+/// running simulators/emulators are never shut down automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceIdleConfig {
     pub agent_idle_timeout: Duration,
@@ -111,8 +106,6 @@ impl ResourceLeaseState {
 struct IdleTracker {
     hub: StdMutex<ResourceLeaseState>,
     hub_stopping: watch::Sender<bool>,
-    agent: StdMutex<ResourceLeaseState>,
-    agent_stopping: watch::Sender<bool>,
 }
 
 impl IdleTracker {
@@ -121,18 +114,11 @@ impl IdleTracker {
         Arc::new(Self {
             hub: StdMutex::new(ResourceLeaseState::new(now)),
             hub_stopping: watch::channel(false).0,
-            agent: StdMutex::new(ResourceLeaseState::new(now)),
-            agent_stopping: watch::channel(false).0,
         })
     }
 
     fn is_hub_due(&self, timeout: Duration) -> bool {
         let state = self.hub.lock().unwrap_or_else(|p| p.into_inner());
-        !state.stopping && state.active_leases == 0 && state.last_activity.elapsed() >= timeout
-    }
-
-    fn is_agent_due(&self, timeout: Duration) -> bool {
-        let state = self.agent.lock().unwrap_or_else(|p| p.into_inner());
         !state.stopping && state.active_leases == 0 && state.last_activity.elapsed() >= timeout
     }
 
@@ -144,18 +130,6 @@ impl IdleTracker {
         state.stopping = true;
         self.hub_stopping.send_replace(true);
         Some(HubStopClaimGuard {
-            tracker: self.clone(),
-        })
-    }
-
-    fn try_claim_agent_stop(self: &Arc<Self>, timeout: Duration) -> Option<AgentStopClaimGuard> {
-        let mut state = self.agent.lock().unwrap_or_else(|p| p.into_inner());
-        if state.stopping || state.active_leases > 0 || state.last_activity.elapsed() < timeout {
-            return None;
-        }
-        state.stopping = true;
-        self.agent_stopping.send_replace(true);
-        Some(AgentStopClaimGuard {
             tracker: self.clone(),
         })
     }
@@ -174,19 +148,6 @@ impl Drop for HubStopClaimGuard {
     }
 }
 
-struct AgentStopClaimGuard {
-    tracker: Arc<IdleTracker>,
-}
-
-impl Drop for AgentStopClaimGuard {
-    fn drop(&mut self) {
-        let mut state = self.tracker.agent.lock().unwrap_or_else(|p| p.into_inner());
-        state.stopping = false;
-        state.last_activity = Instant::now();
-        self.tracker.agent_stopping.send_replace(false);
-    }
-}
-
 /// RAII lease keeping the local `expo-device-hub` protected while an RPC, HTTP stream, WS proxy,
 /// or WebRTC peer is active. Dropping it records the completion timestamp before releasing the lease.
 pub(crate) struct HubLeaseGuard {
@@ -196,19 +157,6 @@ pub(crate) struct HubLeaseGuard {
 impl Drop for HubLeaseGuard {
     fn drop(&mut self) {
         let mut state = self.tracker.hub.lock().unwrap_or_else(|p| p.into_inner());
-        state.last_activity = Instant::now();
-        state.active_leases = state.active_leases.saturating_sub(1);
-    }
-}
-
-/// RAII lease keeping the `agent-device` daemon protected while an agent operation is in flight.
-struct AgentLeaseGuard {
-    tracker: Arc<IdleTracker>,
-}
-
-impl Drop for AgentLeaseGuard {
-    fn drop(&mut self) {
-        let mut state = self.tracker.agent.lock().unwrap_or_else(|p| p.into_inner());
         state.last_activity = Instant::now();
         state.active_leases = state.active_leases.saturating_sub(1);
     }
@@ -267,7 +215,6 @@ pub struct DeviceService {
     local_host_base_url: StdMutex<Option<String>>,
     ui_token: String,
     host: Arc<dyn DeviceHost>,
-    agent_proxy: agent_proxy::AgentDaemonProxy,
     lifecycle_lock: AsyncMutex<()>,
     close_lock: AsyncMutex<()>,
     inner: Arc<StdMutex<DeviceServiceInner>>,
@@ -463,6 +410,7 @@ impl DeviceService {
             Arc<crate::physical_ios::NativeDaemon>,
         >,
     ) -> Arc<Self> {
+        cleanup_legacy_agent_device_artifacts(&data_dir);
         let config = load_persisted_config(&data_dir);
         let initial_host = DeviceHostSummary {
             id: LOCAL_DEVICE_HOST_ID.to_owned(),
@@ -472,10 +420,10 @@ impl DeviceService {
                 host.platform_availability(DevicePlatform::Ios),
                 host.platform_availability(DevicePlatform::Android),
             ],
-            tools: Some(inspect_tool_versions(&data_dir, None, None)),
+            tools: Some(inspect_tool_versions(&data_dir, None)),
             tool_inspection_error: None,
             hub_installed: is_device_hub_installed(&data_dir),
-            agent_device_installed: is_agent_device_installed(&data_dir),
+            agent_device_installed: false,
         };
         let state = DeviceServiceState {
             supports_host_retry: Some(true),
@@ -518,11 +466,6 @@ impl DeviceService {
             android_avd_aliases: HashMap::new(),
             shutting_down: false,
         }));
-        let auth_inner = inner.clone();
-        let agent_proxy = agent_proxy::AgentDaemonProxy::new(move |project_id| {
-            let cfg = &auth_inner.lock().unwrap_or_else(|p| p.into_inner()).config;
-            cfg.enable_device_support && config_allows_project(cfg, project_id)
-        });
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
         let service = Arc::new(Self {
             physical_ios_factory,
@@ -532,7 +475,6 @@ impl DeviceService {
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             block_sensitive_apps: std::sync::atomic::AtomicBool::new(initial_block_sensitive_apps),
             host,
-            agent_proxy,
             data_dir,
             local_host_base_url: StdMutex::new(None),
             ui_token,
@@ -690,27 +632,10 @@ impl DeviceService {
         }
     }
 
-    async fn acquire_agent_lease(&self) -> AgentLeaseGuard {
-        loop {
-            let mut rx = {
-                let mut state = self.idle.agent.lock().unwrap_or_else(|p| p.into_inner());
-                if !state.stopping {
-                    state.active_leases += 1;
-                    state.last_activity = Instant::now();
-                    return AgentLeaseGuard {
-                        tracker: self.idle.clone(),
-                    };
-                }
-                self.idle.agent_stopping.subscribe()
-            };
-            let _ = rx.wait_for(|&stopping| !stopping).await;
-        }
-    }
-
-    /// Reclaim idle GOAT-owned `agent-device` daemon (and its retained XCTest runners) and idle
-    /// `expo-device-hub` once no sessions, in-flight operations, or media streams remain.
-    /// Serializes stop claims with lease admission so an active operation can never lose its
-    /// hub or daemon mid-flight, and never shuts down any running simulator/emulator.
+    /// Reclaim idle `expo-device-hub` and idle physical iOS streams once no sessions, in-flight
+    /// operations, or media streams remain. Serializes stop claims with lease admission so an
+    /// active operation can never lose its hub mid-flight, and never shuts down any running
+    /// simulator/emulator.
     pub async fn reclaim_idle_if_due(&self) {
         let (phys, protected) = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -723,26 +648,13 @@ impl DeviceService {
             phys.reclaim_idle_at_protecting(Instant::now(), &protected)
                 .await;
         }
-        let agent_due = self.idle.is_agent_due(self.idle_config.agent_idle_timeout);
-        let hub_due = self.idle.is_hub_due(self.idle_config.hub_idle_timeout);
-        if !agent_due && !hub_due {
+        if !self.idle.is_hub_due(self.idle_config.hub_idle_timeout) {
             return;
         }
         let _lifecycle = self.lifecycle_lock.lock().await;
         let state = self.state().await;
         if !state.sessions.is_empty() || self.agent_releaser.has_pending() {
             return;
-        }
-
-        if let Some(_agent_claim) = self
-            .idle
-            .try_claim_agent_stop(self.idle_config.agent_idle_timeout)
-            && self.host.current_agent_endpoint().await.is_some()
-        {
-            self.agent_proxy.clear_all();
-            self.host.stop_agent().await;
-            remove_all_agent_device_configs(&self.data_dir).await;
-            tracing::info!("Reclaimed idle agent-device daemon and retained runners");
         }
 
         let booting_empty = state.booting_devices.as_ref().is_none_or(Vec::is_empty);
@@ -753,14 +665,6 @@ impl DeviceService {
                 .try_claim_hub_stop(self.idle_config.hub_idle_timeout)
             && self.host.hub_origin().await.is_some()
         {
-            let Some(_agent_claim) = self.idle.try_claim_agent_stop(Duration::ZERO) else {
-                return;
-            };
-            if self.host.current_agent_endpoint().await.is_some() {
-                self.agent_proxy.clear_all();
-                self.host.stop_agent().await;
-                remove_all_agent_device_configs(&self.data_dir).await;
-            }
             self.host.stop_hub().await;
             self.publish(false, |cur, _| {
                 let mut next = cur.clone();
@@ -897,8 +801,6 @@ impl DeviceService {
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
-        self.agent_proxy
-            .revoke_dropped_sessions(&prev.sessions, &next.sessions);
         if devices_updated && !guard.android_avd_aliases.is_empty() {
             guard.android_avd_aliases.retain(|(h, _), serial| {
                 next.devices
@@ -1261,8 +1163,6 @@ impl DeviceService {
         next.revision += 1;
         let next = with_boot_records(&prev, next, true);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
-        self.agent_proxy
-            .revoke_dropped_sessions(&prev.sessions, &next.sessions);
         guard.state = next.clone();
         let _ = self.events_tx.send(next);
     }
@@ -1466,7 +1366,6 @@ impl DeviceService {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
                 guard.paused_devices.insert(key);
-                self.agent_proxy.set_device_paused(&host, device_id, true);
                 for d in &mut guard.state.devices {
                     if d.host_id == host && d.id == device_id {
                         d.paused = Some(true);
@@ -1545,7 +1444,6 @@ impl DeviceService {
                 if !removed && !known {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
-                self.agent_proxy.set_device_paused(&host, device_id, false);
                 for d in &mut guard.state.devices {
                     if d.host_id == host && d.id == device_id {
                         d.paused = None;
@@ -1596,7 +1494,6 @@ impl DeviceService {
         if !guard.paused_devices.remove(&key) && !known {
             return Err(DeviceError::not_found(&host, serial));
         }
-        self.agent_proxy.set_device_paused(&host, serial, false);
         for d in &mut guard.state.devices {
             if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
                 d.paused = None;
@@ -1685,73 +1582,6 @@ impl DeviceService {
             return Ok(None);
         }
         self.readiness(Some(host)).await.map(Some)
-    }
-
-    /// Must be called while holding `self.lifecycle_lock` so revocation cannot race daemon startup.
-    async fn agent_readiness_locked(
-        &self,
-        host: &str,
-        project_id: Option<&str>,
-    ) -> Result<Option<LocalHostAgentReady>, DeviceError> {
-        if !self.agent_access_allowed_for(project_id).await {
-            return Err(DeviceError::permission_denied(
-                "device_access_disabled",
-                "Agent device access is turned off.",
-            ));
-        }
-        let summary = self.host.summary().await;
-        if !summary.platforms.iter().any(|p| p.available) {
-            return Ok(None);
-        }
-        match self
-            .host
-            .ensure_agent_ready(&|status, detail| {
-                self.set_host_status(host, DeviceHostStatusEntry::simple(status, detail));
-            })
-            .await
-        {
-            Ok(ready) => {
-                if !self.agent_access_allowed_for(project_id).await {
-                    self.host.stop_agent().await;
-                    return Err(DeviceError::permission_denied(
-                        "device_access_disabled",
-                        "Agent device access was revoked.",
-                    ));
-                }
-                let updated_summary = self.host.summary().await;
-                self.publish(false, |state, details| {
-                    let mut next = state.clone();
-                    next.hosts = vec![updated_summary];
-                    with_host_status(
-                        next,
-                        host,
-                        DeviceHostStatusEntry::simple(DeviceHostStatus::Ready, None),
-                        details,
-                    )
-                });
-                Ok(Some(ready))
-            }
-            Err(err) => {
-                self.set_host_status(
-                    host,
-                    DeviceHostStatusEntry::simple(
-                        DeviceHostStatus::Failed,
-                        Some(err.message.clone()),
-                    ),
-                );
-                Err(err)
-            }
-        }
-    }
-
-    async fn agent_readiness_if_supported(
-        &self,
-        host_id: Option<&str>,
-        project_id: Option<&str>,
-    ) -> Result<Option<LocalHostAgentReady>, DeviceError> {
-        let _lifecycle = self.lifecycle_lock.lock().await;
-        let host = Self::ensure_local_host_id(host_id)?;
-        self.agent_readiness_locked(host, project_id).await
     }
 
     async fn refresh(&self, ready: &LocalHostReady) -> Result<DeviceServiceState, DeviceError> {
@@ -1850,25 +1680,9 @@ impl DeviceService {
         if !self.is_enabled_and_active() {
             return Ok(self.state().await);
         }
-        let agent_enabled = self
-            .inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .config
-            .enable_agent_device_access;
 
         let attempt: Result<(), DeviceError> = async {
-            let ready = if retry_host_id.is_some() && agent_enabled {
-                match self
-                    .agent_readiness_if_supported(retry_host_id, None)
-                    .await?
-                {
-                    Some(a) => Some(a.host),
-                    None => self.readiness_if_supported(retry_host_id).await?,
-                }
-            } else {
-                self.readiness_if_supported(retry_host_id).await?
-            };
+            let ready = self.readiness_if_supported(retry_host_id).await?;
             if let Some(ready) = ready {
                 self.refresh(&ready).await?;
             }
@@ -1933,7 +1747,7 @@ impl DeviceService {
         &self,
         input: DeviceConfigureInput,
     ) -> Result<DeviceServiceState, DeviceError> {
-        let (next_enabled, next_agent_access) = {
+        {
             let _lifecycle = self.lifecycle_lock.lock().await;
             let mut next_cfg = self
                 .inner
@@ -2005,23 +1819,16 @@ impl DeviceService {
                     // sealing NativeDaemon so toggling Device Support back on recovers cleanly.
                     daemon.stop().await;
                 }
-                self.agent_proxy.clear_all();
                 self.host.shutdown().await;
-                remove_all_agent_device_configs(&self.data_dir).await;
                 remove_all_physical_ios_agent_configs(&self.data_dir);
             } else {
                 let _ = self.media_stop_tx.send(false);
                 let any_agent_allowed = next_cfg.enable_agent_device_access
                     || next_cfg.project_agent_access.values().any(|&v| v);
                 if !any_agent_allowed {
-                    self.agent_proxy.clear_all();
-                    self.host.stop_agent().await;
-                    remove_all_agent_device_configs(&self.data_dir).await;
                     remove_all_physical_ios_agent_configs(&self.data_dir);
                 } else {
                     let allowed = |pid: Option<&str>| config_allows_project(&next_cfg, pid);
-                    self.agent_proxy.reconcile_tokens(allowed);
-                    reconcile_agent_device_configs(&self.data_dir, allowed).await;
                     reconcile_physical_ios_agent_configs(&self.data_dir, allowed).await;
                 }
             }
@@ -2052,10 +1859,6 @@ impl DeviceService {
                 next.onboarding_completed = onboarded;
                 next
             });
-            (enabled, agent)
-        };
-        if next_enabled && next_agent_access && input.agent_access_enabled == Some(true) {
-            let _ = self.agent_readiness_if_supported(None, None).await;
         }
         self.list(false, None).await
     }
@@ -2094,7 +1897,6 @@ impl DeviceService {
 
     pub async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
-        let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
         if input.platform == DevicePlatform::Ios
@@ -2224,7 +2026,6 @@ impl DeviceService {
     where
         F: FnOnce() -> bool,
     {
-        let _agent_lease = self.acquire_agent_lease().await;
         let closing: Vec<DeviceSession>;
         {
             let _close = self.close_lock.lock().await;
@@ -2245,8 +2046,8 @@ impl DeviceService {
                 })
                 .collect();
             if input.shutdown == Some(true) {
-                // Validate shutdown policy BEFORE dropping sessions or releasing agent-device so
-                // disallowed shutdowns (physical devices, unowned emulators) stay fail-closed.
+                // Validate shutdown policy BEFORE dropping sessions so disallowed shutdowns
+                // (physical devices, unowned emulators) stay fail-closed.
                 for session in &closing {
                     let _ = self
                         .prepare_shutdown_device(
@@ -2277,16 +2078,14 @@ impl DeviceService {
                 }
             }
         }
-        // Always flush agent-device session releases BEFORE shutting down the simulator/emulator
-        // so Android test IME restores cleanly against a still-running device (AND-09).
-        let host_authority = self.host.current_agent_endpoint().await;
+        // Release any scoped physical-iOS credential files; simulators/emulators require no
+        // external CLI close subprocess.
         let flush_res = self
             .agent_releaser
             .flush(
                 &input.thread_id,
                 || async { self.state().await.sessions },
                 |target| {
-                    let authority = host_authority.clone();
                     let issued_config = self.agent_releaser.target_config(&target);
                     let is_physical_ios =
                         self.is_physical_ios_target(&target, issued_config.as_deref());
@@ -2306,13 +2105,7 @@ impl DeviceService {
                             }
                             return Ok(AgentCloseResult::Closed);
                         }
-                        self.host
-                            .close_agent_session(
-                                &target,
-                                authority.as_ref(),
-                                issued_config.as_deref(),
-                            )
-                            .await
+                        Ok(AgentCloseResult::Absent)
                     }
                 },
             )
@@ -2700,7 +2493,6 @@ impl DeviceService {
         project_id: Option<&str>,
     ) -> Result<AgentDeviceTargetInfo, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
-        let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(Some(host_id))?;
         operations::validate_udid(device_id)?;
         let canonical_id = self.resolve_device_alias(host, device_id);
@@ -2740,7 +2532,7 @@ impl DeviceService {
             ];
             let quick_start = format!(
                 "The user is watching {} ({}) in the Device panel.\n\
-                 Physical iOS/iPadOS uses GOAT's CoreDevice Phone Use bridge (no XCTest runner or simulator daemon needed).\n\
+                 Physical iOS/iPadOS uses GOAT's CoreDevice Phone Use bridge (drive with screen.phone() inside goat_screen_run, or call the bridge endpoints below).\n\
                  Scoped agent credentials are stored in {cfg_str} (mode 0600, {endpoint_summary}).\n\
                  Core endpoints:\n\
                  - POST {base_path}/observe          (optional booleans: includeOcr, includeAx, axIncludeFrames, includeImage, includeGrid; empty {{}} allowed)\n\
@@ -2758,52 +2550,22 @@ impl DeviceService {
                 quick_start,
             });
         }
-        let session = agent_device_session(thread_id, host, device_id);
-        let (config_path, shim_path) = {
+        {
             let _lifecycle = self.lifecycle_lock.lock().await;
-            let Some(agent_ready) = self.agent_readiness_locked(host, project_id).await? else {
-                return Err(DeviceError::host_unavailable(
-                    host,
-                    "Agent device tools need device support turned on and an available iOS Simulator on this host.",
-                ));
-            };
             if !self.agent_access_allowed_for(project_id).await {
                 return Err(DeviceError::permission_denied(
                     "device_access_disabled",
-                    "Agent device access was revoked.",
+                    "Agent device access is turned off.",
                 ));
             }
-            let proxy_base = self
-                .agent_proxy
-                .ensure_started(
-                    agent_ready.agent.base_url.clone(),
-                    agent_ready.agent.token.clone(),
-                )
-                .await?;
-            let proxy_token = self.agent_proxy.issue_token(host, project_id);
-            self.grant_open_session(thread_id, &session, host, project_id, device_id, platform)?;
-            let config_path = agent_device_config_path_for(&self.data_dir, host, project_id);
-            write_agent_device_config_for(
-                &config_path,
-                &proxy_base,
-                &proxy_token,
-                host,
-                project_id,
-            )
-            .await?;
-            let shim_path = ensure_agent_device_shim(
-                &self.data_dir,
-                &agent_ready.agent.node_path,
-                &agent_ready.agent.entry_path,
-            )
-            .await?;
-            (config_path, shim_path)
-        };
-        let target = AgentSessionTarget::new(thread_id, host, device_id);
-        self.agent_releaser
-            .record_target_config(&target, config_path.clone());
-        let target_args = agent_device_target_args(device_id, platform, &config_path, &session);
-        let command = shim_path.to_string_lossy().into_owned();
+            let summary = self.host.summary().await;
+            if !summary.platforms.iter().any(|p| p.available) {
+                return Err(DeviceError::host_unavailable(
+                    host,
+                    "Device support needs an available iOS Simulator or Android toolchain on this host.",
+                ));
+            }
+        }
         let state = self.state().await;
         let device = state
             .devices
@@ -2823,10 +2585,10 @@ impl DeviceService {
                 locked: None,
                 wait_auth: None,
             });
-        let quick_start = agent_device_quick_start(&device, &target_args, &command);
+        let quick_start = device_quick_start(&device);
         Ok(AgentDeviceTargetInfo {
-            command,
-            target_args,
+            command: String::new(),
+            target_args: Vec::new(),
             quick_start,
         })
     }
@@ -2882,9 +2644,6 @@ impl DeviceService {
                 .map(|d| (d.host_id.clone(), d.id.clone()))
                 .collect();
             guard.paused_devices.extend(halted_android.iter().cloned());
-            for (host, serial) in &halted_android {
-                self.agent_proxy.set_device_paused(host, serial, true);
-            }
             let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
                 guard.physical_ios.clone()
             } else {
@@ -2902,8 +2661,6 @@ impl DeviceService {
                 let _ = phys.pause(udid).await;
             }
         }
-        self.agent_proxy.clear_all();
-        self.host.stop_agent().await;
         remove_all_physical_ios_agent_configs(&self.data_dir);
         halted_threads
     }
@@ -2969,7 +2726,6 @@ impl DeviceService {
             self.android_keep_awake.restore_all(),
         )
         .await;
-        self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
         remove_all_physical_ios_agent_configs(&self.data_dir);
     }
