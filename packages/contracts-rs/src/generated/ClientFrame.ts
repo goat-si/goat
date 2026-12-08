@@ -374,6 +374,10 @@ agentToolListing?: AgentToolListing,
  */
 enableAgentThemeWrites?: boolean,
 /**
+ * Sets [crate::HostSettings::mcp_lazy_start_servers]. Absent leaves it as it is; null is invalid.
+ */
+mcpLazyStartServers?: Array<string>,
+/**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
 disabledBuiltInSkills?: Array<string>,

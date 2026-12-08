@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 41] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 42] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -539,6 +539,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 41] = [
         key: "sidebarAutoSettleKeepPullRequests",
         value_type: "boolean",
         description: "Keep threads with open pull requests from auto-settling due to inactivity.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "mcpLazyStartServers",
+        value_type: "string[]",
+        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes; applies to new sessions.",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,

@@ -223,3 +223,34 @@ async fn a_stored_day_from_a_newer_build_reads_back_and_survives_another_update(
     stop(running, ws).await;
     assert_eq!(saved(dir.path())["snoozePresets"], newer);
 }
+
+#[tokio::test]
+async fn lazy_mcp_server_selection_is_applied_and_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (running, mut ws) = start(dir.path()).await;
+    assert_eq!(
+        subscribe(&mut ws, "lazy").await["mcpLazyStartServers"],
+        json!([])
+    );
+    let changed = update(
+        &mut ws,
+        "lazy",
+        "lazy-1",
+        json!({"mcpLazyStartServers": ["files", "search"]}),
+    )
+    .await;
+    assert_eq!(changed["mcpLazyStartServers"], json!(["files", "search"]));
+    assert_eq!(
+        saved(dir.path())["mcpLazyStartServers"],
+        json!(["files", "search"])
+    );
+    let changed = update(
+        &mut ws,
+        "lazy",
+        "lazy-2",
+        json!({"mcpLazyStartServers": []}),
+    )
+    .await;
+    assert_eq!(changed["mcpLazyStartServers"], json!([]));
+    stop(running, ws).await;
+}

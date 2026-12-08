@@ -455,3 +455,48 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn perf_p0_09_opted_in_stdio_server_reaches_the_engine_through_the_lazy_proxy() {
+    let (dir, host, fake, bot) = revocation_host().await;
+    *crate::core::mcp_lazy::TEST_BRIDGE.lock().unwrap() = Some(std::path::PathBuf::from(
+        "/opt/goat/bin/goat2-acp-mcp-bridge",
+    ));
+    host.inner
+        .settings
+        .update(|s| s.mcp_lazy_start_servers = vec!["private-server".into()])
+        .unwrap();
+    let thread = bot.session_thread_id.clone();
+    send_test_input(&host, &thread, "lazy-input").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake
+            .start_external_mcp_servers()
+            .iter()
+            .all(|s| s.is_empty())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's start record
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let started = fake.start_external_mcp_servers();
+    let server = started
+        .iter()
+        .flatten()
+        .find(|s| s.name == "private-server")
+        .expect("server given to the session");
+    let ExternalMcpTransport::Stdio { command, args, env } = &server.transport else {
+        panic!("stdio expected");
+    };
+    assert_eq!(command, "/opt/goat/bin/goat2-acp-mcp-bridge");
+    assert_eq!(args[0], "lazy-stdio");
+    assert_eq!(args[2], "120");
+    assert!(args[4].starts_with(dir.path().join("cache/mcp-lazy").to_str().unwrap()));
+    assert_eq!(&args[5..], ["--", "private-server"]);
+    assert_eq!(
+        env["API_KEY"], "VAULT_REVOCATION_SENTINEL",
+        "secret still reaches the server by env only"
+    );
+    assert!(dir.path().join("cache/mcp-lazy/key").exists());
+}

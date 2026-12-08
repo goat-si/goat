@@ -7,9 +7,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const HELP: &str = "\
 Usage: goat2-acp-mcp-bridge
        goat2-acp-mcp-bridge acp-mcp-call <path> [json_args|-]
+       goat2-acp-mcp-bridge lazy-stdio [--idle-secs N] [--cache PATH] -- PROGRAM [ARGS...]
 
 Bridges an ACP agent's MCP stdio to GOAT 2's ACP MCP endpoint. Both forms need
 GOAT_ACP_MCP_ENDPOINT and GOAT_ACP_MCP_AUTHORIZATION, which goat2-host sets.
+
+lazy-stdio runs a stdio MCP server only while a session uses it: it starts the
+server on the first call and stops it after the idle window (default 120 s).
 
 Options:
   -h, --help     Print this help
@@ -65,6 +69,15 @@ async fn read_call_args(raw_arg: Option<&str>) -> Result<Value, String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    #[cfg(unix)]
+    {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        match raw.first().and_then(|a| a.to_str()) {
+            Some("lazy-stdio") => std::process::exit(run_lazy_stdio_command(&raw[1..]).await),
+            Some("lazy-reaper") => std::process::exit(run_lazy_reaper_command(&raw[1..])),
+            _ => {}
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Answer before reading the environment: the release smoke test runs --help with nothing set.
     match args.first().map(String::as_str) {
@@ -152,4 +165,109 @@ async fn main() {
         tokio::io::stdout(),
     )
     .await;
+}
+
+/// `lazy-stdio [--idle-secs N|--idle-ms N] [--cache PATH] [--start-timeout-ms N] [--grace-ms N] [--backoff-ms N]
+/// -- PROGRAM [ARGS...]`.
+#[cfg(unix)]
+async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
+    use goat2_acp_mcp_bridge::lazy_stdio::{LazyStdioConfig, run_lazy_stdio};
+    use std::time::Duration;
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("lazy-stdio could not find its own executable.");
+        return 2;
+    };
+    let mut idle = None;
+    let mut cache = None;
+    let mut start_timeout = None;
+    let mut grace = None;
+    let mut backoff = None;
+    let mut iter = args.iter();
+    let mut program = None;
+    let parse_ms = |v: Option<&std::ffi::OsString>, scale: u64| -> Option<Duration> {
+        let n: u64 = v?.to_str()?.parse().ok()?;
+        Some(Duration::from_millis(n.checked_mul(scale)?))
+    };
+    while let Some(arg) = iter.next() {
+        match arg.to_str() {
+            Some("--") => {
+                program = iter.next().cloned();
+                break;
+            }
+            Some("--idle-secs") => idle = parse_ms(iter.next(), 1000),
+            Some("--idle-ms") => idle = parse_ms(iter.next(), 1),
+            Some("--cache") => cache = iter.next().map(std::path::PathBuf::from),
+            Some("--start-timeout-ms") => start_timeout = parse_ms(iter.next(), 1),
+            Some("--grace-ms") => grace = parse_ms(iter.next(), 1),
+            Some("--backoff-ms") => backoff = parse_ms(iter.next(), 1),
+            _ => {
+                eprintln!("{LAZY_USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(program) = program.filter(|p| !p.is_empty()) else {
+        eprintln!("{LAZY_USAGE}");
+        return 2;
+    };
+    let mut cfg = LazyStdioConfig::new(program, iter.cloned().collect(), exe);
+    cfg.reaper_args = vec!["lazy-reaper".into()];
+    cfg.cache_path = cache;
+    if let Some(idle) = idle.filter(|d| !d.is_zero()) {
+        cfg.idle = idle;
+    }
+    if let Some(v) = start_timeout.filter(|d| !d.is_zero()) {
+        cfg.start_timeout = v;
+    }
+    if let Some(v) = grace {
+        cfg.stop_grace = v;
+    }
+    if let Some(v) = backoff {
+        cfg.backoff_base = v;
+        cfg.backoff_max = cfg.backoff_max.max(v);
+    }
+    let shutdown = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+            _ = int.recv() => {}
+        }
+    };
+    match run_lazy_stdio(cfg, tokio::io::stdin(), tokio::io::stdout(), shutdown).await {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+#[cfg(unix)]
+const LAZY_USAGE: &str =
+    "Usage: goat2-acp-mcp-bridge lazy-stdio [--idle-secs N] [--cache PATH] -- PROGRAM [ARGS...]";
+
+/// `lazy-reaper --grace-ms N` (started by lazy-stdio as the leader of the server's process group).
+#[cfg(unix)]
+fn run_lazy_reaper_command(args: &[std::ffi::OsString]) -> i32 {
+    let mut grace = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = iter
+            .next()
+            .and_then(|v| v.to_str())
+            .and_then(|v| v.parse::<u64>().ok());
+        match arg.to_str() {
+            Some("--grace-ms") => grace = value.map(std::time::Duration::from_millis),
+            _ => return 2,
+        }
+    }
+    let Some(grace) = grace else {
+        return 2;
+    };
+    goat2_acp_mcp_bridge::lazy_stdio::run_reaper(grace)
 }

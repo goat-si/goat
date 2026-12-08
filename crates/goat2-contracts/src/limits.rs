@@ -133,6 +133,9 @@ pub const MAX_CHILD_DEPTH: usize = 1;
 
 /// A thread's engine process stops after this many seconds without input.
 pub const ENGINE_IDLE_STOP_SECS: u64 = 10 * 60;
+/// An opted-in stdio MCP server (`HostSettings.mcp_lazy_start_servers`) is stopped after this many seconds with
+/// nothing in flight, and started again on the next call (PERF-P0-09).
+pub const MCP_LAZY_IDLE_RECLAIM_SECS: u64 = 2 * 60;
 /// `collect` follow-ups that arrive within this window become one run.
 pub const COLLECT_WINDOW_MS: u64 = 500;
 /// Children that report within this window wake the parent once.

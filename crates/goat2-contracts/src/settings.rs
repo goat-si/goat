@@ -227,6 +227,10 @@ pub struct HostSettings {
     /// `enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).
     #[serde(default)]
     pub enable_agent_theme_writes: bool,
+    /// Names of user-configured stdio MCP servers started on demand in new sessions.
+    /// Listed servers stop after two idle minutes and restart on the next call.
+    #[serde(default)]
+    pub mcp_lazy_start_servers: Vec<String>,
     /// Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,
     /// `packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings
     /// so a future built-in skill written by a newer build decodes cleanly without freezing settings.
@@ -511,6 +515,7 @@ impl Default for HostSettings {
             disabled_global_skills: Vec::new(),
             agent_tool_listing: AgentToolListing::default(),
             enable_agent_theme_writes: false,
+            mcp_lazy_start_servers: Vec::new(),
             disabled_built_in_skills: Vec::new(),
             mcp_servers: BTreeMap::new(),
             storage_cleanup: Default::default(),
@@ -586,6 +591,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         agent_tool_listing: AgentToolListing,
         #[serde(default)]
         enable_agent_theme_writes: bool,
+        #[serde(default)]
+        mcp_lazy_start_servers: Vec<String>,
         #[serde(default)]
         disabled_built_in_skills: Vec<String>,
         #[serde(default)]
@@ -668,6 +675,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         disabled_global_skills: f.disabled_global_skills,
         agent_tool_listing: f.agent_tool_listing,
         enable_agent_theme_writes: f.enable_agent_theme_writes,
+        mcp_lazy_start_servers: f.mcp_lazy_start_servers,
         disabled_built_in_skills: f.disabled_built_in_skills,
         mcp_servers: f.mcp_servers,
         storage_cleanup: f.storage_cleanup,

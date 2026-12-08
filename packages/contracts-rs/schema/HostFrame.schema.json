@@ -7937,6 +7937,14 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener\nand LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);\na person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.",
           "type": "boolean"
         },
+        "mcpLazyStartServers": {
+          "default": [],
+          "description": "Names of user-configured stdio MCP servers started on demand in new sessions.\nListed servers stop after two idle minutes and restart on the next call.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "mcpServers": {
           "additionalProperties": {
             "$ref": "#/$defs/McpServerConfig"

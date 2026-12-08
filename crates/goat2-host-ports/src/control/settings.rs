@@ -20,7 +20,7 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -31,6 +31,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "disabledGlobalSkills",
     "disabledBuiltInSkills",
     "agentToolListing",
+    "mcpLazyStartServers",
     "storageCleanup",
     "worktreeCleanup",
     "snoozePresets",
@@ -67,7 +68,7 @@ pub const PERSON_ONLY_KEYS: [&str; 23] = [
     "providerOrder",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 41] = [
+pub const ALL_KNOWN_KEYS: [&str; 42] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -81,6 +82,7 @@ pub const ALL_KNOWN_KEYS: [&str; 41] = [
     "disabledGlobalSkills",
     "disabledBuiltInSkills",
     "agentToolListing",
+    "mcpLazyStartServers",
     "storageCleanup",
     "worktreeCleanup",
     "snoozePresets",
@@ -121,7 +123,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 41] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 42] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -235,6 +237,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 41] = [
         value_type: "boolean",
         agent_writable: true,
         description: "Keep threads with open pull requests out of inactivity auto-settlement.",
+    },
+    SettingDescriptor {
+        key: "mcpLazyStartServers",
+        value_type: "string[]",
+        agent_writable: true,
+        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes; applies to new sessions.",
     },
     SettingDescriptor {
         key: "mcpServers",
@@ -486,6 +494,24 @@ pub fn parse_string_list(key: &str, value: &Value) -> Result<Vec<String>, Box<Su
     Ok(out)
 }
 
+fn parse_mcp_lazy_servers(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
+    let items = parse_string_list(key, value)?;
+    if items.len() > 256 {
+        return Err(invalid_value_error(key));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let name = item.trim();
+        if name.is_empty() {
+            return Err(invalid_value_error(key));
+        }
+        if !out.iter().any(|existing| existing == name) {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// `providerOrder` (goat-si/goat#4257): distinct provider instance ids, at most
 /// [goat2_contracts::MAX_PROVIDER_ORDER]; the same check `update_settings` applies.
 pub fn parse_provider_order(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
@@ -732,6 +758,9 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         "threadTitleInstructions" => {
             parse_title_instructions(key, value)?;
         }
+        "mcpLazyStartServers" => {
+            parse_mcp_lazy_servers(key, value)?;
+        }
         "disabledGlobalSkills" | "disabledBuiltInSkills" => {
             parse_string_list(key, value)?;
         }
@@ -836,6 +865,7 @@ pub fn build_update_frame(
     let mut disabled_global_skills = None;
     let mut disabled_built_in_skills = None;
     let mut agent_tool_listing = None;
+    let mut mcp_lazy_start_servers = None;
     let mut storage_cleanup = None;
     let mut worktree_cleanup = None;
     let mut snooze_presets = None;
@@ -881,6 +911,9 @@ pub fn build_update_frame(
             }
             "disabledBuiltInSkills" => {
                 disabled_built_in_skills = Some(parse_string_list(key, value)?);
+            }
+            "mcpLazyStartServers" => {
+                mcp_lazy_start_servers = Some(parse_mcp_lazy_servers(key, value)?);
             }
             "agentToolListing" => {
                 agent_tool_listing = Some(parse_agent_tool_listing(key, value)?);
@@ -946,6 +979,7 @@ pub fn build_update_frame(
         disabled_global_skills,
         agent_tool_listing,
         enable_agent_theme_writes: None,
+        mcp_lazy_start_servers,
         disabled_built_in_skills,
         memory_enabled: None,
         memory_sync_enabled: None,
@@ -1000,6 +1034,7 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         | "sourceControlWritingStyle"
         | "sourceControlCustomInstructions" => Value::String(raw.to_owned()),
         "textGenerationModelSelection"
+        | "mcpLazyStartServers"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
         | "storageCleanup"
@@ -1043,6 +1078,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "sourceControlWritingStyle"
         | "sourceControlCustomInstructions"
         | "followChangeRequestTemplates"
+        | "mcpLazyStartServers"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
         | "textGenerationModelSelection"
@@ -1197,6 +1233,7 @@ pub fn build_human_update_frame(
     let mut thread_title_instructions = None;
     let mut disabled_global_skills = None;
     let mut agent_tool_listing = None;
+    let mut mcp_lazy_start_servers = None;
     let mut enable_agent_theme_writes = None;
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
@@ -1315,6 +1352,9 @@ pub fn build_human_update_frame(
             "disabledGlobalSkills" => {
                 disabled_global_skills = Some(parse_string_list(key, value)?);
             }
+            "mcpLazyStartServers" => {
+                mcp_lazy_start_servers = Some(parse_mcp_lazy_servers(key, value)?);
+            }
             "agentToolListing" => {
                 agent_tool_listing = Some(parse_agent_tool_listing(key, value)?);
             }
@@ -1372,6 +1412,7 @@ pub fn build_human_update_frame(
         disabled_global_skills,
         agent_tool_listing,
         enable_agent_theme_writes,
+        mcp_lazy_start_servers,
         disabled_built_in_skills,
         provider_order,
         machine: None,
@@ -1559,6 +1600,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             "textGenerationModelSelection"
             | "githubAccountChoices"
             | "pullRequestWatchPolicy"
+            | "mcpLazyStartServers"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"
             | "storageCleanup"
@@ -1589,6 +1631,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         }
         "followChangeRequestTemplates" => Some(json!(settings.follow_change_request_templates)),
         "threadTitleInstructions" => Some(json!(settings.thread_title_instructions)),
+        "mcpLazyStartServers" => Some(json!(settings.mcp_lazy_start_servers)),
         "disabledGlobalSkills" => Some(json!(settings.disabled_global_skills)),
         "disabledBuiltInSkills" => Some(json!(settings.disabled_built_in_skills)),
         "agentToolListing" => Some(json!(settings.agent_tool_listing)),
@@ -1602,5 +1645,20 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod lazy_server_list_tests {
+    use super::*;
+    #[test]
+    fn cleans_and_validates_server_names() {
+        assert_eq!(
+            parse_mcp_lazy_servers("mcpLazyStartServers", &json!([" a ", "a", "b"])).unwrap(),
+            vec!["a", "b"]
+        );
+        assert!(parse_mcp_lazy_servers("mcpLazyStartServers", &json!([""])).is_err());
+        assert!(parse_mcp_lazy_servers("mcpLazyStartServers", &json!(true)).is_err());
+        assert!(parse_mcp_lazy_servers("mcpLazyStartServers", &json!(vec!["a"; 257])).is_err());
     }
 }

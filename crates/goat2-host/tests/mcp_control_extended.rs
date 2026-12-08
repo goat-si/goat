@@ -47,7 +47,7 @@ const EXTENDED_PATHS: [&str; 12] = [
     "channel.status",
 ];
 
-const AGENT_WRITABLE_SETTINGS: [&str; 18] = [
+const AGENT_WRITABLE_SETTINGS: [&str; 19] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -55,6 +55,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 18] = [
     "disabledGlobalSkills",
     "disabledBuiltInSkills",
     "agentToolListing",
+    "mcpLazyStartServers",
     "storageCleanup",
     "worktreeCleanup",
     "snoozePresets",
@@ -624,10 +625,10 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     .await;
     assert_eq!(all["status"], "ok", "{all}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
-    // + githubAccountChoices (#4224) + providerOrder (#4257) = 41 total (18 agent-writable,
-    // 23 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 41);
-    assert_eq!(all["value"]["agentWritableCount"], 18);
+    // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (PERF-P0-09)
+    // = 42 total (19 agent-writable, 23 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 42);
+    assert_eq!(all["value"]["agentWritableCount"], 19);
     assert_eq!(all["value"]["personOnlyCount"], 23);
 
     let entries = all["value"]["settings"].as_array().unwrap();
@@ -667,8 +668,8 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(agent_only["status"], "ok");
-    assert_eq!(agent_only["value"]["total"], 18);
-    assert_eq!(agent_only["value"]["agentWritableCount"], 18);
+    assert_eq!(agent_only["value"]["total"], 19);
+    assert_eq!(agent_only["value"]["agentWritableCount"], 19);
     assert_eq!(agent_only["value"]["personOnlyCount"], 0);
 
     // Filter by writableBy: "person_only"

@@ -180,6 +180,7 @@ pub(super) async fn execute_9(
             disabled_global_skills,
             agent_tool_listing,
             enable_agent_theme_writes,
+            mcp_lazy_start_servers,
             disabled_built_in_skills,
             storage_cleanup,
             worktree_cleanup,
@@ -326,6 +327,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(listing) = agent_tool_listing {
                         s.agent_tool_listing = listing;
+                    }
+                    if let Some(on) = mcp_lazy_start_servers {
+                        s.mcp_lazy_start_servers = on;
                     }
                     if let Some(on) = enable_agent_theme_writes {
                         s.enable_agent_theme_writes = on;
