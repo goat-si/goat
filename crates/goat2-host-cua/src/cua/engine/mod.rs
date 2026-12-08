@@ -2456,6 +2456,17 @@ impl AppEngine for CuaAppEngine {
         }
         // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
         // driver is running) so mid-session TCC revocation is caught promptly.
+        // A build without a computer-use driver says so first: no session can fix that, so a
+        // headless session must not be blamed for it. Resolving the launch may provision the
+        // driver (an opt-in download, a --version check) but starts no session probe; that waits
+        // for the gate below.
+        let (probe, diagnostic) = self.resolve_probe().await;
+        if probe.is_none() && self.launch.is_none() {
+            return AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                next_step: "Install a GOAT 2 build that includes computer use.",
+            };
+        }
         // Linux: a session that cannot run computer use (no display as in SSH or a headless
         // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
         // driver starts and waits on a display or a portal prompt nobody can answer.
@@ -2470,13 +2481,6 @@ impl AppEngine for CuaAppEngine {
                     Some((std::time::Instant::now(), ready.clone()));
                 return ready;
             }
-        }
-        let (probe, diagnostic) = self.resolve_probe().await;
-        if probe.is_none() && self.launch.is_none() {
-            return AppReadiness::NotReady {
-                code: "computer_use_driver_missing",
-                next_step: "Install a GOAT 2 build that includes computer use.",
-            };
         }
         let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
         let probed = super::status::read_with_meta_and_input_monitoring(

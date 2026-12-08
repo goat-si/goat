@@ -122,7 +122,7 @@ function Goat2FloatCard(props: { readonly environmentId: EnvironmentId; readonly
         {props.cursor ? <View pointerEvents="none" style={{ position: "absolute", left: `${props.cursor.fx * 100}%`, top: `${props.cursor.fy * 100}%` }}><SymbolView name="cursorarrow" size={16} type="monochrome" accessibilityLabel={gt("Agent cursor")} /></View> : null}
       </Pressable>
       {live.errorMessage ? (
-        <View testID="goat2-float-error" className="gap-1.5 border-t border-border bg-background/95 px-3 py-2">
+        <View testID="goat2-float-error" className="gap-1.5 border-t border-border bg-sheet px-3 py-2">
           <Text numberOfLines={2} className="text-xs text-foreground">
             {live.errorMessage}
           </Text>
