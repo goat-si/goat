@@ -78,6 +78,10 @@ pub struct PhoneServices {
     pub speech: Option<Arc<SpeechService>>,
     pub push_target:
         Option<Arc<dyn Fn() -> Option<goat2_contracts::PhonePushTarget> + Send + Sync>>,
+    /// ART-UX: the artifact render and storage routes (`/api/artifacts/render/...`,
+    /// `/api/artifacts/storage/...`), so the owner's hosted web reads a render it opened through the
+    /// same Pen session; a render token and a bridge handle still gate every request.
+    pub artifacts: Option<axum::Router>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -351,6 +355,7 @@ pub fn phone_router(
         uploads: host.uploads(),
         speech: None,
         push_target: None,
+        artifacts: None,
     };
     phone_router_with_services(host, phones, gate, options, services)
 }
@@ -391,6 +396,7 @@ pub fn phone_router_with_services_and_live_view(
     };
     let assets_router = services.assets.clone().map(crate::assets::router);
     let uploads_router = services.uploads.clone().map(crate::assets::upload_router);
+    let artifacts_router = services.artifacts.clone();
     let app = PhoneApp {
         host,
         phones,
@@ -421,6 +427,9 @@ pub fn phone_router_with_services_and_live_view(
     }
     if let Some(uploads) = uploads_router {
         router = router.merge(uploads);
+    }
+    if let Some(artifacts) = artifacts_router {
+        router = router.merge(artifacts);
     }
     router.layer(axum::middleware::from_fn_with_state(
         auth,
@@ -1033,6 +1042,32 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeviceSettings { .. }
         // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
         | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
+        // host's artifacts (list, versions, text, a render and its storage bridge) through the same
+        // Pen session it reads threads with; another machine's artifacts it reads from that machine
+        // itself (1-hop), never through this host. Writes stay with the local UI (the arm below).
+        ClientFrame::SubscribeArtifacts { machine: None, .. }
+        | ClientFrame::ArtifactList { machine: None, .. }
+        | ClientFrame::ArtifactGet { machine: None, .. }
+        | ClientFrame::ArtifactReadText { machine: None, .. }
+        | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
+            PhoneFramePolicy::Scope("orchestration:read")
+        }
+        ClientFrame::SubscribeArtifacts {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactList {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactGet {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactReadText {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactRenderOpen {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
         // Another machine's memory (Settings > Memory) is desktop-only: a phone reaches every machine
         // itself (1-hop) and never pivots through a host to another.
         ClientFrame::SubscribeMemory { machine: Some(_), .. }
@@ -1384,16 +1419,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
-        // - Durable artifact changes (GOAT Artifacts P1-B): local UI only until P1-D decides a phone surface
-        | ClientFrame::SubscribeArtifacts { .. }
-        // - Artifact frames and their bridge handles (GOAT Artifacts P1-C): local UI only until P1-D
-        | ClientFrame::ArtifactList { .. }
-        | ClientFrame::ArtifactGet { .. }
-        | ClientFrame::ArtifactReadText { .. }
+        // - Durable artifact writes stay with the local UI (ART-UX 2026-12-08: the hosted web and phones
+        //   view artifacts, see the read arm above; they never write them)
         | ClientFrame::ArtifactCreate { .. }
         | ClientFrame::ArtifactPromote { .. }
         | ClientFrame::ArtifactRestore { .. }
-        | ClientFrame::ArtifactRenderOpen { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
@@ -1762,23 +1792,67 @@ mod tests {
     }
 
     #[test]
-    fn artifact_commands_and_subscriptions_are_local_ui_only() {
-        let samples = [
+    fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_local_ui_only() {
+        // ART-UX (owner 2026-12-08): a phone or the owner's hosted web views this host's artifacts.
+        let id = "art_00000000000000000000000000000000";
+        let shell = json!({"kind":"web","origin":"https://app.trygoat.ai"});
+        let reads = [
             json!({"type":"artifact_list"}),
-            json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
-            json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
-            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
-            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
-            json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+            json!({"type":"artifact_get","artifactId":id}),
+            json!({"type":"artifact_read_text","artifactId":id}),
+            json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
         ];
-        for mut sample in samples {
+        let frame = |mut sample: serde_json::Value| {
             sample["reqId"] = json!("r");
             sample["clientRequestId"] = json!("c");
-            let frame: ClientFrame = serde_json::from_value(sample).unwrap();
-            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+            serde_json::from_value::<ClientFrame>(sample).unwrap()
+        };
+        for sample in reads.clone() {
+            let read = frame(sample.clone());
+            assert_eq!(
+                phone_frame_policy(&read),
+                PhoneFramePolicy::Scope("orchestration:read"),
+                "{sample}"
+            );
+            assert!(
+                phone_frame_allowed_for_scopes(&read, &["orchestration:read"]),
+                "{sample}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&read, &["memory:read"]),
+                "{sample}"
+            );
+            // Another machine's artifacts: read from that machine itself (1-hop), never through this host.
+            let mut remote = sample.clone();
+            remote["machine"] = json!({"nodeId":"peer","name":"Peer"});
+            assert_eq!(
+                phone_frame_policy(&frame(remote)),
+                PhoneFramePolicy::LocalUiOnly,
+                "{sample}"
+            );
         }
-        let feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
-        assert_eq!(phone_frame_policy(&feed), PhoneFramePolicy::LocalUiOnly);
+        for sample in [
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
+            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+            json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
+        ] {
+            assert_eq!(
+                phone_frame_policy(&frame(sample.clone())),
+                PhoneFramePolicy::LocalUiOnly,
+                "{sample}"
+            );
+        }
+        let feed: ClientFrame =
+            serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a"})).unwrap();
+        assert_eq!(
+            phone_frame_policy(&feed),
+            PhoneFramePolicy::Scope("orchestration:read")
+        );
+        let remote_feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
+        assert_eq!(
+            phone_frame_policy(&remote_feed),
+            PhoneFramePolicy::LocalUiOnly
+        );
     }
 
     #[test]

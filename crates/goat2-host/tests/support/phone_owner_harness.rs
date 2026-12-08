@@ -46,12 +46,17 @@
             .unwrap();
         let host = Arc::new(
             crate::core::Host::open(
-                crate::core::HostOptions::new(
-                    data.clone(),
-                    1,
-                    "secret-ui-token".into(),
-                    data.display().to_string(),
-                ),
+                {
+                    let mut options = crate::core::HostOptions::new(
+                        data.clone(),
+                        1,
+                        "secret-ui-token".into(),
+                        data.display().to_string(),
+                    );
+                    // ART-UX: the hosted web reads this host's artifacts (whatever GOAT2_ARTIFACTS_STORE says).
+                    options.artifacts_store_enabled = Some(true);
+                    options
+                },
                 store.clone(),
                 Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
                 crate::stall::StallRecorder::open(&data).unwrap(),
@@ -93,6 +98,8 @@
                 uploads: Some(uploads.clone()),
                 speech: Some(speech),
                 push_target: None,
+                artifacts: crate::api::WsHost::artifact_render(&*host)
+                    .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
             },
         );
         let (tx, rx) = mpsc::channel(32);
@@ -257,3 +264,129 @@
         );
     }
 
+    /// ART-UX (owner 2026-12-08): the owner's hosted web (a same-account verified browser on this
+    /// host's Pen service) views this host's artifacts: it lists them, opens a render for the hosted
+    /// shell and reads that render through the same Pen session, with the route's frame policy. It
+    /// never writes one, never pivots to another machine, and a stream that is not admitted reads
+    /// nothing.
+    #[tokio::test]
+    async fn hosted_web_views_this_hosts_artifacts_through_its_pen_session() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        let h = start_phone_harness(false).await;
+        h.host.set_machine(
+            serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
+        );
+        let store = h.host.artifact_store().cloned().expect("artifact store on");
+        let made = store
+            .create(goat2_host_store::artifacts::CreateArtifact {
+                request: None,
+                title: "Hosted page".into(),
+                kind: goat2_contracts::ArtifactKind::Html,
+                project_id: None,
+                project_from_thread: false,
+                thread_id: None,
+                origin: Default::default(),
+                capabilities: goat2_contracts::ArtifactCapabilities {
+                    storage: true,
+                    ..Default::default()
+                },
+                text: "<!doctype html><p id=t>hosted</p>".into(),
+            })
+            .unwrap();
+        let id = made.artifact.artifact_id.as_str().to_owned();
+        let browser = ServiceClient {
+            id: "web-acct:0123456789abcdef".into(),
+            noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
+            account_verified: true,
+        };
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        h.streams
+            .send((peer_io(Vec::new(), server_io), browser.clone()))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .unwrap();
+        let mut ask = async |req: &str, frame: serde_json::Value| {
+            let mut frame = frame;
+            frame["reqId"] = json!(req);
+            frame["clientRequestId"] = json!(format!("c-{req}"));
+            ws.send(WsMsg::Text(frame.to_string().into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let WsMsg::Text(text) = ws.next().await.unwrap().unwrap() else {
+                        continue;
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["reqId"] == req {
+                        return v;
+                    }
+                }
+            })
+            .await
+            .expect("an answer")
+        };
+        let listed = ask("l", json!({"type": "artifact_list"})).await;
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(
+            listed["value"]["artifactList"]["artifacts"][0]["artifactId"],
+            id
+        );
+        let opened = ask(
+            "r",
+            json!({"type": "artifact_render_open", "artifactId": id, "capabilities": {"storage": true},
+                "shell": {"kind": "web", "origin": "https://app.trygoat.ai"}}),
+        )
+        .await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        let render = &opened["value"]["artifactRender"];
+        let url = render["renderUrl"].as_str().unwrap().to_owned();
+        let handle = render["bridgeHandle"].as_str().unwrap().to_owned();
+
+        // Another machine's artifacts and every write stay with the local UI.
+        let machine = json!({"nodeId": "node-other", "name": "Other"});
+        for (req, frame) in [
+            ("m", json!({"type": "artifact_list", "machine": machine})),
+            (
+                "w",
+                json!({"type": "artifact_create", "title": "x", "kind": "html", "text": "y"}),
+            ),
+        ] {
+            let refused = ask(req, frame).await;
+            assert_ne!(refused["ok"], true, "{req}: {refused}");
+        }
+
+        // The render, read through the Pen session: the route's frame policy for the hosted shell.
+        let (status, head, body) = send_raw_http(&h.streams, &browser, "GET", &url, &[], &[]).await;
+        assert_eq!(status, 200, "{head}");
+        let head = head.to_ascii_lowercase();
+        assert!(
+            head.contains("frame-ancestors https://app.trygoat.ai"),
+            "{head}"
+        );
+        assert!(head.contains("sandbox allow-scripts allow-forms"), "{head}");
+        assert!(String::from_utf8_lossy(&body).contains("<p id=t>hosted</p>"));
+        // Its storage bridge answers over the same session with the handle.
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &browser,
+            "POST",
+            "/api/artifacts/storage/keys",
+            &[
+                ("authorization", &format!("Bearer {handle}")),
+                ("content-type", "application/json"),
+            ],
+            json!({"frameGeneration": render["frameGeneration"]})
+                .to_string()
+                .as_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        // A stream that is not admitted reads nothing.
+        let (status, _, _) = send_raw_http(&h.streams, &h.unlisted, "GET", &url, &[], &[]).await;
+        assert_eq!(status, 403);
+    }

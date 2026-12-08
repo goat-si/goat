@@ -64,3 +64,24 @@ Baseline `6198134b1d` (goat2, 2026-12-08), on top of P1-D (#4452, `f98ed2aaa4`).
    slice of this lane, separate PR.
 2. A turn's chip row appears after its closing answer, as thread cards do; a running turn shows none yet.
 3. Chips under a bot chat open the bot thread's panel, which the bot home does not show (it shows the inspector).
+
+## Item 2 (2026-12-08, second slice, branch goat2_artifacts_hosted)
+
+Coordinator relayed the owner's direction: 2a build private viewing on the hosted web; 2b record public publishing
+as a design only.
+
+- Observed in code: the hosted web reaches a machine as a same-account verified client on the phone router
+  (`crates/goat2-host-ws/src/ws/phone.rs` `client_admitted`), where every artifact frame was local UI only, and an
+  iframe cannot load a URL through the JS tunnel (`apps/web/src/hosted/hostedPenTransport.ts`).
+- Decision: reads on the connected host (`subscribe_artifacts`, `artifact_list`, `artifact_get`, `artifact_read_text`,
+  `artifact_render_open` without `machine`) need `orchestration:read`; with `machine` and every write they stay local UI
+  only (1-hop rule). The phone router serves the render and storage routes. The hosted web frames its own
+  `/artifact-shell.html` (render route policy, `frame-ancestors 'self'`), reads the render through the Pen session and
+  posts it once into that page.
+- 2b: `docs/design/artifacts-publish.md` plus seam comments (`ArtifactCapabilities.share`, the viewer's header actions);
+  no code path publishes.
+- Red first: `cargo test -p goat2-host --lib hosted_web_views_this_hosts_artifacts_through_its_pen_session` fails with
+  the reads left local-UI-only; `artifactShell.browser.test.ts` "only from its parent" fails without the page's source
+  check.
+- NOT RUN: a live hosted-web check against a signed-in real machine (no hosted sign-in from this lane machine);
+  `build:hosted` (its header verification runs as a unit test).

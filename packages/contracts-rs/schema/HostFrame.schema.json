@@ -473,6 +473,7 @@
         },
         "share": {
           "default": false,
+          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
           "type": "boolean"
         },
         "storage": {

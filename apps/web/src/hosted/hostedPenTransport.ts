@@ -7,6 +7,7 @@ import { KEY_LENGTH } from "@goat/pen-protocol/client/crypto";
 import { PenError } from "@goat/pen-protocol/client/errors";
 import { GOAT2_NOISE_PROTO, Kind } from "@goat/pen-protocol/client/noise";
 import { makePenWebSocketConstructor, type PenWebSocketLike } from "@goat/pen-protocol/client/pen-websocket";
+import { makePenFetch, type PenFetch } from "@goat/pen-protocol/client/pen-fetch";
 import type { Clock, Random } from "@goat/pen-protocol/client/runtime";
 import { openStream, type PenStream } from "@goat/pen-protocol/client/stream";
 import {
@@ -97,6 +98,8 @@ export class HostedPenTransport implements Transport {
   private tunnel: PenTunnelClient | null = null;
   private stream: PenStream | null = null;
   private penWs: PenWebSocketLike | null = null;
+  /** HTTP over new streams of the open Noise session (ART-UX: artifact renders and their storage bridge). */
+  private http: PenFetch | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = INITIAL_BACKOFF_MS;
   private closed = false;
@@ -170,6 +173,7 @@ export class HostedPenTransport implements Transport {
 
   private teardownActiveDial(): void {
     this.dialGen += 1;
+    this.http = null;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -269,6 +273,11 @@ export class HostedPenTransport implements Transport {
 
       const stream = openStream(opened.session);
       this.stream = stream;
+      this.http = makePenFetch({
+        origin: PEN_SERVICE_HTTP_ORIGIN,
+        openStream: async () => openStream(opened.session),
+        clock: this.clock,
+      });
 
       const createPenWs = makePenWebSocketConstructor({
         origin: PEN_SERVICE_HTTP_ORIGIN,
@@ -335,6 +344,13 @@ export class HostedPenTransport implements Transport {
       this.setState("closed");
       this.scheduleReconnect(session, host);
     }
+  }
+
+  /** ART-UX: an HTTP fetch to this host over the open E2EE session (the Pen service origin http://goat2.pen), or null
+   * while no session is open. Artifact renders and their storage calls use it: the hosted page cannot load the host's
+   * render route in a frame, and nothing it sends leaves the tunnel. */
+  public httpFetch(): PenFetch | null {
+    return this.state === "open" ? this.http : null;
   }
 
   public send(frame: ClientFrame): void {
