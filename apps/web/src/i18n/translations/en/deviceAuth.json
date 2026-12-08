@@ -24,7 +24,7 @@
   "deviceAuth.pairedControlEnabled": "Paired. Agent control is currently enabled on this device.",
   "deviceAuth.pairing": "Pairing…",
   "deviceAuth.penHint": "iOS blocks direct VPN/cloud tunnels to the phone, so remote/cloud machines reach it through a LAN-connected GOAT 2 host (Pen 2).",
-  "deviceAuth.readOnly": "Physical iPhone and iPad devices start read-only unless you explicitly allow device control. Android follows your Agent access setting.",
+  "deviceAuth.readOnly": "Physical iPhones, iPads and Android phones start read-only until you explicitly allow control.",
   "deviceAuth.reason": "Reason:",
   "deviceAuth.resume": "Resume",
   "deviceAuth.resuming": "Resuming…",

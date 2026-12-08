@@ -132,7 +132,7 @@ function collectPhysicalDevices(
       locked: false,
       paused: meta.paused === true,
       waitAuthReason: meta.waitAuth?.reason ?? null,
-      allowControl: device.platform === "ios" ? meta.allowControl : state.agentAccessEnabled,
+      allowControl: meta.allowControl,
     });
   }
   return [...byId.values()];
@@ -181,6 +181,8 @@ interface DeviceSettingsSource {
   readonly list: () => Promise<SourceResult<unknown>>;
   readonly physicalList: () => Promise<SourceResult<readonly PhysicalIosDeviceInfo[]>>;
   readonly physicalControlMode: (input: { udid: string; allowControl: boolean }) => Promise<SourceResult<unknown>>;
+  /** Grants or revokes agent control of a physical Android phone; absent where the machine offers no way to change it. */
+  readonly androidControlMode?: (input: { serial: string; allowControl: boolean }) => Promise<SourceResult<unknown>>;
 }
 
 function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles: Props["projectTitles"] }) {
@@ -191,6 +193,7 @@ function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const physicalList = useAtomCommand(deviceEnvironment.physicalList, { reportFailure: false });
   const physicalControlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
+  const androidControlMode = useAtomCommand(deviceEnvironment.androidControlMode, { reportFailure: false });
   type Exit<T> = { readonly _tag: "Success"; readonly value: T } | { readonly _tag: "Failure"; readonly cause: unknown };
   const wrap = <T,>(result: Exit<T>): SourceResult<T> =>
     result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatEnvironmentQueryError(result.cause as never) };
@@ -204,6 +207,7 @@ function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles
     list: async () => wrap(await list({ environmentId, input: {} }) as Exit<unknown>),
     physicalList: async () => wrap(await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>),
     physicalControlMode: async (input) => wrap(await physicalControlMode({ environmentId, input }) as Exit<unknown>),
+    androidControlMode: async (input) => wrap(await androidControlMode({ environmentId, input }) as Exit<unknown>),
   };
   return <DeviceSettingsControls projectTitles={projectTitles} source={source} />;
 }
@@ -371,14 +375,25 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
     }
   };
 
+  const canToggleControl = (device: PhysicalDeviceRow) =>
+    device.allowControl !== null && (device.platform === "ios" || source.androidControlMode !== undefined);
+
   const toggleControl = async (device: PhysicalDeviceRow) => {
-    if (!canConfigure || device.allowControl === null || controlPending !== null) return;
+    const setAndroidControl = source.androidControlMode;
+    if (!canConfigure || !canToggleControl(device) || controlPending !== null) return;
+    if (device.platform === "android" && !setAndroidControl) return;
     setControlPending(device.id);
     setSaveError(null);
     try {
-      const result = await source.physicalControlMode({ udid: device.id, allowControl: !device.allowControl });
-      if (!result.ok) setSaveError(result.error);
-      else await refreshPhysical();
+      if (device.platform === "android" && setAndroidControl) {
+        // The host publishes the new state itself; the device state stream carries it to the row.
+        const result = await setAndroidControl({ serial: device.id, allowControl: !device.allowControl });
+        if (!result.ok) setSaveError(result.error);
+      } else {
+        const result = await source.physicalControlMode({ udid: device.id, allowControl: !device.allowControl });
+        if (!result.ok) setSaveError(result.error);
+        else await refreshPhysical();
+      }
     } finally { setControlPending(null); }
   };
 
@@ -482,7 +497,7 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
                         : null;
                   const modalTab = device.platform === "ios" ? "apple" : "android";
                   const actionLabel =
-                    device.pairedWifi || device.allowControl !== null
+                    device.pairedWifi || device.allowControl !== null || device.platform === "android"
                       ? t("settings.deviceSettings.manageDevice")
                       : t("deviceAuth.connect");
                   return (
@@ -521,7 +536,7 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
                       >
                         {actionLabel}
                       </Button>
-                      {device.platform === "ios" && device.allowControl !== null && <Button size="sm" variant="outline" disabled={!canConfigure || busy || pending !== null || controlPending !== null} onClick={() => void toggleControl(device)}>{t(device.allowControl ? "deviceUi.controlOn" : "deviceUi.controlOff")}</Button>}
+                      {canToggleControl(device) && <Button size="sm" variant="outline" disabled={!canConfigure || busy || pending !== null || controlPending !== null} onClick={() => void toggleControl(device)}>{t(device.allowControl ? "deviceUi.controlOn" : "deviceUi.controlOff")}</Button>}
                       </div>
                     </div>
                   );

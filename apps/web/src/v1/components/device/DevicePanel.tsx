@@ -90,6 +90,7 @@ export function DevicePanel(props: {
   const pause = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
   const resume = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
   const resumeAndroid = useAtomCommand(deviceEnvironment.androidResume, { reportFailure: false });
+  const androidControlMode = useAtomCommand(deviceEnvironment.androidControlMode, { reportFailure: false });
   const resumeDevice = useAtomCommand(deviceEnvironment.resume, { reportFailure: false });
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const [runtimeAuthPending, setRuntimeAuthPending] = useState<"resume" | "takeover" | "stop" | null>(null);
@@ -677,6 +678,24 @@ export function DevicePanel(props: {
                                             const result = await controlMode({
                                               environmentId,
                                               input: { udid: device.id, allowControl: !meta.allowControl },
+                                            });
+                                            if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                          })
+                                        }
+                                      >
+                                        {t(meta.allowControl ? "deviceUi.controlOn" : "deviceUi.controlOff")}
+                                      </Button>
+                                    ) : null}
+                                    {device.physical && device.platform === "android" && meta.allowControl !== null ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={!canConfigure || busyRow || physicalPending.has(key)}
+                                        onClick={() =>
+                                          void runPhysicalAction(device, async () => {
+                                            const result = await androidControlMode({
+                                              environmentId,
+                                              input: { serial: device.id, allowControl: !meta.allowControl, hostId: device.hostId },
                                             });
                                             if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
                                           })

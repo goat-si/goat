@@ -623,3 +623,140 @@ async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenabl
     drop(spy);
     watcher.abort();
 }
+
+#[tokio::test]
+async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
+    const SERIAL: &str = "R5CT1ABC";
+    let tmp = tempfile::tempdir().unwrap();
+    let fake_host = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android(SERIAL, "Pixel 9")
+            .booted()
+            .physical(),
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let devices =
+        DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake_host);
+    let (cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(
+        Arc::clone(&devices),
+        cua_rx,
+        Arc::new(|thread: &ThreadId| match thread.as_str() {
+            "thr-denied-proj" => Some("proj-denied".into()),
+            _ => None,
+        }),
+    );
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = spy.clone();
+    let watcher = spawn_device_event_watcher(&devices, &engine).expect("tokio runtime active");
+    let thread = ThreadId::new("thr-android");
+    let denied_thread = ThreadId::new("thr-denied-proj");
+    let overrides = BTreeMap::from([("proj-denied".to_owned(), Some(false))]);
+    devices
+        .configure(configure_input(Some(true), Some(true), Some(overrides)))
+        .await
+        .unwrap();
+    devices.list(false, None).await.unwrap();
+
+    let expect_denied = |decision: PhoneAccessDecision, want: &str| match decision {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, want),
+        other => panic!("expected {want}, got {other:?}"),
+    };
+
+    // A physical Android phone is read-only until the operator grants control; agents cannot
+    // grant it themselves (the policy has no write path), so claimControl stays denied.
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "control_disabled",
+    );
+    spy.wait_revoked_contains(SERIAL).await;
+    // Emulators keep working without a grant.
+    assert_eq!(
+        policy.check_mutation(&thread, "emulator-5554").await,
+        PhoneAccessDecision::Allowed
+    );
+
+    // Operator grant -> mutations allowed for permitted projects only.
+    devices
+        .set_physical_android_control(None, SERIAL, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        policy.check_mutation(&thread, SERIAL).await,
+        PhoneAccessDecision::Allowed
+    );
+    expect_denied(
+        policy.check_mutation(&denied_thread, SERIAL).await,
+        "device_agent_access_disabled",
+    );
+
+    // Emergency stop pauses the granted phone until the operator resumes it.
+    devices.emergency_stop_physical_sessions().await;
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "device_paused",
+    );
+    devices.resume_physical_android(None, SERIAL).await.unwrap();
+    assert_eq!(
+        policy.check_mutation(&thread, SERIAL).await,
+        PhoneAccessDecision::Allowed
+    );
+
+    // Host-wide computer-use stop denies regardless of the grant.
+    cua_tx.send_replace(ComputerUseControlState {
+        emergency_stopped: true,
+        reason: Some("Esc".into()),
+        stopped_at: Some(1),
+    });
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "computer_use_emergency_stopped",
+    );
+    cua_tx.send_replace(ComputerUseControlState::default());
+
+    // Revoke: the next mutation is denied and the engine drops its lease before the call returns.
+    spy.revoked_devices.lock().unwrap().clear();
+    devices
+        .set_physical_android_control(None, SERIAL, false)
+        .await
+        .unwrap();
+    assert!(
+        spy.revoked_devices
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d == SERIAL),
+        "revoke must reach the phone engine before the operator call returns"
+    );
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "control_disabled",
+    );
+
+    // Device support off denies everything; re-enabling starts the phone read-only again.
+    devices
+        .set_physical_android_control(None, SERIAL, true)
+        .await
+        .unwrap();
+    devices
+        .configure(configure_input(Some(false), None, None))
+        .await
+        .unwrap();
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "device_support_disabled",
+    );
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    devices.list(false, None).await.unwrap();
+    expect_denied(
+        policy.check_mutation(&thread, SERIAL).await,
+        "control_disabled",
+    );
+
+    devices.shutdown_all().await;
+    drop(engine);
+    drop(spy);
+    watcher.abort();
+}

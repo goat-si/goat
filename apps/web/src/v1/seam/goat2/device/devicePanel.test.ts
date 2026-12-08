@@ -21,6 +21,7 @@ import {
   deviceAdbPair,
   deviceAdbConnect,
   deviceAdbDisconnect,
+  deviceAndroidControlMode,
   devicePhysicalInputTicket,
   devicePhysicalList,
   deviceClose,
@@ -188,6 +189,30 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
     await expect(deviceAdbPair({ address: 'host:123', pairingCode: 'abc' })).rejects.toThrow();
     await expect(deviceAdbConnect({ address: 'host:456' })).resolves.toEqual({ duplicateTransport: true });
     expect(calls[1]?.url).toContain('/api/device/adb/connect');
+  });
+
+  it("posts physical Android control grants and surfaces the host's refusal", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    let answer: Response = jsonResponse({ ok: true, serial: "R5CT1234", allowControl: true });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (String(input).endsWith("/api/device/android/control-mode")) return answer;
+      return jsonResponse(sampleState());
+    }) as typeof fetch;
+    await expect(deviceAndroidControlMode({ serial: "  ", allowControl: true })).rejects.toThrow("Device serial is required.");
+    expect(calls).toEqual([]);
+    await expect(deviceAndroidControlMode({ serial: " R5CT1234 ", allowControl: true, hostId: "local" })).resolves.toEqual({ ok: true, serial: "R5CT1234", allowControl: true });
+    const sent = calls.find((call) => call.url.endsWith("/api/device/android/control-mode"))!;
+    expect(sent.init?.method).toBe("POST");
+    expect(JSON.parse(String(sent.init?.body))).toEqual({ serial: "R5CT1234", allowControl: true, hostId: "local" });
+    expect(new Headers(sent.init?.headers).get("Authorization")).toBe("Bearer secret-bearer");
+    answer = jsonResponse({ ok: true, serial: "R5CT1234", allowControl: false });
+    await deviceAndroidControlMode({ serial: "R5CT1234", allowControl: false });
+    expect(JSON.parse(String(calls.filter((call) => call.url.endsWith("/api/device/android/control-mode"))[1]?.init?.body))).toEqual({ serial: "R5CT1234", allowControl: false });
+    answer = jsonResponse({ ok: false, message: "Phone is not ready" });
+    await expect(deviceAndroidControlMode({ serial: "R5CT1234", allowControl: true })).rejects.toThrow("Phone is not ready");
+    answer = jsonResponse({ ok: false });
+    await expect(deviceAndroidControlMode({ serial: "R5CT1234", allowControl: true })).rejects.toThrow("The host did not change control of the device.");
   });
 
   it("validates wireless ports and accepts safe mDNS disconnect serials", async () => {

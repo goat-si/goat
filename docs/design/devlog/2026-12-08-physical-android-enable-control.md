@@ -1,0 +1,57 @@
+# 2026-12-08 Physical Android: operator Enable control
+
+Branch `goat2_wave_n_physical_android_enable_control`, based on `34876120957e` (`origin/goat2`).
+
+## Goal
+
+An operator can grant and revoke agent control of a physical Android phone from the Device panel, the open device bar
+and Settings > Devices. Before this change `screen.phone()` `claimControl` and every mutation on a physical Android
+phone always answered `control_disabled`, and nothing in the product could change that.
+
+## Baseline & audit evidence (read on `34876120957e`)
+
+- `crates/goat2-host-core/src/core/phone_policy.rs` (`check_mutation`): any physical device whose
+  `allow_control != Some(true)` is denied `control_disabled` (fail-closed, correct).
+- Both Android discovery paths build rows with `allow_control: None` (`crates/goat2-host-device/src/device/operations.rs`
+  hub list, `crates/goat2-host-device/src/device/android_adb.rs` `list_adb_devices`); only physical iOS had a
+  control-mode route and policy store.
+- Web: `DeviceSettingsScreen.tsx` showed `state.agentAccessEnabled` as the Android row's control state, and the
+  `Enable control` buttons in `DeviceWorkspace.tsx`, `DevicePanel.tsx` and Settings rendered for iOS only.
+
+## Decisions
+
+- **Authority**: `DeviceServiceInner::android_control_grants` keyed by `(host_id, adb serial)`, in memory only. Every
+  `publish` overlays `allow_control = Some(grant present)` on physical Android rows, so discovery, `/api/device/state`
+  and SSE always carry an explicit `false` or `true`; emulators stay `None`. `HostPhoneAccessPolicy` reads the same
+  published state, so no second store exists.
+- **Lifecycle**: host restart, device support off and shutdown clear every grant; a phone that leaves discovery loses
+  its grant (a reconnect starts read-only); `POST /api/device/adb/disconnect` revokes before dropping the transport.
+  Emergency stop pauses the phone as before (policy answers `device_paused`) and keeps the grant until the operator
+  resumes, matching physical iOS.
+- **Aliases**: each adb transport row needs its own grant. A revoke also revokes the USB serial and its mDNS Wireless
+  debugging name (derived from the serial), and, when other grants remain on the host, the `ip:port` transports adb
+  reports with the same hardware serial.
+- **Route**: `POST /api/device/android/control-mode {serial, allowControl, hostId?}` with the same UI-bearer and origin
+  checks as `/api/device/android/resume` (agent tokens refused), `deny_unknown_fields`, 4096 B body cap. Unknown
+  serial 404, emulator or bad serial 400, other host 503, device support off 403 `device_support_disabled`.
+- **Revocation reaches the engine at once**: `PhoneEngineBridge::revoke_device_control` (default no-op) is called
+  for each revoked serial before the route answers; the host-core bridge forwards it to
+  `PhoneEngine::revoke_device_control`. The device event watcher also revokes on the `Some(false)` transition.
+- **Web**: `deviceAndroidControlMode` / `deviceEnvironment.androidControlMode` (iOS calls unchanged); Enable / Disable
+  control in the open-device bar, a Control toggle on Device panel rows, and the Settings row toggle using the host's
+  `allowControl`. A remote machine's Settings page shows the Android status without a toggle: the Pen 2
+  `device_settings` contract has no Android control request yet (follow-up).
+
+## Proof
+
+Observed on the branch before commit:
+
+- `cargo test -p goat2-host-device -p goat2-host-core`: 243 and 1451 passed, 0 failed.
+- New tests: `device::android_control_tests` (3), `android_routes::tests::android_control_mode_route_is_operator_only_and_validates_the_device`,
+  `phone_policy::tests::host_phone_access_policy_gates_physical_android_on_operator_grant`. Red first: with the publish
+  overlay disabled the host-core policy test fails.
+- Web: vitest on the device, preview-session and settings suites (103 files, 808 tests) green; red first, 12 new
+  assertions failed on the old UI.
+
+NOT RUN: a live physical Android phone end to end; the Pen 2 remote Settings toggle (not built in this change).
+

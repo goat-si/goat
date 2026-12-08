@@ -24,7 +24,7 @@
   "deviceAuth.pairedControlEnabled": "已配对 · 此设备当前已开启代理控制。",
   "deviceAuth.pairing": "配对中…",
   "deviceAuth.penHint": "iOS 阻止到手机的直接 VPN/云隧道，因此远程/云计算机通过 LAN 连接的 GOAT 2 主机 (Pen 2) 到达它。",
-  "deviceAuth.readOnly": "物理 iPhone 和 iPad 默认以只读方式启动，除非您明确允许设备控制。Android 遵循您的代理访问设置。",
+  "deviceAuth.readOnly": "物理 iPhone、iPad 和 Android 手机默认以只读方式启动，直到您明确允许控制。",
   "deviceAuth.reason": "原因：",
   "deviceAuth.resume": "恢复",
   "deviceAuth.resuming": "正在恢复…",

@@ -191,6 +191,12 @@ struct DeviceServiceInner {
     /// Active Android AVD name -> running ADB emulator serial aliases keyed by `(host_id, avd_name)`
     /// for open Android emulator sessions (AND-01). Cleaned up on close/stop/disable.
     android_avd_aliases: HashMap<(String, String), String>,
+    /// Operator grants of agent control for physical Android phones, keyed by
+    /// `(host_id, adb serial)`. Absent means read-only (`allowControl: false`). Kept in memory
+    /// only, so a host restart revokes every grant; a phone that drops out of discovery, an adb
+    /// disconnect, device support off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is
+    /// its own row and needs its own grant; revoking one revokes its known aliases.
+    android_control_grants: std::collections::HashSet<(String, String)>,
     shutting_down: bool,
 }
 
@@ -227,6 +233,10 @@ pub trait PhoneEngineBridge: Send + Sync {
     fn is_device_stopped(&self, device_id: &str) -> bool;
     async fn resume_device(&self, device_id: &str);
     async fn resume_all(&self);
+    /// Drops any agent control lease on `device_id` right away, e.g. after the operator turns
+    /// control off for a physical Android phone. The access policy already denies the next
+    /// mutation; this also ends a lease the engine still holds.
+    async fn revoke_device_control(&self, _device_id: &str) {}
 }
 
 /// Central Stage 1 local iOS Simulator device service.
@@ -495,6 +505,7 @@ impl DeviceService {
             physical_ios_wait_auth: HashMap::new(),
             paused_devices: std::collections::HashSet::new(),
             android_avd_aliases: HashMap::new(),
+            android_control_grants: std::collections::HashSet::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -925,6 +936,17 @@ impl DeviceService {
         let prev = guard.state.clone();
         let mut next = update(&prev, &mut guard.discovery_details);
         overlay_paused_devices(&mut next, &guard.paused_devices);
+        if devices_updated && !guard.android_control_grants.is_empty() {
+            guard.android_control_grants.retain(|(h, serial)| {
+                next.devices.iter().any(|d| {
+                    d.host_id == *h
+                        && d.id == *serial
+                        && d.platform == DevicePlatform::Android
+                        && d.physical
+                })
+            });
+        }
+        overlay_android_control(&mut next, &guard.android_control_grants);
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
@@ -1687,6 +1709,130 @@ impl DeviceService {
         Ok(next)
     }
 
+    /// Operator-only grant (`allow_control = true`) or revoke of agent control for a physical
+    /// Android phone (`POST /api/device/android/control-mode`). Agents never reach this: the
+    /// route takes only the UI bearer, and the phone engine's `claimControl` only reads the result
+    /// through the published device state.
+    ///
+    /// Rejects unknown serials and emulators. A revoke also drops the grant of every alias of the
+    /// same phone this host can tell from the serial alone (USB serial and its mDNS Wi-Fi name)
+    /// and tells the phone engine to end any control lease right away.
+    pub async fn set_physical_android_control(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+        allow_control: bool,
+    ) -> Result<DeviceServiceState, DeviceError> {
+        let host = Self::ensure_local_host_id(host_id)?;
+        let revoked: Vec<String> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.shutting_down || !guard.config.enable_device_support {
+                return Err(DeviceError::permission_denied(
+                    "device_support_disabled",
+                    "Device support is off. Turn it on before changing device control.",
+                ));
+            }
+            let Some(device) = guard.state.devices.iter().find(|d| {
+                d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android
+            }) else {
+                return Err(DeviceError::not_found(host, serial));
+            };
+            if !device.physical {
+                return Err(DeviceError::invalid_input(
+                    "Control mode applies only to physical Android devices.",
+                ));
+            }
+            if allow_control {
+                guard
+                    .android_control_grants
+                    .insert((host.to_owned(), serial.to_owned()));
+                Vec::new()
+            } else {
+                let mut revoked = Vec::new();
+                guard.android_control_grants.retain(|(h, s)| {
+                    let hit = h == host && (s == serial || android_serial_alias(s, serial));
+                    if hit {
+                        revoked.push(s.clone());
+                    }
+                    !hit
+                });
+                if !revoked.iter().any(|s| s == serial) {
+                    revoked.push(serial.to_owned());
+                }
+                revoked
+            }
+        };
+        let next = self.publish(false, |cur, _| cur.clone());
+        self.revoke_phone_control(&revoked).await;
+        Ok(next)
+    }
+
+    /// Revokes the control grant of every adb transport of the same phone as `serial`, matched
+    /// by the hardware serial (`ro.serialno`) adb reported for each entry, so a phone reachable over
+    /// both USB and `adb connect ip:port` loses control on both rows after an operator revoke.
+    pub async fn revoke_physical_android_hardware_aliases(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+        entries: &[android_adb::AdbDeviceEntry],
+    ) -> Vec<String> {
+        let Ok(host) = Self::ensure_local_host_id(host_id) else {
+            return Vec::new();
+        };
+        let Some(hardware) = entries
+            .iter()
+            .find(|e| e.serial == serial)
+            .and_then(|e| e.hardware_serial.clone())
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let same_phone: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter(|e| e.hardware_serial.as_deref() == Some(hardware.as_str()))
+            .map(|e| e.serial.as_str())
+            .collect();
+        let revoked: Vec<String> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut revoked = Vec::new();
+            guard.android_control_grants.retain(|(h, s)| {
+                let hit = h == host && same_phone.contains(s.as_str());
+                if hit {
+                    revoked.push(s.clone());
+                }
+                !hit
+            });
+            revoked
+        };
+        if !revoked.is_empty() {
+            self.publish(false, |cur, _| cur.clone());
+            self.revoke_phone_control(&revoked).await;
+        }
+        revoked
+    }
+
+    /// Whether any physical Android phone on `host_id` holds an operator control grant.
+    pub fn has_physical_android_control_grants(&self, host_id: Option<&str>) -> bool {
+        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID);
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_grants
+            .iter()
+            .any(|(h, _)| h == host)
+    }
+
+    async fn revoke_phone_control(&self, device_ids: &[String]) {
+        if device_ids.is_empty() {
+            return;
+        }
+        if let Some(bridge) = self.phone_bridge() {
+            for id in device_ids {
+                bridge.revoke_device_control(id).await;
+            }
+        }
+    }
+
     async fn should_poll_physical_ios_on_list(&self) -> bool {
         self.physical_ios_injected
             || self
@@ -1973,6 +2119,7 @@ impl DeviceService {
                     guard.physical_ios_agent_tokens.clear();
                     guard.physical_ios_wait_auth.clear();
                     guard.android_avd_aliases.clear();
+                    clear_android_control_grants_locked(&mut guard);
                     (guard.physical_ios.take(), None)
                 } else {
                     let before = guard.physical_ios_agent_tokens.len();
@@ -3004,6 +3151,7 @@ impl DeviceService {
             guard.physical_ios_devices.clear();
             guard.physical_ios_agent_tokens.clear();
             guard.android_avd_aliases.clear();
+            clear_android_control_grants_locked(&mut guard);
             guard.physical_ios.take()
         };
         self.stop_media();
@@ -3188,6 +3336,43 @@ fn resolve_device_alias_locked(
     device_id.to_owned()
 }
 
+/// Publishes each physical Android phone's operator control grant as `allow_control`:
+/// `Some(true)` when granted, otherwise `Some(false)` (read-only). Discovery rebuilds rows with
+/// `None`, so every publish runs this to keep the access policy fail-closed.
+fn overlay_android_control(
+    next: &mut DeviceServiceState,
+    grants: &std::collections::HashSet<(String, String)>,
+) {
+    for d in &mut next.devices {
+        if d.platform == DevicePlatform::Android && d.physical {
+            d.allow_control = Some(grants.contains(&(d.host_id.clone(), d.id.clone())));
+        }
+    }
+}
+
+/// Drops every physical Android control grant and publishes read-only on the current rows at once
+/// (device support off, shutdown).
+fn clear_android_control_grants_locked(inner: &mut DeviceServiceInner) {
+    inner.android_control_grants.clear();
+    overlay_android_control(&mut inner.state, &inner.android_control_grants);
+}
+
+/// Whether two adb serials name the same physical Android phone, judged from the serials alone: a
+/// USB serial `X` and its mDNS Wireless debugging name `adb-X-<suffix>._adb-tls-connect._tcp`.
+/// `ip:port` transports need adb's hardware serial instead
+/// ([`DeviceService::revoke_physical_android_hardware_aliases`]).
+fn android_serial_alias(a: &str, b: &str) -> bool {
+    fn mdns_usb(serial: &str) -> Option<&str> {
+        serial
+            .strip_suffix("._adb-tls-connect._tcp")
+            .and_then(|s| s.strip_prefix("adb-"))
+            .and_then(|s| s.rsplit_once('-'))
+            .map(|(usb, _)| usb)
+            .filter(|usb| !usb.is_empty())
+    }
+    a != b && (mdns_usb(a) == Some(b) || mdns_usb(b) == Some(a))
+}
+
 /// Keep operator-paused devices (physical Android, iOS Simulator, Android Emulator) visible
 /// across discovery refreshes, which rebuild device summaries from adb/hub output without a pause flag.
 fn overlay_paused_devices(
@@ -3209,6 +3394,10 @@ fn overlay_paused_devices(
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "android_control_tests.rs"]
+mod android_control_tests;
 
 /// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
 pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {

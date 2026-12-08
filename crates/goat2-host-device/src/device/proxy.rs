@@ -140,6 +140,12 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/device/android/control-mode",
+            post(super::android_routes::post_android_control_mode)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/device/pause",
             post(post_pause)
                 .options(preflight_post)

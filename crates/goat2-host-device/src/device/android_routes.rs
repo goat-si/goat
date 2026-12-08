@@ -73,6 +73,14 @@ struct AndroidResumeRequest {
     #[serde(default)]
     host_id: Option<String>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AndroidControlModeRequest {
+    serial: String,
+    allow_control: bool,
+    #[serde(default)]
+    host_id: Option<String>,
+}
 
 fn error(
     state: &ProxyState,
@@ -213,6 +221,14 @@ pub(crate) async fn post_adb_disconnect(
         Ok(address) => address,
         Err(err) => return device_error_response(&state.http_guard, &headers, err),
     };
+    // A phone that leaves adb loses its control grant before the transport goes away, so a later
+    // reconnect starts read-only again.
+    if state.service.has_physical_android_control_grants(None) {
+        let _ = state
+            .service
+            .set_physical_android_control(None, &address, false)
+            .await;
+    }
     // Disconnecting drops the transport, so put the phone's screen settings back while adb can
     // still reach it.
     state
@@ -282,6 +298,78 @@ pub(crate) async fn post_android_resume(
         ),
         Err(err) => device_error_response(&state.http_guard, &headers, err),
     }
+}
+
+/// `POST /api/device/android/control-mode`: operator-only (UI bearer) grant or revoke of agent
+/// control for one physical Android phone. Agent tokens are refused like any other wrong token.
+/// Unknown serials answer 404, emulators 400; a revoke also revokes the other adb transports of
+/// the same phone and ends any agent control lease before answering.
+pub(crate) async fn post_android_control_mode(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    if headers.contains_key(ORIGIN) && state.http_guard.allowed_origin_header(&headers).is_none() {
+        return error(
+            &state,
+            &headers,
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+            "Forbidden origin",
+        );
+    }
+    let req: AndroidControlModeRequest = match parse(
+        &state,
+        &headers,
+        &body,
+        "Invalid Android control mode request payload.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return *response,
+    };
+    if !android_adb::valid_serial(&req.serial) {
+        return error(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Android serial.",
+        );
+    }
+    let host_id = req.host_id.as_deref();
+    if let Err(err) = state
+        .service
+        .set_physical_android_control(host_id, &req.serial, req.allow_control)
+        .await
+    {
+        if err.code == "permission_denied" {
+            return error(
+                &state,
+                &headers,
+                StatusCode::FORBIDDEN,
+                &err.reason,
+                &err.message,
+            );
+        }
+        return device_error_response(&state.http_guard, &headers, err);
+    }
+    if !req.allow_control
+        && state.service.has_physical_android_control_grants(host_id)
+        && let Some(entries) = android_adb::list_adb_device_entries().await
+    {
+        state
+            .service
+            .revoke_physical_android_hardware_aliases(host_id, &req.serial, &entries)
+            .await;
+    }
+    json_ok(
+        &state.http_guard,
+        &headers,
+        json!({"ok": true, "serial": req.serial, "allowControl": req.allow_control}),
+    )
 }
 
 #[cfg(test)]
@@ -500,5 +588,154 @@ mod tests {
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(svc.state().await.devices[0].paused, None);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn android_control_mode_route_is_operator_only_and_validates_the_device() {
+        use crate::device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+        let fake = FakeDeviceHost::with_android(vec![
+            FakeHubDevice::android("R5CT1", "Pixel").booted().physical(),
+            FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake);
+        enable_device_support(&svc, true).await;
+        let agent_token = svc.issue_physical_ios_agent_token(None).unwrap();
+        let state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/device/android/control-mode");
+        let grant = r#"{"serial":"R5CT1","allowControl":true}"#;
+        let allow = |svc: &Arc<DeviceService>| {
+            let svc = svc.clone();
+            async move {
+                svc.state()
+                    .await
+                    .devices
+                    .into_iter()
+                    .find(|d| d.id == "R5CT1")
+                    .and_then(|d| d.allow_control)
+            }
+        };
+        assert_eq!(allow(&svc).await, Some(false));
+
+        // No token, a wrong token and an agent token are all refused; nothing is granted.
+        for token in [None, Some("wrong"), Some(agent_token.as_str())] {
+            let mut request = client.post(&url).body(grant);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        }
+        let forbidden = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .header(ORIGIN, "https://evil.example")
+            .body(grant)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        assert_eq!(allow(&svc).await, Some(false));
+
+        for (body, status) in [
+            (
+                r#"{"serial":"a b;rm","allowControl":true}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (r#"{"serial":"R5CT1"}"#, StatusCode::BAD_REQUEST),
+            (
+                r#"{"serial":"R5CT1","allowControl":true,"extra":1}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"serial":"emulator-5554","allowControl":true}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"serial":"NOPE1","allowControl":true}"#,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                r#"{"serial":"R5CT1","allowControl":true,"hostId":"remote-a"}"#,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let response = client
+                .post(&url)
+                .bearer_auth("test-token")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{body}");
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        }
+        assert_eq!(allow(&svc).await, Some(false));
+
+        let preflight = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header(ORIGIN, "goat2://app")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+
+        let ok = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .header(ORIGIN, "goat2://app")
+            .body(grant)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "goat2://app");
+        let body: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({"ok": true, "serial": "R5CT1", "allowControl": true})
+        );
+        assert_eq!(allow(&svc).await, Some(true));
+
+        let revoke = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(r#"{"serial":"R5CT1","allowControl":false,"hostId":"local"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke.status(), StatusCode::OK);
+        assert_eq!(allow(&svc).await, Some(false));
+
+        // Device support off: the route answers 403 and grants nothing.
+        svc.configure(crate::device::DeviceConfigureInput {
+            enabled: Some(false),
+            agent_access_enabled: None,
+            onboarding_completed: None,
+            block_sensitive_apps: None,
+            project_agent_access: None,
+        })
+        .await
+        .unwrap();
+        let off = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(grant)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(off.status(), StatusCode::FORBIDDEN);
+        let body: serde_json::Value = off.json().await.unwrap();
+        assert_eq!(body["code"], "device_support_disabled");
+        assert!(!svc.has_physical_android_control_grants(None));
+        server.abort();
+        svc.shutdown_all().await;
     }
 }

@@ -252,7 +252,7 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
       devices: [
         { hostId: "local", id: "SIM-1", platform: "ios", name: "iPhone 18 Pro", version: "iOS 26.0", booted: true, physical: false },
         { hostId: "local", id: "00008130-IOS", platform: "ios", name: "Jun iPhone", version: "iOS 27.3", booted: true, physical: true },
-        { hostId: "local", id: "192.168.1.42:40123", platform: "android", name: "Pixel 9 Pro", version: "Android 15", booted: true, physical: true },
+        { hostId: "local", id: "192.168.1.42:40123", platform: "android", name: "Pixel 9 Pro", version: "Android 15", booted: true, physical: true, allowControl: true } as DeviceServiceState["devices"][number],
       ],
     });
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -342,6 +342,89 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
       expect(selectedTab?.textContent).toBe("iPhone · iPad");
       expect(document.body.querySelector<HTMLSelectElement>("select")?.value).toBe("00008130-IOS");
     });
+  });
+
+  const physicalAndroidState = (allowControl: boolean | undefined) =>
+    makeState({
+      agentAccessEnabled: true,
+      devices: [
+        { hostId: "local", id: "R5CT1234", platform: "android", name: "Pixel 9", version: "Android 15", booted: true, physical: true, transport: "usb", ...(allowControl === undefined ? {} : { allowControl }) } as DeviceServiceState["devices"][number],
+      ],
+    });
+  const rowButton = (row: HTMLElement, label: string) => [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+
+  it("shows physical Android control from the host, not Agent access, and grants and revokes it", async () => {
+    let androidControl = false;
+    const controlBodies: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
+      if (url.endsWith("/api/device/android/control-mode")) {
+        const body = JSON.parse(String(init?.body)) as { serial: string; allowControl: boolean };
+        controlBodies.push(body);
+        androidControl = body.allowControl;
+        return Response.json({ ok: true, serial: body.serial, allowControl: body.allowControl });
+      }
+      return Response.json(physicalAndroidState(androidControl));
+    }) as typeof fetch;
+
+    const container = mountScreen();
+    const row = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    // Agent access is on, but the host has not granted control of this phone.
+    expect(row.querySelector('[data-physical-device-status="read-only"]')?.textContent).toContain("Read-only");
+    expect(row.querySelector('[data-physical-device-status="control-allowed"]')).toBeNull();
+
+    await act(async () => rowButton(row, "Control: Off")!.click());
+    await vi.waitFor(() => expect(controlBodies).toEqual([{ serial: "R5CT1234", allowControl: true }]));
+    await vi.waitFor(() => expect(row.querySelector('[data-physical-device-status="control-allowed"]')).not.toBeNull());
+
+    await act(async () => rowButton(row, "Control: On")!.click());
+    await vi.waitFor(() => expect(controlBodies).toEqual([{ serial: "R5CT1234", allowControl: true }, { serial: "R5CT1234", allowControl: false }]));
+    await vi.waitFor(() => expect(row.querySelector('[data-physical-device-status="read-only"]')).not.toBeNull());
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("offers no physical Android control toggle when the host does not report control", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
+      return Response.json(physicalAndroidState(undefined));
+    }) as typeof fetch;
+    const container = mountScreen();
+    const row = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(row.querySelector('[data-physical-device-status="control-allowed"]')).toBeNull();
+    expect(row.querySelector('[data-physical-device-status="read-only"]')).toBeNull();
+    expect(rowButton(row, "Control: Off")).toBeUndefined();
+    expect(rowButton(row, "Control: On")).toBeUndefined();
+  });
+
+  it("shows why changing physical Android control failed", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
+      if (url.endsWith("/api/device/android/control-mode")) return Response.json({ ok: false, code: "invalid_input", message: "Not a physical Android phone" }, { status: 400 });
+      return Response.json(physicalAndroidState(false));
+    }) as typeof fetch;
+    const container = mountScreen();
+    const row = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => rowButton(row, "Control: Off")!.click());
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("Not a physical Android phone"));
+    expect(rowButton(row, "Control: Off")?.disabled).toBe(false);
   });
 
   it("handles physical device discovery failure gracefully and never fetches physical devices on remote targets", async () => {
