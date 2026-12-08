@@ -161,6 +161,8 @@ pub(super) fn load_pr_links(
 
 pub(super) fn save_pr_link(data_dir: &Path, entry: PersistedPrLink) -> std::io::Result<()> {
     let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    crate::core::pr_watch::write_faults::check(&data_dir.join(PR_LINKS_FILE))?;
     let mut map = load_pr_links(data_dir)?;
     let key = pr_identity_key(&entry.summary);
     let list = map.entry(entry.thread_id.to_string()).or_default();

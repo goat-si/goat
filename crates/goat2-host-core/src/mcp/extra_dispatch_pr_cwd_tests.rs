@@ -409,3 +409,230 @@ async fn a_watch_that_fails_to_start_leaves_no_link_and_no_watch() {
     assert_eq!(persisted_watches(&host).as_array().map(Vec::len), Some(1));
     host.shutdown().await;
 }
+
+/// A second checkout folder beside the host's data folder.
+fn checkout_named(dir: &tempfile::TempDir, name: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    path.display().to_string()
+}
+
+fn watch_failures(host: &Host) -> Vec<(u64, bool)> {
+    persisted_watches(host)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            (
+                w["failures"].as_u64().unwrap_or_default(),
+                w["pending"]["ended"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
+    let mut legacy = vec!["repo/x"];
+    #[cfg(unix)]
+    legacy.push(r"C:\Users\x\repo");
+    for (index, bad) in legacy.into_iter().enumerate() {
+        let forge = Forge::new(PullRequestState::Open);
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let first = checkout_named(&dir, "first");
+        let second = checkout_named(&dir, "second");
+        let (_, caller_a) =
+            thread_in(&host, &codex, &format!("legacy-a-{index}"), &first, None).await;
+        let (_, caller_b) =
+            thread_in(&host, &codex, &format!("legacy-b-{index}"), &second, None).await;
+        for caller in [&caller_a, &caller_b] {
+            let res = handle_host(&host, caller, "pull_request.watch", json!({ "url": url() }))
+                .await
+                .unwrap();
+            assert!(res.is_ok(), "{res:?}");
+        }
+        // A watch file written before watches checked their folder: the first watch of the
+        // pull request's group holds a folder that is not on this host.
+        let file = host.options().data_dir.join("pr-watches.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved.as_array().map(Vec::len), Some(2));
+        saved[0]["cwd"] = json!(bad);
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let start = chrono::Utc::now().timestamp_millis();
+        // More sweeps than the read failure limit, each past any retry delay.
+        for round in 0..10_i64 {
+            let swept = crate::core::pr_watch::sweep_at(&host, start + round * 3_600_000).await;
+            assert_eq!(
+                watch_failures(&host),
+                vec![(0, false), (0, false)],
+                "{bad:?} round {round}: no watch of the group fails or stops ({swept:?}): {}",
+                persisted_watches(&host)
+            );
+            assert_eq!(swept, Ok(()), "{bad:?} round {round}");
+        }
+        assert!(
+            forge.cwds().iter().all(|cwd| cwd.is_absolute()),
+            "{bad:?}: every read runs from a folder on this host: {:?}",
+            forge.cwds()
+        );
+        host.shutdown().await;
+    }
+}
+
+async fn ui_watch(host: &Host, tid: &ThreadId) -> Result<(), String> {
+    let pr = parse_pr_url(&url()).unwrap();
+    host.command(goat2_contracts::ClientFrame::WatchThreadPullRequest {
+        req_id: "ui-watch".into(),
+        client_request_id: crate::util::new_id("ui-watch"),
+        thread_id: tid.clone(),
+        pull_request: goat2_contracts::PullRequestRef {
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+        },
+        watching: true,
+        url: Some(url()),
+        machine: None,
+    })
+    .await
+    .map(|_| ())
+    .map_err(|err| format!("{err:?}"))
+}
+
+#[tokio::test]
+async fn ui_watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
+    for (index, foreign) in foreign_cwds().into_iter().enumerate() {
+        let forge = Forge::new(PullRequestState::Open);
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let start = checkout(&dir);
+        let (tid, _) = thread_in(
+            &host,
+            &codex,
+            &format!("ui-watch-{index}"),
+            &start,
+            Some(foreign),
+        )
+        .await;
+
+        let res = ui_watch(&host, &tid).await;
+        assert!(
+            res.is_ok(),
+            "{foreign:?}: the UI watch must start, got {res:?}"
+        );
+
+        let data_dir = host.options().data_dir.clone();
+        let watches = persisted_watches(&host);
+        assert_eq!(
+            watches[0]["cwd"].as_str().map(PathBuf::from),
+            Some(data_dir.clone()),
+            "{foreign:?}: {watches}"
+        );
+        let links = host.forge().linked_thread_prs(&tid);
+        assert_eq!(links.len(), 1, "{foreign:?}");
+        assert_eq!(links[0].cwd, data_dir, "{foreign:?}");
+        host.shutdown().await;
+    }
+}
+
+/// Where a watch start is made to fail.
+#[derive(Clone, Copy, Debug)]
+enum Boundary {
+    /// thread-prs.json, written by the forge.
+    ThreadPrs,
+    /// pr-links.json, the MCP link file.
+    PrLinks,
+    /// pr-watches.json, the watch itself.
+    Watches,
+}
+
+fn break_write(host: &Host, boundary: Boundary) {
+    let data_dir = host.options().data_dir.clone();
+    match boundary {
+        // A folder in the file's place makes the forge's atomic rename fail.
+        Boundary::ThreadPrs => {
+            let blocker = data_dir.join("thread-prs.json");
+            std::fs::create_dir_all(blocker.join("blocked")).unwrap();
+        }
+        Boundary::PrLinks => {
+            crate::core::pr_watch::write_faults::fail_next(&data_dir.join(PR_LINKS_FILE))
+        }
+        Boundary::Watches => {
+            crate::core::pr_watch::write_faults::fail_next(&data_dir.join("pr-watches.json"))
+        }
+    }
+}
+
+fn assert_nothing_linked_or_watched(host: &Host, tid: &ThreadId, case: &str) {
+    assert!(
+        host.forge().linked_thread_prs(tid).is_empty(),
+        "{case}: no link stays in memory: {:?}",
+        host.forge().linked_thread_prs(tid)
+    );
+    let thread_prs = host.options().data_dir.join("thread-prs.json");
+    if thread_prs.is_file() {
+        let saved: Value = serde_json::from_slice(&std::fs::read(&thread_prs).unwrap()).unwrap();
+        let visible = saved[tid.as_str()]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter(|entry| entry["dismissed"].as_bool() != Some(true))
+                    .count()
+            })
+            .unwrap_or_default();
+        assert_eq!(visible, 0, "{case}: thread-prs.json keeps no link: {saved}");
+    }
+    let links = persisted_links(host);
+    assert!(
+        links
+            .get(tid.as_str())
+            .is_none_or(|list| list.as_array().is_some_and(Vec::is_empty)),
+        "{case}: pr-links.json keeps no link: {links}"
+    );
+    assert_eq!(
+        persisted_watches(host),
+        json!([]),
+        "{case}: pr-watches.json keeps no watch"
+    );
+}
+
+#[tokio::test]
+async fn a_watch_start_that_fails_at_any_write_leaves_no_link_or_watch() {
+    for boundary in [Boundary::ThreadPrs, Boundary::PrLinks, Boundary::Watches] {
+        let forge = Forge::new(PullRequestState::Open);
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let start = checkout(&dir);
+        let (tid, caller) =
+            thread_in(&host, &codex, &format!("fault-{boundary:?}"), &start, None).await;
+        break_write(&host, boundary);
+
+        let res = handle_host(
+            &host,
+            &caller,
+            "pull_request.watch",
+            json!({ "url": url() }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(res, SurfaceResult::Error { .. }),
+            "{boundary:?}: the watch must report the failed write, got {res:?}"
+        );
+        assert_nothing_linked_or_watched(&host, &tid, &format!("{boundary:?}"));
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_ui_watch_whose_watch_write_fails_leaves_no_link() {
+    let forge = Forge::new(PullRequestState::Open);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let start = checkout(&dir);
+    let (tid, _) = thread_in(&host, &codex, "ui-fault", &start, None).await;
+    break_write(&host, Boundary::Watches);
+
+    let res = ui_watch(&host, &tid).await;
+    assert!(res.is_err(), "the UI watch must report the failed write");
+    assert_nothing_linked_or_watched(&host, &tid, "ui watch");
+    host.shutdown().await;
+}

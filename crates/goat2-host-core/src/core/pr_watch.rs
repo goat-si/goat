@@ -219,6 +219,8 @@ fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
     }
 }
 fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
+    #[cfg(test)]
+    write_faults::check(path)?;
     std::fs::create_dir_all(
         path.parent()
             .ok_or_else(|| std::io::Error::other("invalid watch path"))?,
@@ -231,6 +233,32 @@ fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// Test-only write faults: a registered file's next write fails, so tests can stop a watch start
+/// at each of its writes.
+#[cfg(test)]
+pub(crate) mod write_faults {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static NEXT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The next write to `path` fails.
+    pub(crate) fn fail_next(path: &Path) {
+        NEXT.lock().expect("write faults").push(path.to_path_buf());
+    }
+
+    pub(crate) fn check(path: &Path) -> std::io::Result<()> {
+        let mut next = NEXT.lock().expect("write faults");
+        match next.iter().position(|p| p == path) {
+            Some(index) => {
+                next.remove(index);
+                Err(std::io::Error::other("injected write failure"))
+            }
+            None => Ok(()),
+        }
+    }
 }
 fn path(host: &Host) -> PathBuf {
     host.options().data_dir.join(FILE)
