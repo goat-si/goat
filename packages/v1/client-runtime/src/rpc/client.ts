@@ -19,6 +19,7 @@ import {
   MemoryRpcError,
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
+import { backoffCeilingMs } from "@goat2/client";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -160,7 +161,10 @@ const STREAM_HEALTHY_AFTER_MS = 60_000;
 
 export const subscriptionRetryDelay = (base: Duration.Input, retries: number) =>
   Duration.millis(
-    Math.min(Duration.toMillis(base) * 2 ** retries, MAX_EXPECTED_FAILURE_RETRY_DELAY_MS),
+    backoffCeilingMs(retries, {
+      baseMs: Duration.toMillis(base),
+      maxMs: MAX_EXPECTED_FAILURE_RETRY_DELAY_MS,
+    }),
   );
 
 export type EnvironmentRpcInput<TTag extends EnvironmentRpcTag> = Parameters<RpcMethod<TTag>>[0];

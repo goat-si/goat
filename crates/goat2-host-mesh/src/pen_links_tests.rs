@@ -101,6 +101,100 @@ fn links(bindings: Arc<Bindings>, alerts: Arc<IdentityAlerts>) -> Arc<PenLinks> 
     )
 }
 
+#[tokio::test]
+async fn cached_member_is_not_purged_before_first_pen_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remote.sqlite");
+    let mut cache = goat2_thread_store::remote_card_cache::RemoteCardCache::open(&path).unwrap();
+    cache
+        .atomic_replace_machine_with_generation("device-a", "epoch", "epoch", 7, &[])
+        .unwrap();
+    cache
+        .atomic_replace_machine_with_generation("device-b", "epoch", "epoch", 8, &[])
+        .unwrap();
+    drop(cache);
+    let remote = RemoteLinks::with_cache(&path).unwrap();
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    bindings.check_and_bind("device-b", B, T).unwrap();
+    let pen = PenLinks::new(
+        PenNode::locate(
+            Some("/nonexistent/pen"),
+            Path::new("/"),
+            Path::new("/"),
+            PenChannel::Dev,
+        ),
+        PathBuf::from("/nonexistent/goat2-dev-pen"),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+    );
+    pen.reconcile_links();
+    assert_eq!(remote.hub().answer(None).machines.len(), 2);
+    // A snapshot that lacks a member takes it out of memory but keeps its disk cache (Pen may report it late).
+    pen.sync(&[member(A)]);
+    assert_eq!(remote.hub().answer(None).machines.len(), 1);
+    pen.sync(&[]);
+    assert!(remote.hub().answer(None).machines.is_empty());
+    pen.stop();
+    remote.stop_all();
+    {
+        let cache = goat2_thread_store::remote_card_cache::RemoteCardCache::open(&path).unwrap();
+        assert_eq!(
+            cache
+                .load_machine_cursor("device-a")
+                .unwrap()
+                .unwrap()
+                .remote_seq,
+            7
+        );
+        assert_eq!(
+            cache
+                .load_machine_cursor("device-b")
+                .unwrap()
+                .unwrap()
+                .remote_seq,
+            8
+        );
+    }
+    drop(pen);
+    drop(remote);
+
+    // Forgetting a device (its binding gone) is the explicit decision that purges its disk cache at the next
+    // snapshot after a restart; the still-bound machine keeps its cache and resumes.
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::with_cache(&path).unwrap();
+    assert_eq!(remote.hub().answer(None).machines.len(), 2);
+    let pen = PenLinks::new(
+        PenNode::locate(
+            Some("/nonexistent/pen"),
+            Path::new("/"),
+            Path::new("/"),
+            PenChannel::Dev,
+        ),
+        PathBuf::from("/nonexistent/goat2-dev-pen"),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+    );
+    pen.sync(&[member(A), member(B)]);
+    pen.stop();
+    remote.stop_all();
+    let cache = goat2_thread_store::remote_card_cache::RemoteCardCache::open(&path).unwrap();
+    assert_eq!(
+        cache
+            .load_machine_cursor("device-a")
+            .unwrap()
+            .unwrap()
+            .remote_seq,
+        7
+    );
+    assert!(cache.load_machine_cursor("device-b").unwrap().is_none());
+}
+
 /// Owner rule: a hello whose device id is bound to another Pen node is refused (no link) and raises an identity
 /// alert naming the refused node with fixed text and the host-known holder, never the peer's name; nothing rebinds.
 #[test]

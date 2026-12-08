@@ -1,12 +1,28 @@
 import type * as Socket from "effect/socket/Socket";
-import { decodePhoneHello } from "./frames.ts";
-import { exceedsHostFrameLimit, PHONE_WIRE_PROTOCOL_VERSION } from "./wire.ts";
+import {
+  PHONE_WIRE_PROTOCOL_VERSION,
+  acceptPhoneHello,
+  parseInboundFrame,
+  type InboundFrameRejection,
+  type PhoneHelloRefusal,
+} from "@goat2/client";
 
 export interface PhoneIdentity {
   readonly environmentId: string;
   readonly label: string;
   readonly phoneId: string;
 }
+
+const NOT_A_FRAME: Record<InboundFrameRejection, string> = {
+  not_text: "Expected phone_hello as a text frame",
+  too_large: "phone_hello exceeds the host frame limit",
+  invalid_json: "phone_hello is not JSON",
+  not_object: "Expected phone_hello as the first frame",
+};
+const REFUSED: Record<PhoneHelloRefusal, string> = {
+  not_phone_hello: "Expected phone_hello as the first frame",
+  unsupported_version: "Unsupported host protocol version",
+};
 
 /**
  * Reads the phone router's first frame on an open or opening socket and validates it as phone_hello with the same
@@ -27,13 +43,11 @@ export function readPhoneHello(socket: Socket.WebSocketLike, options: { readonly
       try { outcome(); } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
     };
     const onMessage = (event: Socket.WebSocketEvent) => finish(() => {
-      if (typeof event.data !== "string") return reject(new Error("Expected phone_hello as a text frame"));
-      if (exceedsHostFrameLimit(event.data)) return reject(new Error("phone_hello exceeds the host frame limit"));
-      let raw: unknown;
-      try { raw = JSON.parse(event.data); } catch { return reject(new Error("phone_hello is not JSON")); }
-      const hello = decodePhoneHello(raw);
-      if (!hello) return reject(new Error("Expected phone_hello as the first frame"));
-      if (hello.hello.minProtocolVersion > PHONE_WIRE_PROTOCOL_VERSION) return reject(new Error("Unsupported host protocol version"));
+      const parsed = parseInboundFrame(event.data);
+      if (!parsed.ok) return reject(new Error(NOT_A_FRAME[parsed.reason]));
+      const accepted = acceptPhoneHello(parsed.frame, PHONE_WIRE_PROTOCOL_VERSION);
+      if (!accepted.ok) return reject(new Error(REFUSED[accepted.reason]));
+      const { hello } = accepted;
       resolve({ environmentId: hello.environmentId, label: hello.label, phoneId: hello.phoneId });
     });
     const onClose = (event: Socket.WebSocketEvent) => finish(() => reject(new Error(`Socket closed before phone_hello (${event.code ?? 1006})`)));

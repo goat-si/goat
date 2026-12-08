@@ -17,8 +17,17 @@ jobs:
   ui-screenshot:
     name: UI screenshot
     if: github.event.pull_request.base.ref == 'goat2'
-    runs-on: ubuntu-latest
+    # Same switch as ci.yml's fast subset: lidge only while FAST_CI_LIDGE is on, never for a fork.
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          node-version: "26.12.1"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false

@@ -556,12 +556,15 @@ pub(crate) async fn fleet_update_report_rpc(
         if !client.supports_fleet_update_report {
             return MemberReport::TooOld;
         }
+        // A member that also applies its own updates over Pen keeps its rows as it marks them.
+        let applies_itself = client.supports_fleet_update_apply;
         client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
         match send_peer_rpc(client, PeerRpcBody::FleetUpdateReport { include_runtimes }).await {
             Ok((response, _, _)) if response.ok => match response
                 .value
                 .map(serde_json::from_value::<goat2_contracts::FleetUpdateCheckResult>)
             {
+                Some(Ok(report)) if applies_itself => MemberReport::AppliesItself(report),
                 Some(Ok(report)) => MemberReport::Answered(report),
                 _ => MemberReport::Unreachable(
                     "it answered something this machine cannot read".to_owned(),
@@ -585,6 +588,68 @@ pub(crate) async fn fleet_update_report_rpc(
     tokio::time::timeout(wait, ask)
         .await
         .unwrap_or(MemberReport::NoAnswer { relayed })
+}
+
+/// Asks one Pen member (by its device id) to apply its own rows `server_ids` and `runtime_ids` (keyed `local:...`),
+/// waiting at most `wait` from dial to answer. Anything after the request went out without an answer, including an
+/// answer this build cannot read, is an unknown outcome: the updates may have run there.
+pub(crate) async fn fleet_update_apply_rpc(
+    host: &Host,
+    device_id: &str,
+    server_ids: Vec<String>,
+    runtime_ids: Vec<String>,
+    wait: Duration,
+) -> goat2_host_service::service::fleet_member::MemberApply {
+    use goat2_host_service::service::fleet_member::MemberApply;
+    let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
+    let deadline = tokio::time::Instant::now() + wait;
+    let dial = tokio::time::timeout_at(
+        deadline,
+        open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id),
+    );
+    let mut client = match dial.await {
+        Ok(Ok(client)) => client,
+        Ok(Err(SurfaceResult::Error { error })) => {
+            return MemberApply::NotRun(one_line(&error.message));
+        }
+        Ok(Err(_)) => return MemberApply::NotRun("no answer to the handshake".to_owned()),
+        Err(_) => return MemberApply::NotRun("it did not answer the handshake in time".to_owned()),
+    };
+    if client.peer_device_id != device_id {
+        return MemberApply::NotRun("the machine's identity changed".to_owned());
+    }
+    if !client.supports_fleet_update_apply {
+        return MemberApply::NotRun(
+            "it runs an older GOAT 2 that cannot apply its updates over Pen; update GOAT 2 on that machine itself"
+                .to_owned(),
+        );
+    }
+    client.deadline = deadline;
+    let body = PeerRpcBody::FleetUpdateApply {
+        server_ids,
+        runtime_ids,
+    };
+    match send_peer_rpc(client, body).await {
+        Ok((response, _, _)) if response.ok => match response
+            .value
+            .map(serde_json::from_value::<goat2_contracts::FleetUpdateApplyResult>)
+        {
+            Some(Ok(result)) => MemberApply::Applied(result),
+            _ => MemberApply::Unknown("it answered something this machine cannot read".to_owned()),
+        },
+        // Refused before anything ran (no access, a malformed request): nothing changed there.
+        Ok((response, _, _)) => MemberApply::NotRun(one_line(&format!(
+            "it refused: {}",
+            response
+                .error
+                .map_or_else(|| "no reason".to_owned(), |e| e.message)
+        ))),
+        Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
+            MemberApply::Unknown(format!("no answer in {} s", wait.as_secs()))
+        }
+        Err(SurfaceResult::Error { error }) => MemberApply::Unknown(one_line(&error.message)),
+        Err(_) => MemberApply::Unknown("the answer was lost".to_owned()),
+    }
 }
 
 /// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves

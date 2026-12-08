@@ -11,6 +11,37 @@ fn icacls(path: &Path, args: &[&str]) {
     assert!(out.status.success(), "icacls {args:?} failed");
 }
 
+/// Replace the whole DACL on `path` with the protected DACL of `sddl_text` (e.g. `D:P(...)`).
+/// icacls cannot: `/inheritance:r` drops only inherited entries and `/grant:r` replaces only the
+/// named SID's, so the explicit SYSTEM and Administrators entries an elevated token's
+/// `create_dir` writes would survive.
+fn set_protected_dacl(path: &Path, sddl_text: &str) {
+    use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
+    let sd = sddl(sddl_text).unwrap();
+    let (mut present, mut defaulted) = (0, 0);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: sd is a valid descriptor (alive here); dacl points into it.
+    let ok = unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) };
+    assert!(
+        ok != 0 && present != 0 && !dacl.is_null(),
+        "no DACL in {sddl_text}"
+    );
+    let wide = wide(path);
+    // SAFETY: wide is NUL-terminated; dacl is a valid ACL inside sd, which outlives the call.
+    let err = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(err, ERROR_SUCCESS, "SetNamedSecurityInfoW({sddl_text})");
+}
+
 /// This user's SID (S-1-5-21-...), read with whoami (independent of this module).
 fn user_sid() -> String {
     let out = std::process::Command::new("whoami")
@@ -30,6 +61,99 @@ fn verdict_of(text: &str, kind: Kind) -> Verdict {
     let sd = sddl(text).unwrap();
     let user = TokenUser::current().unwrap();
     classify(sd.0, user.sid(), kind).unwrap()
+}
+
+/// SE_TAKE_OWNERSHIP_PRIVILEGE and SE_RESTORE_PRIVILEGE (wdm.h), the well-known privilege LUIDs.
+const TAKE_OWNERSHIP_PRIVILEGE: u32 = 9;
+const RESTORE_PRIVILEGE: u32 = 18;
+/// GENERIC_ALL (winnt.h): maps to every right on a file, WRITE_OWNER included.
+const GENERIC_ALL: u32 = 0x1000_0000;
+
+/// True when this process's token holds the well-known privilege `luid` enabled.
+fn privilege_enabled(luid: u32) -> bool {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_PRIVILEGES,
+        TOKEN_QUERY, TokenPrivileges,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: the pseudo handle of the current process needs no closing; token is closed below.
+    assert_ne!(
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) },
+        0
+    );
+    let mut len = 0u32;
+    // SAFETY: a size query with no buffer; it fails with ERROR_INSUFFICIENT_BUFFER and sets len.
+    unsafe { GetTokenInformation(token, TokenPrivileges, std::ptr::null_mut(), 0, &mut len) };
+    let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+    // SAFETY: buf holds at least len bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenPrivileges,
+            buf.as_mut_ptr().cast(),
+            len,
+            &mut len,
+        )
+    };
+    // SAFETY: token came from OpenProcessToken above.
+    unsafe { CloseHandle(token) };
+    assert_ne!(ok, 0, "GetTokenInformation(TokenPrivileges)");
+    let privileges = buf.as_ptr().cast::<TOKEN_PRIVILEGES>();
+    // SAFETY: buf holds the TOKEN_PRIVILEGES GetTokenInformation wrote: PrivilegeCount entries
+    // from its Privileges array on, all inside buf (8-byte aligned).
+    let entries: &[LUID_AND_ATTRIBUTES] = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!((*privileges).Privileges).cast(),
+            (*privileges).PrivilegeCount as usize,
+        )
+    };
+    entries.iter().any(|entry| {
+        entry.Luid.LowPart == luid
+            && entry.Luid.HighPart == 0
+            && entry.Attributes & SE_PRIVILEGE_ENABLED != 0
+    })
+}
+
+/// The DACL entries on `pinned`, read on its handle: (ACE type, SID as text, access mask).
+fn dacl_entries(pinned: &Pinned) -> Vec<(u8, String, u32)> {
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the handle is open with READ_CONTROL; dacl points into sd, which LocalSd frees.
+    let err = unsafe {
+        GetSecurityInfo(
+            pinned.handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    assert_eq!(err, ERROR_SUCCESS, "GetSecurityInfo(DACL)");
+    let _sd = LocalSd(sd);
+    assert!(!dacl.is_null(), "no DACL");
+    // SAFETY: dacl is a valid ACL inside sd (alive here).
+    let count = unsafe { (*dacl).AceCount };
+    (0..u32::from(count))
+        .map(|index| {
+            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: index < AceCount; GetAce points ace into the ACL.
+            assert_ne!(unsafe { GetAce(dacl, index, &mut ace) }, 0, "GetAce");
+            // SAFETY: every ACE starts with an ACE_HEADER.
+            let kind = unsafe { (*ace.cast::<ACE_HEADER>()).AceType };
+            if kind != ACCESS_ALLOWED {
+                return (kind, String::new(), 0);
+            }
+            let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: an ACCESS_ALLOWED ACE is an ACCESS_ALLOWED_ACE whose SID starts at SidStart.
+            let (sid, mask): (PSID, u32) =
+                unsafe { ((&raw mut (*allowed).SidStart).cast(), (*allowed).Mask) };
+            (kind, sid_text(sid).unwrap(), mask)
+        })
+        .collect()
 }
 
 /// R1 P2: the pure rule, one departure at a time (owner, protection, ACE count, type, SID,
@@ -318,33 +442,78 @@ fn create_and_make_exact_give_the_exact_descriptor() {
 /// A folder this user owns but may not take ownership of (no entry grants it WRITE_OWNER: a
 /// sandbox account's temp folder, Modify only), with another account that may change it, is
 /// still made exact through the owner's implied right to set the DACL.
+///
+/// The DACL-only pin and `make_exact` on it are proven on every token. Whether `Pinned::open`
+/// takes that fallback depends on the token: an enabled SeTakeOwnershipPrivilege, or an enabled
+/// SeRestorePrivilege with the backup-semantics open, grants WRITE_OWNER past the DACL (an
+/// elevated CI runner); without either the full open must be refused and the fallback taken.
 #[test]
 fn an_owned_folder_without_write_owner_is_made_exact() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("modify-only");
     std::fs::create_dir(&dir).unwrap();
     let sid = user_sid();
-    icacls(
+    // This user owns the folder: an elevated token's default owner is Administrators, so hand it
+    // over there (the inherited Full control allows it); where this user already owns it, leave
+    // it, since setting even the same owner needs WRITE_OWNER.
+    if !Pinned::open_readonly(&dir, Kind::Dir)
+        .unwrap()
+        .owned_by_this_user()
+        .unwrap()
+    {
+        icacls(&dir, &["/setowner", &format!("*{sid}")]);
+    }
+    // Exactly two Modify grants (icacls' M: FILE_GENERIC_READ | FILE_GENERIC_WRITE |
+    // FILE_GENERIC_EXECUTE | DELETE), protected, replacing every entry `create_dir` wrote.
+    set_protected_dacl(
         &dir,
-        &[
-            "/inheritance:r",
-            "/grant:r",
-            &format!("*{sid}:(OI)(CI)M"),
-            "/grant",
-            "*S-1-1-0:(OI)(CI)M",
-        ],
+        &format!("D:P(A;OICI;0x1301bf;;;{sid})(A;OICI;0x1301bf;;;WD)"),
     );
-    let pinned = Pinned::open(&dir, Kind::Dir).unwrap();
-    // Precondition: the open that also asks to change the owner is refused here, so the pin
-    // above came from the owner's implied right to set the DACL.
-    let full = Pinned::open_with(&dir, Kind::Dir, PIN_ACCESS).unwrap_err();
-    assert_eq!(
-        full.raw_os_error(),
-        Some(ERROR_ACCESS_DENIED as i32),
-        "{}",
-        shown(&dir)
-    );
+    // Fixture: exactly the two Modify grants, so no entry grants WRITE_OWNER and only a privilege
+    // can (GENERIC_ALL would map to it).
+    let entries = dacl_entries(&Pinned::open_readonly(&dir, Kind::Dir).unwrap());
+    let mut sids: Vec<&str> = entries.iter().map(|(_, sid, _)| sid.as_str()).collect();
+    sids.sort_unstable();
+    let mut expected = vec![sid.as_str(), "S-1-1-0"];
+    expected.sort_unstable();
+    assert_eq!(sids, expected, "{}", shown(&dir));
+    for (kind, who, mask) in &entries {
+        assert_eq!(*kind, ACCESS_ALLOWED, "{who}: {}", shown(&dir));
+        assert_eq!(
+            mask & (WRITE_OWNER | GENERIC_ALL),
+            0,
+            "{who}: {}",
+            shown(&dir)
+        );
+    }
+    let privileged =
+        privilege_enabled(TAKE_OWNERSHIP_PRIVILEGE) || privilege_enabled(RESTORE_PRIVILEGE);
+    let opened = Pinned::open(&dir, Kind::Dir).unwrap();
+    match Pinned::open_with(&dir, Kind::Dir, PIN_ACCESS) {
+        Ok(_) => {
+            assert!(
+                privileged,
+                "WRITE_OWNER granted with no entry and no enabled privilege: {}",
+                shown(&dir)
+            );
+            assert!(opened.owner_settable);
+        }
+        Err(full) => {
+            assert!(!privileged, "{full}: {}", shown(&dir));
+            assert_eq!(
+                full.raw_os_error(),
+                Some(ERROR_ACCESS_DENIED as i32),
+                "{}",
+                shown(&dir)
+            );
+            // So the pin came from the owner's implied right to set the DACL.
+            assert!(!opened.owner_settable);
+        }
+    }
+    drop(opened);
+    let pinned = Pinned::open_dacl_only(&dir, Kind::Dir).unwrap();
     assert!(!pinned.owner_settable);
+    assert!(pinned.owned_by_this_user().unwrap(), "{}", shown(&dir));
     assert_eq!(pinned.verdict().unwrap(), Verdict::Other, "{}", shown(&dir));
     pinned.make_exact().unwrap();
     assert_eq!(pinned.verdict().unwrap(), Verdict::Exact, "{}", shown(&dir));

@@ -753,7 +753,13 @@ impl ScopedForgeBackend for HelperBackend {
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if !matches!(
             method,
-            "pr.capabilities"
+            "issue.capabilities"
+                | "issue.candidates"
+                | "issue.create"
+                | "issue.comment"
+                | "issue.update"
+                | "issue.state"
+                | "pr.capabilities"
                 | "pr.routing_identity"
                 | "pr.merge_hold"
                 | "pr.run_action"

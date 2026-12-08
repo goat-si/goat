@@ -135,6 +135,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestSearch { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::IssueWrite { .. }
         | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
         | ClientFrame::PullRequestComment { .. }
@@ -888,6 +889,7 @@ async fn execute_forge_panel(
         | ClientFrame::IssueGet { .. }
         | ClientFrame::IssueComments { .. }
         | ClientFrame::IssueSearch { .. }
+        | ClientFrame::IssueWrite { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -895,7 +897,9 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
-        | ClientFrame::ThreadPullRequest { .. }) => {
+        | ClientFrame::ThreadPullRequest { .. })
+            if !matches!(&frame, ClientFrame::IssueWrite { input, .. } if input.is_mutation()) =>
+        {
             let cwd_opt = match &frame {
                 ClientFrame::GitStatus { cwd, .. }
                 | ClientFrame::VcsRefreshUpstream { cwd, .. }
@@ -912,6 +916,7 @@ async fn execute_forge_panel(
                 | ClientFrame::IssueGet { cwd, .. }
                 | ClientFrame::IssueComments { cwd, .. }
                 | ClientFrame::IssueSearch { cwd, .. }
+                | ClientFrame::IssueWrite { cwd, .. }
                 | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                 | ClientFrame::PullRequestDeployments { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -944,6 +949,7 @@ async fn execute_forge_panel(
                     | ClientFrame::IssueGet { cwd, .. }
                     | ClientFrame::IssueComments { cwd, .. }
                     | ClientFrame::IssueSearch { cwd, .. }
+                    | ClientFrame::IssueWrite { cwd, .. }
                     | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                     | ClientFrame::PullRequestDeployments { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -971,6 +977,7 @@ async fn execute_forge_panel(
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         mut frame @ (ClientFrame::GitPull { .. }
+        | ClientFrame::IssueWrite { .. }
         | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
         | ClientFrame::PullRequestComment { .. }
@@ -994,6 +1001,7 @@ async fn execute_forge_panel(
             let cwd_str = match &frame {
                 ClientFrame::GitPull { cwd, .. }
                 | ClientFrame::GitRunAction { cwd, .. }
+                | ClientFrame::IssueWrite { cwd, .. }
                 | ClientFrame::PullRequestRunAction { cwd, .. }
                 | ClientFrame::PullRequestUpdate { cwd, .. }
                 | ClientFrame::PullRequestComment { cwd, .. }
@@ -1030,6 +1038,7 @@ async fn execute_forge_panel(
             match &mut frame {
                 ClientFrame::GitPull { cwd, .. }
                 | ClientFrame::GitRunAction { cwd, .. }
+                | ClientFrame::IssueWrite { cwd, .. }
                 | ClientFrame::PullRequestRunAction { cwd, .. }
                 | ClientFrame::PullRequestUpdate { cwd, .. }
                 | ClientFrame::PullRequestComment { cwd, .. }

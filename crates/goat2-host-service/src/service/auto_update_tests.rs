@@ -37,6 +37,30 @@ fn target(id: &str, local: bool) -> FleetTarget {
     }
 }
 
+/// Audit R2 P1: one server updater at a time on this machine, whoever starts it (automatic updates or the Update
+/// dialog): a second claim is refused until the first is released.
+#[tokio::test]
+async fn one_server_updater_at_a_time_whoever_starts_it() {
+    let _serial = CLAIM_TEST_LOCK.lock().await;
+    let first = claim_server_updater().unwrap();
+    assert!(server_updater_running());
+    let refused = claim_server_updater().err().unwrap();
+    assert!(refused.contains("still running"), "{refused}");
+    // A start refused that way never spawns anything.
+    let started = start_detached_server_update(
+        std::path::Path::new("/nonexistent/goat2-host"),
+        std::path::Path::new("/nonexistent"),
+        "goat2-v0.1.0",
+        std::path::Path::new("/nonexistent/log"),
+        0,
+    );
+    assert!(started.err().unwrap().contains("still running"));
+    drop(first);
+    assert!(!server_updater_running());
+    drop(claim_server_updater().unwrap());
+    assert!(!server_updater_running());
+}
+
 fn runtime(
     name: &str,
     role: Option<OpenCodexRole>,

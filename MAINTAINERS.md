@@ -100,7 +100,7 @@ Before modifying or carrying a contributor pull request `#<n>`:
 
 ## Release authority & branch cleanup
 
-- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (all 6 `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, and Developer ID macOS signing/notarization on `mac-studio`.
+- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (all 7 `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, and Developer ID macOS signing/notarization on `mac-studio`.
 - **Branch & worktree cleanup:** sweep finished local lane worktrees with `scripts/sweep-lane.sh`. Before deleting any remote branch manually, verify it is not protected, not an open PR head/base, and not holding unique unlanded product code (squash merges rewrite ancestry, so verify content equivalence rather than ancestry alone; keep a tip manifest/bundle backup when bulk-cleaning).
 
 ## Security reports

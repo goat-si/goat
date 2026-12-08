@@ -377,16 +377,35 @@ impl Host {
     /// Cards are counted as served (fence and `unread` overlaid). Fleet subscribers wake only when a count changes.
     pub(super) fn spawn_fleet_work(&self) {
         let weak = Arc::downgrade(&self.inner);
+        let data_dir = self.inner.opts.data_dir.clone();
         let task = tokio::spawn(async move {
+            let store_epoch =
+                tokio::task::spawn_blocking(move || live_heads_store_epoch(&data_dir))
+                    .await
+                    .ok()
+                    .flatten();
             let mut rx = {
                 let Some(inner) = weak.upgrade() else { return };
                 // Subscribe before reading the index: no change falls between the two.
                 let rx = inner.cards_tx.subscribe();
                 let mut counter =
                     goat2_fleet::work::WorkCounter::with_store_epoch(inner.store.index_epoch());
-                counter.reset(served_store_cards(inner).await.iter());
+                let cards = served_store_cards(inner).await;
+                counter.reset(cards.iter());
+                // The tracker's node id is filled in when served (the machine id is read later, beside the first
+                // pressure reading); the content hash does not cover it.
+                let heads = store_epoch.map(|store_epoch| {
+                    let mut heads = goat2_mesh::live_heads::LiveHeadTracker::new(
+                        String::new(),
+                        store_epoch,
+                        goat2_mesh::live_heads::DEFAULT_LIVE_HEADS_PER_MACHINE,
+                    );
+                    heads.reset(live_cards(&cards));
+                    heads
+                });
                 let Some(inner) = weak.upgrade() else { return };
                 *inner.fleet_work.lock().expect("fleet work") = Some(counter);
+                *inner.live_heads.lock().expect("live heads") = heads;
                 inner.sched.touch();
                 rx
             };
@@ -405,6 +424,7 @@ impl Host {
                     // Periodic reconcile: counters can never drift from the store for long.
                     let cards = served_store_cards(inner.clone()).await;
                     let epoch = inner.store.index_epoch();
+                    reset_live_heads(&inner, &cards);
                     let changed = {
                         let mut guard = inner.fleet_work.lock().expect("fleet work");
                         let Some(counter) = guard.as_mut() else {
@@ -436,6 +456,31 @@ impl Host {
                 } else {
                     None
                 };
+                // Live heads move with the counters (token streaming inside a 30 s bucket changes nothing).
+                {
+                    let mut guard = inner.live_heads.lock().expect("live heads");
+                    if let Some(heads) = guard.as_mut() {
+                        match &msg {
+                            Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
+                                if let Some(card) = served.as_ref() {
+                                    if card.archived_at.is_some() {
+                                        heads.card_removed(&card.id);
+                                    } else {
+                                        heads.card_changed(card);
+                                    }
+                                }
+                            }
+                            Ok(CardUpdate::Removed { thread_id, .. }) => {
+                                heads.card_removed(thread_id);
+                            }
+                            _ => {
+                                if let Some(cards) = reread.as_ref() {
+                                    heads.reset(live_cards(cards));
+                                }
+                            }
+                        }
+                    }
+                }
                 let changed = {
                     let mut guard = inner.fleet_work.lock().expect("fleet work");
                     let Some(counter) = guard.as_mut() else {
@@ -474,6 +519,35 @@ impl Host {
             .expect("fleet work")
             .as_ref()
             .map(|c| c.work())
+    }
+
+    /// This machine's live heads announcement (Plane ①) under its machine id; None until the heads are seeded and
+    /// the machine id is known.
+    pub fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
+        let node_id = self.inner.machine.get()?.as_ref().ok()?.node_id.clone();
+        let mut poke = self
+            .inner
+            .live_heads
+            .lock()
+            .expect("live heads")
+            .as_ref()?
+            .poke();
+        poke.node_id = node_id;
+        Some(poke)
+    }
+
+    /// This machine's whole live heads digest under its machine id (see [Self::live_heads_poke]).
+    pub fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
+        let node_id = self.inner.machine.get()?.as_ref().ok()?.node_id.clone();
+        let mut digest = self
+            .inner
+            .live_heads
+            .lock()
+            .expect("live heads")
+            .as_ref()?
+            .digest();
+        digest.node_id = node_id;
+        Some(digest)
     }
 
     pub(super) fn spawn_pressure_monitor(&self) {
@@ -645,5 +719,108 @@ async fn served_store_cards(inner: Arc<Inner>) -> Vec<goat2_contracts::ThreadCar
     match read {
         Ok(cards) => cards,
         Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
+}
+
+/// The cards that may have a live head: archived threads never show as running in the fleet.
+fn live_cards(
+    cards: &[goat2_contracts::ThreadCard],
+) -> impl Iterator<Item = &goat2_contracts::ThreadCard> {
+    cards.iter().filter(|card| card.archived_at.is_none())
+}
+
+fn reset_live_heads(inner: &Inner, cards: &[goat2_contracts::ThreadCard]) {
+    if let Some(heads) = inner.live_heads.lock().expect("live heads").as_mut() {
+        heads.reset(live_cards(cards));
+    }
+}
+
+/// The live heads file holding the last store epoch this host announced.
+const LIVE_HEADS_EPOCH_FILE: &str = "live-heads-epoch";
+
+/// Largest epoch the fleet contract carries exactly (`MAX_SAFE_WIRE_INTEGER`).
+const MAX_LIVE_HEADS_EPOCH: u64 = (1 << 53) - 1;
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .min(MAX_LIVE_HEADS_EPOCH)
+}
+
+/// The live heads store epoch for this start: the start time in ms, kept above the last one this data dir used so a
+/// clock that stepped back never makes a hub read the new heads as stale (`LiveHeadTracker::new`). The new epoch is
+/// written to a temporary file, synced and renamed over the old one before it is used, so a crash leaves either the
+/// old or the new value. None when that cannot be done (the file is unreadable or holds no number, or the write
+/// fails): this host then announces no live heads rather than an epoch that might go backwards.
+pub(crate) fn live_heads_store_epoch(data_dir: &std::path::Path) -> Option<u64> {
+    let path = data_dir.join(LIVE_HEADS_EPOCH_FILE);
+    let last = match std::fs::read_to_string(&path) {
+        Ok(text) => text.trim().parse::<u64>().ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    };
+    let Some(last) = last else {
+        tracing::warn!(target: "goat2_host_core::core", file = LIVE_HEADS_EPOCH_FILE, "live heads epoch file unreadable: live heads are off");
+        return None;
+    };
+    if last >= MAX_LIVE_HEADS_EPOCH {
+        tracing::warn!(target: "goat2_host_core::core", "live heads epoch exhausted: live heads are off");
+        return None;
+    }
+    let epoch = now_epoch_ms().max(last + 1);
+    let write = || -> std::io::Result<()> {
+        use std::io::Write as _;
+        let tmp = data_dir.join(format!("{LIVE_HEADS_EPOCH_FILE}.tmp"));
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(epoch.to_string().as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        #[cfg(unix)]
+        std::fs::File::open(data_dir)?.sync_all()?;
+        Ok(())
+    };
+    if write().is_err() {
+        tracing::warn!(target: "goat2_host_core::core", file = LIVE_HEADS_EPOCH_FILE, "live heads epoch not saved: live heads are off");
+        return None;
+    }
+    Some(epoch)
+}
+
+#[cfg(test)]
+mod live_heads_epoch_tests {
+    #[test]
+    fn the_store_epoch_grows_on_every_start_even_when_the_clock_steps_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = super::live_heads_store_epoch(dir.path()).unwrap();
+        let second = super::live_heads_store_epoch(dir.path()).unwrap();
+        assert!(second > first);
+        // a clock far behind the last epoch used: the epoch still grows
+        let ahead = super::now_epoch_ms() + 3_600_000;
+        std::fs::write(
+            dir.path().join(super::LIVE_HEADS_EPOCH_FILE),
+            ahead.to_string(),
+        )
+        .unwrap();
+        assert_eq!(super::live_heads_store_epoch(dir.path()), Some(ahead + 1));
+        assert!(
+            !dir.path()
+                .join(format!("{}.tmp", super::LIVE_HEADS_EPOCH_FILE))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_or_unwritable_epoch_turns_live_heads_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::LIVE_HEADS_EPOCH_FILE);
+        std::fs::write(&file, "garbage").unwrap();
+        assert_eq!(super::live_heads_store_epoch(dir.path()), None);
+        // the file is left as it was: nothing guesses a lower epoch over it
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "garbage");
+        assert_eq!(
+            super::live_heads_store_epoch(&dir.path().join("missing-dir")),
+            None
+        );
     }
 }

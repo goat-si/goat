@@ -9,7 +9,7 @@
 //! - Strict fail-closed OpenCodex ordering: Home ALWAYS updates/syncs and completes before ANY
 //!   Child starts; if Home fails, all Children are skipped without executing.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -38,11 +38,13 @@ use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 mod entries;
 mod live_backend;
 mod live_backend_ops;
+mod members;
 mod targets;
 mod versions;
 
 use entries::*;
 use live_backend::*;
+use members::*;
 pub use targets::*;
 pub use versions::*;
 
@@ -75,6 +77,9 @@ pub struct FleetUpdaterConfig {
     /// As a Pen member asked for its report: how long it takes to answer with what it already knows
     /// (its runtime probe keeps running and the next ask gets it).
     pub report_within: Duration,
+    /// How long this machine waits for a Pen member that applies its own updates to answer one
+    /// apply (its server and runtime updates together: downloads and installers).
+    pub member_apply_wait: Duration,
 }
 
 impl Default for FleetUpdaterConfig {
@@ -88,6 +93,7 @@ impl Default for FleetUpdaterConfig {
             member_wait: Duration::from_secs(20),
             member_ssh_budget: Duration::from_secs(24),
             report_within: Duration::from_secs(5),
+            member_apply_wait: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -192,6 +198,15 @@ pub trait FleetBackend: Send + Sync + 'static {
         None
     }
 
+    /// Starts replacing this machine's own server with the release [FleetBackend::apply_server_update]
+    /// staged for it, detached so it outlives the restart it causes. [FleetUpdater] calls it once an
+    /// apply has finished every other item, right before the apply answers, so that answer (to this
+    /// machine's client, or to the machine that asked over Pen) goes out before this host restarts.
+    /// Ok when nothing was staged.
+    async fn start_staged_server_update(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The Home's `ocx link status --json`, which names each Child's link (P1-03.1).
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
         let _ = home;
@@ -230,6 +245,8 @@ struct CachedFleetSnapshot {
     check_result: FleetUpdateCheckResult,
     server_targets: HashMap<String, FleetTarget>,
     runtime_targets: HashMap<String, FleetTarget>,
+    /// Pen members (by target id) that apply their own updates over Pen: their rows are sent to them.
+    self_applying: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -242,6 +259,8 @@ pub(super) enum TargetProbeOutcome {
         /// The machine answered with what it knew and is still checking the rest: the check keeps
         /// going (`checking_more`) and the next one asks it again.
         partial: bool,
+        /// A Pen member that applies its own updates over Pen (its rows are its own report).
+        applies_itself: bool,
     },
     TimedOut {
         target: FleetTarget,
@@ -302,6 +321,9 @@ pub struct FleetUpdater {
     member_reader: std::sync::OnceLock<Arc<dyn super::fleet_member::MemberReader>>,
     /// One `opencodex_sync` at a time (it runs outside the host's command lock).
     sync_flight: tokio::sync::Mutex<()>,
+    /// One apply at a time on this machine: this machine's own, or one a Pen member's asker sent
+    /// ([FleetUpdater::member_apply], which is refused while another runs).
+    apply_flight: tokio::sync::Mutex<()>,
     /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
     child_flight: Arc<tokio::sync::Mutex<()>>,
 }
@@ -328,6 +350,7 @@ impl FleetUpdater {
             child_syncer: std::sync::OnceLock::new(),
             member_reader: std::sync::OnceLock::new(),
             sync_flight: tokio::sync::Mutex::new(()),
+            apply_flight: tokio::sync::Mutex::new(()),
             child_flight: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -654,6 +677,7 @@ impl FleetUpdater {
         let mut runtimes: Vec<FleetRuntimeUpdateEntry> = Vec::new();
         let mut server_targets: HashMap<String, FleetTarget> = HashMap::new();
         let mut runtime_targets: HashMap<String, FleetTarget> = HashMap::new();
+        let mut self_applying: HashSet<String> = HashSet::new();
         let outcomes = loop {
             let notified = self.probe_changed.notified();
             tokio::pin!(notified);
@@ -707,7 +731,11 @@ impl FleetUpdater {
                     runtimes: target_runtimes,
                     errors: target_errors,
                     partial: _,
+                    applies_itself,
                 } => {
+                    if applies_itself {
+                        self_applying.insert(target.id.clone());
+                    }
                     for entry in &servers {
                         server_targets.insert(entry.id.clone(), target.clone());
                     }
@@ -798,11 +826,17 @@ impl FleetUpdater {
             check_result: result.clone(),
             server_targets,
             runtime_targets,
+            self_applying,
         };
         if filter_slice.is_some() {
             let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(previous) = guard.as_ref() {
                 let filtered_ids: HashSet<_> = targets.iter().map(|target| &target.id).collect();
+                for id in &previous.self_applying {
+                    if !filtered_ids.contains(id) {
+                        snapshot.self_applying.insert(id.clone());
+                    }
+                }
                 for (id, target) in &previous.server_targets {
                     if !filtered_ids.contains(&target.id) {
                         snapshot.server_targets.insert(id.clone(), target.clone());
@@ -862,19 +896,91 @@ impl FleetUpdater {
         runtime_ids: Vec<String>,
         expected: &HashMap<String, String>,
     ) -> FleetUpdateApplyResult {
+        let _flight = self.apply_flight.lock().await;
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
 
         let snapshot = self
             .ensure_snapshot_for_ids(&server_ids, &runtime_ids)
             .await;
+        self.apply_on(
+            snapshot,
+            server_ids,
+            runtime_ids,
+            expected,
+            ApplyMode::Fleet,
+        )
+        .await
+    }
+
+    /// Another machine's Update dialog asks this machine, a Pen member, to apply some of its own rows
+    /// (`fleet_update_apply` over Pen): ids as this machine reports them (`local:server`,
+    /// `local:<runtime>`); any other id is refused, so an asker never reaches a third machine through
+    /// this one. The rows are read from a fresh check of this machine. The asker already ordered the
+    /// fleet (Hub and OpenCodex Home first), so this machine's own view of the fleet does not order
+    /// them again. A server update here restarts this host only after this answer is returned
+    /// ([FleetBackend::start_staged_server_update]). Refused while another apply runs here.
+    pub async fn member_apply(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+    ) -> FleetUpdateApplyResult {
+        let server_ids = dedup_preserve_order(server_ids);
+        let runtime_ids = dedup_preserve_order(runtime_ids);
+        let Ok(_flight) = self.apply_flight.try_lock() else {
+            return refused_apply(
+                &server_ids,
+                &runtime_ids,
+                "another update is running on that machine; check again when it ends",
+            );
+        };
+        let _ = self
+            .check_within(
+                true,
+                Some(vec!["local".to_owned()]),
+                false,
+                self.config.per_host_timeout,
+                true,
+            )
+            .await;
+        let snapshot = self.read_cache().unwrap_or_else(empty_snapshot);
+        self.apply_on(
+            snapshot,
+            server_ids,
+            runtime_ids,
+            &HashMap::new(),
+            ApplyMode::Member,
+        )
+        .await
+    }
+
+    async fn apply_on(
+        &self,
+        snapshot: CachedFleetSnapshot,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        expected: &HashMap<String, String>,
+        mode: ApplyMode,
+    ) -> FleetUpdateApplyResult {
+        // Pen members that apply their own updates get their rows in one request each (members.rs).
+        let reader = match mode {
+            ApplyMode::Fleet => self.member_reader.get().cloned(),
+            ApplyMode::Member => None,
+        };
+        let self_applying =
+            |target: &FleetTarget| reader.is_some() && snapshot.self_applying.contains(&target.id);
+        let mut batches = MemberBatches::default();
 
         let mut resolved_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         let mut server_results: Vec<(usize, FleetApplyItemResult)> = Vec::new();
         for (idx, req_id) in server_ids.iter().enumerate() {
-            if let Some((entry, target)) = resolve_server_entry(&snapshot, req_id) {
+            if let Some((entry, target)) =
+                resolve_server_entry(&snapshot, req_id).filter(|(_, t)| mode.reaches(t))
+            {
                 if let Some(short_circuit) = check_server_entry_actionable(entry) {
                     server_results.push((idx, short_circuit));
+                } else if self_applying(target) {
+                    batches.add_server(target, idx, entry.clone());
                 } else {
                     resolved_servers.push((idx, entry.clone(), target.clone()));
                 }
@@ -891,7 +997,9 @@ impl FleetUpdater {
         let mut unknown_runtime_results: Vec<FleetApplyItemResult> = Vec::new();
 
         for (idx, req_id) in runtime_ids.iter().enumerate() {
-            if let Some((entry, target)) = resolve_runtime_entry(&snapshot, req_id) {
+            if let Some((entry, target)) =
+                resolve_runtime_entry(&snapshot, req_id).filter(|(_, t)| mode.reaches(t))
+            {
                 if let Some(want) = expected.get(req_id)
                     && entry.available_version.as_deref() != Some(want.as_str())
                 {
@@ -908,6 +1016,10 @@ impl FleetUpdater {
                             entry.available_version.as_deref().unwrap_or("unknown")
                         )),
                     });
+                    continue;
+                }
+                if self_applying(target) {
+                    batches.add_runtime(target, entry.clone());
                     continue;
                 }
                 match entry.kind {
@@ -980,18 +1092,46 @@ impl FleetUpdater {
         let mut hub_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         let mut child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         for item in resolved_servers {
-            if hub_hosts.contains(&item.1.host) || (hub_hosts.is_empty() && item.1.is_local) {
+            // A member's own apply: its asker already put Hubs first.
+            if mode == ApplyMode::Member
+                || hub_hosts.contains(&item.1.host)
+                || (hub_hosts.is_empty() && item.1.is_local)
+            {
                 hub_servers.push(item);
             } else {
                 child_servers.push(item);
             }
         }
+        let mut phased = batches.phase(&hub_hosts);
+        let member_wait = self.config.member_apply_wait;
 
-        let executed_hub_servers = self.run_server_applies(hub_servers).await;
+        let (mut executed_hub_servers, hub_members) = tokio::join!(
+            self.run_server_applies(hub_servers),
+            run_member_batches(
+                reader.clone(),
+                std::mem::take(&mut phased.hubs),
+                member_wait
+            )
+        );
+        // A Hub updated here (this machine's own server) or by a member itself is staged, and runs its
+        // new version only after the restart that follows this apply: it does not count as on that
+        // version for its children yet. A Hub updated over SSH was restarted and checked healthy.
+        let restarts_later: HashSet<String> = hub_members
+            .servers
+            .iter()
+            .map(|(_, res)| res.id.clone())
+            .chain(std::iter::once("local:server".to_owned()))
+            .collect();
+        executed_hub_servers.extend(hub_members.servers);
+        let mut member_runtimes = hub_members.runtimes;
         let mut hub_server_failure: Option<String> = None;
         let mut updated_hub_versions: HashMap<String, Option<String>> = HashMap::new();
+        let mut restarting_hub: Option<String> = None;
         for (_, res) in &executed_hub_servers {
             match res.status {
+                FleetApplyItemStatus::Updated if restarts_later.contains(&res.id) => {
+                    restarting_hub.get_or_insert_with(|| res.host.clone());
+                }
                 FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent => {
                     updated_hub_versions.insert(res.id.clone(), res.to_version.clone());
                 }
@@ -1009,18 +1149,29 @@ impl FleetUpdater {
         }
         server_results.extend(executed_hub_servers);
 
-        let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> =
-            Vec::new();
-        for (idx, entry, target) in child_servers {
-            let block_reason = child_server_hub_block_reason(
-                &entry,
+        let hub_block = |entry: &FleetServerUpdateEntry| {
+            // A child with nothing to change waits for no Hub (its apply changes nothing there).
+            if !entry.update_available {
+                return None;
+            }
+            if let Some(hub) = &restarting_hub {
+                return Some(format!(
+                    "Hub `{hub}` restarts onto its new server after this update; update `{}` again once it is back",
+                    entry.host
+                ));
+            }
+            child_server_hub_block_reason(
+                entry,
                 &hub_hosts,
                 hub_server_failure.as_deref(),
                 &snapshot.check_result.app_and_servers,
                 &updated_hub_versions,
-            );
-
-            if let Some(reason) = block_reason {
+            )
+        };
+        let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> =
+            Vec::new();
+        for (idx, entry, target) in child_servers {
+            if let Some(reason) = hub_block(&entry) {
                 server_results.push((
                     idx,
                     FleetApplyItemResult {
@@ -1039,11 +1190,20 @@ impl FleetUpdater {
             }
         }
 
-        let executed_child_servers = self.run_server_applies(allowed_child_servers).await;
+        for batch in &mut phased.child_servers {
+            batch.gate_servers(hub_block);
+        }
+        let (executed_child_servers, child_server_members) = tokio::join!(
+            self.run_server_applies(allowed_child_servers),
+            run_member_batches(
+                reader.clone(),
+                std::mem::take(&mut phased.child_servers),
+                member_wait
+            )
+        );
         server_results.extend(executed_child_servers);
-        server_results.sort_by_key(|(idx, _)| *idx);
-        let servers: Vec<FleetApplyItemResult> =
-            server_results.into_iter().map(|(_, item)| item).collect();
+        server_results.extend(child_server_members.servers);
+        member_runtimes.extend(child_server_members.runtimes);
 
         // 2. Apply selected provider CLIs in place with bounded concurrency.
         let mut provider_results = self.run_runtime_applies_indexed(provider_clis).await;
@@ -1058,35 +1218,36 @@ impl FleetUpdater {
         opencodex_standalone.sort_by(|a, b| a.0.id.cmp(&b.0.id));
 
         let mut home_failure: Option<String> = None;
-        let had_selected_home = !opencodex_homes.is_empty();
+        let mut had_selected_home = !opencodex_homes.is_empty();
+        // Homes on members that apply their own updates went out with the Hub or child servers.
+        for (role, outcome) in &member_runtimes {
+            if *role != Some(OpenCodexRole::Home) {
+                continue;
+            }
+            had_selected_home = true;
+            if home_failure.is_none() {
+                home_failure = home_failure_of(outcome);
+            }
+        }
+        runtimes.extend(member_runtimes.into_iter().map(|(_, item)| item));
         for (entry, target) in opencodex_homes {
             let outcome = if let Some(short_circuit) = check_runtime_entry_actionable(&entry) {
                 short_circuit
             } else {
                 self.execute_single_runtime_apply(&target, &entry).await
             };
-            let done = matches!(
-                outcome.status,
-                FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent
-            );
-            if !done && home_failure.is_none() {
-                let why = outcome
-                    .error
-                    .clone()
-                    .filter(|e| !e.trim().is_empty())
-                    .unwrap_or_else(|| "it gave no reason".to_owned());
-                home_failure = Some(if outcome.status == FleetApplyItemStatus::Failed {
-                    format!("Home failed on `{}`: {why}", entry.host)
-                } else {
-                    format!("Home on `{}` was not updated: {why}", entry.host)
-                });
+            if home_failure.is_none() {
+                home_failure = home_failure_of(&outcome);
             }
             runtimes.push(outcome);
         }
 
         // Fail-closed: if Children are selected without a selected Home, verify a Home is
-        // confirmed present and already up to date in the fleet snapshot before updating Children.
-        if !had_selected_home && !opencodex_children.is_empty() {
+        // confirmed present and already up to date in the fleet snapshot before updating Children
+        // (a member's own apply: its asker did).
+        let selected_children =
+            !opencodex_children.is_empty() || phased.children.iter().any(|b| b.has_child());
+        if mode == ApplyMode::Fleet && !had_selected_home && selected_children {
             let known_homes: Vec<&FleetRuntimeUpdateEntry> = snapshot
                 .check_result
                 .runtimes
@@ -1153,6 +1314,44 @@ impl FleetUpdater {
         }
 
         runtimes.extend(unknown_runtime_results);
+
+        // 4. Members with an OpenCodex Child row go after every Home (that row skipped when a Home
+        // failed); their server row is checked against the Hubs unless it is one.
+        if !phased.children.is_empty() {
+            for batch in &mut phased.children {
+                batch.gate_servers(|entry| {
+                    if hub_hosts.contains(&entry.host) {
+                        None
+                    } else {
+                        hub_block(entry)
+                    }
+                });
+                if let Some(err) = &home_failure {
+                    batch.skip_children(err);
+                }
+            }
+            let late = run_member_batches(reader.clone(), phased.children, member_wait).await;
+            server_results.extend(late.servers);
+            runtimes.extend(late.runtimes.into_iter().map(|(_, item)| item));
+        }
+
+        server_results.sort_by_key(|(idx, _)| *idx);
+        let mut servers: Vec<FleetApplyItemResult> =
+            server_results.into_iter().map(|(_, item)| item).collect();
+
+        // This machine's own server restarts last, once everything else is done and right before
+        // this answer goes out (to this machine's client, or to the machine that asked over Pen).
+        if let Some(own) = servers
+            .iter_mut()
+            .find(|item| item.id == "local:server" && item.status == FleetApplyItemStatus::Updated)
+            && let Err(err) = self.backend.start_staged_server_update().await
+        {
+            own.status = FleetApplyItemStatus::Failed;
+            own.to_version = None;
+            own.error = Some(format!(
+                "the new server release was installed, but its restart did not start: {err}"
+            ));
+        }
 
         let mut succeeded: u32 = 0;
         let mut failed: u32 = 0;
@@ -1461,19 +1660,7 @@ impl FleetUpdater {
         }
 
         let _ = self.check(true, None).await;
-        self.read_cache().unwrap_or_else(|| CachedFleetSnapshot {
-            check_result: FleetUpdateCheckResult {
-                checked_at: crate::util::now_rfc3339(),
-                checking_more: false,
-                app_and_servers: Vec::new(),
-                runtimes: Vec::new(),
-                timed_out_hosts: Vec::new(),
-                errors: Vec::new(),
-                auto_update: Vec::new(),
-            },
-            server_targets: HashMap::new(),
-            runtime_targets: HashMap::new(),
-        })
+        self.read_cache().unwrap_or_else(empty_snapshot)
     }
 
     async fn run_server_applies(
@@ -1634,6 +1821,7 @@ pub(super) async fn probe_single_target(
                     reason: None,
                 }],
                 partial: false,
+                applies_itself: false,
             };
         }
         match server_res {
@@ -1681,6 +1869,7 @@ pub(super) async fn probe_single_target(
         runtimes,
         errors,
         partial: false,
+        applies_itself: false,
     }
 }
 
@@ -1727,6 +1916,9 @@ pub struct LiveFleetBackend {
     checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
     /// Installs whose update command is still running after GOAT stopped waiting for it.
     running_updates: Arc<Mutex<HashSet<RowKey>>>,
+    /// This machine's server release an apply staged; its restart starts when that apply ends
+    /// ([FleetBackend::start_staged_server_update]).
+    staged_server: Mutex<Option<String>>,
     /// How long an update waits for its command before reporting it as still running; below the
     /// coordinator's apply_timeout (300 s) so the result says so instead of a bare timeout.
     update_wait: Duration,

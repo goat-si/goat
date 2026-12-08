@@ -6,7 +6,7 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
-v1 contracts, shared, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
+v1 contracts, shared, client-runtime, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
 (mobile and the providers build and test them there): the lift checks them in place and never copies or writes them. A
 module of such a package the web answers from the seam ("bridge:" line) gets no re-export file inside the package: the
 lift lists it in apps/web/src/v1/workspace-bridges.json and apps/web/vite-plugin-v1.ts hands the seam module to every
@@ -55,7 +55,8 @@ def read_lists():
     providers.txt = goat2_providers_ui). One v1 path per line; "dir:<path>" lifts a whole directory,
     "pkg:@goat/<pkg>/<subpath>" lifts a package export; "adapted:<path> <sha256>"
     verifies a checked-in adaptation instead of copying it; "bridge:<path>" never lifts that module (not even when a
-    lifted file imports it or a pkg: line names it) and answers it from the seam module apps/web/src/v1/seam/<path>;
+    lifted file imports it or a pkg: line names it) and answers it from the seam module apps/web/src/v1/seam/<path>,
+    and "bridge:<path> <sha256>" also pins that seam module's bytes;
     "#" starts a comment."""
     files, dirs, pkgs, adapted, bridged = [], [], set(), {}, set()
     for name in sorted(os.listdir(LIFT_D)):
@@ -65,7 +66,10 @@ def read_lists():
             if not line: continue
             if line.startswith("dir:"): dirs.append(line[4:].strip())
             elif line.startswith("pkg:"): pkgs.add(line[4:].strip())
-            elif line.startswith("bridge:"): bridged.add(line[len("bridge:"):].strip())
+            elif line.startswith("bridge:"):
+                path, *pin = line[len("bridge:"):].split()
+                bridged.add(path)
+                if pin: BRIDGE_PINS[path] = pin[0]
             elif line.startswith("adapted:"):
                 path, digest = line.removeprefix("adapted:").split()
                 files.append(path)
@@ -73,12 +77,16 @@ def read_lists():
             else: files.append(line)
     return files, dirs, pkgs, adapted, bridged
 
+# "bridge:<path> <sha256>": the seam module answering <path> holds an adapted v1 lift (moved out of the deleted
+# apps/web/src/v1/packages/ copy); its bytes are pinned like an adapted: record and the code-budget ratchets skip it
+# (scripts/lib/ratchet-source.ts pinnedLiftSeamFiles).
+BRIDGE_PINS = {}
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED, BRIDGED = read_lists()
 
 # v1 packages whose lifted files the web uses in place from packages/v1/<pkg> instead of a copy under
-# apps/web/src/v1/packages/ (devlogs 2026-12-08-v1-packages-mirror-cleanup-phase1 and -phase2). They are checked like any
+# apps/web/src/v1/packages/ (devlogs 2026-12-08-v1-packages-mirror-cleanup-phase1, -phase2 and -phase3; that folder is gone). They are checked like any
 # lifted file (v1 bytes or an adapted: record) but never written, so packages/v1 stays owned by its own lanes and tests.
-WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|contracts|shared)/")
+WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|contracts|shared|client-runtime)/")
 
 def workspace_pkg(p):
     m = WORKSPACE_PKG_RE.match(p)
@@ -282,6 +290,11 @@ def main(check):
     for p in sorted(BRIDGED):
         if p not in FILES: problems.append(f"bridge: line names no v1 file at {V1_REF}: {p}")
         if p in ADAPTED: problems.append(f"bridge: and adapted: lines both name {p}: a bridged module is never lifted")
+        if p in BRIDGE_PINS:
+            seam_file = os.path.join(SEAM, seam_rel(p))
+            if not os.path.isfile(seam_file): problems.append(f"bridge not implemented: seam/{seam_rel(p)} (pinned by a bridge: line)")
+            elif hashlib.sha256(open(seam_file, "rb").read()).hexdigest() != BRIDGE_PINS[p]:
+                problems.append(f"seam module differs from its pinned SHA-256: seam/{seam_rel(p)} (record the change in the bridge: line for {p})")
     externals = {}
     for f in sorted(lifted):
         src = lift_source(f)

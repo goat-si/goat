@@ -887,6 +887,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             host,
             key: &key,
             answered: Some(answered),
+            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: false,
         };
@@ -1013,6 +1014,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 host,
                 key: &key,
                 answered: Some(answered),
+                issue_write: false,
                 persist_unknown_on_drop: false,
                 unknown_on_drop: true,
             };
@@ -1028,6 +1030,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     host,
                     key: &key,
                     answered: Some(answered),
+                    issue_write: false,
                     persist_unknown_on_drop: false,
                     unknown_on_drop: true,
                 };
@@ -1226,6 +1229,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
             | Command::GitPull { .. }
+            | Command::IssueWrite { .. }
             | Command::PullRequestRunAction { .. }
             | Command::PullRequestUpdate { .. }
             | Command::PullRequestComment { .. }
@@ -1285,27 +1289,31 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         (Some(guard), None)
     };
     // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
+    let issue_mutation = matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
     let mut finish = FinishInFlight {
         host,
         key: &key,
         answered,
-        persist_unknown_on_drop: matches!(
-            &frame,
-            Command::PullRequestRunAction { .. }
-                | Command::PullRequestUpdate { .. }
-                | Command::PullRequestComment { .. }
-                | Command::PullRequestUpdateComment { .. }
-                | Command::PullRequestSubmitReview { .. }
-                | Command::PullRequestReplyThread { .. }
-                | Command::PullRequestSetThreadResolution { .. }
-                | Command::PullRequestSetReaction { .. }
-                | Command::PullRequestSetFileViewed { .. }
-                | Command::PullRequestRequestReviewers { .. }
-                | Command::PullRequestSetLabels { .. }
-                | Command::PullRequestSetMilestone { .. }
-                | Command::PullRequestSetAssignees { .. }
-        ),
+        issue_write: issue_mutation,
+        persist_unknown_on_drop: issue_mutation
+            || matches!(
+                &frame,
+                Command::PullRequestRunAction { .. }
+                    | Command::PullRequestUpdate { .. }
+                    | Command::PullRequestComment { .. }
+                    | Command::PullRequestUpdateComment { .. }
+                    | Command::PullRequestSubmitReview { .. }
+                    | Command::PullRequestReplyThread { .. }
+                    | Command::PullRequestSetThreadResolution { .. }
+                    | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestSetFileViewed { .. }
+                    | Command::PullRequestRequestReviewers { .. }
+                    | Command::PullRequestSetLabels { .. }
+                    | Command::PullRequestSetMilestone { .. }
+                    | Command::PullRequestSetAssignees { .. }
+            ),
         unknown_on_drop: remote_control
+            || issue_mutation
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
@@ -1444,7 +1452,9 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         if recorded.is_err() {
             Err(command_error(
                 Reason::UnknownOutcome,
-                if pr_write {
+                if args.get("type").and_then(Value::as_str) == Some("issue_write") {
+                    "The change may have been applied. Check the issue before trying again."
+                } else if pr_write {
                     "The change may have been applied. Check the pull request before trying again."
                 } else {
                     "command completed but its receipt could not be stored"
@@ -1483,6 +1493,7 @@ struct FinishInFlight<'a> {
     host: &'a Host,
     key: &'a str,
     answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+    issue_write: bool,
     persist_unknown_on_drop: bool,
     unknown_on_drop: bool,
 }
@@ -1508,7 +1519,11 @@ impl Drop for FinishInFlight<'_> {
             // may already have read the cache and still needs to find this reservation.
             let mut error = command_error(
                 Reason::UnknownOutcome,
-                "The change may have been applied. Check the pull request before trying again.",
+                if self.issue_write {
+                    "The change may have been applied. Check the issue before trying again."
+                } else {
+                    "The change may have been applied. Check the pull request before trying again."
+                },
             );
             error.retryable = false;
             {
@@ -1697,7 +1712,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
         Command::GitRunAction { .. } => 14,
-        Command::PullRequestRunAction { .. }
+        Command::IssueWrite { .. }
+        | Command::PullRequestRunAction { .. }
         | Command::PullRequestUpdate { .. }
         | Command::PullRequestComment { .. }
         | Command::PullRequestUpdateComment { .. }
@@ -2610,6 +2626,14 @@ impl WsHost for Host {
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
         self.inner.machine.get()?.as_ref().ok().cloned()
+    }
+
+    fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
+        Host::live_heads_poke(self)
+    }
+
+    fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
+        Host::live_heads_digest(self)
     }
 
     async fn handle_peer_rpc(

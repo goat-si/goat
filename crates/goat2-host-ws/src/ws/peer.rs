@@ -137,6 +137,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             PEER_HOST_STATUS_PATH,
             axum::routing::get(upgrade_host_status),
         )
+        .route(PEER_LIVE_HEADS_PATH, axum::routing::get(upgrade_live_heads))
         .route(PEER_USAGE_PATH, axum::routing::get(upgrade_usage))
         .route(PEER_MUX_PATH, axum::routing::get(upgrade_mux))
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
@@ -297,6 +298,68 @@ async fn host_status_connection(
 struct UsageQuery {
     #[serde(default)]
     refresh: Option<bool>,
+}
+
+/// `/mesh/live_heads` (Plane ①): `mesh_hello`, then this host's whole live heads digest, then close. Same gate as
+/// `/mesh/host_status` (the digest is a projection of what the status counts).
+async fn upgrade_live_heads(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadHostStatus)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let (Some(machine), Some(digest)) = (app.host.this_machine(), app.host.live_heads_digest())
+    else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| live_heads_connection(socket, app, peer, machine, digest))
+}
+
+async fn live_heads_connection(
+    mut socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+    digest: goat2_mesh::live_heads::LiveHeadDigest,
+) {
+    let mut members = app.access.subscribe_members();
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine,
+    };
+    let (Ok(hello_text), Ok(payload_text)) = (
+        serde_json::to_string(&hello),
+        serde_json::to_string(&digest),
+    ) else {
+        let _ = socket.close().await;
+        return;
+    };
+    if payload_text.len() > goat2_contracts::limits::HOST_FRAME_MAX_BYTES {
+        let _ = socket.close().await;
+        return;
+    }
+    let send_both = async {
+        socket.send(Message::Text(hello_text.into())).await?;
+        socket.send(Message::Text(payload_text.into())).await?;
+        let _ = socket.close().await;
+        Ok::<(), axum::Error>(())
+    };
+    tokio::select! {
+        _ = tokio::time::timeout_at(deadline, send_both) => {}
+        () = wait_host_status_revoked(&app.access, &peer.node_id, &mut members) => {
+            tracing::info!(node = %peer.node_id, "peer lost host_status access mid-send: closing live heads stream");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+        }
+    }
 }
 
 async fn upgrade_usage(
@@ -2255,6 +2318,7 @@ const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_provider_flow",
     "opencodex_child_sync",
     "fleet_update_report",
+    "fleet_update_apply",
     "ui_attachment_offer",
     "ui_attachment_chunk",
     "ui_asset_open",
@@ -2432,7 +2496,10 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         // An artifact chunk writes into its put session's part file (lane AT PR 4): it finishes.
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
-        | PeerRpcBody::OpencodexChildSync { .. } => true,
+        | PeerRpcBody::OpencodexChildSync { .. }
+        // Installs updates on this machine (an installer stopped midway can break the install): it finishes even if
+        // the asking machine's stream closes.
+        | PeerRpcBody::FleetUpdateApply { .. } => true,
         PeerRpcBody::UiThreadPanel { frame, .. } => super::remote_panel::is_mutating_panel_frame(frame),
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
@@ -2941,6 +3008,7 @@ async fn mux_connection(
                                     req_id: extract_peer_req_id(&text).unwrap_or_default(),
                                     ok: false,
                                     status: None,
+                                    live_heads: None,
                                     error: Some("Invalid peer mux request".to_owned()),
                                 };
                                 if let Ok(encoded) = serde_json::to_string(&resp)
@@ -2968,6 +3036,7 @@ async fn mux_connection(
                                 req_id: req.req_id,
                                 ok: false,
                                 status: None,
+                                live_heads: None,
                                 error: Some("Too many in-flight peer mux requests on this stream".to_owned()),
                             };
                             if let Ok(encoded) = serde_json::to_string(&resp)
@@ -2993,13 +3062,31 @@ async fn mux_connection(
                                         access.reported_drain_state(),
                                         None,
                                     )),
+                                    live_heads: None,
                                     error: None,
                                 },
                                 PeerMuxOp::Ping => PeerMuxResponse {
                                     req_id: req.req_id,
                                     ok: true,
                                     status: None,
+                                    live_heads: None,
                                     error: None,
+                                },
+                                PeerMuxOp::LiveHeads => match host.live_heads_digest() {
+                                    Some(digest) => PeerMuxResponse {
+                                        req_id: req.req_id,
+                                        ok: true,
+                                        status: None,
+                                        live_heads: Some(digest),
+                                        error: None,
+                                    },
+                                    None => PeerMuxResponse {
+                                        req_id: req.req_id,
+                                        ok: false,
+                                        status: None,
+                                        live_heads: None,
+                                        error: Some("Live heads are not known on this host yet".to_owned()),
+                                    },
                                 },
                             };
                             let encoded = match serde_json::to_string(&resp) {
@@ -3008,6 +3095,7 @@ async fn mux_connection(
                                     req_id: resp.req_id,
                                     ok: false,
                                     status: None,
+                                    live_heads: None,
                                     error: Some("Peer mux response exceeded maximum frame size".to_owned()),
                                 })
                                 .unwrap_or_default(),

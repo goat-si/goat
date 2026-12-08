@@ -26,7 +26,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, collectAcceptedClientRequestIds, createMachineCounterStore, extractRemoteHostCapabilities, isStaleCardUpdate, orderFleetMachines, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
+import { MachineInterestCoordinator, backoffCeilingMs, collectAcceptedClientRequestIds, createMachineCounterStore, extractRemoteHostCapabilities, isStaleCardUpdate, orderFleetMachines, type BackoffPolicy, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -108,7 +108,8 @@ export interface InboxFeed {
   readonly unavailable: string | null;
 }
 const INBOX_MAX_RESYNC_ATTEMPTS = 5;
-const INBOX_RESYNC_BACKOFF_MS: ReadonlyArray<number> = [25, 50, 100, 200, 250];
+/** Resync waits 25, 50, 100, 200, then 250 ms. */
+const INBOX_RESYNC_BACKOFF: BackoffPolicy = { baseMs: 25, maxMs: 250 };
 export const MAX_INBOX_PARTS = 256;
 export const MAX_INBOX_ITEMS = 50_000;
 export const INBOX_PARTIAL_STALL_MS = 10_000;
@@ -541,6 +542,7 @@ export class HostClient {
     "issue_get",
     "issue_comments",
     "issue_search",
+    "issue_write",
     "pull_request_timeline",
     "pull_request_viewed_files",
     "pull_request_diff",
@@ -3578,8 +3580,7 @@ export class HostClient {
       this.publishInbox({ loaded: false, items: [], unavailable: reason });
       return;
     }
-    const delayMs =
-      INBOX_RESYNC_BACKOFF_MS[Math.min(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF_MS.length - 1)] ?? 250;
+    const delayMs = backoffCeilingMs(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF);
     this.inboxResyncTimer = setTimeout(() => {
       this.inboxResyncTimer = null;
       if (this.inboxWatchers.size > 0 && this.snapshot.connection === "open" && this.inboxSubId === null) {
@@ -5018,6 +5019,11 @@ export class HostClient {
   issueSearch(input: Omit<CommandBody<"issue_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "issue_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueWrite(input: Omit<CommandBody<"issue_write">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    const readOnly = input.input.kind === "capabilities" || input.input.kind === "candidates";
+    return this.command({ type: "issue_write", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
