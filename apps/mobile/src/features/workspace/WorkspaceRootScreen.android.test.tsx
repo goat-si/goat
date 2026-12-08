@@ -31,6 +31,10 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({ setParams: mocks.setParams }),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (selector: (s: { isVisible: boolean }) => unknown) =>
+    selector({ isVisible: false }),
+}));
 vi.mock("react-native-safe-area-context", async () => {
   const { createContext } = await import("react");
   return {
@@ -64,7 +68,11 @@ vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({ WorkspaceTabPanes: () => null }));
-vi.mock("./AndroidWorkspaceNavigation", () => ({ AndroidWorkspaceNavigation: () => null }));
+vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceMuseDock", () => ({
+  WorkspaceMuseDock: () => null,
+  museDockBottomClearance: () => 148,
+}));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 64 }),

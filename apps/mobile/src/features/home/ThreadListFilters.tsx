@@ -107,6 +107,7 @@ function ProjectPickerSheet(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Close")}
               onPress={handleClose}
+              hitSlop={Platform.OS === "android" ? 5 : undefined}
               className="size-11 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
             >
               <SymbolView
@@ -141,6 +142,7 @@ function ProjectPickerSheet(props: {
                   accessibilityRole="button"
                   accessibilityLabel={gt("Clear search")}
                   onPress={() => setQuery("")}
+                  hitSlop={Platform.OS === "android" ? 5 : undefined}
                   className="size-11 items-center justify-center"
                 >
                   <SymbolView
@@ -255,6 +257,7 @@ function ProjectPickerSheet(props: {
     <Modal
       visible={props.open}
       transparent={Platform.OS !== "ios"}
+      statusBarTranslucent={Platform.OS !== "ios"}
       navigationBarTranslucent={Platform.OS !== "ios"}
       presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
       allowSwipeDismissal={Platform.OS === "ios"}

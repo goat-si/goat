@@ -41,6 +41,7 @@ import { useMobileGoatBotModeButton } from "../goat-bot/useMobileGoatBotHomeMode
 import { useMobileGoatBotModelMenu } from "../goat-bot/useMobileGoatBotModel";
 import { GoatBotModelAndroidMenu } from "../goat-bot/GoatBotModelAndroidMenu";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
+import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
@@ -54,6 +55,7 @@ export function HomeRouteScreen() {
   const { layout, panes, primarySidebarSearchQuery, setPrimarySidebarSearchQuery, startNewTask } =
     useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs();
+  const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
   const botHome = useMobileGoatBotModeButton();
   const botModel = useMobileGoatBotModelMenu();
   const compactBot = workspace === null && !layout.usesSplitView && botHome.mode === "bot";
@@ -78,18 +80,18 @@ export function HomeRouteScreen() {
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
-  const searchQuery =
-    Platform.OS === "android"
-      ? primarySidebarSearchQuery
-      : (workspace?.state.tabs.threads.query ?? localSearchQuery);
+  const usesAndroidSidebarSearch = Platform.OS === "android" && !tabHeaderAbove;
+  const searchQuery = usesAndroidSidebarSearch
+    ? primarySidebarSearchQuery
+    : (workspace?.state.tabs.threads.query ?? localSearchQuery);
   const setSearchQuery = (query: string) => {
-    if (Platform.OS === "android") setPrimarySidebarSearchQuery(query);
+    if (usesAndroidSidebarSearch) setPrimarySidebarSearchQuery(query);
     else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
     else setLocalSearchQuery(query);
   };
   // Split layouts keep the query; only the stacked layout opens the thread over the list.
-  // Android's search field keeps its own open state, which a cleared query would leave open.
-  const clearsSearchOnOpen = Platform.OS !== "android" && !layout.usesSplitView;
+  // Android's split-sidebar search keeps its own open state, which a cleared query would leave open.
+  const clearsSearchOnOpen = !usesAndroidSidebarSearch && !layout.usesSplitView;
   const selectThreadRoute = useCallback(
     (params: ReactNavigation.RootParamList["Thread"]) => {
       if (searchQuery !== "" && clearsSearchOnOpen && workspace) {
@@ -317,12 +319,12 @@ export function HomeRouteScreen() {
 
   return (
     <AndroidHomeFabLayout
-      disabled={workspace !== null && Platform.OS !== "android"}
+      disabled={tabHeaderAbove || (workspace !== null && Platform.OS !== "android")}
       onStartNewTask={startNewTask}
     >
       <>
         {/* Screen options merge shallowly; restore the header after split view. */}
-        {workspace !== null && Platform.OS === "ios" ? null : (
+        {workspace !== null && (Platform.OS === "ios" || tabHeaderAbove) ? null : (
           <NativeStackScreenOptions
             optionsVersion={headerWidth}
             options={{
@@ -336,7 +338,7 @@ export function HomeRouteScreen() {
             }}
           />
         )}
-        {homeHeader}
+        {tabHeaderAbove && Platform.OS === "android" ? null : homeHeader}
 
         <HomeScreen
           catalogState={catalogState}

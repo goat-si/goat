@@ -67,6 +67,9 @@ vi.mock("../i18n/I18nProvider", () => ({
     source.replace(/\{(\w+)\}/g, (_, key: string) => String(variables?.[key] ?? `{${key}}`)),
   useFormattingLocale: () => "en-US",
 }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const View = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
@@ -274,9 +277,13 @@ vi.mock("../features/home/home-thread-navigation", () => ({
   useHomeThreadSelection: () => (thread: unknown) => bridge.navigations.push(thread),
 }));
 vi.mock("../components/ui/AppText", async () => ({ AppText: (await import("react-native")).Text }));
-vi.mock("../components/ui/ScreenScrollView", async () => ({
-  ScreenScrollView: (await import("react-native")).View,
-}));
+vi.mock("../components/ui/ScreenScrollView", async () => {
+  const { createContext } = await import("react");
+  return {
+    ScreenScrollView: (await import("react-native")).View,
+    ScreenScrollViewBottomInset: createContext(0),
+  };
+});
 // The GOAT 2 Memory v2 screen has its own tests and pulls native-only UI (segmented control); the
 // legacy memory route suites render it as a stub.
 vi.mock("../features/settings/MemoryV2Screen", () => ({ MemoryV2Screen: () => null }));

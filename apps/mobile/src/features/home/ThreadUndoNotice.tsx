@@ -67,7 +67,7 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
               columnMetrics?.safeArea.bottom ?? 0,
               (workspace?.bottomClearance ?? 0) - workspacePadding,
             ) + 8
-      : insets.bottom + 12;
+      : Math.max(insets.bottom + 12, workspace?.bottomClearance ?? 0);
   return (
     <View
       key={instance.key}

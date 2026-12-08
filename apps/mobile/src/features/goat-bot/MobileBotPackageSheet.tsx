@@ -39,7 +39,13 @@ export function MobileBotPackageSheet({
   };
 
   return (
-    <Modal visible presentationStyle="pageSheet" onRequestClose={close}>
+    <Modal
+      visible
+      statusBarTranslucent
+      navigationBarTranslucent
+      presentationStyle="pageSheet"
+      onRequestClose={close}
+    >
       <MobileSheetSafeArea>
         <View className="flex-1 gap-3 bg-screen px-5 pb-5 pt-6">
         <Text accessibilityRole="header" className="font-goat-semibold text-xl text-foreground">

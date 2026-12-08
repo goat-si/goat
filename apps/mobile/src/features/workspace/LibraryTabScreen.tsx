@@ -44,6 +44,7 @@ import {
   WorkspaceTabHeaderButton,
   WorkspaceTabHeaderTitle,
 } from "./WorkspaceTabHeader";
+import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import {
   androidInlineSearchBackAction,
@@ -235,12 +236,14 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     return true;
   });
 
+  const floatingDockClearance = useWorkspaceFloatingDockClearance();
   const bottomClearance =
     Platform.OS === "android"
       ? resolveWorkspaceTabBottomClearance({
           platform: Platform.OS,
           bottomInset: insets.bottom,
           showsComposer: false,
+          workspaceBottomClearance: floatingDockClearance,
         })
       : museDockBottomClearance({
           bottomInset: insets.bottom,
@@ -343,7 +346,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               accessibilityRole="button"
               accessibilityLabel={gt("Clear search")}
               onPress={() => setSearchQuery("")}
-              hitSlop={8}
+              hitSlop={Platform.OS === "android" ? 16 : 8}
             >
               <SymbolView
                 name="xmark.circle.fill"
@@ -375,6 +378,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               accessibilityLabel={label}
               accessibilityState={{ selected: active }}
               onPress={() => setLocalSegment(key)}
+              hitSlop={Platform.OS === "android" ? { top: 6, bottom: 6 } : undefined}
               className={
                 active
                   ? "min-h-[36px] flex-1 items-center justify-center rounded-lg bg-card py-1.5"

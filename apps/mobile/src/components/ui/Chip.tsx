@@ -1,6 +1,6 @@
 import { GlassView } from "expo-glass-effect";
 import type { ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { withUniwind } from "uniwind";
 
 import { cn } from "../../lib/cn";
@@ -91,7 +91,7 @@ export function Chip(props: {
       accessibilityState={{ selected: props.selected, disabled: Boolean(props.disabled) }}
       disabled={props.disabled}
       onPress={props.onPress}
-      hitSlop={6}
+      hitSlop={Platform.OS === "android" ? 10 : 6}
       className={props.disabled ? "opacity-45" : "active:opacity-70"}
     >
       {body}

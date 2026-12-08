@@ -214,10 +214,12 @@ export function HomeScreen(props: HomeScreenProps) {
   const workspace = useWorkspaceTabs();
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
   const primaryColumn = use(NativePrimaryColumnContext);
+  const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
+  const usesAndroidSheetChrome = Platform.OS === "android" && !tabHeaderAbove;
   const contentBackground = primaryColumn ? "bg-drawer" : "bg-screen";
   const containerClassName = cn(
     "flex-1",
-    Platform.OS === "android" ? "bg-header" : contentBackground,
+    usesAndroidSheetChrome ? "bg-header" : contentBackground,
   );
   const columnMetrics = useNativeColumnLayoutMetrics();
   const activeNewTask = useActiveNewTask();
@@ -227,7 +229,6 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
-  const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns
@@ -771,10 +772,15 @@ export function HomeScreen(props: HomeScreenProps) {
           className={cn(
             "flex-1",
             contentBackground,
-            Platform.OS === "android" && "overflow-hidden rounded-t-[28px]",
+            usesAndroidSheetChrome && "overflow-hidden rounded-t-[28px]",
           )}
           style={{
-            paddingBottom: Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
+            paddingBottom:
+              Platform.OS === "ios"
+                ? iosBottomClearance
+                : tabHeaderAbove && workspace && workspace.bottomClearance > 0
+                  ? workspace.bottomClearance
+                  : Math.max(insets.bottom, 24),
             paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED && !tabHeaderAbove ? insets.top + 72 : 0,
             paddingLeft: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.left ?? 0),
             paddingRight: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.right ?? 0),
@@ -801,7 +807,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   }
                   onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
                   action={
-                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                    usesAndroidSheetChrome && emptyState.showsAddEnvironment ? (
                       <FloatingActionButton
                         label={
                           props.catalogState.hasConnections ? gt("Change hub") : gt("Scan QR code")
@@ -823,7 +829,8 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const listHeader =
+    Platform.OS === "ios" || tabHeaderAbove ? undefined : <HomeTopContentSpacer />;
 
   // WorkspaceConnectionTitle in the home/tab header owns the single sync and connection status
   // indicator, matching GOAT 1 mobile (v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785).
@@ -853,7 +860,7 @@ export function HomeScreen(props: HomeScreenProps) {
       <EmptyState
         title={gt("Searching thread messages…")}
         detail={gt("Looking for \"{query}\" in messages.", { query: props.searchQuery })}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant="plain"
       />
     ) : hasSearchQuery && threadSearch.failed ? (
       <EmptyState
@@ -862,7 +869,7 @@ export function HomeScreen(props: HomeScreenProps) {
           "Couldn't search messages for \"{query}\". Change the search to try again.",
           { query: props.searchQuery },
         )}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant="plain"
       />
     ) : hasSearchQuery ? (
       <EmptyState
@@ -888,10 +895,19 @@ export function HomeScreen(props: HomeScreenProps) {
 
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
-      <View className="flex-1 bg-header">
+      <View className={containerClassName}>
         <View
-          className="flex-1 overflow-hidden rounded-t-[28px] bg-screen px-4"
-          style={{ paddingBottom: insets.bottom }}
+          className={cn(
+            "flex-1 px-4",
+            contentBackground,
+            usesAndroidSheetChrome && "overflow-hidden rounded-t-[28px]",
+          )}
+          style={{
+            paddingBottom:
+              tabHeaderAbove && workspace && workspace.bottomClearance > 0
+                ? workspace.bottomClearance
+                : insets.bottom,
+          }}
         >
           {listHeader}
           {threadFilters}
@@ -907,7 +923,7 @@ export function HomeScreen(props: HomeScreenProps) {
     <View className={containerClassName}>
       <View
         className={
-          Platform.OS === "android"
+          usesAndroidSheetChrome
             ? "flex-1 overflow-hidden rounded-t-[28px] bg-screen"
             : cn("flex-1", contentBackground)
         }

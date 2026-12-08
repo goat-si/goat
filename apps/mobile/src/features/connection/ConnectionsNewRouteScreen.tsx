@@ -16,7 +16,8 @@ import * as Cause from "effect/Cause";
 import { useAtomValue } from "@effect/atom-react";
 import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { Linking, Platform, Pressable, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -670,18 +671,23 @@ export function ConnectionsNewRouteScreen({
           : []
       }
     >
-      <ScrollView
-        nestedScrollEnabled
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "android" ? "padding" : undefined}
+        enabled={Platform.OS === "android"}
         className="flex-1"
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 4,
-          paddingBottom: Math.max(insets.bottom, 18) + 18,
-        }}
       >
+        <ScrollView
+          nestedScrollEnabled
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          className="flex-1"
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 4,
+            paddingBottom: Math.max(insets.bottom, 18) + 18,
+          }}
+        >
         <View collapsable={false} className="gap-6.5">
           <View collapsable={false} className="gap-2">
             <PairingScanCard
@@ -829,7 +835,8 @@ export function ConnectionsNewRouteScreen({
             ) : null}
           </View>
         </View>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SettingsScreen>
   );
 }

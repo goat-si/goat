@@ -243,6 +243,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
             }
             accessibilityState={{ selected: item.pinned }}
             onPress={() => props.onTogglePin?.(machine.environmentId)}
+            hitSlop={Platform.OS === "android" ? 5 : undefined}
             className="size-11 items-center justify-center rounded-full active:bg-row-hover"
           >
             <SymbolView
@@ -286,6 +287,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               accessibilityRole="button"
               accessibilityLabel={gt("Close")}
               onPress={handleClose}
+              hitSlop={Platform.OS === "android" ? 5 : undefined}
               className="size-11 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
             >
               <SymbolView
@@ -321,6 +323,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
                   accessibilityRole="button"
                   accessibilityLabel={gt("Clear search")}
                   onPress={() => setQuery("")}
+                  hitSlop={Platform.OS === "android" ? 5 : undefined}
                   className="size-11 items-center justify-center"
                 >
                   <SymbolView
@@ -411,7 +414,10 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               accessibilityRole="button"
               accessibilityLabel={gt("Pair machine")}
               onPress={handlePair}
-              className="min-h-[46px] flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 active:opacity-80"
+              className={cn(
+                "flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 active:opacity-80",
+                Platform.OS === "android" ? "min-h-[48px]" : "min-h-[46px]",
+              )}
             >
               <SymbolView
                 name="plus"
@@ -431,6 +437,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     <Modal
       visible={props.open}
       transparent={Platform.OS !== "ios"}
+      statusBarTranslucent={Platform.OS !== "ios"}
       navigationBarTranslucent={Platform.OS !== "ios"}
       presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
       allowSwipeDismissal={Platform.OS === "ios"}

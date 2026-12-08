@@ -7,7 +7,7 @@ import IconAlertCircle from "@tabler/icons-react-native/IconAlertCircle";
 import IconAlertCircleFilled from "@tabler/icons-react-native/IconAlertCircleFilled";
 import IconAlertOctagonFilled from "@tabler/icons-react-native/IconAlertOctagonFilled";
 import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
-import IconApps from "@tabler/icons-react-native/IconApps";
+import IconLayoutGrid from "@tabler/icons-react-native/IconLayoutGrid";
 import IconArchive from "@tabler/icons-react-native/IconArchive";
 import IconCalendarClock from "@tabler/icons-react-native/IconCalendarClock";
 import IconPointer from "@tabler/icons-react-native/IconPointer";
@@ -329,7 +329,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "square.and.arrow.up": IconShare,
   "square.and.pencil": IconEdit,
   "square.on.square": IconCopy,
-  "square.grid.2x2": IconApps,
+  "square.grid.2x2": IconLayoutGrid,
   "square.split.2x1": IconLayoutColumns,
   star: IconStar,
   "star.fill": IconStarFilled,

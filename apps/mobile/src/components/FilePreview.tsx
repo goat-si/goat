@@ -92,7 +92,13 @@ function DocumentPreview(props: {
     return () => controller.abort();
   }, [uri, name, props.source.mimeType, props.source.kind]);
   return (
-    <Modal transparent animationType="fade" onRequestClose={props.onRequestClose}>
+    <Modal
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="fade"
+      onRequestClose={props.onRequestClose}
+    >
       <View className="flex-1 items-center justify-center bg-backdrop p-6">
         <View className="w-full max-w-sm gap-4 rounded-2xl bg-sheet-solid p-6">
           <Text className="font-goat-semibold text-foreground">{gt("Opening document…")}</Text>

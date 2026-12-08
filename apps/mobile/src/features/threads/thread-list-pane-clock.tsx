@@ -26,11 +26,21 @@ export function ThreadListV2Duration(props: {
     <>
       {" "}
       <NativeText
-        style={{
-          fontFamily: Platform.OS === "ios" ? "System" : "sans-serif",
-          fontWeight: "700",
-          fontVariant: ["tabular-nums"],
-        }}
+        style={
+          Platform.OS === "android"
+            ? {
+                fontFamily: "sans-serif",
+                fontWeight: "700",
+                fontVariant: ["tabular-nums"],
+                includeFontPadding: false,
+                lineHeight: 17,
+              }
+            : {
+                fontFamily: "System",
+                fontWeight: "700",
+                fontVariant: ["tabular-nums"],
+              }
+        }
       >
         {formatWorkingDurationLabel(
           (props.environmentId === undefined ? nowMs : toServerClock(props.environmentId, nowMs)) -

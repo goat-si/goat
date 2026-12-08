@@ -58,7 +58,11 @@ vi.mock("react-native", () => ({
     </button>
   ),
   Linking: { openSettings: vi.fn() },
+  Platform: { OS: "ios" },
   StyleSheet: { absoluteFill: {} },
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: Children,
 }));
 vi.mock("react-native-svg", () => ({
   default: Children,
