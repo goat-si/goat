@@ -5,21 +5,21 @@ fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight(
 
     // Missing path and directory path both fail closed as driver_missing.
     assert!(matches!(
-        evaluate_non_macos_readiness(None, &clean),
+        evaluate_non_macos_readiness(None, &clean, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "computer_use_driver_missing",
             ..
         }
     ));
     assert!(matches!(
-        evaluate_non_macos_readiness(Some(&dir.path().join("missing-driver")), &clean),
+        evaluate_non_macos_readiness(Some(&dir.path().join("missing-driver")), &clean, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "computer_use_driver_missing",
             ..
         }
     ));
     assert!(matches!(
-        evaluate_non_macos_readiness(Some(dir.path()), &clean),
+        evaluate_non_macos_readiness(Some(dir.path()), &clean, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "computer_use_driver_missing",
             ..
@@ -34,7 +34,7 @@ fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
-            evaluate_non_macos_readiness(Some(&non_exec), &clean),
+            evaluate_non_macos_readiness(Some(&non_exec), &clean, DriverMissingCause::Unknown),
             AppReadiness::NotReady {
                 code: "computer_use_driver_missing",
                 ..
@@ -55,7 +55,7 @@ fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight(
         .blocking_issues
         .push("No graphical Linux display session detected".into());
     assert!(matches!(
-        evaluate_non_macos_readiness(Some(&exec), &no_display),
+        evaluate_non_macos_readiness(Some(&exec), &no_display, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "computer_use_unavailable",
             ..
@@ -68,7 +68,7 @@ fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight(
         .blocking_issues
         .push("Missing sibling Windows UI Automation helper cua-driver-uia.exe.".into());
     assert!(matches!(
-        evaluate_non_macos_readiness(Some(&exec), &missing_uia),
+        evaluate_non_macos_readiness(Some(&exec), &missing_uia, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "computer_use_driver_missing",
             ..
@@ -77,7 +77,7 @@ fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight(
 
     // Valid executable + clean preflight is Ready.
     assert_eq!(
-        evaluate_non_macos_readiness(Some(&exec), &clean),
+        evaluate_non_macos_readiness(Some(&exec), &clean, DriverMissingCause::Unknown),
         AppReadiness::Ready
     );
 }
@@ -839,7 +839,7 @@ fn linux_preflight_blocks_answer_with_their_typed_code() {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     assert_eq!(
-        evaluate_non_macos_readiness(Some(&exe), &headless),
+        evaluate_non_macos_readiness(Some(&exe), &headless, DriverMissingCause::Unknown),
         AppReadiness::NotReady {
             code: "no_display",
             next_step: super::super::permissions::linux_preflight_next_step("no_display"),
