@@ -1,0 +1,519 @@
+// FakeHost layer 7: send() (subscriptions and reads answered before the dedupe cache), command() (the dedupe
+// cache), terminal opens and run(), whose prelude hands every command to the run*Commands layers.
+import {
+effectiveThreadCwd,
+isWorktreeCardNotReady,
+worktreeNotReadyReason,
+} from "../threadCwd.ts";
+import type { CommandError } from "@goat2/contracts-rs";
+import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings,EnvironmentThemeRecord,MachineRef } from "@goat2/contracts-rs";
+import { demoFolderExists,demoListing } from "../fakeWorkspace.ts";
+import type { ServerProviderEntry } from "../../providers/wire.ts";
+import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
+import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
+import { encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
+import { FakeHostForgeCommands } from "./commands-forge.ts";
+
+export abstract class FakeHostDispatch extends FakeHostForgeCommands {
+
+  send(frame: ClientFrame) {
+    if (this.state !== "open") return;
+    // The test log never keeps secrets: auth responses and environment values are recorded redacted.
+    this.received.push(redactFrame(frame));
+    if (frame.type === "subscribe_preview_frames") {
+      this.previewFrameSubs.set(frame.subId, {
+        threadId: frame.threadId,
+        ...(frame.bundleId !== undefined ? { bundleId: frame.bundleId } : {}),
+        ...(frame.target !== undefined ? { target: frame.target } : {}),
+      });
+      return;
+    }
+    if (frame.type === "subscribe_usage") {
+      if (this.usageRefused) {
+        this.emit({ type: "error", subId: frame.subId, code: this.usageRefused.code, message: this.usageRefused.message });
+      } else {
+        this.usageSubs.add(frame.subId);
+        this.emit({ type: "usage", subId: frame.subId, snapshot: this.getUsageLedgerSnapshot() });
+      }
+      return;
+    }
+    if (frame.type === "query_usage") {
+      if (this.usageRefused) {
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: false,
+          error: { code: "unavailable", reason: this.usageRefused.code, message: this.usageRefused.message, retryable: false },
+        });
+      } else {
+        const snapshot = this.getUsageLedgerSnapshot();
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { usageLedger: snapshot },
+        });
+        if (frame.refresh === true) {
+          for (const subId of this.usageSubs) {
+            this.emit({ type: "usage", subId, snapshot });
+          }
+        }
+      }
+      return;
+    }
+    switch (frame.type) {
+      case "subscribe_cards": {
+        this.cardSubs.add(frame.subId);
+        // As the real host (subscribe.rs): no cursor means every current card from the start, without cards_reset; a
+        // cursor from another epoch gets cards_reset first.
+        if (frame.after && frame.after.epoch !== this.world.epoch) this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
+        for (const b of this.world.bots) this.emit({ type: "bot_changed", subId: frame.subId, bot: b });
+        let max = 0;
+        for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        this.emit({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: this.world.epoch, cardSeq: max } });
+        return;
+      }
+      case "subscribe_thread": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) { this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: "thread_missing", epoch: this.world.epoch }); return; }
+        // A thread on another machine (ART-UX): the connected host relays its frames naming that machine (store.ts keys them).
+        const relayed = frame.machine ? { machine: frame.machine } : {};
+        this.threadSubs.set(frame.subId, frame.threadId);
+        const last = t.lines.at(-1)?.seq ?? 0;
+        const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
+        if (resetReason) this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: resetReason, epoch: t.card.epoch });
+        const fresh = frame.after == null || resetReason !== undefined;
+        const after = fresh ? 0 : frame.after?.seq ?? 0;
+        const compact = frame.compactWindow === true;
+        const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
+        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
+        const inherited = frame.includeInherited && fresh
+          ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
+          : undefined;
+        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...relayed } as HostFrame);
+        for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
+        this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
+        for (const r of t.running ?? []) {
+          const subId = frame.subId;
+          this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
+          if (r.output) this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: 0, text: r.output, streamKind: "command_output" });
+          const later = r.later;
+          if (later) setTimeout(() => this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: r.output.length, text: later, streamKind: "command_output" }), 1500);
+        }
+        return;
+      }
+      case "unsubscribe":
+        this.dropSubscription(frame.subId);
+        return;
+      // The demo host has no inbox items or bot attention events; settings are served from memory.
+      case "subscribe_inbox":
+        this.emit({ type: "inbox", subId: frame.subId, items: [] });
+        return;
+      case "subscribe_attention":
+        this.emit({ type: "attention", subId: frame.subId, events: [] });
+        return;
+      case "subscribe_settings":
+        this.settingsSubs.add(frame.subId);
+        this.emit({ type: "settings", subId: frame.subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return;
+      case "subscribe_host_status": {
+        this.hostStatusSubs.add(frame.subId);
+        this.emitHostStatus(frame.subId);
+        return;
+      }
+      case "subscribe_fleet": {
+        this.fleetSubs.add(frame.subId);
+        this.emit({ type: "fleet", subId: frame.subId, snapshot: this.fleetSnapshot() });
+        return;
+      }
+      case "subscribe_project_clones":
+        this.projectCloneSubs.add(frame.subId);
+        this.emit({ type: "project_clones", subId: frame.subId, clones: this.projectClones });
+        return;
+      case "subscribe_projects":
+        if (this.world.projectsRefused !== undefined) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
+          return;
+        }
+        this.projectSubs.add(frame.subId);
+        this.emit({ type: "projects", subId: frame.subId, projects: this.liveProjects() });
+        return;
+      case "read_page": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) { this.emit({ type: "error", reqId: frame.reqId, code: "store_error", message: "thread not found" }); return; }
+        if (frame.limit < 1 || frame.limit > 500 || (frame.inheritedCursor && !frame.includeInherited)) {
+          this.emit({ type: "error", reqId: frame.reqId, code: "bad_frame", message: "Invalid history page request." });
+          return;
+        }
+        const older = frame.inheritedCursor ? [] : t.lines.filter((l) => l.seq < frame.before);
+        const page: LogLine[] = [];
+        let pageBytes = 0;
+        for (const entry of [...older].reverse()) {
+          const size = encodedBytes(entry) + 1;
+          if (page.length >= frame.limit || (page.length > 0 && pageBytes + size > REPLAY_MAX_BYTES)) break;
+          page.unshift(entry);
+          pageBytes += size;
+        }
+        const hasMore = older.length > page.length;
+        try {
+          const inherited = frame.includeInherited
+            ? hasMore ? t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
+              : this.inheritedHistory(frame.threadId, frame.inheritedCursor, frame.limit, Math.max(0, REPLAY_MAX_BYTES - encodedBytes(page) - 2048))
+            : undefined;
+          this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        } catch {
+          this.emit({ type: "error", reqId: frame.reqId, code: "store_error", message: "invalid inherited cursor" });
+        }
+        return;
+      }
+      // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
+      case "vcs_diff":
+        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: {
+          scope: frame.scope, state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
+          message: "The demo host has no git folders." } });
+        return;
+      case "vcs_patch":
+      case "vcs_diff_file_contents":
+        this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
+        return;
+      case "subscribe_providers": {
+        // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
+        const subId = frame.subId;
+        if (frame.machine !== undefined && frame.machine !== null && this.fleetProviders !== null) {
+          this.emit({ type: "providers", subId, providers: this.fleetProviders.byNode[frame.machine.nodeId] ?? [] });
+          return;
+        }
+        const emitList = (providers: ServerProviderEntry[]) => {
+          this.lastProviders = providers;
+          this.emit({ type: "providers", subId, providers: providers.filter((e) => !this.deletedProviders.has(e.instanceId)) });
+        };
+        this.providerSubEmitters.set(subId, emitList);
+        if (this.fleetProviders?.local) emitList(this.fleetProviders.local);
+        else if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
+        else emitList([]);
+        return;
+      }
+      case "subscribe_terminal":
+        this.terminals.subscribe(frame);
+        return;
+      case "subscribe_workspace": {
+        // The demo tree never changes, so a watch only confirms which folders exist.
+        const directories = frame.directories.filter(demoFolderExists);
+        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
+        return;
+      }
+      case "terminal_resize":
+      case "terminal_input":
+        this.terminals.input(frame);
+        return;
+      case "subscribe_storage_cleanup":
+        if (this.cleanupServed) {
+          this.cleanupSubs.add(frame.subId);
+          this.emitCleanup(frame.subId);
+          return;
+        }
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "storage cleanup is not available on this host yet" });
+        return;
+      case "subscribe_phones":
+        if (!this.phonesServed) {
+          // the real host answers the same until it serves phones (R-D; host_status.phones says when it does)
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Phones are not available in this demo." });
+          return;
+        }
+        // R-D: the whole list, then every pairing still waiting.
+        this.phoneSubs.add(frame.subId);
+        this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
+        for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
+        return;
+      case "subscribe_pull_request":
+      case "subscribe_pull_request_refreshes":
+        // As the host: a refused subscription still ends the stream its reused subId named.
+        this.dropSubscription(frame.subId);
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
+        return;
+      case "resync_item":
+      case "pong":
+        return;
+      // The desktop tab relay (P3-S) is Electron main's connection, never the renderer's.
+      case "desktop_screen_attach":
+      case "screen_tab_reply":
+      case "permission_guide_reply":
+      case "screen_tab_event":
+        return;
+      case "subscribe_artifacts":
+        if (this.artifacts) this.artifacts.subscribe(frame.subId, frame.machine ?? null);
+        else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Artifacts are not turned on on this machine" });
+        return;
+      case "subscribe_memory":
+        if (this.memory) this.memory.subscribe(frame.subId);
+        else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
+        return;
+      case "live_view_input":
+        this.emit({ ...this.fail("not_available", "Live view control is not available in this demo."), reqId: frame.reqId });
+        return;
+      default:
+        if ("reqId" in frame && "clientRequestId" in frame) this.command(frame);
+    }
+  }
+
+  // ------------------------------------------------------------ commands
+  protected command(frame: FakeCommandFrame) {
+    // GOAT Artifacts P1-D: answered before the dedupe cache like the host (reads are never cached; writes replay from
+    // the store's own request ledger).
+    if (isArtifactFrame(frame)) {
+      const raw = frame as unknown as { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef; readonly shell?: { readonly origin?: string } } & Record<string, unknown>;
+      const answered = this.artifacts?.command(raw, raw.shell?.origin ?? "") ?? null;
+      const reply = (answer: Awaited<NonNullable<typeof answered>> | null) => {
+        if (answer === null) {
+          this.emit({ ...this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host."), reqId: frame.reqId });
+        } else if (answer.ok) {
+          this.emit({ ...this.ok(answer.value as CommandValue), reqId: frame.reqId } as CommandResult);
+        } else {
+          this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: answer.code as CommandError["code"], reason: answer.reason, message: answer.message, retryable: false } } as CommandResult);
+        }
+      };
+      if (answered instanceof Promise) void answered.then(reply);
+      else reply(answered);
+      return;
+    }
+    if (frame.type === "terminal_open") {
+      this.openTerminal(frame);
+      return;
+    }
+    if (frame.type === "measure_storage") {
+      this.emit({ ...this.fail("not_available", "Storage measurement is not available in the demo host."), reqId: frame.reqId });
+      return;
+    }
+    // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
+    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
+      || frame.type === "list_refs") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
+    if (frame.type === "workspace_list_entries") {
+      const listing = demoListing(frame.directoryPath);
+      this.emit({
+        ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
+        reqId: frame.reqId,
+      } as CommandResult);
+      return;
+    }
+    // File reads and saves (P3-F slice 3): the demo host has no file contents yet; refused before
+    // the dedupe cache so it never keeps a path or a file's contents.
+    if (frame.type === "workspace_read_file" || frame.type === "workspace_write_file" || frame.type === "workspace_asset_url") {
+      this.emit({ ...this.fail("not_available", "Files cannot be opened in the demo host yet."), reqId: frame.reqId });
+      return;
+    }
+    // The tree's git colours (P3-F): the demo workspace is not a git work tree, so nothing changed. A read,
+    // answered before the dedupe cache as the host does.
+    if (frame.type === "workspace_git_status") {
+      this.emit({ ...this.ok({ workspaceGitStatus: { entries: [], truncated: false } }), reqId: frame.reqId } as CommandResult);
+      return;
+    }
+    const rawFrame = frame as unknown as Record<string, unknown>;
+    if (isClientSettingsFrame(frame)) {
+      if (rawFrame["type"] === "client_settings_update") {
+        const patch = rawFrame["patch"] as Record<string, unknown>;
+        if (typeof patch["onboardingStartedAt"] === "string") this.clientSettings.onboardingStartedAt = patch["onboardingStartedAt"];
+        if (typeof patch["onboardingCompletedAt"] === "string") this.clientSettings.onboardingCompletedAt = patch["onboardingCompletedAt"];
+        if (patch["defaultModelSelection"] === null) delete this.clientSettings.defaultModelSelection;
+        else if (patch["defaultModelSelection"] !== undefined) this.clientSettings.defaultModelSelection = patch["defaultModelSelection"] as import("../../providers/defaultSelection.ts").Selection;
+      }
+      this.emit({ type: "command_result", reqId: rawFrame["reqId"] as string, ok: true, value: { ...this.clientSettings } as unknown as CommandValue });
+      return;
+    }
+    if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: { appearance: this.appearance } as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "update_appearance" && typeof rawFrame["reqId"] === "string") {
+      const next: ClientAppearanceSettings = { ...this.appearance };
+      if (typeof rawFrame["themeMode"] === "string") {
+        next.themeMode = rawFrame["themeMode"];
+      }
+      if ("themeId" in rawFrame) {
+        if (typeof rawFrame["themeId"] === "string" && rawFrame["themeId"].trim().length > 0) {
+          next.themeId = rawFrame["themeId"].trim();
+        } else {
+          delete next.themeId;
+        }
+      }
+      if (Array.isArray(rawFrame["customThemes"])) {
+        next.customThemes = rawFrame["customThemes"] as EnvironmentThemeRecord[];
+      }
+      this.appearance = next;
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: { appearance: this.appearance } as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.check(rawFrame, this.opts.now());
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "fleet_update_apply" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.apply(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "opencodex_sync" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.syncOpenCodex(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "ssh_host_prepare" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.prepareSshHost(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
+    // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
+    // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
+    const carriesValues = frame.type === "set_provider_instance"
+      && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
+    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || carriesValues) {
+      this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
+      return;
+    }
+    const { reqId, clientRequestId, ...args } = frame;
+    const key = JSON.stringify(args);
+    const seen = this.results.get(clientRequestId);
+    if (seen && (seen.args !== key || !seen.rerun)) {
+      if (seen.args !== key) {
+        this.emit({ type: "command_result", reqId, ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "This request id was already used for a different command.", retryable: false } });
+      } else {
+        this.emit({ ...seen.result, reqId, ...(seen.result.value ? { value: { ...seen.result.value, deduped: true } } : {}) } as CommandResult);
+      }
+      return;
+    }
+    // A take over is state-free and repeatable, like the real host: its key is reserved with its
+    // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
+    // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
+    // locate_thread and workspace search (P3-F).
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
+      || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
+      const result = this.run(frame);
+      if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
+      this.emit({ ...result, reqId } as CommandResult);
+      return;
+    }
+    const result = this.run(frame);
+    // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
+    // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
+    // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
+    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace" || frame.type === "remove_worktree")));
+    this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
+    this.emit({ ...result, reqId } as CommandResult);
+  }
+
+  protected openTerminal(frame: Extract<ClientFrame, { type: "terminal_open" }>) {
+    const { reqId, clientRequestId, threadId, cols, rows, shell } = frame;
+    const thread = this.world.threads[threadId];
+    if (!clientRequestId || !cols || !rows) {
+      const message = clientRequestId ? "cols and rows must be at least 1" : "clientRequestId is empty";
+      this.emit({ ...this.fail("invalid_request", message), reqId });
+      return;
+    }
+    if (!thread) {
+      this.emit({ ...this.fail("thread_not_found", "No such thread."), reqId });
+      return;
+    }
+    const resolvedCwd = effectiveThreadCwd(thread.card);
+    if (!resolvedCwd) {
+      const reason = worktreeNotReadyReason(thread.card);
+      this.emit({
+        ...this.fail(
+          isWorktreeCardNotReady(thread.card) ? "not_available" : "invalid_request",
+          reason ?? "Thread has no working directory.",
+        ),
+        reqId,
+      });
+      return;
+    }
+    const cwd = frame.cwd ?? resolvedCwd;
+    const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
+    const seen = this.terminalOpens.get(clientRequestId);
+    if (seen) {
+      if (seen.args === args) this.emit({ ...this.ok({ ...seen.result.value, deduped: true }), reqId });
+      else this.emit({ type: "command_result", reqId, ok: false, error: {
+        code: "conflict", reason: "idempotency_conflict",
+        message: "This request id was already used for a different terminal open.", retryable: false,
+      } });
+      return;
+    }
+    if (this.terminalOpens.size >= 256) this.terminalOpens.delete(this.terminalOpens.keys().next().value!);
+    const result = this.ok({ threadId, terminal: this.terminals.open(frame, cwd) });
+    this.terminalOpens.set(clientRequestId, { args, result });
+    this.emit({ ...result, reqId });
+  }
+
+
+  protected run(frame: RunFrame): Omit<CommandResult, "reqId"> {
+    const now = this.opts.now();
+    const demo = this.world.forgePullRequests;
+    const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean; milestone?: number | null } };
+    if (demo?.assignees || demo?.milestones) {
+      if (raw.type === "forge_providers") return this.ok({ forgeProviders: [{ kind: "github", label: "GitHub", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", host: demo.host, account: "jun", detail: null } }] });
+      const milestones = demo.milestones?.[raw.pullRequest?.number ?? -1];
+      if (raw.type === "pull_request_milestone_candidates" && milestones) {
+        const query = raw.input?.query?.toLowerCase() ?? "";
+        return this.ok({ pullRequestMilestoneCandidates: { ...milestones, candidates: milestones.candidates.filter((item) => `${item.title} ${item.description ?? ""}`.toLowerCase().includes(query)) } } as unknown as CommandValue);
+      }
+      if (raw.type === "pull_request_set_milestone" && milestones && raw.input?.milestone !== undefined) {
+        const selected = milestones.candidates.find((item) => item.number === raw.input?.milestone) ?? null;
+        for (const item of milestones.candidates) item.isCurrent = item.number === selected?.number;
+        const detail = demo.details?.[raw.pullRequest?.number ?? -1];
+        if (detail) Object.assign(detail, { milestone: { current: selected ? { number: selected.number, title: selected.title, description: selected.description, dueOn: selected.dueOn } : null } });
+        return this.ok();
+      }
+      const candidates = demo.assignees?.[raw.pullRequest?.number ?? -1];
+      if (raw.type === "pull_request_assignee_candidates" && candidates) {
+        const query = raw.input?.query?.toLowerCase() ?? "";
+        return this.ok({ pullRequestAssigneeCandidates: { candidates: candidates.filter((person) => `${person.login} ${person.name ?? ""}`.toLowerCase().includes(query)), truncated: false } } as unknown as CommandValue);
+      }
+      if (raw.type === "pull_request_set_assignees" && candidates && raw.input?.assignees && typeof raw.input.assigned === "boolean") {
+        for (const person of candidates) if (raw.input.assignees.includes(person.login) && raw.input.assigned !== undefined) person.isAssigned = raw.input.assigned;
+        return this.ok();
+      }
+    }
+    if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
+      return this.fail("not_allowed", "Plan mode is not enabled");
+    }
+    if (frame.type === "start_thread" && frame.machine && frame.interactionMode !== undefined) {
+      return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
+    }
+    return this.runForgeCommands(frame, now);
+  }
+}
