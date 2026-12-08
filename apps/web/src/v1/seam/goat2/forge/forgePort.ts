@@ -15,6 +15,8 @@ import { webT } from "../../../../i18n/index";
 // or `pull_request_changed` frames.
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
+import { pullRequestKey, summaryToRef } from "./forgePrIdentity.ts";
+export { pullRequestKey, summaryToRef } from "./forgePrIdentity.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
@@ -203,14 +205,6 @@ export interface ForgePort extends PrActionsPort {
     onError?: (error: Error) => void,
   ): () => void;
   listProviders?(cwd?: string, scope?: WorkspaceFileScope): Promise<ReadonlyArray<ForgeProviderStatus>>;
-}
-
-export function pullRequestKey(ref: PullRequestRef): string {
-  return `${ref.host.toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
-}
-
-export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
-  return { host: summary.host, repository: summary.repository, number: summary.number };
 }
 
 /** Reads the current branch recorded on a thread's workspace card, if available. */

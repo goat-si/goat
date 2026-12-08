@@ -8,10 +8,8 @@ import type {
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import { HostCapabilityFeed } from "../../../../host/computerUsePermissions.ts";
-import { HostClient } from "../../../../host/client.ts";
-import { memoryStorage } from "../../../../host/outbox.ts";
-import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { createHostForgePort, resolveThreadPullRequests } from "./forgePort.ts";
+import { makeHarness } from "./forgePortTestHarness.ts";
 import { getWorkspaceMutationRevision } from "../files/hostFiles.ts";
 
 const SAMPLE_PR: PullRequestSummary = {
@@ -71,25 +69,6 @@ const SAMPLE_GIT_ACTION: GitActionResult = {
   pr: { status: "created", number: 7712, url: SAMPLE_PR.url, summary: SAMPLE_PR },
 };
 
-function makeHarness() {
-  const sent: ClientFrame[] = [];
-  let frameCb: ((frame: HostFrame) => void) | null = null;
-  let stateCb: ((state: ConnectionState) => void) | null = null;
-  const transport: Transport = {
-    send(frame) { sent.push(frame); },
-    onFrame(cb) { frameCb = cb; return () => { frameCb = null; }; },
-    onState(cb) { stateCb = cb; return () => { stateCb = null; }; },
-    close() {},
-  };
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
-  return {
-    client,
-    sent,
-    open: () => stateCb?.("open"),
-    close: () => stateCb?.("closed"),
-    emit: (frame: HostFrame) => frameCb?.(frame),
-  };
-}
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
   it("gates issue reads and routes the issue identity to the host", async () => {

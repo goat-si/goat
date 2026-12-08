@@ -105,3 +105,7 @@ tests, 56 fake-host/port tests, nine browser tests, workspace typecheck, ratchet
 Restacked onto the GH-32 squash `b4ad334a5e`, preserving both template and repository-parent
 wire fields and target-peer capabilities. Combined contract generation passed six tests and
 round trips passed 44; workspace and host gates are running.
+The first combined ratchet found `forgePort.ts` and its test just over 1,000 lines. The shared
+PR identity functions and the existing test harness were moved into small modules; the 57
+fake-host/port unit tests and 18 combined picker browser tests passed again. Ratchets are
+being rerun.
