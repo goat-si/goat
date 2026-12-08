@@ -33,8 +33,7 @@ fetch refspec intentionally excludes that branch. Real Git and fork fixture test
 custom and excluded mappings and the concurrent tracking update. Five pinned-URL tests
 and 16 fork tests passed on macOS. NOT RUN: Git 2.43 / Linux verification.
 
-Final follow-up checks: `cargo test -p goat2-host-forge --lib` passed 453 tests; the five
-real-Git pinned-URL tests and 16 focused fork tests passed. Strict host-forge Clippy,
+Final follow-up checks: `cargo test -p goat2-host-forge --lib` passed 453 tests; the five pinned-URL tests, including real Git cases, and 16 focused fork tests passed. Strict host-forge Clippy,
 `cargo check -p goat2-host-core -p goat2-host --tests`, formatting and ratchets passed.
 All four host-swap wiring tests and the fork-create wiring test passed. The full
 `forge_wiring` suite had 80 passes and one failure: the known baseline
