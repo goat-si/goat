@@ -10,6 +10,9 @@ import {
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
 import { withElectronFuseWire } from "./desktop-fuses.ts";
 
+/** The GOAT2_BUILD_VERSION stamped into the fake goat2-host (packages pass it as buildVersion). */
+export const TEST_BUILD_VERSION = "goat2-v0.0.0-fixture";
+
 export async function seedCrossPlatformRepo(
   baseDir: string,
   platform: "linux" | "windows",
@@ -43,12 +46,16 @@ export async function seedCrossPlatformRepo(
   await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
   await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
+  await mkdir(join(repoRoot, "crates", "goat2-host"), { recursive: true });
+  await writeFile(join(repoRoot, "crates", "goat2-host", "Cargo.toml"), '[package]\nname = "goat2-host"\nversion = "0.0.0"\n');
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
   await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
   for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     const name = platform === "windows" ? `${bin}.exe` : bin;
-    await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
+    // goat2-host carries its version stamp the way option_env!("GOAT2_BUILD_VERSION") embeds it.
+    const bytes = bin === "goat2-host" ? Buffer.concat([binBytes, Buffer.from(TEST_BUILD_VERSION)]) : binBytes;
+    await writeFile(join(binDir, name), bytes, { mode: 0o755 });
   }
   await writeFile(join(binDir, platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY), binBytes, { mode: 0o755 });
   // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
