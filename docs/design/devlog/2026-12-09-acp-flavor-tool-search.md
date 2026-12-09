@@ -36,7 +36,13 @@ Lane: Part 2 `AcpFlavor` separation and `goat2-parity` local provider coverage. 
   fx, registry); `protocol_v2_tests::acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active`
   covers all four tool-search/bridge combinations; `tests/grok.rs`
   `grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint` still proves Grok gets both sentences.
-- Gate results are in the PR body for the pushed head.
+- Review: Codex gpt-6.1-terra xhigh on cc-03, one round on `a739048732`: no P0/P1. P2 (one present sentence
+  suppressed the other in dedupe) fixed in the next commit: each sentence is deduplicated on its own, with tests for
+  both crossings. The wrapper test now pins the exact Antigravity string.
+- `cargo test -p goat2-parity`: unit, wire, scenario and validate tests pass; `tests/goat2_runner.rs` fails 2-4 of 6
+  with "the host has threads the scenario does not name" (an extra thread the host creates). It fails the same way
+  with `crates/goat2-engine-acp` reset to `origin/goat2` `bc9ea28a25`, so it predates this slice and is not fixed
+  here.
 
 ## Parity plan for ACP providers (next slice)
 
