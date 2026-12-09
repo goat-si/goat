@@ -7,6 +7,7 @@ import {
   isPubField,
   rustProductionLineCount,
   v1SeamImports,
+  WEB_V1_INWARD_ALLOWED_TARGETS,
 } from './ratchet-part-hot-w4.ts';
 
 test('Inner fields: one per declaration across comments, attributes, multi-line generics and fn pointers', () => {
@@ -105,6 +106,18 @@ test('v1 seam imports: inward by path from GOAT 2 code, outward from lifted non-
     [[2, 'inward'], [4, 'inward'], [5, 'inward'], [7, 'inward']],
   );
   assert.deepEqual(v1SeamImports('apps/web/src/main.tsx', goat2).map((item) => item.specifier)[0], './v1/index.css');
+
+  // The v1 stylesheets are allowed by target, from main.tsx and from a browser test one folder down alike.
+  const styles = ["import '../v1/index.css';", "import '../v1/seam/v1-entry.css';", "import '../v1/components/chat.css';"].join('\n');
+  assert.deepEqual(
+    v1SeamImports('apps/web/src/bot-home/Bot.browser.test.tsx', styles).map((item) => [item.target, WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target)]),
+    [
+      ['apps/web/src/v1/index.css', true],
+      ['apps/web/src/v1/seam/v1-entry.css', true],
+      ['apps/web/src/v1/components/chat.css', false],
+    ],
+  );
+  assert.ok(v1SeamImports('apps/web/src/main.tsx', goat2.split('\n')[0]!).every((item) => WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target)));
 
   const lifted = [
     "import { useWebT } from '../../../i18n/index';",
