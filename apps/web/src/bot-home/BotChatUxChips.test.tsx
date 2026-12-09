@@ -9,7 +9,6 @@ import * as path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -342,9 +341,7 @@ describe("BotEmptyState UX-STATE-01, role-aware starters & non-overwrite draft s
 });
 
 describe("Upgraded Table, Document, ModelDock state glyphs, and Confirmed Execution SVG chips", () => {
-  // Long answers show whole by default (#4245); these tests turn "Fold long bot answers" on.
-  beforeEach(() => { writeFoldLongBotAnswers(true); });
-  afterEach(() => { writeFoldLongBotAnswers(false); });
+  // Long answers fold by default (owner 2026-12-09); these tests set nothing and rely on that default.
   const TABLE = "| Name | Count |\n| --- | --- |\n| alpha | 12 |\n| beta | 34 |";
   const section = (title: string) => "## " + title + "\n\n" + "This section explains the finding in clear detail. ".repeat(6) + "\n\n";
   const DOC = "# Quarterly report\n\n" + section("Summary") + TABLE + "\n\n" + section("Next steps");
