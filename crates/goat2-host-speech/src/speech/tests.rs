@@ -3468,3 +3468,99 @@ fn speech_helper_discovery_supports_bundled_server_archive_and_honors_env_overri
         );
     }
 }
+
+/// A session stuck in an engine request never sees host shutdown: once the drain times out the
+/// service ends the engine and what it started, so neither outlives the host (#4771).
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_ends_stuck_speech_engines_and_their_children() {
+    use super::helper::HelperSpeechBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let pids = tmp.path().join("pids");
+    let script = tmp.path().join("helper_stuck.py");
+    let pids_json = serde_json::to_string(pids.to_str().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"import base64, json, os, subprocess, sys, time
+pids = {pids_json}
+for line in sys.stdin:
+    req = json.loads(line)
+    kind = req['kind']
+    if kind == 'load':
+        child = subprocess.Popen(['sleep', '300'])
+        with open(pids + '.tmp', 'w') as f:
+            f.write(f"{{os.getpid()}} {{child.pid}}")
+        os.rename(pids + '.tmp', pids)
+        print(json.dumps({{'id': req['id'], 'ok': True, 'supportsStreaming': True}}), flush=True)
+    elif kind == 'begin':
+        print(json.dumps({{'id': req['id'], 'ok': True}}), flush=True)
+    elif kind == 'feed':
+        time.sleep(300)
+"#
+        ),
+    )
+    .unwrap();
+    let backend = Arc::new(HelperSpeechBackend::new(&service, "python3".into(), script, false));
+    service.attach_backend(backend.clone());
+    let guard = service
+        .try_register_session("s-stuck".into())
+        .expect("session registers");
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: Some("en-US".into()),
+    };
+    let stuck = tokio::spawn({
+        let backend = backend.clone();
+        async move {
+            let result = backend
+                .transcribe_chunk("s-stuck", &config, &[1, 0], &ActiveAccelerator::Cpu)
+                .await;
+            drop(guard);
+            result
+        }
+    });
+    // The engine proves it started (and started its own child) before shutdown is armed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (engine, grandchild) = loop {
+        if let Ok(text) = std::fs::read_to_string(&pids) {
+            let mut it = text.split_whitespace().map(|p| p.parse::<i32>().unwrap());
+            break (it.next().unwrap(), it.next().unwrap());
+        }
+        assert!(Instant::now() < deadline, "speech engine never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    service.shutdown().await;
+
+    let result = tokio::time::timeout(Duration::from_secs(10), stuck)
+        .await
+        .expect("the stuck request ends once its engine is gone")
+        .unwrap();
+    assert!(result.is_err(), "a killed engine cannot answer: {result:?}");
+    let gone = |pid: i32| {
+        // SAFETY: a liveness probe, no signal is sent.
+        unsafe { libc::kill(pid, 0) != 0 }
+            || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(gone(engine) && gone(grandchild)) {
+        assert!(
+            Instant::now() < deadline,
+            "engine {engine} or its child {grandchild} outlived speech shutdown"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(service.active_session_count(), 0);
+}

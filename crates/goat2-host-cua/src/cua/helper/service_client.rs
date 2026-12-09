@@ -75,6 +75,8 @@ pub(super) struct HelperServiceClient {
     pub(super) invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) service_alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) _peer_lock: Option<HelperPeerLockGuard>,
+    /// The service's whole process tree (Windows job; Unix uses the helper's own process group).
+    pub(super) tree: goat2_engine_api::spawn_guard::ProcessTree,
 }
 
 /// RAII guard armed across an in-flight stdio JSON-RPC request. If the request future is dropped
@@ -139,8 +141,11 @@ impl HelperServiceClient {
             None
         };
         let mut command = helper_command(&app.executable);
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-            .map_err(|e| format!("failed to start shared helper service: {e}"))?;
+        let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
+            &mut command,
+            |command| goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()),
+        )
+        .map_err(|e| format!("failed to start shared helper service: {e}"))?;
         // Drain stderr continuously from spawn so the OS pipe buffer never fills and deadlocks
         // the shared helper service (C-Gate P1).
         let stderr_task = spawn_stderr_drain(child.stderr.take());
@@ -214,6 +219,7 @@ impl HelperServiceClient {
             invalidated: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             service_alive,
             _peer_lock: peer_lock,
+            tree,
         })
     }
 
@@ -401,16 +407,53 @@ impl HelperServiceClient {
         self.service_alive
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = self.stdin.take();
-        if self.is_invalidated()
-            || tokio::time::timeout(Duration::from_millis(500), self.child.wait())
-                .await
-                .is_err()
-        {
-            let _ = self.child.kill().await;
-            let _ = self.child.wait().await;
+        let pid = self.child.id();
+        if !self.is_invalidated() {
+            // Give the service a moment to end on stdin EOF, without reaping it: the unreaped
+            // leader keeps its process group id ours until the group is signalled below.
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+            while tokio::time::Instant::now() < deadline
+                && pid.is_some_and(|pid| !leader_exited_unreaped(pid))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
+        // End everything the service started (its drivers and their children), not only the
+        // leader: on Unix the group while its leader is unreaped, on Windows the job.
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            drop(crate::cua::driver::ProcessGroup(pid));
+        }
+        self.tree.kill(&mut self.child);
+        let _ = self.child.wait().await;
         if let Some(task) = self.stderr_task.take() {
             let _ = finish_stderr_drain(task).await;
         }
+    }
+}
+
+/// Whether our child `pid` has exited but is not reaped yet (waitid with WNOWAIT reaps nothing).
+/// Elsewhere than Unix: false (the caller only waits a bounded time).
+fn leader_exited_unreaped(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: siginfo_t is plain data, zeroed is a valid value; waitid only writes it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a read of this process's own child state; nothing is reaped (WNOWAIT).
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                libc::id_t::from(pid),
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: si_pid is set by waitid for P_PID; 0 means no state change yet.
+        r != 0 || unsafe { info.si_pid() } != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }

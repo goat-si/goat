@@ -2518,3 +2518,124 @@ async fn non_bundled_host_exe_reports_honest_outside_app_bundle_diagnostic() {
         "expected honest outside-app-bundle diagnostic, got: {reason}"
     );
 }
+
+/// A shared helper service and everything it started end at host shutdown, for every generation
+/// (one replaced executable keeps its old service for the leases on it), and the manager opens a
+/// fresh service afterwards (#4771).
+#[cfg(unix)]
+#[tokio::test]
+async fn shared_helper_service_shutdown_all_ends_every_generation_and_its_children() {
+    fn write_service(exe: &Path, bundle_id: &str, child_pid_file: &Path) {
+        super::super::test_script::write_fake_executable(
+            exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+child = subprocess.Popen(["sleep", "300"])
+with open({child_pid_file:?} + ".tmp", "w") as f:
+    f.write(str(child.pid))
+os.rename({child_pid_file:?} + ".tmp", {child_pid_file:?})
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["sessions", "overlayAck"]}}) + "\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    req = json.loads(line)
+    params = req.get("params") or {{}}
+    if req["method"] == "openSession":
+        res = {{"sessionId": params["sessionId"], "socketPath": "/nonexistent", "servicePid": os.getpid(), "launch": "x"}}
+        sys.stdout.write(json.dumps({{"id": req["id"], "result": res}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({{"id": req["id"], "result": {{}}}}) + "\n")
+    sys.stdout.flush()
+# stdin closed: exit at once and leave the child running, as a service that forgets its driver
+"#,
+                child_pid_file = child_pid_file.display().to_string(),
+            ),
+        );
+    }
+    async fn read_pid(path: &Path) -> i32 {
+        // The service proves its child started before the shutdown under test runs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse()
+            {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "child pid file never appeared");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    fn gone(pid: i32) -> bool {
+        // SAFETY: a liveness probe, no signal is sent.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        // A zombie waiting for an init that does not reap (containers) is gone too.
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')))
+    }
+    async fn wait_gone(pid: i32) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if gone(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let (exe_a, exe_b) = (dir.path().join("svc-a"), dir.path().join("svc-b"));
+    let (child_a, child_b) = (dir.path().join("child-a.pid"), dir.path().join("child-b.pid"));
+    write_service(&exe_a, bundle_id, &child_a);
+    write_service(&exe_b, bundle_id, &child_b);
+    let app = |executable: PathBuf| HelperApp {
+        app: dir.path().join("FakeHelper.app"),
+        executable,
+        bundle_id: bundle_id.to_owned(),
+        source: HelperSource::Bundled,
+    };
+    let manifest = dir.path().join("manifest.yaml");
+    std::fs::write(&manifest, "version: 1\n").unwrap();
+    let manager = HelperServiceManager::new();
+
+    let lease_a = manager
+        .open_agent_session(&app(exe_a.clone()), &manifest, &[])
+        .await
+        .expect("open on service A");
+    // A replaced executable starts a second generation; A stays up for lease_a.
+    let lease_b = manager
+        .open_agent_session(&app(exe_b), &manifest, &[])
+        .await
+        .expect("open on service B");
+    assert_ne!(lease_a.descriptor().generation, lease_b.descriptor().generation);
+    let services = [
+        lease_a.descriptor().service_pid as i32,
+        lease_b.descriptor().service_pid as i32,
+    ];
+    let children = [read_pid(&child_a).await, read_pid(&child_b).await];
+
+    manager.shutdown_all().await;
+
+    for pid in services.into_iter().chain(children) {
+        assert!(wait_gone(pid).await, "pid {pid} outlived the helper service shutdown");
+    }
+    assert!(!lease_a.is_alive());
+    assert!(!lease_b.is_alive());
+    lease_a.close().await;
+    lease_b.close().await;
+
+    // The manager is process-wide: a later host in this process still gets a service.
+    let _ = std::fs::remove_file(&child_a);
+    let lease = manager
+        .open_agent_session(&app(exe_a), &manifest, &[])
+        .await
+        .expect("open after shutdown_all");
+    assert!(lease.is_alive());
+    let child = read_pid(&child_a).await;
+    manager.shutdown_all().await;
+    assert!(wait_gone(child).await);
+    lease.close().await;
+}

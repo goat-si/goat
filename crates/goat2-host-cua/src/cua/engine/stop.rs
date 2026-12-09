@@ -3,6 +3,16 @@
 use super::*;
 
 impl CuaAppEngine {
+    /// Host shutdown: the active driver and human-input monitor stop as when Computer Use is
+    /// disabled (nothing is persisted), then every shared helper service of this process and
+    /// the drivers it started end (#4771: they outlived an app replacement before).
+    pub async fn shutdown(&self) {
+        self.stop_for_disabled().await;
+        crate::cua::helper::HelperServiceManager::global()
+            .shutdown_all()
+            .await;
+    }
+
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
     pub(super) async fn stop_for_disabled(&self) {
         self.live_control_state.revoke_all();

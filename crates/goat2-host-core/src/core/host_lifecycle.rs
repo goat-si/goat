@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Host shutdown waits this long for the computer use engine: its driver stop (5 s) and the
+/// shared helper services (about 0.5 s each, all at once).
+const APP_ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
+
 impl Host {
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
@@ -282,6 +286,18 @@ impl Host {
         }
         self.inner.screen.devices().shutdown_all().await;
         self.inner.screen.tab_port().shutdown().await;
+        // Desktop computer use: the live preview capture source, then the engine's drivers and
+        // shared helper services with everything they started (#4771). Each step is bounded.
+        if let Some(hub) = self.inner.opts.preview_frames.as_ref() {
+            hub.shutdown().await;
+        }
+        if let Some(app_engine) = self.inner.opts.app_engine.as_ref()
+            && tokio::time::timeout(APP_ENGINE_SHUTDOWN_BUDGET, app_engine.shutdown())
+                .await
+                .is_err()
+        {
+            tracing::warn!("computer use engine did not stop within its shutdown budget");
+        }
         self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.mesh.remote_dispatch().shutdown();
         if let Some(links) = self.inner.mesh.remote_links().get() {

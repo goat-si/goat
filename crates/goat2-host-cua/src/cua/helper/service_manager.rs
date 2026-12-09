@@ -181,6 +181,9 @@ pub struct HelperServiceManager {
 pub(super) struct HelperServiceManagerState {
     pub(super) generation: u64,
     pub(super) by_bundle: std::collections::HashMap<String, std::sync::Arc<SharedServiceEntry>>,
+    /// Every generation started and not yet stopped, including one a replaced executable left
+    /// running for the leases that still use it (`by_bundle` only names the newest).
+    pub(super) generations: Vec<std::sync::Weak<SharedServiceEntry>>,
 }
 
 /// One active `openSession` claim on a shared helper service. Closing or dropping the last claim
@@ -334,6 +337,10 @@ impl HelperServiceManager {
                 state
                     .by_bundle
                     .insert(app.bundle_id.clone(), created.clone());
+                state
+                    .generations
+                    .retain(|entry| entry.strong_count() > 0);
+                state.generations.push(std::sync::Arc::downgrade(&created));
                 created
             }
         };
@@ -394,6 +401,37 @@ impl HelperServiceManager {
     pub async fn current_generation(&self, bundle_id: &str) -> Option<u64> {
         let state = self.state.lock().await;
         state.by_bundle.get(bundle_id).map(|e| e.generation)
+    }
+
+    /// Stops every helper service this manager started, every generation, and the process tree
+    /// each one started (host shutdown). Leases still held see their service gone; the manager
+    /// itself stays usable, so a host started later in the same process opens a fresh service.
+    pub async fn shutdown_all(&self) {
+        let entries: Vec<std::sync::Arc<SharedServiceEntry>> = {
+            let mut state = self.state.lock().await;
+            let mut entries: Vec<_> = state.by_bundle.drain().map(|(_, entry)| entry).collect();
+            for weak in state.generations.drain(..) {
+                if let Some(entry) = weak.upgrade()
+                    && !entries.iter().any(|known| std::sync::Arc::ptr_eq(known, &entry))
+                {
+                    entries.push(entry);
+                }
+            }
+            entries
+        };
+        let stops = entries.into_iter().map(|entry| async move {
+            let client = {
+                let mut guard = entry.client.lock().await;
+                entry
+                    .service_alive
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                guard.take()
+            };
+            if let Some(client) = client {
+                client.shutdown().await;
+            }
+        });
+        futures_util::future::join_all(stops).await;
     }
 }
 

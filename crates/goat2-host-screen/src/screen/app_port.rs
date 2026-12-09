@@ -649,6 +649,10 @@ pub trait AppEngine: Send + Sync {
     /// leases, and native cursors. Stale `turn_rank` values older than a newer already-ended turn
     /// for `session_key` must be ignored.
     async fn on_turn_ended(&self, _session_key: &str, _turn_rank: u64, _reason: TurnEndReason) {}
+
+    /// Host shutdown: stop every process the engine started (drivers, helper services and their
+    /// children). The host bounds the call; an engine that starts nothing keeps the default.
+    async fn shutdown(&self) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.
@@ -674,6 +678,7 @@ pub mod fake {
         turn_ended_calls: Vec<(String, u64, TurnEndReason)>,
         host_cursor_allowed: bool,
         agent_cursor_enabled: bool,
+        shutdowns: usize,
     }
 
     impl Default for State {
@@ -687,6 +692,7 @@ pub mod fake {
                 turn_ended_calls: Vec::new(),
                 host_cursor_allowed: true,
                 agent_cursor_enabled: true,
+                shutdowns: 0,
             }
         }
     }
@@ -783,10 +789,19 @@ pub mod fake {
         pub fn agent_cursor_enabled(&self) -> bool {
             self.state.lock().unwrap().agent_cursor_enabled
         }
+
+        /// How many times the host shut this engine down.
+        pub fn shutdowns(&self) -> usize {
+            self.state.lock().unwrap().shutdowns
+        }
     }
 
     #[async_trait]
     impl AppEngine for FakeApp {
+        async fn shutdown(&self) {
+            self.state.lock().unwrap().shutdowns += 1;
+        }
+
         async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
             match &self.state.lock().unwrap().not_ready {
                 Some((code, next_step)) => AppReadiness::NotReady { code, next_step },
