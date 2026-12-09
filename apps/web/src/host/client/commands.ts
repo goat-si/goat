@@ -78,12 +78,12 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     // S5c-C2: a one-reply model override goes only to a host that runs the bot model policy; an older host would
     // ignore the field and answer on the thread's own model, the silent switch B1 forbids.
     if (entry.modelOverride) {
-      if (this.botModelPolicySupported === null) return "defer";
-      if (!this.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
+      if (this.hostFlags.botModelPolicySupported === null) return "defer";
+      if (!this.hostFlags.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
     }
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
-    if (this.remoteThreadContextSupported === null) return "defer";
-    return remoteThreadContextUnsupportedError(entry.contextRecords ?? [], this.remoteThreadContextSupported, getWebLocale());
+    if (this.hostFlags.remoteThreadContextSupported === null) return "defer";
+    return remoteThreadContextUnsupportedError(entry.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported, getWebLocale());
   };
 
   protected flushOutbox() {
@@ -140,7 +140,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   /** This host runs provider sign-in and ACP registry steps on another machine (host_status
    * remoteProviderFlows); null until a status arrives. */
   remoteProviderFlowsCapability(): boolean | null {
-    return this.remoteProviderFlowsSupported;
+    return this.hostFlags.remoteProviderFlowsSupported;
   }
 
   /** Any other command; resolves with its command_result (or a local failure when not connected). Refused before it
@@ -149,18 +149,12 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   override command<T extends CommandBody>(body: T, clientRequestId = newId(), options?: CommandOptions): Promise<CommandResult> {
     const reqId = newId();
     if (this.snapshot.connection !== "open") return Promise.resolve(notConnectedResult(reqId));
-    const blocked = remoteCommandCapabilityBlock(body, {
-      remotePanels: this.remotePanels, remoteSettings: this.remoteSettings, remoteStorageSupported: this.remoteStorageSupported,
-      remoteProviderSetup: this.remoteProviderSetup, remoteProviderFlowsSupported: this.remoteProviderFlowsSupported, remoteMcpEdit: this.remoteMcpEdit,
-      remoteSourceControl: this.remoteSourceControl, remoteComputerUse: this.remoteComputerUse, remoteDevices: this.remoteDevices,
-      remoteSecrets: this.remoteSecrets, remoteMemory: this.remoteMemory, remoteFleetRouting: this.remoteFleetRouting, remoteBots: this.remoteBots,
-      remoteSkillsMcp: this.remoteSkillsMcp,
-    }, REMOTE_GATE_ERRORS);
+    const blocked = remoteCommandCapabilityBlock(body, this.hostFlags, REMOTE_GATE_ERRORS);
     if (blocked) return Promise.resolve(failedCommandResult(reqId, blocked));
     const plan = planCommand(body, {
       cards: this.cardDraft?.cards ?? this.snapshot.state.cards,
       remoteCaps: this.remoteHostCapabilities(),
-      remoteDeleteArchiveSupported: this.remoteDeleteArchiveSupported,
+      remoteDeleteArchiveSupported: this.hostFlags.remoteDeleteArchiveSupported,
       commandTimeoutMs: this.commandTimeoutMs,
       defaultCommandTimeoutMs: HostClientState.DEFAULT_COMMAND_TIMEOUT_MS,
     }, options);
@@ -219,12 +213,12 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   /** The host status flags REMOTE_THREAD_OPS reads ("since"): every remote* flag of the latest status, the same set the
    * phone runtime passes. */
   protected remoteHostCapabilities(): RemoteHostCapabilities | undefined {
-    return this.remoteCaps ?? undefined;
+    return this.hostFlags.remoteCaps ?? undefined;
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath): remote scopes always name
    * threadId and machine; local scopes name the thread only when the host takes a thread scope for files. */
   protected workspaceScope(scope?: WorkspaceFileScope): { threadId?: string; machine?: MachineRef } {
-    return workspaceScope(this.routingCards, scope, this.workspaceFilesThreadScope);
+    return workspaceScope(this.routingCards, scope, this.hostFlags.workspaceFilesThreadScope);
   }
 }
