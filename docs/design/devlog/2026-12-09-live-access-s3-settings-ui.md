@@ -110,3 +110,38 @@ speaks to the person in the composer, who can turn it on.
   effect); the home host's knowledge of the key comes from a shared `createClientWatch` over `watchSettings` (no effect).
 - `ScopedHostSettingsSaveOutcome` failures from one machine carry the host's `reason`; existing callers ignore it.
 - Search: `remote-live-access` entry in `settingsSearchExtra.ts`, anchored at `#remote-live-access`.
+
+## C-gate (Grok 4.7 xhigh)
+
+Round 1 FAIL on one P1, fixed (repo rule: at most two rounds; no round 2 needed for a P2/P3-only remainder):
+
+1. P1: a save still in flight when the machine scope changed wrote the old machine's snapshot into the page's
+   settings (the card is keyed on the scope generation, but the old promise still called `onSaved`). The card now
+   drops a late answer when the page's current generation (read through the page's ref) moved, and a success
+   applies only `remoteLiveAccess` to the current snapshot. Test: `a save that answers after the machine changed
+   leaves the new machine's levels alone` (red before the fix: Mac A showed Mac B's pending Off).
+2. P2: the radios stayed disabled during a save, so an arrow key lost focus. They stay enabled; input is ignored
+   while a save is pending (as in the cursor card).
+3. P3: before a settings frame arrived every surface showed Control. No level is checked until then (first option
+   takes the tab stop). Test: `checks no level until the machine's settings arrive` (red before).
+
+## Verification
+
+Observed on the lane machine (macOS), merged head (origin/goat2 9036d9bec1 merged in once; no rebase):
+
+- Red first: host-cua `disabled_toggle_fails_closed_on_readiness_and_calls` and host-core
+  `disabled_diagnostic_says_only_a_person_turns_computer_use_on` failed on the old strings; the remote test
+  `mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval` failed (`needs_human` approval card for Mac B)
+  with `agent_value_refusal` disabled in `validate_patch`; the 6 card tests failed with the card unmounted from the
+  page; the two C-gate tests failed before their fixes.
+- `cargo test -p goat2-host-cua --lib`: 724 passed. `cargo test -p goat2-host-core --lib -- cua:: extra_dispatch:: control::`:
+  148 passed. `cargo test -p goat2-host --test remote_settings_mcp`: 8 passed. Clippy `-D warnings` on goat2-host-cua,
+  goat2-host-core (all targets) and the remote_settings_mcp test; `cargo fmt --check`: clean.
+- Web: vitest `src/settings src/host/fake-host src/i18n` all passed; `pnpm -r typecheck`, `pnpm check:i18n` (9 languages,
+  0 missing, 0 new hard-coded text), `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+- Light and Dark before/after screenshots of Settings > Computer use on the fake host (Playwright, not committed).
+
+NOT RUN: a live two-machine check against a real older peer (the outdated paths are covered by the jsdom tests and
+the host's own `remote_outdated` tests); Linux and Windows runs; full CI (`scripts/ci-full.sh`); the phone
+(`apps/mobile` is the S4 lane).

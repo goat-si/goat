@@ -506,8 +506,10 @@ export function ComputerUseSettingsMain({
           isRemoteScope={isRemoteScope}
           isAllEnvironments={isAllEnvironments}
           machineLabel={targetLabel}
+          scopeGeneration={scopeGeneration}
+          currentScopeGeneration={() => scopeGenRef.current}
           savePatch={savePatch}
-          onSaved={setHostSettings}
+          onSaved={(apply) => setLiveSettings((current) => (current ? apply(current) : current))}
         />
 
         {remoteBlocked ? (

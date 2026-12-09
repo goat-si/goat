@@ -47,8 +47,13 @@ export interface RemoteLiveAccessCardProps {
   readonly isAllEnvironments: boolean;
   /** The machine the levels shown belong to. */
   readonly machineLabel: string;
+  /** The page's scope generation when this card rendered, and a read of the page's current one: a save that
+   * answers after the scope moved on must not touch the new machine's settings. */
+  readonly scopeGeneration: number;
+  readonly currentScopeGeneration: () => number;
   readonly savePatch: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
-  readonly onSaved: (next: HostSettings) => void;
+  /** Applies a saved level to the page's current settings snapshot. */
+  readonly onSaved: (apply: (current: HostSettings) => HostSettings) => void;
 }
 
 export function RemoteLiveAccessCard({
@@ -58,6 +63,8 @@ export function RemoteLiveAccessCard({
   isRemoteScope,
   isAllEnvironments,
   machineLabel,
+  scopeGeneration,
+  currentScopeGeneration,
   savePatch,
   onSaved,
 }: RemoteLiveAccessCardProps) {
@@ -74,16 +81,23 @@ export function RemoteLiveAccessCard({
     ? "target_outdated"
     : liveAccessSupport({ target: live, home: homeKnows, isRemote: isRemoteScope, isAllEnvironments });
   const values = resolveRemoteLiveAccess(live?.remoteLiveAccess);
-  const editable = support === "ready" && pending === null;
+  // Saving keeps the radios enabled (focus stays where the arrow keys put it); choose ignores input meanwhile.
+  const editable = support === "ready";
 
   const choose = (surface: LiveAccessSurface, mode: LiveAccessMode) => {
-    if (!editable || !live || values[surface] === mode) return;
+    if (!editable || pending !== null || !live || values[surface] === mode) return;
+    const startGeneration = scopeGeneration;
+    const stillHere = () => currentScopeGeneration() === startGeneration;
     setPending({ surface, mode });
     setError(null);
     void savePatch(liveAccessPatch(surface, mode))
       .then((outcome) => {
+        if (!stillHere()) return;
         if (outcome.ok) {
-          onSaved({ ...live, remoteLiveAccess: { ...values, [surface]: mode } });
+          onSaved((current) => ({
+            ...current,
+            remoteLiveAccess: { ...resolveRemoteLiveAccess(current.remoteLiveAccess), [surface]: mode },
+          }));
         } else if (outcome.reason === "remote_outdated") {
           setRefusedOutdated(true);
         } else if (!outcome.toastFired) {
@@ -91,12 +105,14 @@ export function RemoteLiveAccessCard({
         }
       })
       .catch((err: unknown) => {
+        if (!stillHere()) return;
         setError(err instanceof Error && err.message ? err.message : t("settings.computerUse.liveAccess.saveFailed"));
       })
       .finally(() => setPending(null));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, surface: LiveAccessSurface, index: number) => {
+    if (!editable || pending !== null) return;
     const last = LIVE_ACCESS_MODES.length - 1;
     const next =
       event.key === "ArrowRight" || event.key === "ArrowDown" ? (index === last ? 0 : index + 1)
@@ -128,11 +144,13 @@ export function RemoteLiveAccessCard({
       />
       {LIVE_ACCESS_SURFACES.map((surface, rowIndex) => {
         const label = t(SURFACE_KEYS[surface].label);
+        // No level is checked until the machine's settings arrive (an unknown policy is not shown as Control).
+        const shown = live ? (pending?.surface === surface ? pending.mode : values[surface]) : null;
         return (
           <SettingRow key={surface} first={rowIndex === 0} label={label} description={t(SURFACE_KEYS[surface].hint)}>
             <div role="radiogroup" aria-label={label} data-live-access-surface={surface} style={SEGMENT_TRACK}>
               {LIVE_ACCESS_MODES.map((mode, index) => {
-                const selected = (pending?.surface === surface ? pending.mode : values[surface]) === mode;
+                const selected = shown === mode;
                 return (
                   <button
                     key={mode}
@@ -142,7 +160,7 @@ export function RemoteLiveAccessCard({
                     type="button"
                     role="radio"
                     aria-checked={selected}
-                    tabIndex={selected ? 0 : -1}
+                    tabIndex={selected || (shown === null && index === 0) ? 0 : -1}
                     disabled={!editable}
                     data-live-access-option={mode}
                     onKeyDown={(event) => onKeyDown(event, surface, index)}
